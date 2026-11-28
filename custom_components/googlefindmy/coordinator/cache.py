@@ -385,10 +385,16 @@ def _zone_verdict(
 ) -> str | None:
     """Return the entity id of the zone Home Assistant would put this fix in.
 
-    Same call the device tracker makes (``zone.async_in_zones``), first element
-    of the pair.
+    Same call the device tracker of the running Home Assistant makes: the first
+    element of ``zone.async_in_zones`` where that function exists, otherwise
+    ``zone.async_active_zone``. Releases before ``async_in_zones``, the declared
+    floor among them, only have the latter, and their device tracker calls it.
     """
-    active, _zones = ha_zone.async_in_zones(hass, latitude, longitude, accuracy)
+    in_zones = getattr(ha_zone, "async_in_zones", None)
+    if in_zones is not None:
+        active, _zones = in_zones(hass, latitude, longitude, accuracy)
+    else:
+        active = ha_zone.async_active_zone(hass, latitude, longitude, accuracy)
     return active.entity_id if active is not None else None
 
 
@@ -460,6 +466,15 @@ def _outlier_hold_intercepts(
         return False
     if (n_lat, n_lon) == (e_lat, e_lon):
         return False
+    # Reports that are never held are exempt before the repeat match: an own,
+    # trusted or substituted report that shares the held report's last_seen is
+    # not the held report delivered again and must be published.
+    if raw.get("_accuracy_substituted"):
+        return False
+    if raw.get("location_type") == "trusted":
+        return False  # configured radius, not a measurement
+    if bool(raw.get("is_own_report")) and not bool(raw.get("is_network_report")):
+        return False
     store = getattr(coord, "_device_outlier_hold", None)
     entry = store.get(device_id) if store else None
     seen = _normalize_epoch_seconds(raw.get("last_seen"))
@@ -468,12 +483,6 @@ def _outlier_hold_intercepts(
     if _is_repeat_of_held_report(entry, report_id, seen):
         _LOGGER.debug("Outlier hold: repeat of the held report for %s", device_id)
         return True
-    if raw.get("_accuracy_substituted"):
-        return False
-    if raw.get("location_type") == "trusted":
-        return False  # configured radius, not a measurement
-    if bool(raw.get("is_own_report")) and not bool(raw.get("is_network_report")):
-        return False
     # The predecessor must be a reliable and fresh fix, judged exactly as the
     # accuracy gate (#216) judges it, and the report must carry a measured
     # radius: an estimated one is not a reason to hold anything.
@@ -504,7 +513,7 @@ def _outlier_hold_intercepts(
     ):
         return False
     # Pure number criteria above run before the zone check: a MagicMock
-    # hass in the legacy suites never reaches async_in_zones for a fix that
+    # hass in the legacy suites never reaches the zone helpers for a fix that
     # cannot be held anyway. The wrapper calls this function inside
     # try/except Exception and publishes the report if it raises (fail-open).
     try:

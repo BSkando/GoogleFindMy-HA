@@ -137,7 +137,9 @@ def _push(
 def _active_zone(hass: HomeAssistant, row: dict[str, Any]) -> str | None:
     from homeassistant.components import zone
 
-    active, _ = zone.async_in_zones(
+    # async_in_zones is missing on the declared floor; its device tracker
+    # asks async_active_zone, which is the first element of the pair later on.
+    active = zone.async_active_zone(
         hass, row["latitude"], row["longitude"], row["accuracy"]
     )
     return None if active is None else active.entity_id
@@ -363,8 +365,35 @@ async def test_zone_check_error_means_no_hold_and_logs_no_coordinates(
             assert f"{value:.4f}" not in caplog.text
 
 
+@pytest.mark.asyncio
+async def test_hold_works_where_only_async_active_zone_exists(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    monkeypatch: pytest.MonkeyPatch,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Releases before ``async_in_zones`` (the declared floor) still hold B2.
+
+    Their device tracker asks ``zone.async_active_zone``; the hold asks the same
+    function there instead of failing open on the missing ``async_in_zones``.
+    """
+    from homeassistant.components import zone
+
+    from custom_components.googlefindmy.coordinator import cache as cache_module
+
+    monkeypatch.setattr(
+        cache_module,
+        "ha_zone",
+        SimpleNamespace(async_active_zone=zone.async_active_zone),
+    )
+    coord, after = await _a_then(hass, freezer, _b2())
+
+    assert after["last_seen"] == T0, "B2 was published instead of held"
+    assert coord.stat_counts["outlier_holds"] == 1
+
+
 def test_manifest_lists_zone_after_dependency() -> None:
-    """The hold reads ``zone.async_in_zones``; zone loads first when present."""
+    """The hold reads the zone helpers; zone loads first when present."""
     manifest = json.loads(_MANIFEST.read_text(encoding="utf-8"))
 
     assert "zone" in manifest["after_dependencies"]
@@ -488,6 +517,35 @@ async def test_repeat_of_held_report_is_swallowed_without_resolution(
     assert after["last_seen"] == T0
     assert _hold_store(coord) == held
     assert coord.stat_counts["outlier_holds"] == 1
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param({"is_own_report": True, "is_network_report": False}, id="own"),
+        pytest.param({"location_type": "trusted"}, id="trusted"),
+        pytest.param({"_accuracy_substituted": True}, id="substituted"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_exempt_report_with_the_held_stamp_is_published(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+    extra: dict[str, Any],
+) -> None:
+    """A report that is never held is not taken for a repeat of the held one.
+
+    Same ``last_seen`` as the held B2, but own, trusted or with a substituted
+    radius: the exemptions are checked before the repeat match, so the report
+    is published instead of being swallowed as the held one again.
+    """
+    coord, _after = await _a_then(hass, freezer, _b2())
+    assert _hold_store(coord)  # B2 is held
+
+    after = _push(coord, freezer, T0 + 1232, _b2(**extra))
+
+    assert after["last_seen"] == T0 + 1149
 
 
 @pytest.mark.asyncio
