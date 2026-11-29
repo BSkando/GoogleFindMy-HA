@@ -208,9 +208,12 @@ value expire after 7 days while the tag is still sending.
   advertisement callbacks fire only on changed data: the manager returns
   before dispatching when manufacturer data, service data, service UUIDs and
   name are unchanged (habluetooth 7.1.2 `manager.py:1315` to `:1349`). The
-  finder scanner (`fmdn_finder/ble_scanner.py`, `async_register_callback`,
-  off by default) is such a feeder; switched on as the only feeder, it would
-  let the value of a static-EID tracker expire.
+  BLE scanner (`fmdn_finder/ble_scanner.py`, `async_register_callback`) is
+  such a feeder, and it is on by default: setup registers it whenever the
+  `bluetooth` integration is loaded, independent of
+  `FEATURE_FMDN_FINDER_ENABLED` (`_async_setup_shared_ble_scanner` in
+  `__init__.py`). Without Bermuda it is the only feeder, so the value of a
+  static-EID tracker can expire while the tag is still sending.
 - **With Bermuda, the sighting time is the processing time.** Bermuda calls
   the resolver without `observed_at` and without `ble_address`, so
   `observed_at_wall` is the moment of the call (`_observation_clock()` in
