@@ -248,8 +248,9 @@ results" in the README shows two ways to set it). The log view under **Settings 
 probe appears in the full log.
 
 For a tracker with a static EID (the fixed counter-0 EID of DIY
-microcontroller trackers, window `mcu_static`) the probe, the first
-`FMDN_FLAGS_CONFLICT` line, `FMDN_UWT_TRANSITION` and the DEBUG line `BLE battery changed` keep their
+microcontroller trackers, window `mcu_static`) the probe, every
+`FMDN_FLAGS_CONFLICT` line (the first at INFO, repeats at DEBUG),
+`FMDN_UWT_TRANSITION` and the DEBUG line `BLE battery changed` keep their
 level but write `withheld` instead of the flags byte, the XOR mask, the
 decoded byte and the battery level. The `CANNOT_DECODE` form of the probe,
 which the stock firmware's fixed `0x00` flags byte takes, writes
