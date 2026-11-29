@@ -401,7 +401,9 @@ class BLEScanInfo:
     connection.
 
     Attributes:
-        ble_address: Current BLE MAC address (rotates every ~15 min on FMDN).
+        ble_address: Current BLE MAC address (rotates with the EID on FMDN;
+            fixed for DIY trackers with a static EID, see root AGENTS.md,
+            section 5, "Static EIDs are not class (a)").
         observed_at: Monotonic timestamp (:func:`time.monotonic` clock) of
             the scan, i.e. of the advertisement, not of its processing.
         observed_at_wall: Wall-clock timestamp of the same scan.
