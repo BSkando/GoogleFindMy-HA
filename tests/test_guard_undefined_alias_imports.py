@@ -1,4 +1,4 @@
-# tests/test_config_flow_undefined_alias.py
+# tests/test_guard_undefined_alias_imports.py
 """``config_flow`` never imports the deprecated ``UNDEFINED`` aliases on a modern core.
 
 Home Assistant 2026.12 replaced ``UNDEFINED`` / ``UndefinedType`` in
