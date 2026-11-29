@@ -69,4 +69,5 @@ def test_import_logs_no_deprecated_alias_warning(probe_result: dict[str, Any]) -
             f"Home Assistant {probe_result['ha_version']} does not deprecate "
             "UNDEFINED/UndefinedType yet (deprecation starts with 2026.12)"
         )
+    assert probe_result["positive_control_warnings"] >= 1, probe_result
     assert probe_result["alias_warnings"] == 0, probe_result

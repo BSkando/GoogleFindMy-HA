@@ -1,5 +1,5 @@
 # tests/test_guard_undefined_alias_imports.py
-"""The integration never uses the deprecated ``UNDEFINED`` aliases on a modern core.
+"""The integration uses the deprecated ``UNDEFINED`` aliases only inside ``except ImportError``.
 
 Home Assistant 2026.12 replaced ``UNDEFINED`` / ``UndefinedType`` in
 ``homeassistant.helpers.typing`` with the ``Undefined`` sentinel and turned the
@@ -18,16 +18,23 @@ fallback path.  This guard keeps every use of the aliases inside an
 What counts as a use:
 
 - ``from homeassistant.helpers.typing import UNDEFINED`` (or ``UndefinedType``);
-- an attribute ``.UNDEFINED`` / ``.UndefinedType`` on a name bound by
-  ``import homeassistant.helpers.typing as x`` or
-  ``from homeassistant.helpers import typing [as x]``;
-- the attribute chain ``homeassistant.helpers.typing.UNDEFINED`` after a plain
-  ``import homeassistant.helpers.typing``.
+- an attribute ``.UNDEFINED`` / ``.UndefinedType`` whose base resolves to
+  ``homeassistant.helpers.typing`` through any ``import`` or ``from ... import``
+  binding in the module, for example ``import homeassistant.helpers.typing as t``
+  with ``t.UNDEFINED``, ``from homeassistant import helpers`` with
+  ``helpers.typing.UNDEFINED``, or ``import homeassistant.const`` with
+  ``homeassistant.helpers.typing.UNDEFINED``.
 
 What counts as guarded: the use sits in the body of an ``except`` handler whose
 type is ``ImportError`` or a tuple that contains it. A bare ``except:`` or
 ``except Exception:`` does not count, because it would hide unrelated errors on
-the fallback path as well. ``getattr`` with a string is out of scope.
+the fallback path as well. The guard checks the handler type only, not whether
+the matching ``try`` body can fail on a supported core.
+
+Not seen by this guard: ``getattr`` with a string, ``importlib.import_module``
+or ``__import__`` calls, names inside string annotations, and
+``from homeassistant.helpers.typing import *`` (the last one is rejected by
+ruff ``F403``).
 
 The effect on the installed core is checked by
 ``tests/test_config_flow_undefined_alias_runtime.py``.
@@ -71,25 +78,21 @@ def _guarded_nodes(tree: ast.AST) -> set[int]:
     return guarded
 
 
-def _module_aliases(tree: ast.AST) -> tuple[set[str], bool]:
-    """Return local names bound to the typing module and whether it is imported plainly."""
-    names: set[str] = set()
-    plain = False
+def _module_bindings(tree: ast.AST) -> dict[str, str]:
+    """Map every local name bound by an import to the dotted path it refers to."""
+    bindings: dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == _TYPING_MODULE:
-                    if alias.asname:
-                        names.add(alias.asname)
-                    else:
-                        plain = True
-        elif (
-            isinstance(node, ast.ImportFrom) and node.module == "homeassistant.helpers"
-        ):
+                if alias.asname:
+                    bindings[alias.asname] = alias.name
+                else:
+                    head = alias.name.partition(".")[0]
+                    bindings[head] = head
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             for alias in node.names:
-                if alias.name == "typing":
-                    names.add(alias.asname or "typing")
-    return names, plain
+                bindings[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return bindings
 
 
 def _dotted(node: ast.expr) -> str | None:
@@ -104,10 +107,22 @@ def _dotted(node: ast.expr) -> str | None:
     return ".".join(reversed(parts))
 
 
+def _resolves_to_typing_module(node: ast.expr, bindings: dict[str, str]) -> bool:
+    """Return whether ``node`` names ``homeassistant.helpers.typing`` via ``bindings``."""
+    dotted = _dotted(node)
+    if dotted is None:
+        return False
+    head, _, rest = dotted.partition(".")
+    if head not in bindings:
+        return False
+    resolved = f"{bindings[head]}.{rest}" if rest else bindings[head]
+    return resolved == _TYPING_MODULE
+
+
 def _unguarded_alias_uses(tree: ast.AST) -> list[int]:
     """Return the lines that use a deprecated alias outside ``except ImportError``."""
     guarded = _guarded_nodes(tree)
-    module_names, plain_import = _module_aliases(tree)
+    bindings = _module_bindings(tree)
     offenders: list[int] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
@@ -115,9 +130,7 @@ def _unguarded_alias_uses(tree: ast.AST) -> list[int]:
                 alias.name in _DEPRECATED_ALIASES for alias in node.names
             )
         elif isinstance(node, ast.Attribute) and node.attr in _DEPRECATED_ALIASES:
-            used = (
-                isinstance(node.value, ast.Name) and node.value.id in module_names
-            ) or (plain_import and _dotted(node.value) == _TYPING_MODULE)
+            used = _resolves_to_typing_module(node.value, bindings)
         else:
             used = False
         if used and id(node) not in guarded:
@@ -163,6 +176,22 @@ _REJECTED = {
         "VALUE = homeassistant.helpers.typing.UNDEFINED\n",
         [3],
     ),
+    "parent_package_alias": (
+        "import homeassistant.helpers as h\n\nVALUE = h.typing.UNDEFINED\n",
+        [3],
+    ),
+    "from_homeassistant_import_helpers": (
+        "from homeassistant import helpers\n\nVALUE = helpers.typing.UNDEFINED\n",
+        [3],
+    ),
+    "root_package_alias": (
+        "import homeassistant as ha\n\nKIND = ha.helpers.typing.UndefinedType\n",
+        [3],
+    ),
+    "other_submodule_binds_root": (
+        "import homeassistant.const\n\nVALUE = homeassistant.helpers.typing.UNDEFINED\n",
+        [3],
+    ),
 }
 
 _ACCEPTED = {
@@ -183,6 +212,9 @@ _ACCEPTED = {
     ),
     "stdlib_typing_is_not_the_core_module": (
         "import typing\n\nVALUE = typing.UNDEFINED\n"
+    ),
+    "other_core_module_attribute": (
+        "import homeassistant.helpers.entity as entity\n\nVALUE = entity.UNDEFINED\n"
     ),
 }
 
