@@ -121,8 +121,11 @@ def main() -> None:
         _install_slow_bundle_write()
     elif moment == "wait":
         setattr(cli_main, "_setup_fcm_receiver", _push_data_never)  # noqa: B010
-        setattr(cli_main, "_PUSH_REGISTRATION_WAIT_S", 30.0)  # noqa: B010
-        setattr(cli_main, "_PUSH_REGISTRATION_POLL_S", 0.05)  # noqa: B010
+        # A poll step far longer than the caller's bound: no timer wakes the
+        # loop, so the stop only ends the run in time if the signal handler
+        # wakes ``select`` itself.
+        setattr(cli_main, "_PUSH_REGISTRATION_WAIT_S", 120.0)  # noqa: B010
+        setattr(cli_main, "_PUSH_REGISTRATION_POLL_S", 60.0)  # noqa: B010
     else:
         raise SystemExit(f"unknown moment {moment!r}")
     cli_main._main([])

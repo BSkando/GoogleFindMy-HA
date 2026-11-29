@@ -777,6 +777,8 @@ async def test_write_end_a_stop_during_the_bundle_write_ends_with_143(
 _STOP_AT_WRITE_END = (
     Path(__file__).resolve().parent / "fixtures" / "stop_probe" / "write_end.py"
 )
+# Well below the probe's 60 s poll step, well above a stop under CI load.
+_STOP_BOUND_S = 20.0
 
 
 @pytest.mark.parametrize(
@@ -797,12 +799,13 @@ def test_write_end_an_external_stop_ends_with_143(
 
     The caller sends SIGTERM the way ``docker stop`` does, once the probe reports
     the moment: while the bundle is written, or while the run waits for the push
-    data with the event loop asleep in ``select``.
+    data with the event loop asleep in ``select`` and no timer due for a minute.
     """
     import signal
     import subprocess
     import sys
     import threading
+    import time
 
     path = tmp_path / "secrets.json"
     path.write_text(json.dumps({"username": "user@example.com"}), encoding="utf-8")
@@ -831,15 +834,23 @@ def test_write_end_an_external_stop_ends_with_143(
             line = child.stderr.readline()
         assert line.strip() == ready_line, "".join(seen)[-2000:]
         child.send_signal(signal.SIGTERM)
-        _out, err = child.communicate(timeout=60)
+        sent = time.monotonic()
+        # Longer than the poll step, so a late stop fails on the bound below.
+        _out, err = child.communicate(timeout=90)
+        took = time.monotonic() - sent
     finally:
         guard.cancel()
         guard.join()
         if child.poll() is None:
             child.kill()
-            child.wait()
+            # Reaps the child and closes its pipes.
+            child.communicate()
 
     assert "MENU_REACHED" not in err, "the stop was lost: the menu ran"
+    # The probe polls every 60 s while it waits; a stop that only the next
+    # poll would deliver takes that long. The write case holds the signal for
+    # the one second of the slowed write.
+    assert took < _STOP_BOUND_S, f"the stop took {took:.1f} s"
     assert child.returncode == 143, err[-2000:]
     final = json.loads(path.read_text(encoding="utf-8"))
     assert final["shared_key"] == "aa" * 32
