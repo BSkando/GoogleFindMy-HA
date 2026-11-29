@@ -102,6 +102,8 @@ The returned `EIDMatch` carries:
 * `canonical_id` — Stable device identifier within the integration.
 * `time_offset` — Seconds between the rotation timestamp used for the match and the current wall time (negative for past windows, positive for future/precomputed windows).
 * `is_reversed` — `True` when the advertisement used reversed byte order; the resolver stores both forward and reversed variants.
+* `component` — The FMDN component series the EID belongs to, `None` for the EIK series.
+* `static_eid` — `True` when the hit came from the fixed counter-0 window of a DIY microcontroller tracker (`mcu_static` in the lookup metadata's `timestamp_bases`). Neither its EID nor its BLE MAC rotates, so a caller that logs either must withhold the EID and mask the MAC (root `AGENTS.md`, section 5, "Static EIDs are not class (a)"). Set on the returned match only; defaults to `False`.
 
 ### Example usage inside another integration (Bermuda)
 

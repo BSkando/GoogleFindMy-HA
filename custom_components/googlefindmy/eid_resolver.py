@@ -350,6 +350,13 @@ class EIDMatch(NamedTuple):
     is_reversed: bool
     # The FMDN component series the EID belongs to, ``None`` for the EIK series.
     component: int | None = None
+    # ``True`` when the hit came from the fixed counter-0 window (``mcu_static``
+    # in ``timestamp_bases``). Set by ``resolve_eid``/``resolve_eid_all`` on the
+    # returned copy, never on the match stored in the lookup: a caller without
+    # the metadata (the BLE scanner) needs it to withhold the EID and to mask
+    # the MAC, neither of which rotates (root AGENTS.md, section 5, "Static
+    # EIDs are not class (a)").
+    static_eid: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -4741,9 +4748,10 @@ class GoogleFindMyEIDResolver:
                 *now*. Omitting it keeps the old behaviour.
         """
         clock = _observation_clock(observed_at)
-        matches, _, _ = self._resolve_eid_internal(eid_bytes, clock=clock)
+        matches, candidate, _ = self._resolve_eid_internal(eid_bytes, clock=clock)
         if not matches:
             return None
+        matches = self._mark_static_matches(matches, candidate)
         if ble_address is not None:
             self._record_ble_scan_info(matches, ble_address, clock=clock)
         # Return the match with the smallest absolute time_offset (best match)
@@ -4772,10 +4780,25 @@ class GoogleFindMyEIDResolver:
                 :func:`time.monotonic` clock; see :meth:`resolve_eid`.
         """
         clock = _observation_clock(observed_at)
-        matches, _, _ = self._resolve_eid_internal(eid_bytes, clock=clock)
+        matches, candidate, _ = self._resolve_eid_internal(eid_bytes, clock=clock)
         if matches and ble_address is not None:
             self._record_ble_scan_info(matches, ble_address, clock=clock)
-        return matches
+        return self._mark_static_matches(matches, candidate)
+
+    def _mark_static_matches(
+        self, matches: list[EIDMatch], candidate: bytes | None
+    ) -> list[EIDMatch]:
+        """Return copies with ``static_eid`` set when the hit was static.
+
+        ``candidate`` is the EID that matched (``None`` for a heuristic hit,
+        which has no lookup metadata). The list from the lookup is not
+        modified.
+        """
+        if candidate is None or not _is_static_eid(
+            self._lookup_metadata.get(candidate) or {}
+        ):
+            return matches
+        return [match._replace(static_eid=True) for match in matches]
 
     def _extract_candidates(self, payload: bytes) -> tuple[list[bytes], int | None]:
         """Legacy view: candidate bytes plus the payload-level frame type.

@@ -541,3 +541,52 @@ def test_rotating_tracker_cannot_decode_probe_keeps_raw_hex(
         and record.getMessage().endswith(f" raw_hex={payload.hex()}")
         for record in caplog.records
     ), caplog.text
+
+
+def _resolve_one(
+    resolver: GoogleFindMyEIDResolver, payload: bytes, *, at: int
+) -> EIDMatch | None:
+    monotonic = float(at - NOW + 50_000)
+    with (
+        patch("time.time", return_value=float(at)),
+        patch("time.monotonic", return_value=monotonic),
+    ):
+        return resolver.resolve_eid(payload, observed_at=monotonic)
+
+
+def test_resolve_eid_marks_static_hits_only() -> None:
+    """``EIDMatch.static_eid`` tells a caller without the metadata (the BLE
+    scanner) that the hit came from the fixed counter-0 window.
+
+    Checked in the lock window too, where the lock basis wins the
+    registration of counter 0 and only ``timestamp_bases`` still names
+    ``mcu_static``. The matches stored in the lookup stay unmarked: the flag
+    lives on the returned copies only.
+    """
+    resolver = _new_resolver_with_hass()
+    identity = _identity(fast_pair_model_id=mcu_fast_pair_model_id)
+    eid = _static_eid()
+    for at in (NOW, NOW + 60):
+        _build(resolver, identity, now=at)
+        if at != NOW:
+            assert resolver._lookup_metadata[eid]["timestamp_basis"] == "lock_tracking"
+        matches = _resolve(resolver, _advertisement(), at=at)
+        assert matches
+        assert all(match.static_eid for match in matches)
+        single = _resolve_one(resolver, _stock_advertisement(), at=at + 1)
+        assert single is not None
+        assert single.static_eid
+    assert not any(
+        match.static_eid for entries in resolver._lookup.values() for match in entries
+    )
+
+    rotating = _new_resolver_with_hass()
+    _build(rotating, _identity(fast_pair_model_id=None), now=NOW)
+    rotating_eid, mask = _rotating_eid_and_mask(rotating)
+    payload = bytes([0x41]) + rotating_eid + bytes([DECODED_FLAGS ^ mask])
+    matches = _resolve(rotating, payload, at=NOW)
+    assert matches
+    assert not any(match.static_eid for match in matches)
+    single = _resolve_one(rotating, payload, at=NOW + 1)
+    assert single is not None
+    assert not single.static_eid
