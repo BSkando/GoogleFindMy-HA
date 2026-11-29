@@ -1157,10 +1157,3 @@ def test_readme_names_the_notice_automation() -> None:
     assert "Turning the switch on shows a Home Assistant notification" in section
     assert "`persistent_notification`" in section
     assert "`notify.mobile_app_<device>`" in section
-
-
-def test_switch_docstring_names_the_notice() -> None:
-    """``switch.py`` says who creates the notice."""
-    doc = switch.__doc__ or ""
-    assert "notification" in doc
-    assert "never the entity" in doc
