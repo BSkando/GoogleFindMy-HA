@@ -1094,7 +1094,10 @@ def _is_static_eid(metadata: Mapping[str, Any]) -> bool:
 def _withhold_if_static(text: str, metadata: Mapping[str, Any]) -> str:
     """Return ``text``, or ``"withheld"`` for a match of a static EID.
 
-    For log fields that print a device's hashed flags. The mask of a rotating
+    For log fields that print a device's hashed flags, its EID or a part of
+    the EID. A static EID never rotates either: the whole value replays the
+    advertisement and a prefix recognises the tracker (root AGENTS.md,
+    section 5, "Static EIDs are not class (a)"). The mask of a rotating
     tracker changes with its EID; the mask of the counter-0 EID never changes,
     and log lines, DEBUG included, get pasted into public issues. The frame type is clear text
     and the reserved flag bits are zero, so a capture of the advertisement
@@ -3823,8 +3826,9 @@ class GoogleFindMyEIDResolver:
             match.canonical_id,
             match.is_reversed,
             match.time_offset,
-            candidate_prefix,
-            raw_prefix,
+            # A static EID never rotates: its prefix recognises the tracker.
+            _withhold_if_static(candidate_prefix, metadata),
+            _withhold_if_static(raw_prefix, metadata),
         )
 
     def _resolve_eid_internal(  # noqa: PLR0911, PLR0912

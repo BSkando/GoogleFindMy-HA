@@ -459,10 +459,11 @@ def test_static_eid_stays_out_of_every_log_record(
     firmware: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """No record of a static hit, at any level and from any logger, may carry
-    the whole EID, the flags byte or the mask.
+    the EID or any prefix or part of it, the flags byte or the mask.
 
     The counter-0 EID never changes: a log line with all of it lets anybody
-    replay the advertisement and recognise the tracker for good. The stock
+    replay the advertisement, and a prefix lets anybody in BLE range recognise
+    the tracker for good. The stock
     firmware's 0x00 byte is not decoded, so its first advertisement takes the
     CANNOT_DECODE probe, whose ``raw_hex`` would print the whole advertisement.
     A DIY advertisement runs the decoded lines and the battery change.
@@ -474,6 +475,10 @@ def test_static_eid_stays_out_of_every_log_record(
     flags_bytes = (DECODED_FLAGS ^ mask, DECODED_FLAGS_NORMAL ^ mask)
     # Otherwise frame=0x40/0x41 would match a flags value.
     assert not {mask, *flags_bytes} & {0x40, 0x41}
+    # Every run of three EID bytes: the HIT line's prefixes are 4 EID bytes
+    # (``candidate_prefix``) and the frame byte plus 3 EID bytes
+    # (``raw_prefix``), so a 3-byte window catches both and every longer part.
+    eid_windows = {eid[i : i + 3].hex() for i in range(len(eid) - 2)}
     resolver = _new_resolver_with_hass()
     identity = _identity(fast_pair_model_id=mcu_fast_pair_model_id)
 
@@ -498,11 +503,21 @@ def test_static_eid_stays_out_of_every_log_record(
             _feed_flag_logs(resolver, eid, mask, at=at)
             assert _flag_lines(caplog, logging.INFO), caplog.text
 
+        # The HIT line still fires; only its EID prefixes are withheld.
+        assert any(
+            record.getMessage().startswith("HIT: device=reg-mcu ")
+            and record.getMessage().endswith(
+                " candidate_prefix=withheld raw_prefix=withheld"
+            )
+            for record in caplog.records
+        ), caplog.text
+
         for record in caplog.records:
-            message = record.getMessage()
-            assert eid.hex() not in message.lower(), message
+            message = record.getMessage().lower()
+            for window in eid_windows:
+                assert window not in message, record.getMessage()
             for value in (mask, *flags_bytes):
-                assert f"0x{value:02x}" not in message.lower(), message
+                assert f"0x{value:02x}" not in message, record.getMessage()
 
 
 def test_rotating_tracker_cannot_decode_probe_keeps_raw_hex(
