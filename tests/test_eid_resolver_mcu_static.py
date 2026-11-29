@@ -436,3 +436,93 @@ def test_rotating_tracker_flags_log_lines_unchanged(
     ), info
     debug = _flag_lines(caplog, logging.DEBUG)
     assert f"BLE battery changed device={CANONICAL_ID} LOW(2)→NORMAL(1)" in debug, debug
+
+
+def _rotating_eid_and_mask(resolver: GoogleFindMyEIDResolver) -> tuple[bytes, int]:
+    """A 20-byte EID of a Google tracker near ``NOW`` and its flags mask."""
+    eid, metadata = min(
+        (
+            (eid, meta)
+            for eid, meta in resolver._lookup_metadata.items()
+            if len(eid) == 20
+            and isinstance(meta.get("rotation_timestamp"), int)
+            and meta.get("flags_xor_mask") is not None
+        ),
+        key=lambda item: abs(item[1]["rotation_timestamp"] - NOW),
+    )
+    assert MCU_STATIC_TIME_BASIS not in (metadata.get("timestamp_bases") or ())
+    return eid, metadata["flags_xor_mask"]
+
+
+@pytest.mark.parametrize("firmware", ["stock", "diy"])
+def test_static_eid_stays_out_of_every_log_record(
+    firmware: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No record of a static hit, at any level and from any logger, may carry
+    the whole EID, the flags byte or the mask.
+
+    The counter-0 EID never changes: a log line with all of it lets anybody
+    replay the advertisement and recognise the tracker for good. The stock
+    firmware's 0x00 byte is not decoded, so its first advertisement takes the
+    CANNOT_DECODE probe, whose ``raw_hex`` would print the whole advertisement.
+    A DIY advertisement runs the decoded lines and the battery change.
+    Checked again in the lock window, which also produces counter 0.
+    """
+    caplog.set_level(logging.DEBUG)
+    eid = _static_eid()
+    mask = _flags_mask()
+    flags_bytes = (DECODED_FLAGS ^ mask, DECODED_FLAGS_NORMAL ^ mask)
+    # Otherwise frame=0x40/0x41 would match a flags value.
+    assert not {mask, *flags_bytes} & {0x40, 0x41}
+    resolver = _new_resolver_with_hass()
+    identity = _identity(fast_pair_model_id=mcu_fast_pair_model_id)
+
+    for at in (NOW, NOW + 60):
+        _build(resolver, identity, now=at)
+        if at != NOW:
+            assert resolver._lookup_metadata[eid]["timestamp_basis"] == "lock_tracking"
+            _forget_logged_devices(resolver)
+        caplog.clear()
+
+        if firmware == "stock":
+            assert _resolve(resolver, _stock_advertisement(), at=at)
+            assert _resolve(resolver, _stock_advertisement(), at=at + 1)
+            probe = "FMDN_FLAGS_PROBE device=reg-mcu canonical=can-mcu CANNOT_DECODE"
+            # The probe still fires; only its raw bytes are withheld.
+            assert any(
+                record.getMessage().startswith(probe)
+                and record.getMessage().endswith(" raw_hex=withheld")
+                for record in caplog.records
+            ), caplog.text
+        else:
+            _feed_flag_logs(resolver, eid, mask, at=at)
+            assert _flag_lines(caplog, logging.INFO), caplog.text
+
+        for record in caplog.records:
+            message = record.getMessage()
+            assert eid.hex() not in message.lower(), message
+            for value in (mask, *flags_bytes):
+                assert f"0x{value:02x}" not in message.lower(), message
+
+
+def test_rotating_tracker_cannot_decode_probe_keeps_raw_hex(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A rotating EID is stale before anybody reads the log: ``raw_hex`` stays.
+
+    An advertisement without a flags byte takes the CANNOT_DECODE probe.
+    """
+    caplog.set_level(logging.INFO, logger=resolver_module.__name__)
+    resolver = _new_resolver_with_hass()
+    _build(resolver, _identity(fast_pair_model_id=None), now=NOW)
+    eid, _mask = _rotating_eid_and_mask(resolver)
+    payload = bytes([0x40]) + eid
+
+    assert _resolve(resolver, payload, at=NOW)
+
+    assert any(
+        record.getMessage().startswith("FMDN_FLAGS_PROBE")
+        and "CANNOT_DECODE" in record.getMessage()
+        and record.getMessage().endswith(f" raw_hex={payload.hex()}")
+        for record in caplog.records
+    ), caplog.text

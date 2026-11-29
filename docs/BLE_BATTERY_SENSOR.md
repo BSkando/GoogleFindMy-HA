@@ -231,7 +231,7 @@ the sensor keeps its value when fed hourly for 8 days, and the value expires
 | Log | Level | When | Purpose |
 |---|---|---|---|
 | `FMDN_FLAGS_PROBE` (first decode) | **INFO** | Once per device (lifetime of resolver instance) | Confirms the BLE battery pipeline works end-to-end |
-| `FMDN_FLAGS_PROBE CANNOT_DECODE` | DEBUG | Once per device when decode fails | Diagnostics for missing XOR mask or truncated payload |
+| `FMDN_FLAGS_PROBE CANNOT_DECODE` | **INFO** | Once per device when decode fails | Diagnostics for missing XOR mask, missing flags byte or truncated payload; `raw_hex` is `withheld` for a static EID |
 | `BLE battery changed` | DEBUG | On every battery level change | Track battery transitions |
 | `BLE battery sensor created` | **INFO** | Once per device when the entity is created from a first BLE battery state | Confirms sensor appeared in HA |
 | `BLE battery sensor created from entity registry` | DEBUG | Once per device and setup when the entity is created from its registry entry without BLE data (with BLE data the INFO record above is logged) | Shows the sensor came back at setup without BLE data |
@@ -249,14 +249,17 @@ probe appears in the full log.
 
 For a tracker with a static EID (the fixed counter-0 EID of DIY
 microcontroller trackers, window `mcu_static`) the probe, the first
-`FMDN_FLAGS_CONFLICT` line, `FMDN_UWT_TRANSITION` and the DEBUG line
-`BLE battery changed` keep their level but write `withheld` instead of the flags byte, the XOR mask, the decoded byte
-and the battery level. The mask of a rotating tracker changes with its EID;
-the counter-0 mask never does, and log lines get pasted into public issues.
-The frame type is clear text and the reserved flag bits are zero, so a
-capture of the advertisement already gives every mask bit except the two
-battery bits, and those fields would supply the rest. The battery sensor
-itself is unaffected.
+`FMDN_FLAGS_CONFLICT` line, `FMDN_UWT_TRANSITION` and the DEBUG line `BLE battery changed` keep their
+level but write `withheld` instead of the flags byte, the XOR mask, the
+decoded byte and the battery level. The `CANNOT_DECODE` form of the probe,
+which the stock firmware's fixed `0x00` flags byte takes, writes
+`raw_hex=withheld`: the raw bytes hold the whole EID and the flags byte.
+The mask of a rotating tracker changes with its EID; the counter-0 mask and
+EID never do, and log lines get pasted into public issues. The frame type is
+clear text and the reserved flag bits are zero, so a capture of the
+advertisement already gives every mask bit except the two battery bits, and
+those fields would supply the rest; the whole EID would let anybody replay
+the advertisement. The battery sensor itself is unaffected.
 
 ---
 

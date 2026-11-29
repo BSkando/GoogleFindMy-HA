@@ -4565,15 +4565,18 @@ class GoogleFindMyEIDResolver:
         elif "component" not in metadata:
             # Cannot decode — log once per device at INFO for diagnostics. A
             # component series has no probe of its own and must not use up the
-            # one of the device.
+            # one of the device. The raw bytes hold the EID and the flags byte:
+            # withheld for a static EID, which never rotates
+            # (_withhold_if_static); the stock firmware's 0x00 byte lands here.
             for match in matches:
                 storage_key = match.canonical_id or match.device_id
                 if storage_key not in self._flags_logged_devices:
                     _max_hex = 40  # noqa: PLR2004
-                    raw_hex = (
+                    raw_hex = _withhold_if_static(
                         raw.hex()
                         if length <= _max_hex
-                        else raw[:_max_hex].hex() + "..."
+                        else raw[:_max_hex].hex() + "...",
+                        metadata,
                     )
                     _LOGGER.info(
                         "FMDN_FLAGS_PROBE device=%s canonical=%s "
