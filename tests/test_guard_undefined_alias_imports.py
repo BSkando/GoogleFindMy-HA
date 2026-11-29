@@ -203,6 +203,15 @@ _REJECTED = {
         "KIND = t.UndefinedType\n",
         [6],
     ),
+    "same_name_bound_twice_reversed": (
+        "try:\n"
+        "    import missing as t\n"
+        "except ImportError:\n"
+        "    import homeassistant.helpers.typing as t\n"
+        "\n"
+        "VALUE = t.UNDEFINED\n",
+        [6],
+    ),
     "other_submodule_binds_root": (
         "import homeassistant.const\n\nVALUE = homeassistant.helpers.typing.UNDEFINED\n",
         [3],
