@@ -1581,6 +1581,11 @@ class _StopRequest:
         self.fired = False
 
 
+# Windows' event loop has no signal handlers, and the login there never had a
+# SIGTERM handler during sign-in 2 of 2; it keeps running as it did.
+_CANCEL_ON_SIGTERM_SUPPORTED: Final = sys.platform != "win32"
+
+
 @contextlib.contextmanager
 def _cancel_on_sigterm() -> Iterator[_StopRequest]:
     """While the block runs, let SIGTERM cancel the current task instead of killing.
@@ -1588,31 +1593,51 @@ def _cancel_on_sigterm() -> Iterator[_StopRequest]:
     Killed by the signal, the process never reached the end of the write block,
     and the vault keys of sign-in 2 of 2 were lost (``docker stop`` during the
     vault read or the push wait). Cancelled, the task unwinds through the
-    block's ``finally``, which writes what it holds. The handler is the event
-    loop's, so it runs as a callback between steps, never inside a write, and
-    it is removed when the block ends: outside it SIGTERM keeps its default. A
-    loop without signal handlers (Windows) leaves the run as it was.
+    block's ``finally``, which writes what it holds.
+
+    The handler is a Python signal handler: it runs in the main thread between
+    two bytecodes, marks the request and schedules the cancellation. During the
+    one write of the bundle ``_hold_stop_signals`` holds SIGTERM back and calls
+    this handler once the write is done. The block can then end before the
+    scheduled cancellation runs; that cancellation is withdrawn, and the caller
+    ends the run from ``request.fired`` instead. The event loop's own handler
+    could not do that: removed at the end of the block, it dropped a signal
+    that the loop had not read yet (R-F3). The previous handler comes back
+    when the block ends, so outside it SIGTERM keeps its default.
+
+    Outside the main thread ``signal.signal`` refuses with ``ValueError``, and
+    on Windows there is no handler; in both cases the login runs as before.
+    Not decidable without CPython's C sources: whether swapping the handler
+    drops a signal that has been received but not yet handled.
     """
     request = _StopRequest()
+    if not _CANCEL_ON_SIGTERM_SUPPORTED:
+        yield request
+        return
     loop = asyncio.get_running_loop()
     # Entered from the bootstrap coroutine, so a current task always exists.
     task = cast("asyncio.Task[Any]", asyncio.current_task())
+    scheduled: list[asyncio.Handle] = []
 
-    def _on_sigterm() -> None:
+    def _on_sigterm(signum: int, frame: types.FrameType | None) -> None:
         request.fired = True
-        task.cancel()
+        scheduled.append(loop.call_soon_threadsafe(task.cancel))
 
     try:
-        loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
-    # NotImplementedError (no signal support, Windows) is a RuntimeError, as is
-    # the refusal outside the main thread.
-    except RuntimeError:
+        previous = signal.signal(signal.SIGTERM, _on_sigterm)
+    except ValueError:  # outside the main thread
         yield request
         return
     try:
         yield request
     finally:
-        loop.remove_signal_handler(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, previous)
+        # A cancellation still waiting in the loop must not outlive the block.
+        # When ``fired`` is set, the caller ends the run before the loop could
+        # run it; this matters only when the block ends on another exception
+        # while the signal is pending, so that exception is what propagates.
+        for handle in scheduled:
+            handle.cancel()
 
 
 class _LoginTerminated(BaseException):
@@ -1755,14 +1780,18 @@ async def _run_cli_bootstrap(file_cache: object, entry_id: str | None) -> None:
             except asyncio.CancelledError:
                 if not stop.fired:
                     raise
-                # stderr, like the status-130 message of a cancelled step.
-                print(
-                    "\nThe login was stopped (SIGTERM) during sign-in 2 of 2; "
-                    "whatever it had read by then was saved.\n",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                _end_process_now(_EXIT_TERMINATED)
+        # Checked after the block, not only on the cancellation: a SIGTERM held
+        # back during the write reaches the handler when the write is done, and
+        # the block may end before the cancellation it scheduled runs.
+        if stop.fired:
+            # stderr, like the status-130 message of a cancelled step.
+            print(
+                "\nThe login was stopped (SIGTERM) during sign-in 2 of 2; "
+                "whatever it had read by then was saved.\n",
+                file=sys.stderr,
+                flush=True,
+            )
+            _end_process_now(_EXIT_TERMINATED)
         try:
             await _async_cli_main(entry_id=entry_id, session=session)
         finally:

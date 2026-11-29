@@ -22,6 +22,11 @@ from typing import Any
 
 import pytest
 
+# tests/AGENTS.md: a test that spawns the CLI runs it through ``cli_sandbox``
+# and asserts ``_assert_no_process_kill``. The fixture lives in test_main.py;
+# importing it here makes pytest offer it to this module as well.
+from tests.test_main import _assert_no_process_kill, _CliSandbox, cli_sandbox  # noqa: F401
+
 # A registration as the receiver stores it: both receivers read the push token
 # from ``fcm.registration.token`` only.
 _STORED_PUSH_DATA: dict[str, Any] = {
@@ -462,12 +467,12 @@ async def test_a_registration_that_never_finishes_still_saves_the_keys(
 # ``docker stop`` sends SIGTERM; ``entrypoint.sh`` forwards it to the login.
 # Without a handler the process died at once and the block never wrote: the
 # vault keys gathered in sign-in 2 of 2 were lost. While the block runs, the
-# event loop's handler now cancels the bootstrap, the block writes what it
+# login's SIGTERM handler now cancels the bootstrap, the block writes what it
 # holds, and the run ends with status 143 (128 + SIGTERM).
 #
 # The tests send a real SIGTERM to this process. A counting stand-in handler is
-# installed first, so a build without the loop handler (the red probe) records
-# the signal instead of killing pytest.
+# installed first, so a build without the login's handler (the red probe)
+# records the signal instead of killing pytest.
 
 
 @pytest.fixture
@@ -643,27 +648,216 @@ async def test_a_cancellation_that_is_not_a_stop_stays_a_cancellation(
     assert json.loads(path.read_text(encoding="utf-8"))["shared_key"] == "aa" * 32
 
 
-@pytest.mark.asyncio
-async def test_a_loop_without_signal_handlers_runs_the_login_unchanged(
+async def _run_and_watch_the_sigterm_handler(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Windows' loop has no ``add_signal_handler``; the login runs as before."""
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Run the bootstrap; return the SIGTERM handler before, in and after the block."""
+    import signal
+
     from custom_components.googlefindmy import main as cli_main
 
     cache, _path, writes = _bootstrap_world(
         monkeypatch, tmp_path, {"username": "user@example.com", "oauth_token": "o"}
     )
     _install_steps(monkeypatch)
-    loop = asyncio.get_running_loop()
+    seen: dict[str, Any] = {"before": signal.getsignal(signal.SIGTERM)}
 
-    def _unsupported(*_args: object) -> None:
-        raise NotImplementedError
+    async def _vault_sees(cache_: Any) -> None:
+        seen["in_block"] = signal.getsignal(signal.SIGTERM)
+        await cache_.set("shared_key", "aa" * 32)
 
-    monkeypatch.setattr(loop, "add_signal_handler", _unsupported)
+    monkeypatch.setattr(cli_main, "_ensure_vault_keys", _vault_sees)
 
     await cli_main._run_cli_bootstrap(cache, "")
 
+    seen["after"] = signal.getsignal(signal.SIGTERM)
+    return seen, writes
+
+
+@pytest.mark.asyncio
+async def test_a_loop_without_signal_handlers_runs_the_login_unchanged(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On Windows the login sets no SIGTERM handler and runs as before."""
+    from custom_components.googlefindmy import main as cli_main
+
+    monkeypatch.setattr(cli_main, "_CANCEL_ON_SIGTERM_SUPPORTED", False)
+
+    seen, writes = await _run_and_watch_the_sigterm_handler(monkeypatch, tmp_path)
+
+    assert seen["in_block"] == seen["before"]
+    assert seen["after"] == seen["before"]
     assert len([w for w in writes if "shared_key" in w]) == 1
+
+
+@pytest.mark.asyncio
+async def test_not_main_thread_the_login_runs_without_a_sigterm_handler(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Outside the main thread ``signal.signal`` refuses; the login still runs."""
+    import signal
+
+    real_signal = signal.signal
+
+    def _refuse_sigterm(signum: int, handler: Any) -> Any:
+        # What ``signal.signal`` raises outside the main thread. Only SIGTERM:
+        # the event loop of the test itself still sets SIGINT on teardown.
+        if signum == signal.SIGTERM:
+            raise ValueError("signal only works in main thread of the main interpreter")
+        return real_signal(signum, handler)
+
+    monkeypatch.setattr(signal, "signal", _refuse_sigterm)
+
+    seen, writes = await _run_and_watch_the_sigterm_handler(monkeypatch, tmp_path)
+
+    assert seen["in_block"] == seen["before"]
+    assert seen["after"] == seen["before"]
+    assert len([w for w in writes if "shared_key" in w]) == 1
+
+
+# --- a stop during the bundle write (R-F3) ----------------------------------
+#
+# The one write of the bundle runs under ``_hold_stop_signals``: a SIGTERM that
+# lands inside it is only marked, and when the write is done it is raised again
+# against the handler that was there before. That must still end the run with
+# status 143 -- and not the menu that follows the write block.
+
+_STOP_LINE_SIGN_IN_TWO = (
+    "The login was stopped (SIGTERM) during sign-in 2 of 2; whatever it had "
+    "read by then was saved."
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_sigterm_stand_in")
+async def test_write_end_a_stop_during_the_bundle_write_ends_with_143(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SIGTERM inside the one write: the bundle is on disk, and the run ends with 143."""
+    from custom_components.googlefindmy import main as cli_main
+    from custom_components.googlefindmy.NovaApi.ListDevices import (
+        nbe_list_devices as nbe,
+    )
+
+    cache, path, writes = _bootstrap_world(
+        monkeypatch, tmp_path, {"username": "user@example.com", "oauth_token": "o"}
+    )
+    _install_steps(monkeypatch)
+    counting_write = cli_main._atomic_write_json
+
+    def _stopped_while_writing(target: Path, data: dict[str, Any]) -> None:
+        if "shared_key" in data:
+            _send_sigterm()  # docker stop, while the bundle is being written
+        counting_write(target, data)
+
+    monkeypatch.setattr(cli_main, "_atomic_write_json", _stopped_while_writing)
+    reached: list[str] = []
+
+    async def _menu(**_kwargs: object) -> None:
+        reached.append("cli-main-ran")
+
+    monkeypatch.setattr(nbe, "_async_cli_main", _menu)
+
+    outcome = await _bootstrap_outcome(cache)
+
+    assert reached == [], "the stop was lost: the menu after the write block ran"
+    assert isinstance(outcome, SystemExit), f"run ended with {outcome!r}"
+    assert outcome.code == 143
+    bundle = [w for w in writes if "shared_key" in w]
+    assert len(bundle) == 1
+    final = json.loads(path.read_text(encoding="utf-8"))
+    assert final["shared_key"] == "aa" * 32
+    assert final["owner_key_versions"] == [1]
+    assert final["fcm_credentials"] == _STORED_PUSH_DATA
+    assert _STOP_LINE_SIGN_IN_TWO in capsys.readouterr().err
+
+
+_STOP_AT_WRITE_END = (
+    Path(__file__).resolve().parent / "fixtures" / "stop_probe" / "write_end.py"
+)
+# Well below the probe's 60 s poll step, well above a stop under CI load.
+_STOP_BOUND_S = 20.0
+
+
+@pytest.mark.parametrize(
+    ("moment", "ready_line", "has_push_data"),
+    [
+        ("write", "WRITE_STARTED", True),
+        ("wait", "PUSH_WAIT_STARTED", False),
+    ],
+)
+def test_write_end_an_external_stop_ends_with_143(
+    tmp_path: Path,
+    cli_sandbox: _CliSandbox,  # noqa: F811 - the fixture imported above
+    moment: str,
+    ready_line: str,
+    has_push_data: bool,
+) -> None:
+    """A real process, stopped from outside, ends with 143 and keeps the keys.
+
+    The caller sends SIGTERM the way ``docker stop`` does, once the probe reports
+    the moment: while the bundle is written, or while the run waits for the push
+    data with the event loop asleep in ``select`` and no timer due for a minute.
+    """
+    import signal
+    import subprocess
+    import sys
+    import threading
+    import time
+
+    path = tmp_path / "secrets.json"
+    path.write_text(json.dumps({"username": "user@example.com"}), encoding="utf-8")
+    # The sandbox points GOOGLEFINDMY_SECRETS_PATH at this very file.
+    assert cli_sandbox.env["GOOGLEFINDMY_SECRETS_PATH"] == str(path)
+    root = Path(__file__).resolve().parents[1]
+    child = subprocess.Popen(
+        [sys.executable, str(_STOP_AT_WRITE_END), moment],
+        cwd=root,
+        env=cli_sandbox.env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    # readline blocks; a child that hangs before its ready line must not hang
+    # the suite with it.
+    guard = threading.Timer(120, child.kill)
+    guard.start()
+    try:
+        assert child.stderr is not None
+        seen: list[str] = []
+        line = child.stderr.readline()
+        while line and line.strip() != ready_line:
+            seen.append(line)
+            line = child.stderr.readline()
+        assert line.strip() == ready_line, "".join(seen)[-2000:]
+        child.send_signal(signal.SIGTERM)
+        sent = time.monotonic()
+        # Longer than the poll step, so a late stop fails on the bound below.
+        _out, err = child.communicate(timeout=90)
+        took = time.monotonic() - sent
+    finally:
+        guard.cancel()
+        guard.join()
+        if child.poll() is None:
+            child.kill()
+            # Reaps the child and closes its pipes.
+            child.communicate()
+
+    assert "MENU_REACHED" not in err, "the stop was lost: the menu ran"
+    # The probe polls every 60 s while it waits; a stop that only the next
+    # poll would deliver takes that long. The write case holds the signal for
+    # the one second of the slowed write.
+    assert took < _STOP_BOUND_S, f"the stop took {took:.1f} s"
+    assert child.returncode == 143, err[-2000:]
+    final = json.loads(path.read_text(encoding="utf-8"))
+    assert final["shared_key"] == "aa" * 32
+    assert final["owner_key_versions"] == [1]
+    assert ("fcm_credentials" in final) is has_push_data
+    assert _STOP_LINE_SIGN_IN_TWO in err
+    _assert_no_process_kill(cli_sandbox)
 
 
 _STOP_IN_BROWSER_WORKER = (
