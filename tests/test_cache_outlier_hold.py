@@ -896,7 +896,7 @@ async def test_confirming_report_is_not_held_itself(
     control = _coordinator(hass)
     _push(control, freezer, T0 + 172, _foreign(A_26, 13.53, T0))
     control_after = _push(control, freezer, T0 + 1232, b3)
-    assert control_after["last_seen"] == T0, "control: B3 alone is not held"
+    assert control_after["last_seen"] == T0, "control: B3 alone is held"
     assert control.stat_counts["outlier_holds"] == 1
 
     coord, _after = await _a_then(hass, freezer, _b2(), zones=False)
@@ -949,15 +949,23 @@ async def test_other_device_report_leaves_hold_alone(
     use_real_homeassistant_modules: None,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """A report of a second device in the zone does not touch the first hold."""
+    """A report of a second device in the zone does not touch the first hold.
+
+    The second device has a published row first, so its report reaches the
+    hold lookup: a store not keyed per device would hand it the first device's
+    hold, and the report back in the zone would discard it.
+    """
     coord, _after = await _a_then(hass, freezer, _b2())
     held = _hold_store(coord)
 
+    freezer.move_to(datetime.fromtimestamp(T0 + 2210, tz=UTC))
+    coord.update_device_cache("dev2", _foreign(A_26, 13.53, T0 + 2200))
     freezer.move_to(datetime.fromtimestamp(T0 + 2310, tz=UTC))
     coord.update_device_cache("dev2", _foreign(C2_26, 19.7, T0 + 2300))
 
     assert coord._device_location_data["dev2"]["last_seen"] == T0 + 2300
     assert _hold_store(coord) == held
+    assert "dev2" not in _hold_store(coord)
     assert _resolution_counts(coord) == (1, 0, 0)
 
 
