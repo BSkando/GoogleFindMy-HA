@@ -605,3 +605,172 @@ def test_hold_counters_are_in_the_stats_table() -> None:
         "outlier_hold_timeouts",
     ):
         assert f'"{key}": 0,' in src
+
+
+# --- Repeat match keyed on the report identity, and the exits of the check ---
+
+B3_26 = (175.0, -150.0)  # another coarse fix outside the zone, near B2
+
+
+@pytest.mark.asyncio
+async def test_other_report_of_the_held_second_is_not_a_repeat_precise(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A different, precise report from the held report's second is published.
+
+    Two crowd reports of one second are two reports: only the identity makes a
+    repeat, so the precise in-zone fix is not swallowed as the held B2 again.
+    """
+    coord, _after = await _a_then(hass, freezer, _b2())
+    assert _hold_store(coord)["dev"]["state"] == "held"
+    precise = _foreign(C2_26, 19.7, T0 + 1149)
+
+    after = _push(coord, freezer, T0 + 1232, precise)
+
+    assert after["last_seen"] == T0 + 1149
+    assert after["accuracy"] == pytest.approx(19.7)
+
+
+@pytest.mark.asyncio
+async def test_other_report_of_the_held_second_is_not_a_repeat_coarse(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A different coarse report from the held second replaces the held one.
+
+    It is held in its own right (a second hold, not a swallowed repeat), the
+    existing hold store is reused, and the published row stays A.
+    """
+    coord, _after = await _a_then(hass, freezer, _b2())
+    store_before = coord._device_outlier_hold
+    b3 = _foreign(B3_26, 110.0, T0 + 1149)
+
+    after = _push(coord, freezer, T0 + 1232, b3)
+
+    held = _hold_store(coord)["dev"]
+    assert after["last_seen"] == T0
+    assert coord._device_outlier_hold is store_before
+    assert held["row"]["latitude"] == pytest.approx(b3["latitude"])
+    assert held["row"]["accuracy"] == pytest.approx(110.0)
+    assert held["unconfirmed_last_seen"] is None
+    assert coord.stat_counts["outlier_holds"] == 2
+
+
+def test_carry_unconfirmed_last_seen() -> None:
+    """The no-fusion note survives a new hold; nothing else is invented."""
+    from custom_components.googlefindmy.coordinator import cache
+
+    carry = cache._carry_unconfirmed_last_seen
+    assert carry(None) is None
+    assert carry({}) is None
+    assert carry({"state": "unconfirmed", "last_seen": T0}) == T0
+    assert carry({"state": "held", "last_seen": T0, "unconfirmed_last_seen": 7}) == 7
+    assert carry({"state": "held", "last_seen": T0}) is None
+
+
+def _intercept_case(coord: Any, raw: dict[str, Any], existing: dict[str, Any]) -> bool:
+    from custom_components.googlefindmy.coordinator import cache
+
+    new_data = dict(raw)
+    new_data["_fusion_report_id"] = cache._fusion_report_identity(raw)
+    return cache._outlier_hold_intercepts(coord, "dev", new_data, raw, existing)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "control",
+        "fused_already",
+        "no_longitude",
+        "carried_coordinates",
+        "non_finite_accuracy",
+        "estimated_predecessor",
+        "stale_predecessor",
+    ],
+)
+@pytest.mark.asyncio
+async def test_exits_of_the_hold_check(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+    case: str,
+) -> None:
+    """Each exit changes one feature of a B2 that is held otherwise.
+
+    The control case holds, so every other case proves its own exit and not
+    a later one that would refuse the hold anyway.
+    """
+    from custom_components.googlefindmy.const import DEFAULT_STALE_THRESHOLD
+
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    existing = _push(coord, freezer, T0 + 172, _foreign(A_26, 13.53, T0))
+    raw = _b2()
+    wall = T0 + 1172
+    if case == "fused_already":
+        from custom_components.googlefindmy.coordinator import cache
+
+        coord._fused_report_ids = {"dev": [cache._fusion_report_identity(raw)]}
+    elif case == "no_longitude":
+        raw["longitude"] = None
+    elif case == "carried_coordinates":
+        raw["latitude"] = existing["latitude"]
+        raw["longitude"] = existing["longitude"]
+    elif case == "non_finite_accuracy":
+        raw["accuracy"] = math.inf
+    elif case == "estimated_predecessor":
+        existing["accuracy_estimated"] = True
+    elif case == "stale_predecessor":
+        wall = T0 + DEFAULT_STALE_THRESHOLD + 60
+    freezer.move_to(datetime.fromtimestamp(wall, tz=UTC))
+
+    held = _intercept_case(coord, raw, existing)
+
+    assert held is (case == "control")
+    assert bool(_hold_store(coord)) is (case == "control")
+
+
+@pytest.mark.asyncio
+async def test_error_in_the_hold_check_publishes_the_report(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fail-open of the whole step: an error publishes B2, logs no coordinate."""
+    from custom_components.googlefindmy.coordinator import cache
+
+    def _boom(*_a: Any, **_k: Any) -> bool:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(cache, "_outlier_hold_intercepts", _boom)
+    caplog.set_level(logging.DEBUG, logger=cache.__name__)
+
+    coord, after = await _a_then(hass, freezer, _b2())
+
+    assert after["last_seen"] == T0 + 1149
+    assert _hold_store(coord) == {}
+    assert "Outlier hold skipped for dev: RuntimeError" in caplog.text
+    assert str(_b2()["latitude"])[:8] not in caplog.text
+
+
+def test_repeat_match_is_keyed_on_the_identity() -> None:
+    """Identity decides; ``last_seen`` only when an identity is missing."""
+    from custom_components.googlefindmy.coordinator import cache
+
+    repeat = cache._is_repeat_of_held_report
+    held = {"state": "held", "last_seen": T0, "row": {"_fusion_report_id": "a"}}
+    stampless = {"state": "held", "last_seen": None, "row": {}}
+
+    assert repeat(held, "a", T0 + 5) is True
+    assert repeat(held, "b", T0) is False
+    assert repeat(held, None, T0) is True
+    assert repeat(held, None, T0 + 1) is False
+    assert repeat(held, None, None) is False
+    assert repeat(stampless, "a", None) is False
+    assert repeat({**held, "state": "unconfirmed"}, "a", T0) is False
+    assert repeat(None, "a", T0) is False

@@ -418,14 +418,16 @@ def _is_repeat_of_held_report(
 ) -> bool:
     """Return True when the report is the held one delivered again.
 
-    Same fusion identity, or the same normalised ``last_seen``; a ``None`` on
-    either side never matches, so a stampless report is not taken for a repeat.
+    Keyed on the fusion identity (stamp, raw position and radius): two crowd
+    reports of the same second are two reports, not a repeat. Only when either
+    side has no identity does the normalised ``last_seen`` decide; a ``None``
+    there never matches, so a stampless report is not taken for a repeat.
     """
     if not entry or entry.get("state") != _HOLD_HELD:
         return False
     held_id = (entry.get("row") or {}).get("_fusion_report_id")
-    if report_id is not None and held_id is not None and report_id == held_id:
-        return True
+    if report_id is not None and held_id is not None:
+        return bool(report_id == held_id)
     held_seen = entry.get("last_seen")
     return seen is not None and held_seen is not None and seen == held_seen
 
