@@ -78,20 +78,26 @@ def _guarded_nodes(tree: ast.AST) -> set[int]:
     return guarded
 
 
-def _module_bindings(tree: ast.AST) -> dict[str, str]:
-    """Map every local name bound by an import to the dotted path it refers to."""
-    bindings: dict[str, str] = {}
+def _module_bindings(tree: ast.AST) -> dict[str, set[str]]:
+    """Map every local name bound by an import to all dotted paths it may refer to.
+
+    A later binding of the same name never replaces an earlier one, so a
+    ``try``/``except ImportError`` pair that binds one name twice keeps both.
+    """
+    bindings: dict[str, set[str]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.asname:
-                    bindings[alias.asname] = alias.name
+                    bindings.setdefault(alias.asname, set()).add(alias.name)
                 else:
                     head = alias.name.partition(".")[0]
-                    bindings[head] = head
+                    bindings.setdefault(head, set()).add(head)
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             for alias in node.names:
-                bindings[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+                bindings.setdefault(alias.asname or alias.name, set()).add(
+                    f"{node.module}.{alias.name}"
+                )
     return bindings
 
 
@@ -107,16 +113,16 @@ def _dotted(node: ast.expr) -> str | None:
     return ".".join(reversed(parts))
 
 
-def _resolves_to_typing_module(node: ast.expr, bindings: dict[str, str]) -> bool:
-    """Return whether ``node`` names ``homeassistant.helpers.typing`` via ``bindings``."""
+def _resolves_to_typing_module(node: ast.expr, bindings: dict[str, set[str]]) -> bool:
+    """Return whether any binding makes ``node`` name ``homeassistant.helpers.typing``."""
     dotted = _dotted(node)
     if dotted is None:
         return False
     head, _, rest = dotted.partition(".")
-    if head not in bindings:
-        return False
-    resolved = f"{bindings[head]}.{rest}" if rest else bindings[head]
-    return resolved == _TYPING_MODULE
+    return any(
+        (f"{target}.{rest}" if rest else target) == _TYPING_MODULE
+        for target in bindings.get(head, ())
+    )
 
 
 def _unguarded_alias_uses(tree: ast.AST) -> list[int]:
@@ -187,6 +193,15 @@ _REJECTED = {
     "root_package_alias": (
         "import homeassistant as ha\n\nKIND = ha.helpers.typing.UndefinedType\n",
         [3],
+    ),
+    "same_name_bound_twice": (
+        "try:\n"
+        "    import homeassistant.helpers.typing as t\n"
+        "except ImportError:\n"
+        "    import missing as t\n"
+        "\n"
+        "KIND = t.UndefinedType\n",
+        [6],
     ),
     "other_submodule_binds_root": (
         "import homeassistant.const\n\nVALUE = homeassistant.helpers.typing.UNDEFINED\n",
