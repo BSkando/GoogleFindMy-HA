@@ -446,6 +446,63 @@ def _is_repeat_of_held_report(
     return seen is not None and held_seen is not None and seen == held_seen
 
 
+_RESOLUTION_STATS = {
+    "confirmed": "outlier_hold_confirms",
+    "discarded": "outlier_hold_discards",
+}
+
+
+def _resolution_of(
+    hass: Any,
+    device_id: str,
+    entry: Mapping[str, Any],
+    point: tuple[float, float],
+    accuracy: Any,
+) -> str:
+    """Return how a further report resolves the held one.
+
+    ``"discarded"`` only when the report is back in the zone the hold was taken
+    from, judged by the zone call the hold itself used, with the radius the
+    tracker hands Home Assistant. No verdict at all (no radius, an error in the
+    zone check) confirms the exit: only a report back in the zone says the held
+    one was wrong.
+    """
+    radius = _coerce_float_impl(accuracy)
+    verdict: str | None = None
+    if radius is not None:
+        try:
+            verdict = _zone_verdict(hass, point[0], point[1], radius)
+        except Exception as err:  # fail-open by contract
+            _LOGGER.debug(
+                "Outlier hold for %s: zone check of the resolving report failed (%s)",
+                device_id,
+                type(err).__name__,
+            )
+    if verdict is not None and verdict == entry.get("zone"):
+        return "discarded"
+    return "confirmed"
+
+
+def _settle_outlier_hold(coord: Any, device_id: str, resolution: Any) -> None:
+    """Apply a resolution marker after the resolving report has committed.
+
+    Ends the device's hold and counts the outcome. A commit without a marker
+    ends nothing, and a marker finds nothing to end when the hold is gone.
+    """
+    stat = _RESOLUTION_STATS.get(resolution)
+    if stat is None:
+        return
+    store = getattr(coord, "_device_outlier_hold", None)
+    if not store:
+        return
+    entry = store.get(device_id)
+    if entry is None or entry.get("state") != _HOLD_HELD:
+        return
+    del store[device_id]
+    coord.increment_stat(stat)
+    _LOGGER.debug("Outlier hold %s for %s", resolution, device_id)
+
+
 def _outlier_hold_intercepts(
     coord: Any,
     device_id: str,
@@ -482,23 +539,34 @@ def _outlier_hold_intercepts(
         return False
     if (n_lat, n_lon) == (e_lat, e_lon):
         return False
-    # Reports that are never held are exempt before the repeat match: an own,
-    # trusted or substituted report that shares the held report's last_seen is
-    # not the held report delivered again and must be published.
-    if raw.get("_accuracy_substituted"):
-        return False
-    if raw.get("location_type") == "trusted":
-        return False  # configured radius, not a measurement
-    if bool(raw.get("is_own_report")) and not bool(raw.get("is_network_report")):
-        return False
+    # Reports that are never held: a substituted radius, a trusted row (a
+    # configured radius, not a measurement) and the device's own report. They
+    # are exempt from the repeat match, so one that shares the held report's
+    # last_seen is not swallowed as the held report delivered again.
+    exempt = (
+        bool(raw.get("_accuracy_substituted"))
+        or raw.get("location_type") == "trusted"
+        or (bool(raw.get("is_own_report")) and not bool(raw.get("is_network_report")))
+    )
     store = getattr(coord, "_device_outlier_hold", None)
     entry = store.get(device_id) if store else None
     seen = _normalize_epoch_seconds(raw.get("last_seen"))
     # The held report delivered again (next poll, manual locate, push) stays
     # held: it is swallowed without a counter and resolves nothing.
-    if _is_repeat_of_held_report(entry, report_id, seen):
+    if not exempt and _is_repeat_of_held_report(entry, report_id, seen):
         _LOGGER.debug("Outlier hold: repeat of the held report for %s", device_id)
         return True
+    # Any further report of this device resolves its hold, own or foreign, of
+    # any accuracy, and is never held itself. The marker is applied only after
+    # the commit in ``update_device_cache``: a report the significance gate
+    # drops resolves nothing.
+    if entry is not None and entry.get("state") == _HOLD_HELD:
+        new_data["_outlier_hold_resolution"] = _resolution_of(
+            hass, device_id, entry, (n_lat, n_lon), raw.get("accuracy")
+        )
+        return False
+    if exempt:
+        return False
     # The predecessor must be a reliable and fresh fix, judged exactly as the
     # accuracy gate (#216) judges it, and the report must carry a measured
     # radius: an estimated one is not a reason to hold anything.
@@ -1459,6 +1527,10 @@ class CacheOperations(_MixinBase):
         # Read by the accuracy gate during fusion above; must never reach the
         # cached row.
         slot.pop("_accuracy_substituted", None)
+        # Outlier hold marker: popped here so it never reaches the cached row,
+        # applied only after the commit below (same discipline as the anchor
+        # intents): a payload the significance gate drops resolves nothing.
+        hold_resolution = slot.pop("_outlier_hold_resolution", None)
 
         status = slot.get("status")
 
@@ -1601,6 +1673,9 @@ class CacheOperations(_MixinBase):
                 _anchors = {}
                 self._round_trip_anchors = _anchors
             _anchors[device_id] = anchor_seed
+
+        # Outlier hold (post-commit): the resolving report is the cached row now.
+        _settle_outlier_hold(self, device_id, hold_resolution)
 
         # FIX #155: Only count background_updates for non-poll sources
         # to avoid double-counting with polled_updates.

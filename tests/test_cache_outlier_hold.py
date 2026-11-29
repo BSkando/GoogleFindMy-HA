@@ -105,6 +105,8 @@ async def _setup_zone(hass: HomeAssistant) -> None:
 
     The zone list is filled by a state-added listener, so without the
     ``async_block_till_done`` the zone exists as a state but no lookup finds it.
+    The helper checks its own result: a zone no lookup finds would let every
+    "not held" assertion pass without measuring anything.
     """
     from homeassistant.components import zone
 
@@ -120,6 +122,14 @@ async def _setup_zone(hass: HomeAssistant) -> None:
         },
     )
     await hass.async_block_till_done()
+    centre = {"latitude": ORIGIN[0], "longitude": ORIGIN[1], "accuracy": 0.0}
+    assert _active_zone(hass, centre) == ZONE_ID, "test zone was not loaded"
+    in_zones = getattr(zone, "async_in_zones", None)
+    if in_zones is not None:
+        active, _zones = in_zones(hass, ORIGIN[0], ORIGIN[1], 0.0)
+        assert active is not None and active.entity_id == ZONE_ID, (
+            "test zone was not loaded"
+        )
 
 
 def _push(
@@ -639,24 +649,25 @@ async def test_other_report_of_the_held_second_is_not_a_repeat_coarse(
     use_real_homeassistant_modules: None,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """A different coarse report from the held second replaces the held one.
+    """A different coarse report from the held second confirms the exit.
 
-    It is held in its own right (a second hold, not a swallowed repeat), the
-    existing hold store is reused, and the published row stays A.
+    It is not swallowed as the held B2 again (only the identity makes a
+    repeat), it is out of the zone, so it resolves the hold as confirmed: B3 is
+    published as it came, B2 never, the hold is gone and counted once.
     """
     coord, _after = await _a_then(hass, freezer, _b2())
-    store_before = coord._device_outlier_hold
     b3 = _foreign(B3_26, 110.0, T0 + 1149)
 
     after = _push(coord, freezer, T0 + 1232, b3)
 
-    held = _hold_store(coord)["dev"]
-    assert after["last_seen"] == T0
-    assert coord._device_outlier_hold is store_before
-    assert held["row"]["latitude"] == pytest.approx(b3["latitude"])
-    assert held["row"]["accuracy"] == pytest.approx(110.0)
-    assert held["unconfirmed_last_seen"] is None
-    assert coord.stat_counts["outlier_holds"] == 2
+    published = (after["latitude"], after["longitude"])
+    assert after["last_seen"] == T0 + 1149
+    assert after["accuracy"] == pytest.approx(110.0)
+    assert _distance_m(published, _place(*B3_26)) <= 0.01
+    assert _hold_store(coord) == {}
+    assert coord.stat_counts["outlier_holds"] == 1
+    assert coord.stat_counts["outlier_hold_confirms"] == 1
+    assert coord.stat_counts["outlier_hold_discards"] == 0
 
 
 def test_carry_unconfirmed_last_seen() -> None:
@@ -791,23 +802,224 @@ def test_repeat_match_is_keyed_on_the_identity() -> None:
 
 
 @pytest.mark.asyncio
-async def test_alternating_reports_of_the_held_second_are_not_held_again(
+async def test_held_report_again_after_the_confirmation_is_never_published(
     hass: HomeAssistant,
     use_real_homeassistant_modules: None,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """B2, then B3 of the same second, then B2 again: B2 is a repeat.
+    """B2, then B3 of the same second, then B2 again on the next poll.
 
-    Every report held in this hold stays a repeat, so two reports that
-    alternate on poll and push neither count again nor restart the hold.
+    B3 confirms the exit and is published; the B2 delivered again afterwards is
+    neither held a second time nor published: the row stays B3.
     """
     coord, _after = await _a_then(hass, freezer, _b2())
     b3 = _foreign(B3_26, 110.0, T0 + 1149)
     _push(coord, freezer, T0 + 1232, b3)
-    held_before = _hold_store(coord)["dev"]
 
     after = _push(coord, freezer, T0 + 1292, _b2())
 
+    published = (after["latitude"], after["longitude"])
+    assert _distance_m(published, _place(*B3_26)) <= 0.01
+    assert _distance_m(published, _place(*B2_26)) > 1.0
+    assert _hold_store(coord) == {}
+    assert coord.stat_counts["outlier_holds"] == 1
+    assert coord.stat_counts["outlier_hold_confirms"] == 1
+
+
+# --- Resolving a hold: confirm, discard, and only after the commit ---
+
+
+def _resolution_counts(coord: Any) -> tuple[int, int, int]:
+    counts = coord.stat_counts
+    return (
+        counts["outlier_holds"],
+        counts["outlier_hold_confirms"],
+        counts["outlier_hold_discards"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_incident_26_11_counts_one_hold_one_discard(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """C2 is back in the zone: B2 is discarded, counted once, the hold is gone."""
+    coord, _rows = await _run_26_11(hass, freezer)
+
+    assert _resolution_counts(coord) == (1, 0, 1)
+    assert coord.stat_counts["outlier_hold_timeouts"] == 0
+    assert _hold_store(coord) == {}
+
+
+@pytest.mark.parametrize("accuracy", [30.0, 100.0])
+@pytest.mark.asyncio
+async def test_exit_confirmed_by_next_report_outside_zone(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+    accuracy: float,
+) -> None:
+    """B3, 0.4 m beside B2 and out of the zone, confirms the exit.
+
+    Accuracy stays below distance minus zone radius (about 126 m), so B3 is out
+    of the zone by the Home Assistant rule; at 150 m it would be inside.
+    """
+    coord, _after = await _a_then(hass, freezer, _b2())
+    b3_offset = (B2_26[0] + 0.4, B2_26[1])
+    b3 = _foreign(b3_offset, accuracy, T0 + 1209)
+    assert _active_zone(hass, b3) != ZONE_ID
+
+    after = _push(coord, freezer, T0 + 1232, b3)
+
+    published = (after["latitude"], after["longitude"])
+    assert after["last_seen"] == T0 + 1209
+    assert _distance_m(published, _place(*b3_offset)) <= 0.01
+    assert _hold_store(coord) == {}
+    assert _resolution_counts(coord) == (1, 1, 0)
+
+
+@pytest.mark.asyncio
+async def test_confirming_report_is_not_held_itself(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """B3 at 100 m meets the hold rule against A on its own, yet is published.
+
+    The control without a hold shows B3 alone would be held; with B2 held, B3
+    resolves the hold and is never held itself.
+    """
+    b3_offset = (B2_26[0] + 0.4, B2_26[1])
+    b3 = _foreign(b3_offset, 100.0, T0 + 1209)
+    await _setup_zone(hass)
+    control = _coordinator(hass)
+    _push(control, freezer, T0 + 172, _foreign(A_26, 13.53, T0))
+    control_after = _push(control, freezer, T0 + 1232, b3)
+    assert control_after["last_seen"] == T0, "control: B3 alone is not held"
+    assert control.stat_counts["outlier_holds"] == 1
+
+    coord, _after = await _a_then(hass, freezer, _b2(), zones=False)
+    after = _push(coord, freezer, T0 + 1232, b3)
+
+    assert after["last_seen"] == T0 + 1209
+    assert _hold_store(coord) == {}
+    assert _resolution_counts(coord) == (1, 1, 0)
+
+
+@pytest.mark.asyncio
+async def test_own_report_back_in_zone_discards(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The device's own report in the zone discards the held B2."""
+    coord, _after = await _a_then(hass, freezer, _b2())
+    own = _foreign(C2_26, 19.7, T0 + 2300)
+    own.update(is_own_report=True, is_network_report=False)
+
+    after = _push(coord, freezer, T0 + 2310, own)
+
+    assert after["last_seen"] == T0 + 2300
+    assert _active_zone(hass, after) == ZONE_ID
+    assert _hold_store(coord) == {}
+    assert _resolution_counts(coord) == (1, 0, 1)
+
+
+@pytest.mark.asyncio
+async def test_resolution_waits_for_commit(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A resolving report the significance gate drops resolves nothing."""
+    coord, _after = await _a_then(hass, freezer, _b2())
+    held = _hold_store(coord)
+
+    after = _push(coord, freezer, T0 + 2310, _foreign(C2_26, 63.35, T0 - 100))
+
     assert after["last_seen"] == T0
-    assert _hold_store(coord)["dev"] == held_before
-    assert coord.stat_counts["outlier_holds"] == 2
+    assert _hold_store(coord) == held
+    assert _resolution_counts(coord) == (1, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_other_device_report_leaves_hold_alone(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A report of a second device in the zone does not touch the first hold."""
+    coord, _after = await _a_then(hass, freezer, _b2())
+    held = _hold_store(coord)
+
+    freezer.move_to(datetime.fromtimestamp(T0 + 2310, tz=UTC))
+    coord.update_device_cache("dev2", _foreign(C2_26, 19.7, T0 + 2300))
+
+    assert coord._device_location_data["dev2"]["last_seen"] == T0 + 2300
+    assert _hold_store(coord) == held
+    assert _resolution_counts(coord) == (1, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_zone_error_on_resolving_report_confirms(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No zone verdict for the resolving report confirms: only Z discards."""
+    from custom_components.googlefindmy.coordinator import cache as cache_module
+
+    def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("zone lookup failed")
+
+    coord, _after = await _a_then(hass, freezer, _b2())
+    monkeypatch.setattr(cache_module, "ha_zone", SimpleNamespace(async_in_zones=_boom))
+
+    after = _push(coord, freezer, T0 + 2310, _foreign(C2_26, 19.7, T0 + 2300))
+
+    assert after["last_seen"] == T0 + 2300
+    assert _hold_store(coord) == {}
+    assert _resolution_counts(coord) == (1, 1, 0)
+
+
+@pytest.mark.asyncio
+async def test_metadata_only_push_resolves_nothing(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A push without coordinates of its own is no further report."""
+    coord, _after = await _a_then(hass, freezer, _b2())
+    held = _hold_store(coord)
+
+    _push(
+        coord,
+        freezer,
+        T0 + 1300,
+        {"last_seen": T0 + 1290, "is_own_report": False, "status": "AGGREGATED"},
+    )
+
+    assert _hold_store(coord) == held
+    assert _resolution_counts(coord) == (1, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_preserved_coordinates_resolve_nothing(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A poll that carries the published coordinates of A on is no further report.
+
+    A's position is in the zone, so a resolution would discard B2: the hold
+    staying ``held`` shows the report never reached the resolution.
+    """
+    coord, _after = await _a_then(hass, freezer, _b2())
+    held = _hold_store(coord)
+
+    _push(coord, freezer, T0 + 1300, _foreign(A_26, 13.53, T0 + 1290))
+
+    assert _hold_store(coord) == held
+    assert _resolution_counts(coord) == (1, 0, 0)
