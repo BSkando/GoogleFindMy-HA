@@ -701,7 +701,12 @@ async def test_exits_of_the_hold_check(
     """Each exit changes one feature of a B2 that is held otherwise.
 
     The control case holds, so every other case proves its own exit and not
-    a later one that would refuse the hold anyway.
+    a later one that would refuse the hold anyway. Carried coordinates do not
+    isolate their exit (distance 0 fails the criteria); they pin the outcome
+    only. An infinite radius isolates its exit where ``async_in_zones`` exists
+    (no zone contains the report); on older Home Assistant releases, where
+    ``async_active_zone`` decides, every zone contains it and the case only
+    pins the outcome.
     """
     from custom_components.googlefindmy.const import DEFAULT_STALE_THRESHOLD
 
@@ -755,7 +760,9 @@ async def test_error_in_the_hold_check_publishes_the_report(
     assert after["last_seen"] == T0 + 1149
     assert _hold_store(coord) == {}
     assert "Outlier hold skipped for dev: RuntimeError" in caplog.text
-    assert str(_b2()["latitude"])[:8] not in caplog.text
+    lat, lon = _b2()["latitude"], _b2()["longitude"]
+    for text in (str(lat)[:8], f"{lat:.4f}", f"{lon:.4f}", f"{lat:.3f}"):
+        assert text not in caplog.text
 
 
 def test_repeat_match_is_keyed_on_the_identity() -> None:
@@ -774,3 +781,33 @@ def test_repeat_match_is_keyed_on_the_identity() -> None:
     assert repeat(stampless, "a", None) is False
     assert repeat({**held, "state": "unconfirmed"}, "a", T0) is False
     assert repeat(None, "a", T0) is False
+    ring = {**held, "held_ids": ("a", "b"), "row": {"_fusion_report_id": "c"}}
+    assert [repeat(ring, i, None) for i in ("a", "b", "c", "d")] == [
+        True,
+        True,
+        True,
+        False,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_alternating_reports_of_the_held_second_are_not_held_again(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """B2, then B3 of the same second, then B2 again: B2 is a repeat.
+
+    Every report held in this hold stays a repeat, so two reports that
+    alternate on poll and push neither count again nor restart the hold.
+    """
+    coord, _after = await _a_then(hass, freezer, _b2())
+    b3 = _foreign(B3_26, 110.0, T0 + 1149)
+    _push(coord, freezer, T0 + 1232, b3)
+    held_before = _hold_store(coord)["dev"]
+
+    after = _push(coord, freezer, T0 + 1292, _b2())
+
+    assert after["last_seen"] == T0
+    assert _hold_store(coord)["dev"] == held_before
+    assert coord.stat_counts["outlier_holds"] == 2

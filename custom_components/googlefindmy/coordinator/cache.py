@@ -378,6 +378,7 @@ def _accuracy_gate_rejects(
 
 _HOLD_HELD = "held"
 _HOLD_UNCONFIRMED = "unconfirmed"
+_HELD_IDS_MAX = 8
 
 
 def _zone_verdict(
@@ -413,21 +414,34 @@ def _carry_unconfirmed_last_seen(previous: Mapping[str, Any] | None) -> Any:
     return previous.get("unconfirmed_last_seen")
 
 
+def _held_report_ids(entry: Mapping[str, Any] | None) -> tuple[Any, ...]:
+    """Return the identities held in *entry*'s hold, newest last, no ``None``."""
+    if not entry or entry.get("state") != _HOLD_HELD:
+        return ()
+    ids = tuple(entry.get("held_ids") or ())
+    current = (entry.get("row") or {}).get("_fusion_report_id")
+    if current is not None and current not in ids:
+        ids = (*ids, current)
+    return tuple(i for i in ids if i is not None)
+
+
 def _is_repeat_of_held_report(
     entry: Mapping[str, Any] | None, report_id: Any, seen: float | None
 ) -> bool:
     """Return True when the report is the held one delivered again.
 
     Keyed on the fusion identity (stamp, raw position and radius): two crowd
-    reports of the same second are two reports, not a repeat. Only when either
-    side has no identity does the normalised ``last_seen`` decide; a ``None``
-    there never matches, so a stampless report is not taken for a repeat.
+    reports of the same second are two reports, not a repeat. Every report held
+    in this hold counts (``held_ids``), so two reports that alternate on poll
+    and push are not held again. Only when either side has no identity does the
+    normalised ``last_seen`` decide; a ``None`` there never matches, so a
+    stampless report is not taken for a repeat.
     """
     if not entry or entry.get("state") != _HOLD_HELD:
         return False
-    held_id = (entry.get("row") or {}).get("_fusion_report_id")
-    if report_id is not None and held_id is not None:
-        return bool(report_id == held_id)
+    held_ids = _held_report_ids(entry)
+    if report_id is not None and held_ids:
+        return report_id in held_ids
     held_seen = entry.get("last_seen")
     return seen is not None and held_seen is not None and seen == held_seen
 
@@ -547,6 +561,8 @@ def _outlier_hold_intercepts(
         "zone": zone_before,
         "held_at": time.time(),
         "last_seen": seen,
+        # every report held in this hold stays a repeat of it (bounded ring)
+        "held_ids": (*_held_report_ids(entry), report_id)[-_HELD_IDS_MAX:],
         # keep the no-fusion note of a still unconfirmed published row
         "unconfirmed_last_seen": _carry_unconfirmed_last_seen(entry),
     }
