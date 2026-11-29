@@ -97,6 +97,9 @@ def test_a_stop_during_sign_in_one_puts_the_cleared_tokens_back(
         out, err = child.communicate(timeout=60)
     finally:
         guard.cancel()
+        # cancel() only sets an event; the timer thread ends a moment later, and
+        # Home Assistant's cleanup check fails on any thread still alive.
+        guard.join()
         if child.poll() is None:
             child.kill()
             child.wait()
