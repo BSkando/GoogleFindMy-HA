@@ -850,6 +850,13 @@ Add to the PR description:
   `async_get_system_health_info()` still supports the pre-2024 signature of
   `ConfigEntries.async_entries()` that omitted the domain filter. Remove this
   guard when compatibility with that Core series is no longer required.
+- [ ] `custom_components/googlefindmy/config_flow.py` — the `except ImportError`
+  branch around `ConfigSubentryFlow` installs `_FallbackConfigSubentryFlow` and
+  imports the deprecated `UNDEFINED`/`UndefinedType` aliases (removed in Core
+  2027.12). `ConfigSubentryFlow` exists since Core 2025.3.0, below the declared
+  minimum, so the branch is dead on every supported Core; remove it (or let it
+  fail closed) in its own PR. `tests/test_guard_undefined_alias_imports.py`
+  keeps the aliases inside `except ImportError` until then.
 
 ### Integration-owned deprecations (register)
 
