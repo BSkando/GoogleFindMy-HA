@@ -1342,6 +1342,9 @@ class PollingOperations(_MixinBase):
             UpdateFailed: For other transient or unexpected errors.
         """
         try:
+            # Outlier hold (Teil A): the tick is the clock that ends a hold no
+            # report resolved; first, so a failing device list cannot skip it.
+            self._release_due_outlier_holds()
             # Check for fatal FCM errors (for example, 404/401 during registration) to trigger re-auth
             # FIX: Only trigger re-auth after multiple consecutive failures (#114)
             entry = self.config_entry

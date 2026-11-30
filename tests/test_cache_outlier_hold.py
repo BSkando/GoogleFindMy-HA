@@ -25,6 +25,7 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 
 from custom_components.googlefindmy.coordinator import GoogleFindMyCoordinator
+from custom_components.googlefindmy.coordinator.helpers.geo import ACCURACY_BUCKET_STATS
 
 ORIGIN = (45.0, -30.0)  # fictitious, not a place anyone lives
 ZONE_RADIUS_M = 95.0
@@ -1031,3 +1032,442 @@ async def test_preserved_coordinates_resolve_nothing(
 
     assert _hold_store(coord) == held
     assert _resolution_counts(coord) == (1, 0, 0)
+
+
+# --- AP5: timeout in the tick, unconfirmed, no fusion with the unconfirmed ---
+
+HELD_AT = T0 + 1172  # wall clock at which _a_then holds B2
+TIMEOUT_S = 1800.0
+
+
+def _tick(coord: Any, freezer: FrozenDateTimeFactory, wall: float) -> None:
+    """Run the release step of the coordinator tick at wall-clock ``wall``."""
+    freezer.move_to(datetime.fromtimestamp(wall, tz=UTC))
+    coord._release_due_outlier_holds()
+
+
+def _timeout_counts(coord: Any) -> tuple[int, int, int, int]:
+    counts = coord.stat_counts
+    return (
+        counts["outlier_holds"],
+        counts["outlier_hold_confirms"],
+        counts["outlier_hold_discards"],
+        counts["outlier_hold_timeouts"],
+    )
+
+
+def _position(row: dict[str, Any]) -> tuple[float, float]:
+    return row["latitude"], row["longitude"]
+
+
+@pytest.mark.parametrize(
+    ("delta", "released"), [(1799, False), (1800, True), (1801, True)]
+)
+@pytest.mark.asyncio
+async def test_hold_expires_at_first_tick_after_timeout(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+    delta: int,
+    released: bool,
+) -> None:
+    """With one held device, the first tick at or after 1,800 s publishes B2.
+
+    One held device on purpose: the release empties the store before the
+    commit, and the commit must still write the unconfirmed entry.
+    """
+    coord, _after = await _a_then(hass, freezer, _b2())
+    assert set(_hold_store(coord)) == {"dev"}
+
+    _tick(coord, freezer, HELD_AT + delta)
+
+    row = coord._device_location_data["dev"]
+    if released:
+        assert row["last_seen"] == T0 + 1149
+        assert not [key for key in row if key.startswith("_")]  # markers popped
+        assert _distance_m(_position(row), _place(*B2_26)) <= 0.01
+        assert _hold_store(coord) == {
+            "dev": {"state": "unconfirmed", "last_seen": T0 + 1149}
+        }
+        assert _timeout_counts(coord) == (1, 0, 0, 1)
+    else:
+        assert row["last_seen"] == T0
+        assert coord.get_outlier_hold_state("dev") == "held"
+        assert _timeout_counts(coord) == (1, 0, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_expired_report_keeps_last_seen_and_skips_gates_and_fusion(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The release is published as it arrived: no fusion, no second gate pass.
+
+    Constructed state: the hold entry is written directly with B2 at 250 m,
+    which the accuracy gate (#216) would reject on arrival. Released, it is
+    published with its own position and ``last_seen`` and counts no gate drop.
+    It was never tallied on arrival here, so the release must not tally it
+    either: the accuracy distribution counts a report once, when it arrives.
+    """
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    _push(coord, freezer, T0 + 172, _foreign(A_26, 13.53, T0))
+    coarse = _foreign(B2_26, 250.0, T0 + 1149)
+    coord._device_outlier_hold = {
+        "dev": {
+            "state": "held",
+            "row": dict(coarse),
+            "zone": ZONE_ID,
+            "held_at": HELD_AT,
+            "last_seen": T0 + 1149,
+            "held_ids": (),
+            "unconfirmed_last_seen": None,
+        }
+    }
+
+    tallied = sum(coord.stat_counts[name] for name in ACCURACY_BUCKET_STATS.values())
+
+    _tick(coord, freezer, HELD_AT + TIMEOUT_S)
+
+    row = coord._device_location_data["dev"]
+    assert row["last_seen"] == T0 + 1149
+    assert row["accuracy"] == 250.0
+    assert (
+        sum(coord.stat_counts[name] for name in ACCURACY_BUCKET_STATS.values())
+        == tallied
+    )
+    assert _distance_m(_position(row), _place(*B2_26)) <= 0.01
+    assert row.get("status") != "Fused (Weighted)"
+    assert coord.stat_counts["accuracy_gate_rejects"] == 0
+    assert coord.stat_counts["speed_gate_rejects"] == 0
+    assert coord.stat_counts["outlier_hold_timeouts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_report_after_unconfirmed_is_not_fused(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """C2 overlaps the released B2 but is published raw, not fused with it (L5)."""
+    coord, _after = await _a_then(hass, freezer, _b2())
+    _tick(coord, freezer, HELD_AT + TIMEOUT_S)
+
+    after = _push(
+        coord, freezer, HELD_AT + TIMEOUT_S + 15, _foreign(C2_26, 63.35, T0 + 2300)
+    )
+
+    assert _distance_m(_position(after), _place(*C2_26)) <= 0.01
+    assert _distance_m(_position(after), FUSED_B2_C2) > 1.0
+    assert coord.get_outlier_hold_state("dev") == "none"
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_ends_with_next_published_report(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """``held`` -> ``unconfirmed`` -> ``none``; repeats and pushes without
+    coordinates end nothing, and the no-fusion note follows the newer row."""
+    coord = _coordinator(hass)
+    assert coord.get_outlier_hold_state("dev") == "none"
+    coord, _after = await _a_then(hass, freezer, _b2())
+    assert coord.get_outlier_hold_state("dev") == "held"
+    release = HELD_AT + TIMEOUT_S
+    _tick(coord, freezer, release)
+    assert coord.get_outlier_hold_state("dev") == "unconfirmed"
+
+    _push(coord, freezer, release + 5, _b2())  # B2 delivered again
+    assert coord.get_outlier_hold_state("dev") == "unconfirmed"
+    carried = _foreign(B2_26, 116.0, T0 + 2100)  # B2's coordinates carried on
+    _push(coord, freezer, release + 7, carried)
+    assert coord.get_outlier_hold_state("dev") == "unconfirmed"
+    meta = {"last_seen": T0 + 2200, "is_own_report": False, "status": "AGGREGATED"}
+    after_meta = _push(coord, freezer, release + 10, meta)
+    assert after_meta["last_seen"] == T0 + 2200
+    assert coord.get_outlier_hold_state("dev") == "unconfirmed"
+    assert _hold_store(coord)["dev"]["last_seen"] == T0 + 2200
+
+    after = _push(coord, freezer, release + 15, _foreign(C2_26, 63.35, T0 + 2300))
+
+    assert coord.get_outlier_hold_state("dev") == "none"
+    assert _distance_m(_position(after), _place(*C2_26)) <= 0.01
+
+
+@pytest.mark.asyncio
+async def test_report_with_the_unconfirmed_stamp_does_not_end_the_state(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Own, moved coordinates alone end nothing: ``last_seen`` must differ too.
+
+    C2 arrives with B2's ``last_seen``. The merge publishes its position, but
+    nothing tells the two reports apart in time, so the row stays unconfirmed
+    and the next report is not fused with it.
+    """
+    coord, _after = await _a_then(hass, freezer, _b2())
+    release = HELD_AT + TIMEOUT_S
+    _tick(coord, freezer, release)
+
+    after = _push(coord, freezer, release + 15, _foreign(C2_26, 63.35, T0 + 1149))
+
+    assert after["last_seen"] == T0 + 1149
+    assert _distance_m(_position(after), _place(*C2_26)) <= 0.01
+    assert coord.get_outlier_hold_state("dev") == "unconfirmed"
+    assert _hold_store(coord) == {
+        "dev": {"state": "unconfirmed", "last_seen": T0 + 1149}
+    }
+
+
+@pytest.mark.asyncio
+async def test_stale_threshold_below_timeout_applies_to_released_report(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """With a stale threshold of 600 s, the released row is already stale."""
+    from custom_components.googlefindmy.coordinator.helpers.geo import (
+        classify_location_status,
+        location_age_seconds,
+        resolve_stale_threshold,
+    )
+    from tests.helpers.config_entries_stub import make_config_entry
+
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    coord.config_entry = make_config_entry(options={"stale_threshold": 600})
+    assert resolve_stale_threshold(coord) == 600
+    _push(coord, freezer, T0 + 1010, _foreign(A_26, 13.53, T0 + 1000))
+    _push(coord, freezer, HELD_AT, _b2())
+    assert coord.get_outlier_hold_state("dev") == "held"
+
+    _tick(coord, freezer, HELD_AT + TIMEOUT_S)
+
+    row = coord._device_location_data["dev"]
+    assert row["last_seen"] == T0 + 1149
+    age = location_age_seconds(row, HELD_AT + TIMEOUT_S)
+    assert classify_location_status(age, resolve_stale_threshold(coord)) == "stale"
+
+
+def test_tick_releases_before_snapshot() -> None:
+    """The release is the first step of the tick, before the snapshot."""
+    from custom_components.googlefindmy.coordinator.polling import PollingOperations
+
+    source = inspect.getsource(PollingOperations._async_update_data)
+    call = "self._release_due_outlier_holds()"
+    assert source.count(call) == 1
+    assert source.index(call) < source.index(
+        "_async_build_device_snapshot_with_fallbacks"
+    )
+    assert source.index(call) < source.index("# Check for fatal FCM errors")
+
+
+@pytest.mark.asyncio
+async def test_release_failure_does_not_break_the_tick(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """An error in the release is swallowed and counted as a discard."""
+    coord, _after = await _a_then(hass, freezer, _b2())
+
+    def _boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("release failed")
+
+    coord.update_device_cache = _boom
+
+    _tick(coord, freezer, HELD_AT + TIMEOUT_S)
+
+    assert _hold_store(coord) == {}
+    assert _timeout_counts(coord) == (1, 0, 1, 0)
+
+
+@pytest.mark.asyncio
+async def test_release_runs_when_device_list_fails(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The tick fails after the release step: the hold is released anyway.
+
+    The failure sits in the first statement after the release call (reading the
+    config entry's runtime data), standing in for the device list fetch.
+    """
+    from custom_components.googlefindmy.coordinator import polling
+
+    # The class polling.py bound at import time (the suite stubs Home Assistant).
+    UpdateFailed = polling.UpdateFailed
+    coord, _after = await _a_then(hass, freezer, _b2())
+
+    class _FailingEntry:
+        @property
+        def runtime_data(self) -> Any:
+            raise UpdateFailed("device list unavailable")
+
+    coord.config_entry = _FailingEntry()
+    coord._set_api_status = lambda *_a, **_k: None
+    coord._short_error_message = str
+    freezer.move_to(datetime.fromtimestamp(HELD_AT + TIMEOUT_S, tz=UTC))
+
+    with pytest.raises(UpdateFailed):
+        await coord._async_update_data()
+
+    assert coord.get_outlier_hold_state("dev") == "unconfirmed"
+    assert coord._device_location_data["dev"]["last_seen"] == T0 + 1149
+
+
+@pytest.mark.asyncio
+async def test_release_rejected_by_significance_counts_discard(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A newer row published meanwhile supersedes the release: one discard.
+
+    The newer row comes from a poll that carries A's coordinates on, which
+    resolves nothing (see ``test_preserved_coordinates_resolve_nothing``). The
+    release is decided before the update is called at all.
+    """
+    coord, _after = await _a_then(hass, freezer, _b2())
+    _push(coord, freezer, T0 + 1300, _foreign(A_26, 13.53, T0 + 1290))
+    assert coord.get_outlier_hold_state("dev") == "held"
+    calls: list[str] = []
+    real_update = coord.update_device_cache
+
+    def _spy(device_id: str, row: dict[str, Any], **kwargs: Any) -> None:
+        calls.append(device_id)
+        real_update(device_id, row, **kwargs)
+
+    coord.update_device_cache = _spy
+
+    _tick(coord, freezer, HELD_AT + TIMEOUT_S)
+
+    assert calls == []
+    assert coord._device_location_data["dev"]["last_seen"] == T0 + 1290
+    assert _hold_store(coord) == {}
+    holds, confirms, discards, timeouts = _timeout_counts(coord)
+    assert (discards, timeouts) == (1, 0)
+    assert holds == confirms + discards + timeouts
+
+
+@pytest.mark.asyncio
+async def test_release_dropped_after_the_call_counts_discard(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A release the update drops without a settle is measured and counted.
+
+    Constructed state: the published row carries a stamp slightly in the
+    future. The pre-check skips such a row as authority, the significance gate
+    does not; the release is dropped there, and only the measurement after the
+    call sees it (decision (f)).
+    """
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    release = HELD_AT + TIMEOUT_S
+    _push(coord, freezer, release - 5, _foreign(A_26, 13.53, release + 60))
+    coord._device_outlier_hold = {
+        "dev": {
+            "state": "held",
+            "row": _b2(),
+            "zone": ZONE_ID,
+            "held_at": HELD_AT,
+            "last_seen": T0 + 1149,
+            "held_ids": (),
+            "unconfirmed_last_seen": None,
+        }
+    }
+    coord.stat_counts["outlier_holds"] += 1  # the constructed hold
+
+    _tick(coord, freezer, release)
+
+    assert coord._device_location_data["dev"]["last_seen"] == release + 60
+    assert _hold_store(coord) == {}
+    assert _timeout_counts(coord) == (1, 0, 1, 0)
+
+
+def test_release_kept_out_by_the_merge_is_no_timeout() -> None:
+    """A commit that kept the previous position publishes nothing unconfirmed."""
+    from custom_components.googlefindmy.coordinator.cache import _settle_outlier_hold
+
+    counts: Counter[str] = Counter()
+    coord = SimpleNamespace(
+        _device_outlier_hold={},
+        increment_stat=lambda name: counts.update([name]),
+    )
+    kept = {"latitude": 45.0, "longitude": -30.0, "last_seen": T0}
+
+    _settle_outlier_hold(
+        coord,
+        "dev",
+        kept,
+        own_point=(45.001, -30.001),
+        previous_point=(45.0, -30.0),
+        resolution=None,
+        released=True,
+    )
+
+    assert coord._device_outlier_hold == {}
+    assert counts["outlier_hold_timeouts"] == 0
+
+
+@pytest.mark.asyncio
+async def test_new_hold_over_unconfirmed_keeps_the_fusion_lock(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """``unconfirmed``, a new hold, then a follow-up: never fused with the row.
+
+    Constructed state: A is marked unconfirmed directly (as if its own hold had
+    timed out). B2 is held over it and carries the note on; C2 overlaps A and
+    resolves the hold, but is published raw instead of fused with A.
+    """
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    _push(coord, freezer, T0 + 172, _foreign(A_26, 13.53, T0))
+    coord._device_outlier_hold = {"dev": {"state": "unconfirmed", "last_seen": T0}}
+    _push(coord, freezer, HELD_AT, _b2())
+    assert coord.get_outlier_hold_state("dev") == "held"
+    assert _hold_store(coord)["dev"]["unconfirmed_last_seen"] == T0
+
+    after = _push(coord, freezer, T0 + 2685, _foreign(C2_26, 63.35, T0 + 2300))
+
+    assert _distance_m(_position(after), _place(*C2_26)) <= 0.01
+    assert _distance_m(_position(after), FUSED_A_C2) > 1.0
+
+
+@pytest.mark.asyncio
+async def test_superseded_release_keeps_the_unconfirmed_note(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A discarded release over an unconfirmed row leaves that row unconfirmed.
+
+    Constructed state as in ``test_new_hold_over_unconfirmed_keeps_the_fusion_lock``.
+    A poll carries A's coordinates on with a newer stamp: the note follows the
+    row, and the release of B2 is superseded. The row is still A, nobody
+    confirmed it, so it stays unconfirmed and C2 is not fused with it.
+    """
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    _push(coord, freezer, T0 + 172, _foreign(A_26, 13.53, T0))
+    coord._device_outlier_hold = {"dev": {"state": "unconfirmed", "last_seen": T0}}
+    _push(coord, freezer, HELD_AT, _b2())
+    _push(coord, freezer, T0 + 1300, _foreign(A_26, 13.53, T0 + 1290))
+    assert _hold_store(coord)["dev"]["unconfirmed_last_seen"] == T0 + 1290
+
+    _tick(coord, freezer, HELD_AT + TIMEOUT_S)
+
+    assert _hold_store(coord) == {
+        "dev": {"state": "unconfirmed", "last_seen": T0 + 1290}
+    }
+    after = _push(
+        coord, freezer, HELD_AT + TIMEOUT_S + 15, _foreign(C2_26, 63.35, T0 + 2300)
+    )
+    assert _distance_m(_position(after), _place(*C2_26)) <= 0.01

@@ -465,6 +465,10 @@ class _MixinBase:
     ) -> None:
         raise NotImplementedError
 
+    def _release_due_outlier_holds(self) -> None:
+        """Implemented in CacheOperations; called by the polling tick."""
+        raise NotImplementedError
+
     def is_replayed_report(
         self,
         device_id: str,

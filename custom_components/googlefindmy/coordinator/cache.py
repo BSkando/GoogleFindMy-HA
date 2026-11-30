@@ -61,6 +61,8 @@ from .helpers.geo import (
     ACCURACY_GATE_RATIO,
     DEFAULT_ACCURACY_FALLBACK_M,
     MIN_PHYSICAL_ACCURACY_M,
+    OUTLIER_HOLD_STATES,
+    OUTLIER_HOLD_TIMEOUT_S,
     is_reliable_fix,
     location_age_seconds,
     outlier_hold_criteria_met,
@@ -414,6 +416,33 @@ def _carry_unconfirmed_last_seen(previous: Mapping[str, Any] | None) -> Any:
     return previous.get("unconfirmed_last_seen")
 
 
+def _point_of(row: Mapping[str, Any] | None) -> tuple[float, float] | None:
+    """Return the row's (latitude, longitude), or None when either is missing."""
+    if not row:
+        return None
+    lat = _coerce_float_impl(row.get("latitude"))
+    lon = _coerce_float_impl(row.get("longitude"))
+    if lat is None or lon is None:
+        return None
+    return lat, lon
+
+
+def _is_unconfirmed_row(
+    coord: Any, device_id: str, existing: Mapping[str, Any]
+) -> bool:
+    """Return True when the published row is out only because its hold timed out.
+
+    The note sits in the device's entry: as ``last_seen`` of an ``unconfirmed``
+    entry, or carried as ``unconfirmed_last_seen`` while a newer report is held.
+    """
+    store = getattr(coord, "_device_outlier_hold", None)
+    marked = _carry_unconfirmed_last_seen(store.get(device_id) if store else None)
+    return (
+        marked is not None
+        and _normalize_epoch_seconds(existing.get("last_seen")) == marked
+    )
+
+
 def _held_report_ids(entry: Mapping[str, Any] | None) -> tuple[Any, ...]:
     """Return the identities held in *entry*'s hold, newest last, no ``None``."""
     if not entry or entry.get("state") != _HOLD_HELD:
@@ -483,24 +512,73 @@ def _resolution_of(
     return "confirmed"
 
 
-def _settle_outlier_hold(coord: Any, device_id: str, resolution: Any) -> None:
-    """Apply a resolution marker after the resolving report has committed.
+def _settle_outlier_hold(  # noqa: PLR0913
+    coord: Any,
+    device_id: str,
+    committed: Mapping[str, Any],
+    *,
+    own_point: tuple[float, float] | None,
+    previous_point: tuple[float, float] | None,
+    resolution: Any,
+    released: bool,
+) -> None:
+    """Apply the outlier hold markers after the report has committed.
 
-    Ends the device's hold and counts the outcome. A commit without a marker
-    ends nothing, and a marker finds nothing to end when the hold is gone.
+    Three cases, in this order. A released report whose position the commit
+    took is published unconfirmed now. A resolution marker ends the device's
+    hold and counts the outcome. A report of its own (own coordinates that moved
+    from the previous row, another ``last_seen``) ends the unconfirmed state;
+    a commit that keeps the unconfirmed position moves the note to its
+    ``last_seen``. ``own_point`` is the report's position before the fusion
+    and the merge, which fill in missing coordinates from the previous row.
     """
-    stat = _RESOLUTION_STATS.get(resolution)
-    if stat is None:
-        return
     store = getattr(coord, "_device_outlier_hold", None)
+    seen = _normalize_epoch_seconds(committed.get("last_seen"))
+    if released:
+        # The merge can keep the previous position (same stamp, higher rank);
+        # then nothing was published unconfirmed, and the release counts as a
+        # discard in ``_release_due_outlier_holds``.
+        if own_point is None or _point_of(committed) != own_point:
+            return
+        if store is None:
+            store = {}
+            coord._device_outlier_hold = store
+        store[device_id] = {"state": _HOLD_UNCONFIRMED, "last_seen": seen}
+        coord.increment_stat("outlier_hold_timeouts")
+        _LOGGER.debug("Outlier hold timed out for %s: published unconfirmed", device_id)
+        return
     if not store:
         return
     entry = store.get(device_id)
-    if entry is None or entry.get("state") != _HOLD_HELD:
+    if entry is None:
         return
-    del store[device_id]
-    coord.increment_stat(stat)
-    _LOGGER.debug("Outlier hold %s for %s", resolution, device_id)
+    stat = _RESOLUTION_STATS.get(resolution)
+    if stat is not None and entry.get("state") == _HOLD_HELD:
+        del store[device_id]
+        coord.increment_stat(stat)
+        _LOGGER.debug("Outlier hold %s for %s", resolution, device_id)
+        return
+    unconfirmed = entry.get("state") == _HOLD_UNCONFIRMED
+    if (
+        unconfirmed
+        and own_point is not None
+        and own_point != previous_point
+        and seen != entry.get("last_seen")
+    ):
+        del store[device_id]
+        _LOGGER.debug("Outlier hold: unconfirmed state ended for %s", device_id)
+        return
+    # A commit that carries the unconfirmed position on (a push without
+    # coordinates, a semantic poll) gives the row a new ``last_seen``; the
+    # no-fusion note follows it, or the next report would be fused with the
+    # position nobody confirmed (L5).
+    note = "last_seen" if unconfirmed else "unconfirmed_last_seen"
+    if (
+        entry.get(note) is not None
+        and seen is not None
+        and _point_of(committed) == previous_point
+    ):
+        entry[note] = seen
 
 
 def _outlier_hold_intercepts(
@@ -1154,6 +1232,60 @@ class CacheOperations(_MixinBase):
             return None
         return row
 
+    def _release_due_outlier_holds(self) -> None:
+        """Publish held reports nobody resolved within the timeout (L4).
+
+        Called first in every coordinator tick. Published as they arrived: not
+        fused, with their own ``last_seen`` and without a second pass through
+        the accuracy and speed gates (``_fusion_preapplied``); the commit marks
+        the row unconfirmed. A release that does not land (the significance
+        gate drops it, the merge keeps the previous position, the update
+        raises) counts as a discard, so confirmations, discards and timeouts
+        add up to the holds. An error in the update never breaks the tick;
+        the entries themselves are written only by this module.
+        """
+        store = getattr(self, "_device_outlier_hold", None)
+        if not store:
+            return
+        now = time.time()
+        for device_id, entry in list(store.items()):
+            if entry.get("state") != _HOLD_HELD:
+                continue
+            if now - float(entry["held_at"]) < OUTLIER_HOLD_TIMEOUT_S:
+                continue
+            del store[device_id]
+            row = dict(entry["row"])
+            landed = False
+            # A newer published row makes the significance gate drop the release
+            # before any settle runs; skip the call in that common case.
+            if not _stamp_verdict(self, device_id, row).rejected_downstream:
+                row["_fusion_preapplied"] = True
+                row["_accuracy_counted"] = True
+                row["_outlier_hold_release"] = True
+                try:
+                    self.update_device_cache(device_id, row, source="outlier_hold")
+                except Exception as err:  # noqa: BLE001 - the tick must survive
+                    _LOGGER.debug(
+                        "Outlier hold release failed for %s (%s)",
+                        device_id,
+                        type(err).__name__,
+                    )
+                # Measured, not assumed: only the commit writes this entry.
+                after = store.get(device_id)
+                landed = after is not None and after.get("state") == _HOLD_UNCONFIRMED
+            if landed:
+                continue
+            self.increment_stat("outlier_hold_discards")  # superseded (V-A5 (c))
+            carried = entry.get("unconfirmed_last_seen")
+            if carried is not None and device_id not in store:
+                # the published row is still the unconfirmed one: keep the note
+                store[device_id] = {"state": _HOLD_UNCONFIRMED, "last_seen": carried}
+
+    def get_outlier_hold_state(self, device_id: str) -> str:
+        """Return ``none``, ``held`` or ``unconfirmed`` for the device (L13)."""
+        entry = (getattr(self, "_device_outlier_hold", None) or {}).get(device_id)
+        return str(entry["state"]) if entry else OUTLIER_HOLD_STATES[0]
+
     def prime_device_location_cache(self, device_id: str, data: dict[str, Any]) -> None:
         """Prime the internal location cache with externally-provided data.
 
@@ -1495,6 +1627,10 @@ class CacheOperations(_MixinBase):
 
         report_hint = slot.get("_report_hint")
         fusion_preapplied = bool(slot.pop("_fusion_preapplied", False))
+        # The position as the report brought it, before the fusion rewrites it
+        # and the merge fills it in: the outlier hold judges "a report of its
+        # own" on this (see ``_settle_outlier_hold``).
+        own_point = _point_of(slot)
 
         if not fusion_preapplied and not self._apply_weighted_location_fusion(
             device_id, slot
@@ -1527,10 +1663,11 @@ class CacheOperations(_MixinBase):
         # Read by the accuracy gate during fusion above; must never reach the
         # cached row.
         slot.pop("_accuracy_substituted", None)
-        # Outlier hold marker: popped here so it never reaches the cached row,
+        # Outlier hold markers: popped here so they never reach the cached row,
         # applied only after the commit below (same discipline as the anchor
         # intents): a payload the significance gate drops resolves nothing.
         hold_resolution = slot.pop("_outlier_hold_resolution", None)
+        hold_release = bool(slot.pop("_outlier_hold_release", False))
 
         status = slot.get("status")
 
@@ -1675,7 +1812,15 @@ class CacheOperations(_MixinBase):
             _anchors[device_id] = anchor_seed
 
         # Outlier hold (post-commit): the resolving report is the cached row now.
-        _settle_outlier_hold(self, device_id, hold_resolution)
+        _settle_outlier_hold(
+            self,
+            device_id,
+            slot,
+            own_point=own_point,
+            previous_point=_point_of(previous_cached),
+            resolution=hold_resolution,
+            released=hold_release,
+        )
 
         # FIX #155: Only count background_updates for non-poll sources
         # to avoid double-counting with polled_updates.
@@ -2487,6 +2632,11 @@ class CacheOperations(_MixinBase):
                 _GateMetrics(new_acc, new_acc_raw, existing_acc, dist),
             ):
                 return False
+            return True
+
+        # Never average a new fix with a position nobody confirmed (L5): the row
+        # was published only because its hold timed out.
+        if _is_unconfirmed_row(self, device_id, existing):
             return True
 
         # Overlapping accuracy circles: fuse with inverse-square weighting
