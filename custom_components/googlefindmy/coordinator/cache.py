@@ -581,6 +581,37 @@ def _settle_outlier_hold(  # noqa: PLR0913
         entry[note] = seen
 
 
+def _mirror_unconfirmed_note(
+    coord: Any, source_id: str, target_id: str, adopted: Mapping[str, Any]
+) -> None:
+    """Give a shared device that adopted *adopted* the source's unconfirmed note.
+
+    The propagation copies the source's committed row to its siblings, so a
+    sibling shows the same position and must not fuse its next report with it
+    while nobody has confirmed it (L5). A sibling holding a report of its own
+    keeps the hold and carries the note, as a new hold over an unconfirmed row
+    does. When the adopted row is not unconfirmed, the sibling's note ends,
+    because the row it named was just replaced: an ``unconfirmed`` entry is
+    dropped, and a held entry loses the carried note, which the release step
+    would otherwise restore after a discarded release.
+    """
+    store = getattr(coord, "_device_outlier_hold", None)
+    seen = _normalize_epoch_seconds(adopted.get("last_seen"))
+    if not store or seen is None:
+        return
+    entry = store.get(target_id)
+    if not _is_unconfirmed_row(coord, source_id, adopted):
+        if entry is not None and entry.get("state") == _HOLD_UNCONFIRMED:
+            del store[target_id]
+        elif entry is not None:
+            entry.pop("unconfirmed_last_seen", None)
+        return
+    if entry is not None and entry.get("state") == _HOLD_HELD:
+        entry["unconfirmed_last_seen"] = seen
+    else:
+        store[target_id] = {"state": _HOLD_UNCONFIRMED, "last_seen": seen}
+
+
 def _outlier_hold_intercepts(
     coord: Any,
     device_id: str,
@@ -1955,6 +1986,9 @@ class CacheOperations(_MixinBase):
             # The target now holds this report, so it remembers it like a direct
             # commit would; only targets that adopted the row get here.
             _book_fused_report(self, target_id, fusion_report_id)
+            # The sibling shows the source's row now, so it also takes over
+            # whether that row is unconfirmed (outlier hold, L5).
+            _mirror_unconfirmed_note(self, source_device_id, target_id, merged)
 
             # F-CODEX-9: the superseding clear-jump was propagated to this
             # shared target, so invalidate its stale round-trip anchor too -

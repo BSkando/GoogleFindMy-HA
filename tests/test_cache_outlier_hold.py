@@ -1473,6 +1473,104 @@ async def test_superseded_release_keeps_the_unconfirmed_note(
     assert _distance_m(_position(after), _place(*C2_26)) <= 0.01
 
 
+# --- Shared devices: the unconfirmed note follows the propagation (L5) ---
+
+SHARED_KEY = "ab" * 32  # 32 bytes, so ``_register_identity_key`` accepts it
+
+
+def _shared(row: dict[str, Any]) -> dict[str, Any]:
+    return {**row, "identity_key": SHARED_KEY}
+
+
+async def _shared_a_then_released(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> Any:
+    """A on ``dev`` reaches ``sib`` too; B2 is held on ``dev`` and times out."""
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    coord._identity_key_to_devices = {bytes.fromhex(SHARED_KEY): {"dev", "sib"}}
+    _push(coord, freezer, T0 + 172, _shared(_foreign(A_26, 13.53, T0)))
+    assert coord._device_location_data["sib"]["last_seen"] == T0
+    _push(coord, freezer, T0 + 1172, _shared(_b2()))
+    assert coord.get_outlier_hold_state("dev") == "held"
+    _tick(coord, freezer, HELD_AT + TIMEOUT_S)
+    return coord
+
+
+@pytest.mark.asyncio
+async def test_released_report_reaches_a_sibling_unconfirmed(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The sibling adopts the released B2 unconfirmed; its C2 is not fused with it."""
+    coord = await _shared_a_then_released(hass, freezer)
+
+    sib = coord._device_location_data["sib"]
+    assert sib["last_seen"] == T0 + 1149
+    assert _distance_m(_position(sib), _place(*B2_26)) <= 0.01
+    assert _hold_store(coord)["sib"] == {"state": "unconfirmed", "last_seen": T0 + 1149}
+    assert coord.stat_counts["outlier_hold_timeouts"] == 1  # counted once, on dev
+
+    freezer.move_to(datetime.fromtimestamp(HELD_AT + TIMEOUT_S + 15, tz=UTC))
+    coord.update_device_cache("sib", _foreign(C2_26, 63.35, T0 + 2300))
+
+    after = coord._device_location_data["sib"]
+    assert _distance_m(_position(after), _place(*C2_26)) <= 0.01
+    assert _distance_m(_position(after), FUSED_B2_C2) > 1.0
+    assert coord.get_outlier_hold_state("sib") == "none"
+
+
+@pytest.mark.asyncio
+async def test_sibling_note_follows_and_ends_with_the_source(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A push without coordinates moves the sibling's note; C2 on dev ends it."""
+    coord = await _shared_a_then_released(hass, freezer)
+    release = HELD_AT + TIMEOUT_S
+
+    meta = {"last_seen": T0 + 2200, "is_own_report": False, "status": "AGGREGATED"}
+    _push(coord, freezer, release + 10, _shared(meta))
+    assert coord._device_location_data["sib"]["last_seen"] == T0 + 2200
+    assert _hold_store(coord)["sib"] == {"state": "unconfirmed", "last_seen": T0 + 2200}
+
+    _push(coord, freezer, release + 15, _shared(_foreign(C2_26, 63.35, T0 + 2300)))
+
+    assert coord.get_outlier_hold_state("dev") == "none"
+    sib = coord._device_location_data["sib"]
+    assert _distance_m(_position(sib), _place(*C2_26)) <= 0.01
+    assert coord.get_outlier_hold_state("sib") == "none"
+
+
+def test_mirror_on_a_sibling_hold_and_without_a_stamp() -> None:
+    """A sibling's own hold stays: it carries, moves or loses the note; no stamp, no change."""
+    from custom_components.googlefindmy.coordinator.cache import (
+        _mirror_unconfirmed_note,
+    )
+
+    held = {"state": "held", "held_at": 1.0, "row": {}}
+    old_note = {"state": "unconfirmed", "last_seen": T0 - 60}
+    coord = SimpleNamespace(
+        _device_outlier_hold={
+            "dev": {"state": "unconfirmed", "last_seen": T0},
+            "sib": dict(old_note),
+        }
+    )
+    # No ``last_seen``: the sibling's note is left as it is, not ended.
+    _mirror_unconfirmed_note(coord, "dev", "sib", {"latitude": 1.0, "longitude": 2.0})
+    assert coord._device_outlier_hold["sib"] == old_note
+
+    coord._device_outlier_hold["sib"] = {**held, "unconfirmed_last_seen": T0 - 60}
+    _mirror_unconfirmed_note(coord, "dev", "sib", {"last_seen": T0})
+    assert coord._device_outlier_hold["sib"] == {**held, "unconfirmed_last_seen": T0}
+
+    # A confirmed row replaces the one the note named: the note goes, the hold stays.
+    _mirror_unconfirmed_note(coord, "dev", "sib", {"last_seen": T0 + 30})
+    assert coord._device_outlier_hold["sib"] == held
+
+
 # --- Lifecycle: prime, purge, restart, writer inventory (AP6, L10, L14) ---
 
 
@@ -1564,6 +1662,7 @@ _HOLD_STORE_INVENTORY = {
     ("coordinator/main.py", "purge_device"),
     ("coordinator/cache.py", "_is_unconfirmed_row"),
     ("coordinator/cache.py", "_settle_outlier_hold"),
+    ("coordinator/cache.py", "_mirror_unconfirmed_note"),
     ("coordinator/cache.py", "_outlier_hold_intercepts"),
     ("coordinator/cache.py", "_release_due_outlier_holds"),
     ("coordinator/cache.py", "get_outlier_hold_state"),
