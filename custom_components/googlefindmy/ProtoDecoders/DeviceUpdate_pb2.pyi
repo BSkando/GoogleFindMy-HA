@@ -918,13 +918,27 @@ class EncryptedUserSecrets(Message, _MessageProto):
     ) -> None: ...
 
 class LocationInformation(Message, _MessageProto):
-    __slots__ = ("reports",)
+    __slots__ = (
+        "locationInformationField1",
+        "locationInformationField2",
+        "reports",
+    )
+    LOCATIONINFORMATIONFIELD1_FIELD_NUMBER: _ClassVar[int]
+    LOCATIONINFORMATIONFIELD2_FIELD_NUMBER: _ClassVar[int]
     REPORTS_FIELD_NUMBER: _ClassVar[int]
+    locationInformationField1: bytes
+    locationInformationField2: bytes
     reports: LocationsAndTimestampsWrapper
     def __init__(
         self,
+        locationInformationField1: bytes | None = ...,
+        locationInformationField2: bytes | None = ...,
         reports: LocationsAndTimestampsWrapper | _Mapping[str, _Any] | None = ...,
     ) -> None: ...
+
+class LocationInformationActionStatus(Message, _MessageProto):
+    __slots__ = ()
+    def __init__(self) -> None: ...
 
 class LocationsAndTimestampsWrapper(Message, _MessageProto):
     __slots__ = (

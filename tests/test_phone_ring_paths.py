@@ -209,7 +209,6 @@ def _coordinator(
     )
     c._sound_request_uuids = {}
     c._sound_request_timestamps = {}
-    c._sound_play_accepted_at = {}
     c._note_push_transport_problem = lambda: None
     c._note_stop_transport_problem_without_extending = lambda: None
     c._set_auth_state = lambda **_kw: None
@@ -366,6 +365,26 @@ async def test_every_stop_path_sends_exactly_action_5(
     uuids = [_decode(p).requestMetadata.requestUuid for p in wire.payloads]
     assert "some-foreign-key" not in uuids
     assert all(uuids) and len(set(uuids)) == len(uuids)
+
+
+async def test_phone_stop_right_after_an_accepted_play_is_not_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ring-start hold is a tracker property: a phone stop never waits.
+
+    The phone play is registered with the ring sessions like any play (its
+    push 3 may still become an event), but the phone stop path does not ask
+    them; a hold would wait for a timer that the test never fires.
+    """
+    wire = _Wire()
+    _install_wire(monkeypatch, wire)
+    api = _api(monkeypatch, _Receiver())
+    coordinator = _coordinator(api)
+
+    assert await coordinator.async_play_sound(_PHONE) is PlaySoundOutcome.ACCEPTED
+    assert coordinator._ring_sessions().latest_accepted_play(_PHONE) is not None
+    assert await coordinator.async_stop_sound(_PHONE) is StopSoundOutcome.CANCELLED
+    assert wire.actions() == [{1}, {5}]
 
 
 async def test_sync_wrappers_send_exactly_1_and_5(

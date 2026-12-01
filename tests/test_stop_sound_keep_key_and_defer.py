@@ -14,17 +14,21 @@ recorded in the fork's issue tracker as the follow-up to BSkando#209):
   that reached the tracker roughly when the ring was about to start left the
   tracker silent (no BLE advertisements until a long button press). Stops that
   arrived 11.6 s or later after Nova accepted the play went through in four of
-  four runs. A stop issued earlier than ``STOP_SOUND_MIN_DELAY_AFTER_PLAY_S``
-  after the acceptance of OUR play is therefore held back until that point.
-  Only our own accepted play arms the delay: a stop without a key, with an aged
-  key, with a foreign key, or after a merely ambiguous play is sent at once,
-  because nothing tells us when that ring began.
+  four runs. A stop for OUR accepted play is therefore held back until its ring
+  start is confirmed (push 3) plus ``STOP_SOUND_DELAY_AFTER_RING_START_S``, and
+  at most until ``STOP_SOUND_RING_START_WAIT_MAX_S`` after the acceptance when
+  no confirmation comes. Only our own accepted play arms the hold: a stop
+  without a key, with an aged key, with a foreign key, or after a merely
+  ambiguous play is sent at once, because nothing tells us when that ring
+  began. The full event-based timeline is pinned in
+  ``tests/test_stop_waits_for_ring_start.py``.
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
@@ -36,29 +40,42 @@ from custom_components.googlefindmy.const import (
     StopSoundOutcome,
 )
 from custom_components.googlefindmy.coordinator import GoogleFindMyCoordinator
-from custom_components.googlefindmy.coordinator import locate as locate_module
+from custom_components.googlefindmy.coordinator.ring_sessions import (
+    AcceptedPlay,
+    RingSessions,
+)
+from custom_components.googlefindmy.ProtoDecoders.decoder import SoundActionFeedback
 
 # Literal on purpose: the measured boundary, not a re-export of the constant.
-# test_min_delay_constant_matches_the_measured_boundary ties the two together.
-_MIN_DELAY_S = 12.0
+# test_ring_start_wait_max_matches_the_measured_boundary ties the two together.
+_WAIT_MAX_S = 12.0
+# Clock time at which every stop below is issued (fake clock).
+_NOW = 100.0
+_PUSH3_START = SoundActionFeedback(phase="start", accepted=False, executed=True)
 
 
 @pytest.fixture
-def events(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, object]]:
-    """Record the deferral sleep and the sends of one test in one ordered list.
+def events() -> list[tuple[str, object]]:
+    """The hold's waits and the sends of one test, in one ordered list."""
 
-    ``asyncio.sleep`` (which ``coordinator.locate`` looks up at call time) is
-    replaced process-wide for this test, so the production line that waits
-    runs without waiting (tests/AGENTS.md: no sleeps, monkeypatch instead).
+    return []
+
+
+def _sessions(events: list[tuple[str, object]], clock: SimpleNamespace) -> RingSessions:
+    """Ring sessions on a fake clock whose timers fire at once.
+
+    Each timer records ``("wait", delay)``, moves the clock to its deadline and
+    fires, so the production wait runs without waiting (tests/AGENTS.md: no
+    sleeps) and the order of waits and sends stays observable.
     """
 
-    recorded: list[tuple[str, object]] = []
+    def _schedule(delay: float, callback: Callable[[], None]) -> Callable[[], None]:
+        events.append(("wait", delay))
+        clock.now += delay
+        callback()
+        return lambda: None
 
-    async def _sleep(delay: float) -> None:
-        recorded.append(("wait", delay))
-
-    monkeypatch.setattr(locate_module.asyncio, "sleep", _sleep)
-    return recorded
+    return RingSessions(lambda: clock.now, _schedule, listen_max_s=1800.0)
 
 
 def _coordinator(
@@ -66,15 +83,24 @@ def _coordinator(
     *,
     uuids: dict[str, str] | None = None,
     accepted_at: dict[str, tuple[str, float]] | None = None,
+    clock: SimpleNamespace | None = None,
 ) -> GoogleFindMyCoordinator:
-    """Build a bare coordinator whose sends land in ``events`` next to the waits."""
+    """Build a bare coordinator whose sends land in ``events`` next to the waits.
+
+    ``accepted_at`` maps a device to (play key, seconds before ``_NOW`` at
+    which Nova accepted that play); each entry is registered as an accepted
+    own play without a confirmed start.
+    """
 
     coordinator = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
     coordinator._sound_request_uuids = dict(uuids or {})  # type: ignore[attr-defined]
     coordinator._sound_request_timestamps = {  # type: ignore[attr-defined]
         device_id: time.time() for device_id in (uuids or {})
     }
-    coordinator._sound_play_accepted_at = dict(accepted_at or {})  # type: ignore[attr-defined]
+    sessions = _sessions(events, clock or SimpleNamespace(now=_NOW))
+    for device_id, (key, age) in (accepted_at or {}).items():
+        sessions.note_play(device_id, key, accepted=True, accepted_at=_NOW - age)
+    coordinator._ring_sessions_store = sessions  # type: ignore[attr-defined]
     coordinator._note_push_transport_problem = lambda: None  # type: ignore[attr-defined]
     coordinator._set_auth_state = lambda **kwargs: None  # type: ignore[attr-defined]
     coordinator._api_push_ready = lambda: True  # type: ignore[attr-defined]
@@ -95,14 +121,14 @@ def _coordinator(
     return coordinator
 
 
-def test_min_delay_constant_matches_the_measured_boundary() -> None:
-    """The production constant is the boundary the live runs support."""
+def test_ring_start_wait_max_matches_the_measured_boundary() -> None:
+    """The production upper bound is the boundary the live runs support."""
 
     from custom_components.googlefindmy.const import (
-        STOP_SOUND_MIN_DELAY_AFTER_PLAY_S,
+        STOP_SOUND_RING_START_WAIT_MAX_S,
     )
 
-    assert STOP_SOUND_MIN_DELAY_AFTER_PLAY_S == _MIN_DELAY_S
+    assert STOP_SOUND_RING_START_WAIT_MAX_S == _WAIT_MAX_S
 
 
 @pytest.mark.asyncio
@@ -167,10 +193,19 @@ async def test_a_kept_key_lets_a_repeated_stop_through_a_running_cooldown(
 async def test_an_accepted_play_records_when_nova_accepted_it(
     events: list[tuple[str, object]],
 ) -> None:
-    """The delay is measured from the acceptance of THIS play, tied to its key."""
+    """The hold is measured from the acceptance of THIS play, tied to its key."""
 
-    coordinator = _coordinator(events)
+    coordinator = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
+    coordinator._sound_request_uuids = {}  # type: ignore[attr-defined]
+    coordinator._sound_request_timestamps = {}  # type: ignore[attr-defined]
+    coordinator._note_push_transport_problem = lambda: None  # type: ignore[attr-defined]
+    coordinator._set_auth_state = lambda **kwargs: None  # type: ignore[attr-defined]
     coordinator.can_play_sound = lambda _device_id: True  # type: ignore[assignment]
+
+    async def _save() -> None:
+        return None
+
+    coordinator._async_save_sound_uuids = _save  # type: ignore[attr-defined]
 
     async def _async_play_sound(device_id: str) -> PlaySoundResult:
         return PlaySoundResult(SoundDispatchOutcome.ACCEPTED, "uuid-play")
@@ -182,9 +217,11 @@ async def test_an_accepted_play_records_when_nova_accepted_it(
     after = time.monotonic()
 
     assert result is PlaySoundOutcome.ACCEPTED
-    key, accepted_at = coordinator._sound_play_accepted_at["device-1"]  # type: ignore[attr-defined]
-    assert key == "uuid-play"
-    assert before <= accepted_at <= after
+    play = coordinator._ring_sessions().latest_accepted_play("device-1")
+    assert play is not None
+    assert play.play_uuid == "uuid-play"
+    assert play.started_at is None
+    assert before <= play.accepted_at <= after
 
 
 @pytest.mark.asyncio
@@ -206,34 +243,30 @@ async def test_an_ambiguous_play_does_not_arm_the_delay(
 
     await coordinator.async_play_sound("device-1")
     assert coordinator._sound_request_uuids == {"device-1": "uuid-maybe"}  # type: ignore[attr-defined]
-    assert "device-1" not in coordinator._sound_play_accepted_at  # type: ignore[attr-defined]
+    assert coordinator._ring_sessions().latest_accepted_play("device-1") is None
 
     await coordinator.async_stop_sound("device-1")
     assert [kind for kind, _ in events] == ["send"]
 
 
 @pytest.mark.asyncio
-async def test_a_stop_three_seconds_after_acceptance_waits_until_twelve(
+async def test_a_stop_three_seconds_after_acceptance_waits_at_most_until_twelve(
     caplog: pytest.LogCaptureFixture,
     events: list[tuple[str, object]],
 ) -> None:
-    """K15: the stop is sent only after the remaining delay, and the wait is logged."""
+    """K15: without a confirmed start the stop waits until twelve, and says so."""
 
     coordinator = _coordinator(
         events,
         uuids={"device-1": "uuid-1"},
-        accepted_at={"device-1": ("uuid-1", time.monotonic() - 3.0)},
+        accepted_at={"device-1": ("uuid-1", 3.0)},
     )
 
     with caplog.at_level(logging.INFO):
         result = await coordinator.async_stop_sound("device-1")
 
     assert result is StopSoundOutcome.CANCELLED
-    assert [kind for kind, _ in events] == ["wait", "send"]
-    delay = events[0][1]
-    assert isinstance(delay, float)
-    assert _MIN_DELAY_S - 3.0 - 0.5 < delay <= _MIN_DELAY_S - 3.0
-    assert events[1] == ("send", "uuid-1")
+    assert events == [("wait", _WAIT_MAX_S - 3.0), ("send", "uuid-1")]
     assert "Stop Sound deferred" in caplog.text
 
 
@@ -246,7 +279,7 @@ async def test_a_stop_thirteen_seconds_after_acceptance_is_sent_at_once(
     coordinator = _coordinator(
         events,
         uuids={"device-1": "uuid-1"},
-        accepted_at={"device-1": ("uuid-1", time.monotonic() - 13.0)},
+        accepted_at={"device-1": ("uuid-1", 13.0)},
     )
 
     result = await coordinator.async_stop_sound("device-1")
@@ -278,7 +311,7 @@ async def test_a_foreign_key_is_not_deferred_by_our_own_recent_play(
     coordinator = _coordinator(
         events,
         uuids={"device-1": "uuid-ours"},
-        accepted_at={"device-1": ("uuid-ours", time.monotonic() - 3.0)},
+        accepted_at={"device-1": ("uuid-ours", 3.0)},
     )
 
     result = await coordinator.async_stop_sound("device-1", "uuid-foreign")
@@ -288,21 +321,50 @@ async def test_a_foreign_key_is_not_deferred_by_our_own_recent_play(
 
 
 @pytest.mark.asyncio
-async def test_an_acceptance_stamp_for_an_older_key_does_not_defer(
+async def test_an_older_confirmed_start_does_not_release_a_newer_play(
     events: list[tuple[str, object]],
 ) -> None:
-    """A stamp left by a previous play does not hold back the stop of a newer key."""
+    """The hold follows the latest accepted play; an older play's start is not it."""
 
     coordinator = _coordinator(
         events,
         uuids={"device-1": "uuid-new"},
-        accepted_at={"device-1": ("uuid-old", time.monotonic() - 3.0)},
+        accepted_at={"device-1": ("uuid-old", 60.0)},
+    )
+    sessions = coordinator._ring_sessions()
+    assert sessions.note_feedback("device-1", "uuid-old", _PUSH3_START) is True
+    sessions.note_play("device-1", "uuid-new", accepted=True, accepted_at=_NOW - 3.0)
+    assert sessions.latest_accepted_play("device-1") == AcceptedPlay(
+        "uuid-new", _NOW - 3.0, None
     )
 
     result = await coordinator.async_stop_sound("device-1")
 
     assert result is StopSoundOutcome.CANCELLED
-    assert events == [("send", "uuid-new")]
+    assert events == [("wait", _WAIT_MAX_S - 3.0), ("send", "uuid-new")]
+
+
+@pytest.mark.asyncio
+async def test_a_confirmed_start_shortens_the_hold_to_the_pause_after_it(
+    events: list[tuple[str, object]],
+) -> None:
+    """Push 3 two seconds after acceptance: the stop leaves 1.5 s after push 3."""
+
+    clock = SimpleNamespace(now=_NOW - 1.0)
+    coordinator = _coordinator(
+        events,
+        uuids={"device-1": "uuid-1"},
+        accepted_at={"device-1": ("uuid-1", 3.0)},
+        clock=clock,
+    )
+    sessions = coordinator._ring_sessions()
+    assert sessions.note_feedback("device-1", "uuid-1", _PUSH3_START) is True
+    clock.now = _NOW
+
+    result = await coordinator.async_stop_sound("device-1")
+
+    assert result is StopSoundOutcome.CANCELLED
+    assert events == [("wait", 0.5), ("send", "uuid-1")]
 
 
 @pytest.mark.asyncio
@@ -313,7 +375,7 @@ async def test_a_suppressed_stop_does_not_wait_first(
 
     coordinator = _coordinator(
         events,
-        accepted_at={"device-1": ("uuid-1", time.monotonic() - 3.0)},
+        accepted_at={"device-1": ("uuid-1", 3.0)},
     )
     coordinator._api_push_ready = lambda: False  # type: ignore[attr-defined]
 
@@ -329,8 +391,8 @@ async def test_the_delay_follows_the_correlation_predicate_when_it_says_no(
 ) -> None:
     """Only a stop ``_stop_would_be_correlated`` vouches for is held back.
 
-    The stamp alone matches here (same key, three seconds old), so a delay that
-    read the stamp without asking the predicate would wait. The predicate is
+    The session alone matches here (same key, accepted three seconds ago), so
+    a hold that read the session without asking the predicate would wait. The predicate is
     the single definition behind the cooldown gate, the CANCELLED outcome and
     this delay; the counterpart in test_coordinator_locate_basics.py pins the
     "yes" direction.
@@ -339,7 +401,7 @@ async def test_the_delay_follows_the_correlation_predicate_when_it_says_no(
     coordinator = _coordinator(
         events,
         uuids={"device-1": "uuid-1"},
-        accepted_at={"device-1": ("uuid-1", time.monotonic() - 3.0)},
+        accepted_at={"device-1": ("uuid-1", 3.0)},
     )
     coordinator._stop_would_be_correlated = lambda _d, _u: False  # type: ignore[method-assign]
 

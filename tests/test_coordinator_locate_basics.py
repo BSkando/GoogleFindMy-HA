@@ -29,6 +29,7 @@ from custom_components.googlefindmy.const import (
     SoundDispatchOutcome,
     StopSoundOutcome,
 )
+from custom_components.googlefindmy.coordinator.ring_sessions import WaitResult
 from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
     DecryptionError,
     OwnerKeyLookupTransientError,
@@ -1365,7 +1366,7 @@ class TestCorrelationPredicateIsShared:
     ``_stop_would_be_correlated`` was extracted precisely because several
     decisions depend on the same question -- may this stop break a
     self-inflicted push cooldown, is an accepted stop CANCELLED, and may it be
-    held back until STOP_SOUND_MIN_DELAY_AFTER_PLAY_S -- and a second, inline
+    held back until the ring start of our play is confirmed -- and a second, inline
     re-derivation at any site is free to drift away from the first. (The
     second decision used to be "may an accepted stop spend the cached key";
     a stop no longer spends it, IRR-CA-STOP-KEEPS-CANCEL-KEY.) These two tests
@@ -1396,18 +1397,18 @@ class TestCorrelationPredicateIsShared:
         coord._api_push_ready.return_value = True
         coord._sound_request_uuids["dev-1"] = "uuid-old"
         coord._sound_request_timestamps["dev-1"] = time.time() - 3600.0
-        coord._sound_play_accepted_at = {"dev-1": ("uuid-old", time.monotonic() - 3.0)}
-        sleep = AsyncMock(return_value=None)
-        monkeypatch.setattr(
-            "custom_components.googlefindmy.coordinator.locate.asyncio.sleep", sleep
+        coord._ring_sessions().note_play(
+            "dev-1", "uuid-old", accepted=True, accepted_at=time.monotonic() - 3.0
         )
+        hold = AsyncMock(return_value=WaitResult.TIMEOUT)
+        monkeypatch.setattr(coord, "_async_hold_stop_until_ring_started", hold)
         coord._stop_would_be_correlated = MagicMock(return_value=True)
         coord.api.async_stop_sound.return_value = SoundDispatchOutcome.ACCEPTED
 
         outcome = await coord.async_stop_sound("dev-1")
 
         assert outcome is StopSoundOutcome.CANCELLED
-        sleep.assert_awaited_once()
+        hold.assert_awaited_once_with("dev-1")
         assert coord._sound_request_uuids["dev-1"] == "uuid-old"
 
 

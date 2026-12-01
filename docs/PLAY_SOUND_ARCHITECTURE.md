@@ -289,7 +289,7 @@ transport as passable. Two limits keep the exception honest:
   when none is running.
 
 `_stop_would_be_correlated()` is the single definition of "correlated" behind
-this gate, the `CANCELLED` outcome and the stop delay
+this gate, the `CANCELLED` outcome and the ring-start hold
 (IRR-CA-STOP-NOT-INTO-RING-START); a second inline derivation at any site is
 the drift the extraction exists to prevent, and
 `tests/test_coordinator_locate_basics.py` pins the sites to it. It used to
@@ -323,16 +323,22 @@ tracker silent -- no BLE advertisements until a long press on its button -- in
 two of two runs (stops 11.8 s and 9.4 s after Nova accepted the play). Stops
 11.6 s or later after acceptance, with the ring already audible, went through
 in four of four. Where the ring was heard it started 5.6 to 10.3 s after
-acceptance. `async_stop_sound` therefore holds a stop back until
-`STOP_SOUND_MIN_DELAY_AFTER_PLAY_S` (12 s) after the acceptance of the play it
-cancels, and logs the wait on INFO. Only our own accepted play arms the delay,
-and only for its own key: a stop without a key, with an aged or foreign key, or
-after an ambiguous play is sent at once, because nothing tells us when that
-ring began. A stop the readiness gate declines is declined at once rather than
-after the wait. Limits: six runs on one tracker model; in one failed run the
-ring had still not started 11.8 s after acceptance, so 12 s is a boundary, not
-a guarantee. Waiting for a confirmed start would be the stronger rule (see the
-measurement below); no such signal is decoded yet.
+acceptance. `async_stop_sound` therefore holds a stop for our own accepted play
+back until its ring start is confirmed: push 3 of the play (inner field 3,
+`executed`) releases it `STOP_SOUND_DELAY_AFTER_RING_START_S` (1.5 s) after
+push 3 arrived, and when no push 3 comes the stop goes out at the latest
+`STOP_SOUND_RING_START_WAIT_MAX_S` (12 s) after the acceptance (BSkando#250).
+A push 3 that arrives later still yields its `ring_start_confirmed` event. The
+release reads only the session data of the latest accepted own play in
+`coordinator/ring_sessions.py` (`accepted_at`, `started_at`); there is no
+"ringing" state. The wait is logged on INFO. A stop without a key, with an aged
+or foreign key, or after an ambiguous play is sent at once, because nothing
+tells us when that ring began. A stop the readiness gate declines is declined
+at once rather than after the wait. Two stops of one device share one task and
+put one stop on the wire; unload and a stopping Home Assistant release every
+held stop as `SUPPRESSED` (never sent). Limits: the 12 s bound comes from six
+runs on one tracker model, and push 3 was measured up to 19.9 s after the
+play, so the bound can release a stop before a late start.
 
 #### Follow-up (not in this change)
 
@@ -415,7 +421,7 @@ and action 5 was observed to stop the ring:
 | Ring | action 31 `startSound`, scope `device.canonicId` | phone action 1, empty message, scope field 1 = Android ID, type ANDROID |
 | Stop | action 32 `stopSound` with the cancel key | phone action 5, empty message, fresh request UUID, no cancel key |
 | Stop outcome | `CANCELLED` only with our own fresh key, otherwise `UNCORRELATED` | device-scoped: an accepted stop is `CANCELLED`, `classify_stop_correlation` returns `None` |
-| Ring-start hold | `STOP_SOUND_MIN_DELAY_AFTER_PLAY_S` for our own key | not applied |
+| Ring-start hold | push 3 + `STOP_SOUND_DELAY_AFTER_RING_START_S`, at most `STOP_SOUND_RING_START_WAIT_MAX_S`, for our own key | not applied |
 | Retries | `NOVA_MAX_RETRIES` | none for 408, 429, 5xx and network failures (`max_retries=0`); after a 401 one token refresh and one resend (`max_auth_resends=1`), no wait longer than 9 s for a refresh elsewhere |
 | Capability | `can_ring` if known, otherwise optimistic | `can_ring` (action 1) and `can_stop_ring` (action 5) from `supportedActions`, never optimistic |
 | Before the POST | the action token | readiness gate of the entry's push channel (`async_ensure_phone_channel`); not ready means `NOT_SENT` |

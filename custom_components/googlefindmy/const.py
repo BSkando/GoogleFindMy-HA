@@ -153,8 +153,8 @@ class PlaySoundResult:
 # Stop Sound outcome
 # --------------------------------------------------------------------------------------
 
-# Earliest point, in seconds after Nova ACCEPTED our own play, at which a stop
-# for that play is put on the wire. An earlier stop is held back until then.
+# Longest wait, in seconds after Nova ACCEPTED our own play, for the confirmed
+# ring start before a stop for that play is put on the wire anyway (V-2).
 #
 # Measured, not derived, and with a stated limit. In a live series against a
 # moto tag 2 (2026-10-17/18) a stop that reached the tracker around the moment
@@ -167,9 +167,18 @@ class PlaySoundResult:
 # in one of the failed runs the ring had still not begun 11.8 s after
 # acceptance. It is a boundary drawn from six runs on one tracker model, not a
 # protocol constant, and Nova queues commands, so a ring may start later than
-# any value here. Waiting for a confirmed start would be the stronger rule; no
-# such signal is decoded yet.
-STOP_SOUND_MIN_DELAY_AFTER_PLAY_S: Final = 12.0
+# any value here. The confirmed start (push 3, inner field #3) now ends the
+# wait; this value only bounds it when no confirmation arrives (BSkando#250).
+STOP_SOUND_RING_START_WAIT_MAX_S: Final = 12.0
+
+# Pause, in seconds after the confirmed ring start (push 3, inner field #3),
+# before a held-back stop goes out (V-1). In three runs on two models
+# (Trackcard One, moto tag 2) push 3 arrived between 0.2 s before and 1.6 s
+# after the audible start (hearing tolerance about 2 s), so 1.5 s after push 3
+# lands about 1.3 s or more after the start. A stop at the very moment a ring
+# started left a moto tag 2 silent until a button press, twice; stops into a
+# running ring went through. Measurement plus convention, not a protocol value.
+STOP_SOUND_DELAY_AFTER_RING_START_S: Final = 1.5
 
 
 class StopSoundOutcome(StrEnum):

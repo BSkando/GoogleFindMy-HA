@@ -336,7 +336,15 @@ message EncryptedUserSecrets {
 }
 
 message LocationInformation {
+  bytes locationInformationField1 = 1; // Meaning unknown, observed 2026-11-30 to 2026-12-01 (n=2 models, 4 rings): present in sound acknowledgement pushes; field 1 after start, field 2 after stop and after a start that did not ring; inner #1 len=2 accepted, inner #3 executed (start len=3, stop len=0); after the failed start field 2 len=6 with inner #2 len=4 (one model); form: LocationInformationActionStatus
+  bytes locationInformationField2 = 2; // Meaning unknown, observed 2026-11-30 to 2026-12-01 (n=2 models, 4 rings): present in sound acknowledgement pushes; field 1 after start, field 2 after stop and after a start that did not ring; inner #1 len=2 accepted, inner #3 executed (start len=3, stop len=0); after the failed start field 2 len=6 with inner #2 len=4 (one model); form: LocationInformationActionStatus
   LocationsAndTimestampsWrapper reports = 3;
+}
+
+// Form of the two outer fields 1 and 2 of `LocationInformation` (sound acknowledgement).
+// Declared without fields on purpose: the inner fields stay unknown, so the schema-drift
+// log shows their numbers, wire types and lengths. Read only by `sound_action_feedback_of`.
+message LocationInformationActionStatus {
 }
 
 message LocationsAndTimestampsWrapper {

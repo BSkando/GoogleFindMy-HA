@@ -10,6 +10,7 @@ Methods moved here:
 - async_locate_device: Locate a device using the native async API
 - async_play_sound: Play sound on a device
 - async_stop_sound: Stop sound on a device
+- note_sound_feedback / subscribe_ring_events: ring events from push 3
 """
 
 from __future__ import annotations
@@ -18,8 +19,8 @@ import asyncio
 import logging
 import math
 import time
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import ClientConnectionError, ClientError
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
@@ -28,7 +29,8 @@ from .._reauth_reason import ReauthReasonCode
 from ..Auth.log_safety import describe_exception, exception_origin
 from ..const import (
     DEFAULT_MIN_POLL_INTERVAL,
-    STOP_SOUND_MIN_DELAY_AFTER_PLAY_S,
+    STOP_SOUND_DELAY_AFTER_RING_START_S,
+    STOP_SOUND_RING_START_WAIT_MAX_S,
     PlaySoundOutcome,
     SoundDispatchOutcome,
     StopSoundOutcome,
@@ -66,6 +68,10 @@ from .helpers.locate_clock import (
     ensure_locate_stamps,
     stamp_on_dispatch,
 )
+from .ring_sessions import RingEvent, RingSessions, WaitResult
+
+if TYPE_CHECKING:
+    from ..ProtoDecoders.decoder import SoundActionFeedback
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1058,8 +1064,8 @@ class LocateOperations(_MixinBase):
         same answer and must never drift apart: whether the stop may break a
         self-inflicted push cooldown (IRR-CA-STOP-BREAKS-SELF-INFLICTED-COOLDOWN),
         whether an accepted stop is reported as ``CANCELLED``, and whether the
-        stop may be held back until STOP_SOUND_MIN_DELAY_AFTER_PLAY_S after the
-        play it cancels. The key itself is never spent by a stop
+        stop may be held back until the ring of our latest accepted play has
+        started (IRR-CA-STOP-NOT-INTO-RING-START). The key itself is never spent by a stop
         (IRR-CA-STOP-KEEPS-CANCEL-KEY); that used to be the second decision
         (IRR-CA-POP-ON-CORRELATED-CANCEL-ONLY, superseded).
         """
@@ -1117,38 +1123,175 @@ class LocateOperations(_MixinBase):
             return StopSoundUncorrelatedReason.NO_KEY
         return StopSoundUncorrelatedReason.AGED_KEY
 
-    async def _async_hold_stop_until_ring_started(
-        self, device_id: str, request_uuid: str
-    ) -> None:
-        """Hold a stop for our own play back until STOP_SOUND_MIN_DELAY_AFTER_PLAY_S.
+    def _ring_sessions(self) -> RingSessions:
+        """Return the ring sessions of this coordinator, created on first use.
+
+        Created lazily rather than in ``__init__``, because many tests build
+        the coordinator via ``__new__`` and never run ``__init__`` (EE-24).
+        In memory only: the sessions decide how long a stop for our own play
+        is held back (IRR-CA-STOP-NOT-INTO-RING-START) and which push 3 becomes
+        a ring event. A restart or a config-entry reload starts them empty, so
+        a stop right after a reload is sent at once and a push 3 for a play
+        sent before it yields no event. After :meth:`RingSessions.close` the
+        closed instance stays in place, so nothing is recreated during unload.
+        """
+        sessions: RingSessions | None = getattr(self, "_ring_sessions_store", None)
+        if sessions is None:
+            sessions = RingSessions(listen_max_s=SOUND_UUID_MAX_AGE_S)
+            self._ring_sessions_store = sessions
+        return sessions
+
+    def note_sound_feedback(
+        self,
+        device_id: str,
+        request_uuid: str,
+        feedback: SoundActionFeedback,
+    ) -> bool:
+        """Feed one decoded sound acknowledgement; return ``True`` on a ring event.
+
+        Only push 3 (``feedback.executed is True``) for one of our own request
+        IDs emits an event, synchronously to the subscribers, before this
+        returns. Never raises: the push receiver must not fail on a defect in
+        this bookkeeping.
+        """
+        try:
+            return self._ring_sessions().note_feedback(
+                device_id, request_uuid, feedback
+            )
+        except Exception as err:  # noqa: BLE001 - must never reach the receiver
+            _LOGGER.warning(
+                "Sound acknowledgement could not be processed (%s)",
+                describe_exception(err),
+            )
+            return False
+
+    def subscribe_ring_events(
+        self, device_id: str, callback: Callable[[RingEvent], None]
+    ) -> Callable[[], None]:
+        """Call ``callback`` for each ring event of ``device_id``; return unsubscribe.
+
+        Never raises; on a defect the subscription is a no-op. There is no
+        query for a "ringing" state: an event says that a push arrived,
+        nothing about the state afterwards (P-1).
+        """
+        try:
+            return self._ring_sessions().subscribe(device_id, callback)
+        except Exception as err:  # noqa: BLE001 - entity setup must not fail here
+            _LOGGER.warning(
+                "Ring events could not be subscribed (%s)", describe_exception(err)
+            )
+            return lambda: None
+
+    def _tracker_stops(self) -> dict[str, asyncio.Task[StopSoundOutcome]]:
+        """Return the shared in-flight tracker stops per device, created lazily."""
+        stops: dict[str, asyncio.Task[StopSoundOutcome]] | None = getattr(
+            self, "_pending_tracker_stops", None
+        )
+        if stops is None:
+            stops = {}
+            self._pending_tracker_stops = stops
+        return stops
+
+    async def _async_close_ring_sessions(self) -> None:
+        """Release every stop waiting for a ring start; idempotent.
+
+        Runs on unload (``async_shutdown``) and when Home Assistant stops
+        (``_async_on_hass_stop``), because a stopping core does not unload
+        entries (EE-49). The sessions are closed first, so every wait ends
+        with ``CLOSED`` and a timer left behind cannot fire. Then the shared
+        stop tasks are cancelled and awaited: a stop still held back ends as
+        ``SUPPRESSED`` (never sent), one already on the wire as ``FAILED``
+        (it may have left). Every caller returns once its task settled.
+        """
+        self._ring_sessions().close()
+        stops = getattr(self, "_pending_tracker_stops", None)
+        tasks = [task for task in (stops or {}).values() if not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _closed_by_us(self) -> bool:
+        """Return True if a cancellation of a stop task came from our own close.
+
+        Only :meth:`_async_close_ring_sessions` cancels a shared stop task
+        after closing the sessions; every other cancellation (a core shutdown
+        cancelling all tasks, a test) is propagated unchanged. When it is ours,
+        the cancellation is withdrawn so the task can report an outcome.
+        """
+        if not self._ring_sessions().closed:
+            return False
+        # Only ever called inside the shared stop task, so there is a task.
+        cast("asyncio.Task[StopSoundOutcome]", asyncio.current_task()).uncancel()
+        return True
+
+    async def _async_hold_stop_until_ring_started(self, device_id: str) -> WaitResult:
+        """Hold a stop for our own play back until its ring has started.
 
         A stop that reaches the tracker around the moment its ring starts can
-        leave the tracker silent until its button is pressed (measured twice,
-        see the constant). Only a stop for the play whose acceptance we stamped
-        is held: the stamp must carry the key that is about to be sent.
-        Everything else -- no key, an aged key, a foreign key, an ambiguous
-        play -- has no known start and goes out at once.
+        leave the tracker silent until its button is pressed
+        (IRR-CA-STOP-NOT-INTO-RING-START). The hold reads only the session data
+        of the latest accepted own play (``accepted_at``, ``started_at``), never
+        an ambiguous one (CA-4), and keeps no state of its own (P-3):
 
-        Called after the readiness gate, so a stop that is going to be
-        SUPPRESSED is declined at once instead of after the wait.
+        * push 3 already arrived: wait until ``started_at`` + V-1
+          (``STOP_SOUND_DELAY_AFTER_RING_START_S``), or not at all if that has
+          passed;
+        * no push 3 yet: wait for it, at most until ``accepted_at`` + V-2
+          (``STOP_SOUND_RING_START_WAIT_MAX_S``); if it comes, continue until
+          ``started_at`` + V-1, also past ``accepted_at`` + V-2;
+        * no accepted own play in the listening window: no wait.
+
+        Returns ``STARTED`` when the release follows a confirmed start,
+        ``TIMEOUT`` when it follows V-2 or there is nothing to wait for, and
+        ``CLOSED`` when the sessions are closed (unload or HA stop); the caller
+        must not send then. Called after the readiness gate, so a stop that is
+        going to be SUPPRESSED is declined at once instead of after the wait.
         """
-        accepted_stamps = getattr(self, "_sound_play_accepted_at", None)
-        if not accepted_stamps:
-            return
-        stamp = accepted_stamps.get(device_id)
-        if stamp is None or stamp[0] != request_uuid:
-            return
-        remaining = STOP_SOUND_MIN_DELAY_AFTER_PLAY_S - (time.monotonic() - stamp[1])
-        if remaining <= 0:
-            return
-        # INFO, because the user notices it: the ring goes on for this long
-        # after the press. No device identifier, as in the can_ring warning.
-        _LOGGER.info(
-            "Stop Sound deferred by %.1f s: a stop that reaches the tracker "
-            "while its ring is starting can leave the tracker unresponsive",
-            remaining,
-        )
-        await asyncio.sleep(remaining)
+        sessions = self._ring_sessions()
+        if sessions.closed:
+            return WaitResult.CLOSED
+        play = sessions.latest_accepted_play(device_id)
+        if play is None:
+            return WaitResult.TIMEOUT
+        started_at = play.started_at
+        logged = False
+        if started_at is None:
+            deadline = play.accepted_at + STOP_SOUND_RING_START_WAIT_MAX_S
+            remaining = deadline - sessions.now()
+            if remaining <= 0:
+                return WaitResult.TIMEOUT
+            # INFO, because the user notices it: the ring goes on for this long
+            # after the press. No device identifier, as in the can_ring warning.
+            _LOGGER.info(
+                "Stop Sound deferred until the tracker confirms the ring start "
+                "(at most %.1f s): a stop that reaches the tracker while its "
+                "ring is starting can leave the tracker unresponsive",
+                remaining,
+            )
+            logged = True
+            result = await sessions.async_wait_started(play.play_uuid, deadline)
+            if result is not WaitResult.STARTED:
+                return result
+            started_at = sessions.started_at(play.play_uuid)
+            if started_at is None:
+                # Forgotten between the event and this step (device removed).
+                return WaitResult.TIMEOUT
+        remaining = started_at + STOP_SOUND_DELAY_AFTER_RING_START_S - sessions.now()
+        if remaining > 0:
+            _LOGGER.log(
+                logging.DEBUG if logged else logging.INFO,
+                "Stop Sound deferred by %.1f s after the confirmed ring start: a "
+                "stop that reaches the tracker while its ring is starting can "
+                "leave the tracker unresponsive",
+                remaining,
+            )
+            result = await sessions.async_wait_until(
+                started_at + STOP_SOUND_DELAY_AFTER_RING_START_S
+            )
+            if result is WaitResult.CLOSED:
+                return result
+        return WaitResult.STARTED
 
     async def async_play_sound(self, device_id: str) -> PlaySoundOutcome:
         """Play sound on a device using the native async API (no executor).
@@ -1223,6 +1366,9 @@ class LocateOperations(_MixinBase):
             )
             return PlaySoundOutcome.SUPPRESSED
         try:
+            # Registered before the request, so a push 3 that overtakes the
+            # HTTP answer is buffered and replayed by note_play below (CA-2).
+            self._ring_sessions().note_play_pending(device_id)
             play = await self.api.async_play_sound(device_id)
             # Taken before any further await, so the stamp stays as close to
             # Nova's acceptance as this process can observe it.
@@ -1234,6 +1380,16 @@ class LocateOperations(_MixinBase):
             # the presence of a key -- that out-of-band inference is what
             # IRR-CA-SOUND-FAILURE-CLASS removed.
             ok, request_uuid = play.accepted, play.cancel_key
+            # Register THIS play with the ring sessions before anything else
+            # awaits (EE-47, CA-2): an accepted play arms the stop hold for its
+            # own start ID, an ambiguous one (ok=False with a key) can still
+            # ring and emit its event but proves no start time, so it never
+            # holds a stop back (CA-4, AE-4). A buffered push 3 for this ID is
+            # replayed here.
+            if request_uuid is not None:
+                self._ring_sessions().note_play(
+                    device_id, request_uuid, accepted=ok, accepted_at=answered_at
+                )
             # Decide whether to (over)write the cached Stop cancel key.
             # api.async_play_sound returns a non-None UUID in exactly the two
             # cases where a ring may be active and Stop needs the key: (1) the
@@ -1273,15 +1429,6 @@ class LocateOperations(_MixinBase):
                     "Stored Play Sound UUID for %s: %s", device_id, request_uuid
                 )
                 await self._async_save_sound_uuids()
-            # Arm the stop delay (STOP_SOUND_MIN_DELAY_AFTER_PLAY_S) for THIS
-            # play only, and only once Nova accepted it: an ambiguous play
-            # proves no start time, so a stop for it is never held back. The
-            # stamp carries the key it belongs to, so a stamp left behind by an
-            # older play cannot delay the stop of a newer one.
-            if ok and request_uuid is not None:
-                accepted_stamps = getattr(self, "_sound_play_accepted_at", None)
-                if accepted_stamps is not None:
-                    accepted_stamps[device_id] = (request_uuid, answered_at)
             # Only a transport that gave us no usable answer is a push problem.
             # A server rejection (401/403/5xx), a rate limit, a missing local
             # action token and a bug of our own all reached this point as the
@@ -1523,6 +1670,50 @@ class LocateOperations(_MixinBase):
                 # itself.
                 return StopSoundOutcome.SUPPRESSED
 
+        # Two stops of one device put ONE stop on the wire (R-7): every caller
+        # after the readiness gate joins the in-flight stop of its device, and
+        # every caller, the first included, waits on it through
+        # ``asyncio.shield``. Cancelling one caller (a service call that gave
+        # up) therefore never cancels the stop the others wait for (CA-3). The
+        # task is a plain loop task held here and settled by
+        # ``_async_close_ring_sessions``; a joining caller's own key does not
+        # start a second stop, the shared outcome is its outcome.
+        stops = self._tracker_stops()
+        task = stops.get(device_id)
+        if task is None:
+            task = asyncio.get_running_loop().create_task(
+                self._async_run_tracker_stop(
+                    device_id, request_uuid_to_use, used_own_fresh_key
+                ),
+                name="googlefindmy_tracker_stop_sound",
+            )
+            stops[device_id] = task
+
+            def _forget(_done: asyncio.Task[StopSoundOutcome]) -> None:
+                # A device has at most one entry: it is created only while
+                # none exists and removed only here, so it is this task.
+                stops.pop(device_id, None)
+
+            task.add_done_callback(_forget)
+        else:
+            _LOGGER.debug(
+                "Stop Sound for %s joins the stop already in progress", device_id
+            )
+        return await asyncio.shield(task)
+
+    async def _async_run_tracker_stop(
+        self,
+        device_id: str,
+        request_uuid_to_use: str | None,
+        used_own_fresh_key: bool,
+    ) -> StopSoundOutcome:
+        """Resolve the key, hold for the ring start, send one tracker stop.
+
+        Runs as the shared stop task of ``async_stop_sound`` after its
+        readiness gate. ``request_uuid_to_use`` is already normalised and
+        ``used_own_fresh_key`` is the answer of ``_stop_would_be_correlated``
+        for it.
+        """
         cached_uuid_was_expired = False
         if request_uuid_to_use is None:
             cached_uuid = self._sound_request_uuids.get(device_id)
@@ -1610,9 +1801,20 @@ class LocateOperations(_MixinBase):
                 )
 
         if used_own_fresh_key and request_uuid_to_use is not None:
-            await self._async_hold_stop_until_ring_started(
-                device_id, request_uuid_to_use
-            )
+            try:
+                hold = await self._async_hold_stop_until_ring_started(device_id)
+            except asyncio.CancelledError:
+                if not self._closed_by_us():
+                    raise
+                hold = WaitResult.CLOSED
+            if hold is WaitResult.CLOSED:
+                # Unload or HA stop while held back: nothing left this machine,
+                # and the remedy is to try again once the entry is back (AE-8).
+                _LOGGER.debug(
+                    "Stop Sound for %s not sent: the integration is unloading",
+                    device_id,
+                )
+                return StopSoundOutcome.SUPPRESSED
 
         try:
             stop_outcome = await self.api.async_stop_sound(
@@ -1652,6 +1854,16 @@ class LocateOperations(_MixinBase):
             # An aged key was sent unproven, so it is not trusted -- and, like
             # every key, not spent: it remains the best handle a retry has.
             return StopSoundOutcome.UNCORRELATED
+        except asyncio.CancelledError:
+            if not self._closed_by_us():
+                raise
+            # Cancelled by unload or HA stop while on the wire: the request may
+            # have reached Nova, so this is not SUPPRESSED ("not sent").
+            _LOGGER.debug(
+                "Stop Sound for %s cancelled on the wire: the integration is unloading",
+                device_id,
+            )
+            return StopSoundOutcome.FAILED
         except ConfigEntryAuthFailed as auth_exc:
             self._set_auth_state(
                 failed=True, reason=f"Auth failed during stop_sound: {auth_exc}"

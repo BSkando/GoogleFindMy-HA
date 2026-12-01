@@ -579,6 +579,8 @@ _EXPECTED_FORM_FIELDS = frozenset(
         "DeviceRegistration.lostModeInformation",
         "DeviceMetadata.fetchTime",
         "DeviceRegistration.registrationField40",
+        "LocationInformation.locationInformationField1",
+        "LocationInformation.locationInformationField2",
     }
 )
 
@@ -631,6 +633,49 @@ def test_known_forms_produce_no_entries() -> None:
     device.supportedActions.append(_locate_action())
 
     assert uft.describe_unknown_fields(device) == []
+
+
+_SOUND_STATUS_PATH = "DeviceUpdate.deviceMetadata.information.locationInformation"
+
+
+def _sound_update(field_name: str, inner: bytes) -> DeviceUpdate_pb2.DeviceUpdate:
+    update = DeviceUpdate_pb2.DeviceUpdate()
+    setattr(update.deviceMetadata.information.locationInformation, field_name, inner)
+    return update
+
+
+@pytest.mark.parametrize(
+    ("field_name", "inner_hex", "number", "display"),
+    [
+        # Synthetic payloads: 0xa5 is neither printable text nor a clean parse.
+        pytest.param("locationInformationField1", "0a02a5a5", 1, "len=2", id="F1-i1"),
+        pytest.param(
+            "locationInformationField1", "1a03a5a5a5", 3, "len=3", id="F1-i3-len3"
+        ),
+        pytest.param("locationInformationField2", "1a00", 3, "len=0", id="F2-i3-len0"),
+    ],
+)
+def test_sound_status_inner_field_shows_number_and_length_only(
+    field_name: str, inner_hex: str, number: int, display: str
+) -> None:
+    """The form keeps the inner fields unknown: number, wire type, length (A8)."""
+    _free(DeviceUpdate_pb2.LocationInformationActionStatus, number)
+    update = _sound_update(field_name, bytes.fromhex(inner_hex))
+    assert uft.describe_unknown_fields(update) == [
+        (f"{_SOUND_STATUS_PATH}.{field_name}.#{number}", "len", display)
+    ]
+
+
+def test_sound_status_inner_field_never_shows_its_bytes() -> None:
+    """A parseable inner payload adds one schemaless level, still without values."""
+    number = _free(DeviceUpdate_pb2.LocationInformationActionStatus, 3)
+    inner = _ld(number, _vf(5, 200))
+    update = _sound_update("locationInformationField1", inner)
+    ((path, wire, display),) = uft.describe_unknown_fields(update)
+    assert path == f"{_SOUND_STATUS_PATH}.locationInformationField1.#3"
+    assert wire == "len"
+    assert display == "len=3 msg{#5=varint}"
+    assert "200" not in display
 
 
 def test_unknown_action_shows_path() -> None:
