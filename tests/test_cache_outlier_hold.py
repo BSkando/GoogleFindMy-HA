@@ -1774,3 +1774,119 @@ def test_every_writer_of_the_hold_store_is_known() -> None:
 
     assert outside == []
     assert found == _HOLD_STORE_INVENTORY
+
+
+# --- Option outlier_hold_enabled (AP7, L8, V-A1) ---
+
+
+@pytest.mark.asyncio
+async def test_option_off_restores_base_behaviour(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Switched off, B2 is published and C2 fuses with it, as before the hold."""
+    from tests.helpers.config_entries_stub import make_config_entry
+
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    coord.config_entry = make_config_entry(
+        entry_id="hold-off", data={}, options={"outlier_hold_enabled": False}
+    )
+    a = _foreign(A_26, 13.53, T0)
+    b2 = _foreign(B2_26, 116.0, T0 + 1149)
+    c2 = _foreign(C2_26, 63.35, T0 + 2300)
+    _push(coord, freezer, T0 + 172, a)
+    after_b2 = _push(coord, freezer, T0 + 1172, b2)
+    after_c2 = _push(coord, freezer, T0 + 2685, c2)
+
+    assert after_b2["last_seen"] == T0 + 1149, "B2 was held although the option is off"
+    assert (
+        _distance_m((after_b2["latitude"], after_b2["longitude"]), _place(*B2_26))
+        <= 0.01
+    )
+    published = (after_c2["latitude"], after_c2["longitude"])
+    assert _distance_m(published, FUSED_B2_C2) <= 0.01, (
+        f"published {published} is {_distance_m(published, FUSED_B2_C2):.2f} m "
+        "from the B2+C2 fusion"
+    )
+    assert _hold_store(coord) == {}
+    assert coord.stat_counts["outlier_holds"] == 0
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        (None, True),
+        (SimpleNamespace(options=None), True),
+        (SimpleNamespace(options={}), True),
+        (SimpleNamespace(options={"outlier_hold_enabled": False}), False),
+        (SimpleNamespace(options={"outlier_hold_enabled": True}), True),
+    ],
+    ids=["no-entry", "no-options", "key-missing", "off", "on"],
+)
+def test_outlier_hold_switch_reads_the_options_live(entry: Any, expected: bool) -> None:
+    """The switch defaults to on and follows ``entry.options`` (L8)."""
+    from custom_components.googlefindmy.coordinator.cache import _outlier_hold_enabled
+
+    coord = SimpleNamespace(config_entry=entry)
+    assert _outlier_hold_enabled(coord) is expected
+
+
+@pytest.mark.asyncio
+async def test_settings_change_schedules_reload_and_new_coordinator_has_no_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Turning the option off in the real settings step reloads the entry (V-A1).
+
+    The reload builds a new coordinator, and a new coordinator starts without
+    any hold: a held report is dropped, not published.
+    """
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from custom_components.googlefindmy.const import TRACKER_SUBENTRY_KEY
+    from custom_components.googlefindmy.coordinator.cache import _outlier_hold_enabled
+    from tests.helpers.config_entries_stub import make_config_entry
+    from tests.test_options_flow_subentries import _build_flow, _EntryStub
+
+    entry = _EntryStub()
+    entry.add_subentry(key=TRACKER_SUBENTRY_KEY, title="Core")
+    flow = await _build_flow(entry)
+
+    result = await flow.async_step_settings({"outlier_hold_enabled": False})
+
+    assert result["type"] == "create_entry"
+    assert result["data"]["outlier_hold_enabled"] is False
+    manager = flow.hass.config_entries
+    assert manager.scheduled_reloads == [entry.entry_id]
+
+    class _Cache:
+        async def async_get_cached_value(self, _key: str) -> None:
+            return None
+
+        async def async_set_cached_value(self, _key: str, _value: Any) -> None:
+            return None
+
+    class _Hass:
+        def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+            self.loop = loop
+            self.data: dict[str, Any] = {}
+
+        def async_create_task(self, coro: Any, *, name: str | None = None) -> Any:
+            return self.loop.create_task(coro)
+
+    monkeypatch.setattr(
+        "custom_components.googlefindmy.coordinator."
+        "GoogleFindMyCoordinator._async_load_stats",
+        AsyncMock(return_value=None),
+    )
+    reloaded = GoogleFindMyCoordinator(
+        _Hass(asyncio.get_running_loop()),  # type: ignore[arg-type]
+        cache=_Cache(),
+    )
+    reloaded.config_entry = make_config_entry(
+        entry_id=entry.entry_id, data={}, options=dict(result["data"])
+    )
+    assert reloaded._device_outlier_hold == {}
+    assert _outlier_hold_enabled(reloaded) is False

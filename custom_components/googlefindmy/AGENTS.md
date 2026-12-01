@@ -392,6 +392,26 @@ after a restart the first repeat of a report is fused once per device, then the 
 a trusted takeover, markers, purge, priming, shared devices) and `tests/test_device_tracker_tick_writes.py::test_redelivered_report_is_reported_not_changed`
 (the repeat is a `state_reported`, not a `state_changed`, through the real state machine).
 
+**Outlier hold.** A single crowd-sourced report that every gate of the fusion has accepted can still be held instead of published:
+`coordinator/cache.py::_outlier_hold_intercepts` holds it when `coordinator/helpers/geo.py::outlier_hold_criteria_met` is met
+(coarser than `OUTLIER_HOLD_MIN_ACCURACY_M`, much less accurate than the reliable, fresh predecessor, at most
+`OUTLIER_HOLD_MAX_DISTANCE_FACTOR` radii away) and the report would take the tracker out of the zone the predecessor is in. The
+device's own reports, trusted rows and substituted radii are never held. The next report of the device resolves the hold after it
+has committed (`_settle_outlier_hold`): outside the zone as well confirms the departure, back inside discards the held report.
+Without a further report, `_release_due_outlier_holds` (first step of every tick in `polling.py`) publishes it after
+`OUTLIER_HOLD_TIMEOUT_S`, unfused and marked unconfirmed, so the next overlapping report is not averaged with it. Shared devices
+that adopt such a row in `_propagate_location_to_shared_devices` take over the source's note through `_mirror_unconfirmed_note`
+(the timeout is counted once, on the source). The counters `outlier_holds`, `outlier_hold_confirms`, `outlier_hold_discards` and
+`outlier_hold_timeouts` add up within one run only: the counters are persisted, `_device_outlier_hold` is not. Lifecycle: the store
+starts empty in `GoogleFindMyCoordinator.__init__` and is never saved, so a restart or reload drops a held report without
+publishing it; `purge_device` and `prime_device_location_cache` drop the device's entry as well, and none of these drops counts as
+a discard. The option `outlier_hold_enabled` (default on) is read live by `_outlier_hold_enabled` and only stops new holds. A
+change in the settings step asks for a reload through `_schedule_claimed_reload`, so turning it off (or changing any other setting)
+drops a held report once the reload runs; where the step schedules none (another owner already holds the reload, or the entry has
+no usable lever), a pending hold is resolved or released as usual. The
+functions allowed to name the store are pinned in `_HOLD_STORE_INVENTORY` of `tests/test_cache_outlier_hold.py`; a new one is
+added there with its reason.
+
 ### Authentication failure propagation
 
 When a location decrypt/FCM callback encounters `SpotApiEmptyResponseError`, store the exception on the callback context and

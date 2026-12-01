@@ -32,10 +32,12 @@ from ..const import (
     DATA_EID_RESOLVER,
     DEFAULT_ACCURACY_GATE_ENABLED,
     DEFAULT_MAX_PLAUSIBLE_SPEED_MPS,
+    DEFAULT_OUTLIER_HOLD_ENABLED,
     DEFAULT_ROUNDTRIP_CONFIRM,
     DEFAULT_SPEED_GATE_ENABLED,
     DOMAIN,
     OPT_ACCURACY_GATE_ENABLED,
+    OPT_OUTLIER_HOLD_ENABLED,
     OPT_ROUNDTRIP_CONFIRM,
     OPT_SPEED_GATE_ENABLED,
     ROUND_TRIP_ANCHOR_RADIUS_M,
@@ -624,6 +626,21 @@ def _mirror_unconfirmed_note(
         store[target_id] = {"state": _HOLD_UNCONFIRMED, "last_seen": seen}
 
 
+def _outlier_hold_enabled(coord: Any) -> bool:
+    """Read the outlier hold switch live, like the gate options (L8).
+
+    Switching it off needs no branch of its own: a change in the settings
+    step asks for a reload of the entry, and the new coordinator starts
+    without a hold, so a held report is dropped (V-A1). Without a reload a
+    pending hold is resolved or released as usual; only new holds stop.
+    """
+    entry = getattr(coord, "config_entry", None)
+    options = getattr(entry, "options", None)
+    if not isinstance(options, Mapping):
+        return DEFAULT_OUTLIER_HOLD_ENABLED
+    return bool(options.get(OPT_OUTLIER_HOLD_ENABLED, DEFAULT_OUTLIER_HOLD_ENABLED))
+
+
 def _outlier_hold_intercepts(
     coord: Any,
     device_id: str,
@@ -685,6 +702,10 @@ def _outlier_hold_intercepts(
         new_data["_outlier_hold_resolution"] = _resolution_of(
             hass, device_id, entry, (n_lat, n_lon), raw.get("accuracy")
         )
+        return False
+    # The switch only stops new holds; a hold that is already pending is
+    # resolved above as usual (none survives the reload a change causes).
+    if not _outlier_hold_enabled(coord):
         return False
     if exempt:
         return False

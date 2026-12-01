@@ -34,6 +34,8 @@ NEW_KEYS: tuple[str, ...] = (
     "issues.automatic_polling_default_off.fix_flow.step.confirm.description",
     "issues.automatic_polling_default_off.fix_flow.step.confirm.submit",
     "config.flow_title",
+    "options.step.settings.data.outlier_hold_enabled",
+    "options.step.settings.data_description.outlier_hold_enabled",
 )
 
 # The discovery card title is the account address alone; there is no word to
