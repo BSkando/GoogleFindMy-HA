@@ -2895,7 +2895,7 @@ class GoogleFindMyCoordinator(
         # Round-trip anchor shares the same lifecycle as the location caches above.
         self._round_trip_anchors.pop(device_id, None)
         # The outlier hold belongs to the purged device; its held report was never
-        # published and is dropped with it (L10), without counting a discard.
+        # published and is dropped with it, without counting a discard.
         hold_store = getattr(self, "_device_outlier_hold", None)
         if hold_store is not None:
             hold_store.pop(device_id, None)

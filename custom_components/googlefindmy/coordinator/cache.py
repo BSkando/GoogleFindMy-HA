@@ -585,7 +585,7 @@ def _settle_outlier_hold(  # noqa: PLR0913
     # A commit that carries the unconfirmed position on (a push without
     # coordinates, a semantic poll) gives the row a new ``last_seen``; the
     # no-fusion note follows it, or the next report would be fused with the
-    # position nobody confirmed (L5).
+    # position nobody confirmed.
     note = "last_seen" if unconfirmed else "unconfirmed_last_seen"
     if (
         entry.get(note) is not None
@@ -602,7 +602,7 @@ def _mirror_unconfirmed_note(
 
     The propagation copies the source's committed row to its siblings, so a
     sibling shows the same position and must not fuse its next report with it
-    while nobody has confirmed it (L5). A sibling holding a report of its own
+    while nobody has confirmed it. A sibling holding a report of its own
     keeps the hold and carries the note, as a new hold over an unconfirmed row
     does. When the adopted row is not unconfirmed, the sibling's note ends,
     because the row it named was just replaced: an ``unconfirmed`` entry is
@@ -627,11 +627,11 @@ def _mirror_unconfirmed_note(
 
 
 def _outlier_hold_enabled(coord: Any) -> bool:
-    """Read the outlier hold switch live, like the gate options (L8).
+    """Read the outlier hold switch live, like the gate options.
 
     Switching it off needs no branch of its own: a change in the settings
     step asks for a reload of the entry, and the new coordinator starts
-    without a hold, so a held report is dropped (V-A1). Without a reload a
+    without a hold, so a held report is dropped. Without a reload a
     pending hold is resolved or released as usual; only new holds stop.
     """
     entry = getattr(coord, "config_entry", None)
@@ -1297,7 +1297,7 @@ class CacheOperations(_MixinBase):
         return row
 
     def _release_due_outlier_holds(self) -> None:
-        """Publish held reports nobody resolved within the timeout (L4).
+        """Publish held reports nobody resolved within the timeout.
 
         Called first in every coordinator tick. Published as they arrived: not
         fused, with their own ``last_seen`` and without a second pass through
@@ -1339,14 +1339,14 @@ class CacheOperations(_MixinBase):
                 landed = after is not None and after.get("state") == _HOLD_UNCONFIRMED
             if landed:
                 continue
-            self.increment_stat("outlier_hold_discards")  # superseded (V-A5 (c))
+            self.increment_stat("outlier_hold_discards")  # superseded
             carried = entry.get("unconfirmed_last_seen")
             if carried is not None and device_id not in store:
                 # the published row is still the unconfirmed one: keep the note
                 store[device_id] = {"state": _HOLD_UNCONFIRMED, "last_seen": carried}
 
     def get_outlier_hold_state(self, device_id: str) -> str:
-        """Return ``none``, ``held`` or ``unconfirmed`` for the device (L13)."""
+        """Return ``none``, ``held`` or ``unconfirmed`` for the device."""
         entry = (getattr(self, "_device_outlier_hold", None) or {}).get(device_id)
         return str(entry["state"]) if entry else OUTLIER_HOLD_STATES[0]
 
@@ -1380,7 +1380,7 @@ class CacheOperations(_MixinBase):
         # (device_tracker.py) with the same row its private last-good restores
         # from, keeping the two last-good caches in sync by construction.
         # A primed row replaces the predecessor a hold was judged against, and a
-        # held report was never published: drop both without publishing (L10).
+        # held report was never published: drop both without publishing.
         # Not counted as a discard: no later report decided against it.
         hold_store = getattr(self, "_device_outlier_hold", None)
         if hold_store is not None:
@@ -2710,7 +2710,7 @@ class CacheOperations(_MixinBase):
                 return False
             return True
 
-        # Never average a new fix with a position nobody confirmed (L5): the row
+        # Never average a new fix with a position nobody confirmed: the row
         # was published only because its hold timed out.
         if _is_unconfirmed_row(self, device_id, existing):
             return True

@@ -17,7 +17,7 @@ import math
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,6 +26,7 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.googlefindmy.coordinator import GoogleFindMyCoordinator
 from custom_components.googlefindmy.coordinator.helpers.geo import ACCURACY_BUCKET_STATS
+from tests.helpers.config_entries_stub import make_config_entry
 
 ORIGIN = (45.0, -30.0)  # fictitious, not a place anyone lives
 ZONE_RADIUS_M = 95.0
@@ -1034,7 +1035,7 @@ async def test_preserved_coordinates_resolve_nothing(
     assert _resolution_counts(coord) == (1, 0, 0)
 
 
-# --- AP5: timeout in the tick, unconfirmed, no fusion with the unconfirmed ---
+# --- Timeout in the tick, unconfirmed, no fusion with the unconfirmed ---
 
 HELD_AT = T0 + 1172  # wall clock at which _a_then holds B2
 TIMEOUT_S = 1800.0
@@ -1150,7 +1151,7 @@ async def test_report_after_unconfirmed_is_not_fused(
     use_real_homeassistant_modules: None,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """C2 overlaps the released B2 but is published raw, not fused with it (L5)."""
+    """C2 overlaps the released B2 but is published raw, not fused with it."""
     coord, _after = await _a_then(hass, freezer, _b2())
     _tick(coord, freezer, HELD_AT + TIMEOUT_S)
 
@@ -1234,7 +1235,6 @@ async def test_stale_threshold_below_timeout_applies_to_released_report(
         location_age_seconds,
         resolve_stale_threshold,
     )
-    from tests.helpers.config_entries_stub import make_config_entry
 
     await _setup_zone(hass)
     coord = _coordinator(hass)
@@ -1473,7 +1473,7 @@ async def test_superseded_release_keeps_the_unconfirmed_note(
     assert _distance_m(_position(after), _place(*C2_26)) <= 0.01
 
 
-# --- Shared devices: the unconfirmed note follows the propagation (L5) ---
+# --- Shared devices: the unconfirmed note follows the propagation ---
 
 SHARED_KEY = "ab" * 32  # 32 bytes, so ``_register_identity_key`` accepts it
 
@@ -1646,7 +1646,7 @@ def test_release_step_skips_an_unconfirmed_entry() -> None:
     assert coord.stat_counts == Counter()
 
 
-# --- Lifecycle: prime, purge, restart, writer inventory (AP6, L10, L14) ---
+# --- Lifecycle: prime, purge, restart, writer inventory ---
 
 
 def _purgeable(coord: Any) -> Any:
@@ -1722,7 +1722,7 @@ async def test_purge_drops_hold_without_publishing(
 
 
 def test_restart_starts_without_hold() -> None:
-    """The hold store is created empty and never persisted (V-A2)."""
+    """The hold store is created empty and never persisted."""
     init_source = inspect.getsource(GoogleFindMyCoordinator.__init__)
     assert "self._device_outlier_hold: dict[str, dict[str, Any]] = {}" in init_source
     save_source = inspect.getsource(GoogleFindMyCoordinator._async_save_stats)
@@ -1730,7 +1730,7 @@ def test_restart_starts_without_hold() -> None:
     assert "outlier_hold" not in save_source
 
 
-# File and function of every line that names the hold store (L14). A new line
+# File and function of every line that names the hold store. A new line
 # elsewhere, or a listed function that no longer names it, turns this red.
 _HOLD_STORE_INVENTORY = {
     ("coordinator/main.py", "__init__"),
@@ -1776,7 +1776,7 @@ def test_every_writer_of_the_hold_store_is_known() -> None:
     assert found == _HOLD_STORE_INVENTORY
 
 
-# --- Option outlier_hold_enabled (AP7, L8, V-A1) ---
+# --- Option outlier_hold_enabled ---
 
 
 @pytest.mark.asyncio
@@ -1786,8 +1786,6 @@ async def test_option_off_restores_base_behaviour(
     freezer: FrozenDateTimeFactory,
 ) -> None:
     """Switched off, B2 is published and C2 fuses with it, as before the hold."""
-    from tests.helpers.config_entries_stub import make_config_entry
-
     await _setup_zone(hass)
     coord = _coordinator(hass)
     coord.config_entry = make_config_entry(
@@ -1819,14 +1817,29 @@ async def test_option_off_restores_base_behaviour(
     [
         (None, True),
         (SimpleNamespace(options=None), True),
-        (SimpleNamespace(options={}), True),
-        (SimpleNamespace(options={"outlier_hold_enabled": False}), False),
-        (SimpleNamespace(options={"outlier_hold_enabled": True}), True),
+        (make_config_entry(entry_id="e", data={}, options={}), True),
+        (
+            make_config_entry(
+                entry_id="e", data={}, options={"outlier_hold_enabled": False}
+            ),
+            False,
+        ),
+        (
+            make_config_entry(
+                entry_id="e", data={}, options={"outlier_hold_enabled": True}
+            ),
+            True,
+        ),
+        # The core hands options out read-only; the factory makes a dict.
+        (
+            SimpleNamespace(options=MappingProxyType({"outlier_hold_enabled": False})),
+            False,
+        ),
     ],
-    ids=["no-entry", "no-options", "key-missing", "off", "on"],
+    ids=["no-entry", "no-options", "key-missing", "off", "on", "read-only-off"],
 )
 def test_outlier_hold_switch_reads_the_options_live(entry: Any, expected: bool) -> None:
-    """The switch defaults to on and follows ``entry.options`` (L8)."""
+    """The switch defaults to on and follows ``entry.options``."""
     from custom_components.googlefindmy.coordinator.cache import _outlier_hold_enabled
 
     coord = SimpleNamespace(config_entry=entry)
@@ -1837,7 +1850,7 @@ def test_outlier_hold_switch_reads_the_options_live(entry: Any, expected: bool) 
 async def test_settings_change_schedules_reload_and_new_coordinator_has_no_hold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Turning the option off in the real settings step reloads the entry (V-A1).
+    """Turning the option off in the real settings step reloads the entry.
 
     The reload builds a new coordinator, and a new coordinator starts without
     any hold: a held report is dropped, not published.
@@ -1847,7 +1860,6 @@ async def test_settings_change_schedules_reload_and_new_coordinator_has_no_hold(
 
     from custom_components.googlefindmy.const import TRACKER_SUBENTRY_KEY
     from custom_components.googlefindmy.coordinator.cache import _outlier_hold_enabled
-    from tests.helpers.config_entries_stub import make_config_entry
     from tests.test_options_flow_subentries import _build_flow, _EntryStub
 
     entry = _EntryStub()
@@ -1890,3 +1902,28 @@ async def test_settings_change_schedules_reload_and_new_coordinator_has_no_hold(
     )
     assert reloaded._device_outlier_hold == {}
     assert _outlier_hold_enabled(reloaded) is False
+
+
+@pytest.mark.asyncio
+async def test_pending_hold_still_resolves_after_switching_off(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Switched off with a hold pending and no reload, the next report resolves it.
+
+    The switch only stops new holds: B3 outside the zone confirms the held B2
+    as it would with the switch on, instead of leaving it to the timeout.
+    """
+    coord, _after = await _a_then(hass, freezer, _b2())
+    assert _resolution_counts(coord) == (1, 0, 0)
+    coord.config_entry = make_config_entry(
+        entry_id="hold-off", data={}, options={"outlier_hold_enabled": False}
+    )
+    b3_offset = (B2_26[0] + 0.4, B2_26[1])
+
+    after = _push(coord, freezer, T0 + 1232, _foreign(b3_offset, 30.0, T0 + 1209))
+
+    assert after["last_seen"] == T0 + 1209
+    assert _hold_store(coord) == {}
+    assert _resolution_counts(coord) == (1, 1, 0)

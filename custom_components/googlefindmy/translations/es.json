@@ -278,7 +278,7 @@
           "speed_gate_enabled": "Rechazar saltos de ubicación imposibles",
           "roundtrip_confirm_enabled": "Recuperar viajes de vuelta legítimos",
           "accuracy_gate_enabled": "Descartar una posición imprecisa que desplazaría a una mejor",
-          "outlier_hold_enabled": "Retener un informe impreciso aislado que sacaría de una zona",
+          "outlier_hold_enabled": "Retener un informe impreciso aislado que haría salir de una zona",
           "google_home_filter_enabled": "Filtrar dispositivos Google Home",
           "google_home_filter_keywords": "Palabras clave del filtro (separadas por comas)",
           "enable_stats_entities": "Crear entidades de estadísticas",
