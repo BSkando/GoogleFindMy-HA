@@ -2023,7 +2023,7 @@ class CacheOperations(_MixinBase):
             # commit would; only targets that adopted the row get here.
             _book_fused_report(self, target_id, fusion_report_id)
             # The sibling shows the source's row now, so it also takes over
-            # whether that row is unconfirmed (outlier hold, L5).
+            # whether that row is unconfirmed (outlier hold).
             _mirror_unconfirmed_note(self, source_device_id, target_id, merged)
 
             # F-CODEX-9: the superseding clear-jump was propagated to this

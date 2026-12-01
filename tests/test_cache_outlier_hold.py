@@ -10,6 +10,7 @@ measured distances only.
 
 from __future__ import annotations
 
+import copy
 import inspect
 import json
 import logging
@@ -1927,3 +1928,62 @@ async def test_pending_hold_still_resolves_after_switching_off(
     assert after["last_seen"] == T0 + 1209
     assert _hold_store(coord) == {}
     assert _resolution_counts(coord) == (1, 1, 0)
+
+
+@pytest.mark.asyncio
+async def test_repeat_of_held_report_stays_swallowed_after_switching_off(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Switched off with a hold pending, B2 delivered again is still swallowed.
+
+    The switch only stops new holds: the repeat neither confirms the held B2
+    with itself nor is published, exactly as with the switch on.
+    """
+    coord, _after = await _a_then(hass, freezer, _b2())
+    held = copy.deepcopy(_hold_store(coord))
+    coord.config_entry = make_config_entry(
+        entry_id="hold-off", data={}, options={"outlier_hold_enabled": False}
+    )
+
+    after = _push(coord, freezer, T0 + 1232, _b2())
+
+    assert after["last_seen"] == T0
+    assert _hold_store(coord) == held
+    assert _resolution_counts(coord) == (1, 0, 0)
+
+
+@pytest.mark.parametrize(("delta", "released"), [(1799, False), (1800, True)])
+@pytest.mark.asyncio
+async def test_pending_hold_is_released_as_usual_after_switching_off(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+    delta: int,
+    released: bool,
+) -> None:
+    """Switched off with a hold pending and no further report, the tick releases it.
+
+    Not earlier than with the switch on, and published as unconfirmed rather
+    than dropped: the switch only stops new holds.
+    """
+    coord, _after = await _a_then(hass, freezer, _b2())
+    coord.config_entry = make_config_entry(
+        entry_id="hold-off", data={}, options={"outlier_hold_enabled": False}
+    )
+
+    _tick(coord, freezer, HELD_AT + delta)
+
+    row = coord._device_location_data["dev"]
+    if released:
+        assert row["last_seen"] == T0 + 1149
+        assert _distance_m(_position(row), _place(*B2_26)) <= 0.01
+        assert _hold_store(coord) == {
+            "dev": {"state": "unconfirmed", "last_seen": T0 + 1149}
+        }
+        assert _timeout_counts(coord) == (1, 0, 0, 1)
+    else:
+        assert row["last_seen"] == T0
+        assert coord.get_outlier_hold_state("dev") == "held"
+        assert _timeout_counts(coord) == (1, 0, 0, 0)

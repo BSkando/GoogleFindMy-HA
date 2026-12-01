@@ -407,8 +407,9 @@ starts empty in `GoogleFindMyCoordinator.__init__` and is never saved, so a rest
 publishing it; `purge_device` and `prime_device_location_cache` drop the device's entry as well, and none of these drops counts as
 a discard. The option `outlier_hold_enabled` (default on) is read live by `_outlier_hold_enabled` and only stops new holds. A
 change in the settings step asks for a reload through `_schedule_claimed_reload`, so turning it off (or changing any other setting)
-drops a held report once the reload runs; a reload that another owner already holds drops it just the same. Only where no reload
-runs (the core has no usable lever, or scheduling it raises) is a pending hold resolved or released as usual. The
+drops a held report once the reload runs, and a reload another owner has already scheduled normally drops it as well. Where no
+reload runs at all (the core has no usable lever, scheduling it raises, the entry is in a state that is not reloaded, or a reload
+latch was left set), a pending hold is resolved or released as usual. The
 functions allowed to name the store are pinned in `_HOLD_STORE_INVENTORY` of `tests/test_cache_outlier_hold.py`; a new one is
 added there with its reason.
 
