@@ -1471,3 +1471,132 @@ async def test_superseded_release_keeps_the_unconfirmed_note(
         coord, freezer, HELD_AT + TIMEOUT_S + 15, _foreign(C2_26, 63.35, T0 + 2300)
     )
     assert _distance_m(_position(after), _place(*C2_26)) <= 0.01
+
+
+# --- Lifecycle: prime, purge, restart, writer inventory (AP6, L10, L14) ---
+
+
+def _purgeable(coord: Any) -> Any:
+    """Give the slim test coordinator the stores ``purge_device`` touches."""
+    coord._device_last_good_location = {}
+    coord._device_interval_history = {}
+    coord._device_caps = {}
+    coord._locate_inflight = set()
+    coord._locate_cooldown_until = {}
+    coord._sound_request_uuids = {}
+    coord._sound_request_timestamps = {}
+    coord._device_poll_cooldown_until = {}
+    coord._present_device_ids = set()
+    coord._present_last_seen = {}
+    coord.data = []
+    coord._ensure_device_name_cache = lambda: {}
+    coord._refresh_subentry_index = lambda *_a, **_k: None
+    coord._store_subentry_snapshots = lambda *_a, **_k: None
+    coord.async_set_updated_data = lambda *_a, **_k: None
+
+    async def _no_save() -> None:
+        # The purge drops the device's tally claim and schedules a stats write.
+        return None
+
+    coord._async_save_stats = _no_save
+    return coord
+
+
+@pytest.mark.asyncio
+async def test_prime_drops_hold_without_publishing(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A primed row ends the hold; B2 is never published and nothing is counted."""
+    coord, _after = await _a_then(hass, freezer, _b2())
+    assert coord.get_outlier_hold_state("dev") == "held"
+    lat, lon = _place(*A_26)
+
+    coord.prime_device_location_cache(
+        "dev", {"latitude": lat, "longitude": lon, "accuracy": 13.53, "last_seen": T0}
+    )
+
+    assert _hold_store(coord) == {}
+    assert coord.get_outlier_hold_state("dev") == "none"
+    row = coord._device_location_data["dev"]
+    assert _distance_m(_position(row), _place(*B2_26)) > 100.0
+    assert row["last_seen"] == T0
+    assert _timeout_counts(coord) == (1, 0, 0, 0)
+    _tick(coord, freezer, HELD_AT + TIMEOUT_S)
+    assert coord._device_location_data["dev"]["last_seen"] == T0
+
+
+@pytest.mark.asyncio
+async def test_purge_drops_hold_without_publishing(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Purging the device ends the hold; B2 is never published and nothing is counted."""
+    coord, _after = await _a_then(hass, freezer, _b2())
+    _purgeable(coord)
+    assert coord.get_outlier_hold_state("dev") == "held"
+
+    coord.purge_device("dev")
+
+    assert _hold_store(coord) == {}
+    assert coord.get_outlier_hold_state("dev") == "none"
+    assert "dev" not in coord._device_location_data
+    assert _timeout_counts(coord) == (1, 0, 0, 0)
+    _tick(coord, freezer, HELD_AT + TIMEOUT_S)
+    assert "dev" not in coord._device_location_data
+
+
+def test_restart_starts_without_hold() -> None:
+    """The hold store is created empty and never persisted (V-A2)."""
+    init_source = inspect.getsource(GoogleFindMyCoordinator.__init__)
+    assert "self._device_outlier_hold: dict[str, dict[str, Any]] = {}" in init_source
+    save_source = inspect.getsource(GoogleFindMyCoordinator._async_save_stats)
+    assert "_device_outlier_hold" not in save_source
+    assert "outlier_hold" not in save_source
+
+
+# File and function of every line that names the hold store (L14). A new line
+# elsewhere, or a listed function that no longer names it, turns this red.
+_HOLD_STORE_INVENTORY = {
+    ("coordinator/main.py", "__init__"),
+    ("coordinator/main.py", "purge_device"),
+    ("coordinator/cache.py", "_is_unconfirmed_row"),
+    ("coordinator/cache.py", "_settle_outlier_hold"),
+    ("coordinator/cache.py", "_outlier_hold_intercepts"),
+    ("coordinator/cache.py", "_release_due_outlier_holds"),
+    ("coordinator/cache.py", "get_outlier_hold_state"),
+    ("coordinator/cache.py", "prime_device_location_cache"),
+}
+
+
+def test_every_writer_of_the_hold_store_is_known() -> None:
+    """Every line naming ``_device_outlier_hold`` sits in a function of the inventory."""
+    import ast
+
+    package = Path(__file__).resolve().parents[1] / "custom_components" / "googlefindmy"
+    found: set[tuple[str, str]] = set()
+    outside: list[str] = []
+    for path in sorted(package.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "_device_outlier_hold" not in text:
+            continue
+        spans = [
+            (node.lineno, node.end_lineno or node.lineno, node.name)
+            for node in ast.walk(ast.parse(text))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
+        rel = path.relative_to(package).as_posix()
+        for number, line in enumerate(text.splitlines(), start=1):
+            if "_device_outlier_hold" not in line:
+                continue
+            enclosing = [s for s in spans if s[0] <= number <= s[1]]
+            if not enclosing:
+                outside.append(f"{rel}:{number}")
+                continue
+            innermost = max(enclosing, key=lambda s: s[0])
+            found.add((rel, innermost[2]))
+
+    assert outside == []
+    assert found == _HOLD_STORE_INVENTORY

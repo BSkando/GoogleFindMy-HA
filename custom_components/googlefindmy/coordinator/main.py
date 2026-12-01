@@ -2894,6 +2894,11 @@ class GoogleFindMyCoordinator(
         self._device_last_good_location.pop(device_id, None)
         # Round-trip anchor shares the same lifecycle as the location caches above.
         self._round_trip_anchors.pop(device_id, None)
+        # The outlier hold belongs to the purged device; its held report was never
+        # published and is dropped with it (L10), without counting a discard.
+        hold_store = getattr(self, "_device_outlier_hold", None)
+        if hold_store is not None:
+            hold_store.pop(device_id, None)
         # The identities of fused reports belong to the cached row they describe: a
         # device re-added under the same id must fuse its first report, not refuse it
         # as a repeat. Read defensively because the store is created lazily.

@@ -1315,6 +1315,12 @@ class CacheOperations(_MixinBase):
         # before the first poll. The device_tracker already calls this on restore
         # (device_tracker.py) with the same row its private last-good restores
         # from, keeping the two last-good caches in sync by construction.
+        # A primed row replaces the predecessor a hold was judged against, and a
+        # held report was never published: drop both without publishing (L10).
+        # Not counted as a discard: no later report decided against it.
+        hold_store = getattr(self, "_device_outlier_hold", None)
+        if hold_store is not None:
+            hold_store.pop(device_id, None)
         self._record_last_good_location(device_id, data)
 
     def seed_device_last_seen(self, device_id: str, timestamp: float) -> None:
