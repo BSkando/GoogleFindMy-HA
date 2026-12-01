@@ -731,6 +731,14 @@
           }
         }
       },
+      "outlier_hold": {
+        "name": "Vasthoudstatus",
+        "state": {
+          "none": "Geen",
+          "held": "Vastgehouden",
+          "unconfirmed": "Onbevestigd"
+        }
+      },
       "last_seen": {
         "name": "Laatst gezien",
         "state_attributes": {

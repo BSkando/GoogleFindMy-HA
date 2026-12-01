@@ -731,6 +731,14 @@
           }
         }
       },
+      "outlier_hold": {
+        "name": "מצב עיכוב",
+        "state": {
+          "none": "אין",
+          "held": "מעוכב",
+          "unconfirmed": "לא מאומת"
+        }
+      },
       "last_seen": {
         "name": "נראה לאחרונה",
         "state_attributes": {

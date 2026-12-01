@@ -409,7 +409,9 @@ a discard. The option `outlier_hold_enabled` (default on) is read live by `_outl
 change in the settings step asks for a reload through `_schedule_claimed_reload`, so turning it off (or changing any other setting)
 drops a held report once the reload runs, and a reload another owner has already scheduled normally drops it as well. Where no
 reload runs at all (the core has no usable lever, scheduling it raises, the entry is in a state that is not reloaded, or a reload
-latch was left set), a pending hold is resolved or released as usual. The
+latch was left set), and where a scheduled reload still ends without reloading (`_schedule_claimed_reload` does not follow the
+reload it scheduled; Home Assistant's `async_unload` can raise `OperationNotAllowed` for the entry's state by the time it runs), a
+pending hold is resolved or released as usual. The
 functions allowed to name the store are pinned in `_HOLD_STORE_INVENTORY` of `tests/test_cache_outlier_hold.py`; a new one is
 added there with its reason.
 

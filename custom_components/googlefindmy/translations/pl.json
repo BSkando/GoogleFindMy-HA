@@ -731,6 +731,14 @@
           }
         }
       },
+      "outlier_hold": {
+        "name": "Stan wstrzymania",
+        "state": {
+          "none": "Brak",
+          "held": "Wstrzymany",
+          "unconfirmed": "Niepotwierdzony"
+        }
+      },
       "last_seen": {
         "name": "Ostatnio widziany",
         "state_attributes": {

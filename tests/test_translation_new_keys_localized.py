@@ -39,6 +39,10 @@ NEW_KEYS: tuple[str, ...] = (
     "config.progress.automatic_polling_notice_tracker",
     "options.step.settings.data.outlier_hold_enabled",
     "options.step.settings.data_description.outlier_hold_enabled",
+    "entity.sensor.outlier_hold.name",
+    "entity.sensor.outlier_hold.state.none",
+    "entity.sensor.outlier_hold.state.held",
+    "entity.sensor.outlier_hold.state.unconfirmed",
 )
 
 # The discovery card title is the account address alone; there is no word to

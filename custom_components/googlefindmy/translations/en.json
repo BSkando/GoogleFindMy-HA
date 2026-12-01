@@ -731,6 +731,14 @@
           }
         }
       },
+      "outlier_hold": {
+        "name": "Hold state",
+        "state": {
+          "none": "None",
+          "held": "Held",
+          "unconfirmed": "Unconfirmed"
+        }
+      },
       "last_seen": {
         "name": "Last Seen",
         "state_attributes": {

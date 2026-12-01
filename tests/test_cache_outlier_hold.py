@@ -1983,6 +1983,7 @@ async def test_pending_hold_is_released_as_usual_after_switching_off(
             "dev": {"state": "unconfirmed", "last_seen": T0 + 1149}
         }
         assert _timeout_counts(coord) == (1, 0, 0, 1)
+        assert not [key for key in row if key.startswith("_")]  # markers popped
     else:
         assert row["last_seen"] == T0
         assert coord.get_outlier_hold_state("dev") == "held"
