@@ -1571,6 +1571,81 @@ def test_mirror_on_a_sibling_hold_and_without_a_stamp() -> None:
     assert coord._device_outlier_hold["sib"] == held
 
 
+def test_mirror_of_a_confirmed_row_to_a_device_without_entry() -> None:
+    """A confirmed row reaching a device with no entry leaves the store as it is."""
+    from custom_components.googlefindmy.coordinator.cache import (
+        _mirror_unconfirmed_note,
+    )
+
+    note = {"state": "unconfirmed", "last_seen": T0}
+    coord = SimpleNamespace(_device_outlier_hold={"dev": dict(note)})
+    _mirror_unconfirmed_note(coord, "dev", "sib", {"last_seen": T0 + 30})
+    assert coord._device_outlier_hold == {"dev": note}
+
+
+def test_resolution_without_a_radius_confirms_without_zone_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No readable accuracy: no zone check, and no verdict confirms the exit."""
+    from custom_components.googlefindmy.coordinator import cache as cache_mod
+
+    calls: list[tuple[Any, ...]] = []
+
+    def _record(*args: Any) -> str:
+        calls.append(args)
+        return ZONE_ID
+
+    monkeypatch.setattr(cache_mod, "_zone_verdict", _record)
+    entry = {"state": "held", "zone": ZONE_ID}
+    for accuracy in (None, "not a number"):
+        assert (
+            cache_mod._resolution_of(None, "dev", entry, _place(*A_26), accuracy)
+            == "confirmed"
+        )
+    assert calls == []
+    # Positive control: with a radius the same call asks the zone and discards.
+    assert cache_mod._resolution_of(None, "dev", entry, _place(*A_26), 13.5) == (
+        "discarded"
+    )
+    assert len(calls) == 1
+
+
+def test_release_creates_the_store_when_the_coordinator_has_none() -> None:
+    """A released report is marked unconfirmed even without a store attribute."""
+    from custom_components.googlefindmy.coordinator.cache import _settle_outlier_hold
+
+    counts: Counter[str] = Counter()
+    coord = SimpleNamespace(
+        increment_stat=lambda name, *_a, **_k: counts.update([name])
+    )
+    point = _place(*B2_26)
+    committed = {"latitude": point[0], "longitude": point[1], "last_seen": T0}
+    _settle_outlier_hold(
+        coord,
+        "dev",
+        committed,
+        own_point=point,
+        previous_point=None,
+        resolution=None,
+        released=True,
+    )
+    assert coord._device_outlier_hold == {
+        "dev": {"state": "unconfirmed", "last_seen": T0}
+    }
+    assert counts == Counter({"outlier_hold_timeouts": 1})
+
+
+def test_release_step_skips_an_unconfirmed_entry() -> None:
+    """The tick releases held reports only; an unconfirmed note is left alone."""
+    coord = _coordinator(None)  # type: ignore[arg-type]
+    note = {"state": "unconfirmed", "last_seen": T0}
+    coord._device_outlier_hold = {"dev": dict(note)}
+    # No ``held_at``: reading it would raise, so the skip is what keeps the tick.
+    coord._release_due_outlier_holds()
+    assert coord._device_outlier_hold == {"dev": note}
+    assert coord.stat_counts == Counter()
+
+
 # --- Lifecycle: prime, purge, restart, writer inventory (AP6, L10, L14) ---
 
 

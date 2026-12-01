@@ -161,6 +161,18 @@ def _normalize_metadata_keys(data: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _inverse_square_weight(radius: float) -> float:
+    """Return ``1 / r**2`` with ``r`` floored at ``MIN_PHYSICAL_ACCURACY_M``.
+
+    A radius whose square overflows a float (above ~1.3e154 m) weighs 0, the
+    limit of ``1 / r**2``; below that bound every weight is a positive float.
+    """
+    try:
+        return 1 / (max(MIN_PHYSICAL_ACCURACY_M, radius) ** 2)
+    except OverflowError:
+        return 0.0
+
+
 class _GateMetrics(NamedTuple):
     """The four numbers the accuracy gate compares, bundled for one signature.
 
@@ -1544,7 +1556,9 @@ class CacheOperations(_MixinBase):
         """
         # Thread safety: marshal to HA loop if needed
         if not self._is_on_hass_loop():
-            self._run_on_hass_loop(self.update_device_cache, device_id, location_data)
+            self._run_on_hass_loop(
+                self.update_device_cache, device_id, location_data, source=source
+            )
             return
 
         if not isinstance(location_data, dict):
@@ -1603,9 +1617,10 @@ class CacheOperations(_MixinBase):
         has_location_payload = (
             slot.get("latitude") is not None or slot.get("longitude") is not None
         )
-        if slot.get("metadata_only") and incoming_metadata_only is False:
-            slot.pop("metadata_only", None)
-        elif (
+        # ``slot`` carries the incoming ``metadata_only`` unchanged (no step above
+        # renames or copies it), so a truthy flag never meets an explicit
+        # ``False`` here; only ``True`` keeps the flag once coordinates arrive.
+        if (
             slot.get("metadata_only")
             and has_location_payload
             and incoming_metadata_only is not True
@@ -2682,8 +2697,10 @@ class CacheOperations(_MixinBase):
         # Overlapping accuracy circles: fuse with inverse-square weighting
         # Use MIN_PHYSICAL_ACCURACY_M (0.001m) as floor to preserve sub-meter weight
         # and prevent division by zero. Valid sub-meter accuracy gets proper weight.
-        w_old = 1 / (max(MIN_PHYSICAL_ACCURACY_M, existing_acc) ** 2)
-        w_new = 1 / (max(MIN_PHYSICAL_ACCURACY_M, new_acc) ** 2)
+        # A radius beyond float squares weighs 0 (``_inverse_square_weight``);
+        # when both do, there is nothing to weigh and the report passes unfused.
+        w_old = _inverse_square_weight(existing_acc)
+        w_new = _inverse_square_weight(new_acc)
         total_w = w_old + w_new
         if total_w == 0:
             return True
@@ -2751,9 +2768,13 @@ class CacheOperations(_MixinBase):
             best_accuracy = new_acc_raw
         elif valid_existing:
             best_accuracy = existing_acc_raw
-        else:
+        else:  # pragma: no cover - unreachable, see below
             # Neither is valid - use conservative fallback
             # This ensures Home Assistant always gets a valid gps_accuracy attribute
+            # Unreachable today: an invalid raw accuracy (None, not finite, <= 0)
+            # is the fallback in ``_safe_accuracy``, and both sides at the
+            # fallback return before the fusion (FIX #155), an order pinned by
+            # the both-error-code case in ``tests/test_cache_fusion_validity.py``.
             best_accuracy = DEFAULT_ACCURACY_FALLBACK_M
 
         # ALWAYS write back a valid accuracy - never leave it as None or missing
