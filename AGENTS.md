@@ -250,8 +250,10 @@ Always keep any `from __future__` imports immediately after the module docstring
   * Move the `declared floor` axis, with its label unchanged, into a lock-free
     Python 3.14 job. Carry over everything the axis depends on: its matrix key
     `floor: true`, the `hacs.json` check, `Rewrite the stub constraints for this
-    axis`, `Install dependencies without the Poetry lock` and `Report and verify
-    the resolved Home Assistant and plugin versions`. The `hacs.json` check runs
+    axis` (with its export of `GFMY_STUB_PINS_REWRITTEN`, which the pin checks of
+    `tests/test_stub_constraints_contract.py` need), `Install dependencies
+    without the Poetry lock` and `Report and verify the resolved Home Assistant
+    and plugin versions`. The `hacs.json` check runs
     only under `if: matrix.floor`, so dropping the key together with the
     `pycares<5` cap would skip that check without failing. Pin
     `homeassistant==2026.8.0` and `pytest-homeassistant-custom-component==0.13.354`,
@@ -477,7 +479,7 @@ Use the following patterns whenever a module only exists as a `.pyi` stub or whe
 * **Connectivity probe:** Follow the [connectivity probe](#connectivity-probe) and capture the output before running tests.
 * **Test dependency install:** Use `make install-dev` to install `homeassistant`, `pytest-homeassistant-custom-component` and the remaining dev/test packages before `pytest -q`. Plan for several minutes of download time in the hosted environment because the Home Assistant wheels are large.
 * **Lint-in-test requirement:** Every testing cycle must include `python -m ruff check --fix .` so lint autofixes run alongside the rest of the suite.
-* **Pinned stub constraints:** `make install-dev` resolves Home Assistant and the pytest plugin from `poetry.lock`. `custom_components/googlefindmy/constraints-test-stubs.txt` only applies to pip-based installs: `custom_components/googlefindmy/requirements-dev.txt` includes it via `-c`, and the `test_legacy_python` job in `.github/workflows/ci.yml` rewrites its pins for each Home Assistant axis. Reuse it when installing Home Assistant with pip outside Poetry.
+* **Pinned stub constraints:** `make install-dev` resolves Home Assistant and the pytest plugin from `poetry.lock`. `custom_components/googlefindmy/constraints-test-stubs.txt` only applies to pip-based installs: `custom_components/googlefindmy/requirements-dev.txt` includes it via `-c`, and the `test_legacy_python` job in `.github/workflows/ci.yml` rewrites its pins for each Home Assistant axis. Its two pins follow `poetry.lock`: `tests/test_stub_constraints_contract.py` fails until they match, except in that job, whose rewrite step exports `GFMY_STUB_PINS_REWRITTEN=1`. Reuse it when installing Home Assistant with pip outside Poetry.
 * **DocToc preinstall:** Run `make bootstrap-doctoc` once per environment to install the DocToc dev dependency non-interactively (cached under `.npm-cache`); subsequent `make doctoc` calls reuse the installation to refresh the AGENTS.md table of contents.
 > **Connectivity Probes in Final Reports:** Clarify that a "connectivity probe" (manual verification of API/FCM reachability) counts as a valid required "test" step for the final report when automated integration tests cannot simulate the specific network outage scenario. This reduces ambiguity regarding documentation of probes versus traditional test runs.
 * **Strict mypy prep:** In a fresh environment, run `make install-dev` before `mypy --install-types --non-interactive --strict` so the Home Assistant stubs are already present and strict type checking doesn't trip over missing packages.
@@ -635,7 +637,7 @@ Run `poetry lock` to fix the lock file.
 * **Coverage-driven follow-up:** Treat the maintenance-run coverage data as the prioritization source for test improvements, and schedule exactly one follow-up task per cycle that targets the highest-risk coverage gap highlighted by the report so the next increment closes the most critical hole first.
 * **Error-to-test mandate:** When either I or the user encounters a defect, misbehavior, or regression during maintenance, treat it as a mandatory opportunity to extend an existing pytest or add a new one that captures the scenario before the cycle closes.
 * **Connectivity caveat:** The managed environment occasionally blocks TLS handshakes for PyPI-hosted metadata, which causes `pip-audit` (and other HTTPS-dependent checks) to fail with `SSLError: CERTIFICATE_VERIFY_FAILED`. When this happens, document the failure in the PR/testing summary, capture the offending package URL, and proceed with the remaining maintenance tasks instead of repeatedly retrying the audit.
-* **Configuration alignment:** Ensure configuration files (`pyproject.toml`, `.pre-commit-config.yaml`, `manifest.json`, requirement files) reflect the same dependency versions and document the synchronization. Ruff, codespell and bandit follow `poetry.lock`: when a dependency update raises one of them, the same PR bumps the matching `rev:` in `.pre-commit-config.yaml` and the pin in `script/local_verify.py`, and `tests/test_precommit_config_contract.py` fails until both match. Dependabot's `pre-commit` ecosystem stays disabled for these three hooks. In `.github/dependabot.yml` the three tools form the pip group `pre-commit-tools` above `python-minor`, because Dependabot puts a dependency into the first group that matches; their update therefore arrives as a PR of its own instead of turning the `python-minor` group PR red, and `tests/test_precommit_config_contract.py` fails when a tool from `LOCKED_HOOK_REPOS` falls into another group, when that group also matches other packages, or when that group sets `update-types`, `applies-to` or `dependency-type`.
+* **Configuration alignment:** Ensure configuration files (`pyproject.toml`, `.pre-commit-config.yaml`, `manifest.json`, requirement files) reflect the same dependency versions and document the synchronization. Ruff, codespell and bandit follow `poetry.lock`: when a dependency update raises one of them, the same PR bumps the matching `rev:` in `.pre-commit-config.yaml` and the pin in `script/local_verify.py`, and `tests/test_precommit_config_contract.py` fails until both match. Dependabot's `pre-commit` ecosystem stays disabled for these three hooks. In `.github/dependabot.yml` the three tools form the pip group `pre-commit-tools` above `python-minor`, because Dependabot puts a dependency into the first group that matches; their update therefore arrives as a PR of its own instead of turning the `python-minor` group PR red, and `tests/test_precommit_config_contract.py` fails when a tool from `LOCKED_HOOK_REPOS` falls into another group, when that group also matches other packages, or when that group sets `update-types`, `applies-to` or `dependency-type`. In the same way `homeassistant` and `pytest-homeassistant-custom-component` form the pip group `ha-test-stack` above `python-minor`, and the pins in `custom_components/googlefindmy/constraints-test-stubs.txt` follow `poetry.lock`; `tests/test_stub_constraints_contract.py` checks both and names the two replacement lines.
 * **Completion notice:** When finished, report whether another maintenance run is required (for example, due to pending upstream fixes) or maintenance mode can be closed. Capture any remaining TODOs or follow-up tasks.
 
 ### Config subentry maintenance helper
@@ -1040,12 +1042,13 @@ artifacts remain exempt when explicitly flagged by repo configuration).
   must not be relaxed under the Chrome-currency rationale:
   `custom_components/googlefindmy/requirements-dev.txt` pins `pytest-asyncio==1.4.0`,
   and `custom_components/googlefindmy/constraints-test-stubs.txt` pins
-  `homeassistant==2026.10.3` and `pytest-homeassistant-custom-component==0.13.374`
-  (the `poetry.lock` versions; bump both together, since each plugin release
-  requires one exact Home Assistant release). The `test_legacy_python` job pins
-  its two Python 3.13 axes exactly (`homeassistant==2025.9.1` with plugin
-  `0.13.278`, and `homeassistant==2026.2.3` with plugin `0.13.316`) and adds the
-  cap `pycares<5` for the declared-floor axis only (an upper bound, not an exact
+  `homeassistant` and `pytest-homeassistant-custom-component` to the `poetry.lock`
+  versions (`tests/test_stub_constraints_contract.py` enforces this; bump both
+  together, since each plugin release requires one exact Home Assistant release).
+  The `test_legacy_python` job pins its two Python 3.13 axes exactly
+  (`homeassistant==2025.9.1` with plugin `0.13.278`, and
+  `homeassistant==2026.2.3` with plugin `0.13.316`) and adds the cap
+  `pycares<5` for the declared-floor axis only (an upper bound, not an exact
   pin; the runtime floor `pycares>=4.4.0` lives in `requirements-dev.txt`).
 * Actual coverage today (each claim cites the workflow proving its *effective*
   behaviour):
