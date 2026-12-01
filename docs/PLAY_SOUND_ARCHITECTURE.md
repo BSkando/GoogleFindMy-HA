@@ -149,11 +149,12 @@ statement is that no confirmation is reachable *over Nova*.
 
 Two consequences follow, and both are already implemented:
 
-- `StopSoundOutcome` is four-valued rather than boolean, so a stop that was
-  submitted without a provable cancel key is reported as `UNCORRELATED`
-  instead of being collapsed into success (BSkando#195).
-- Even `CANCELLED` claims only "submitted with a correlated cancel key", never
-  "the device stopped".
+- `StopSoundOutcome` is not boolean, so a stop that was declined here
+  (`SUPPRESSED`) or failed (`FAILED`) is never collapsed into success
+  (BSkando#195).
+- Even `CANCELLED` claims only "Nova accepted the device-scoped stop", never
+  "the device stopped". Arrival at the tracker is the `stop_reached_tracker`
+  event of push 3; it does not prove that anything was ringing.
 
 **IRR-CA-SOUND-FAILURE-CLASS (who refused, and who may be blamed).** A sound
 command can fail in ways that have nothing to do with each other, and the layer
@@ -262,13 +263,14 @@ its own words.
 own remedy).** A play that reaches the wire and then loses the answer does two
 things in one breath: it stores a cancel key, and it correctly arms the
 90-second push cooldown. `_api_push_ready()` short-circuits on that cooldown, so
-the stop the key exists for used to be suppressed for the first 90 seconds after
-that play, which is exactly when a user reaches for the Stop button. (How long
-the ring itself lasts is a different timer on a different layer, and nothing
-here claims to know it -- see the note on the aged cached key in
-`async_stop_sound`.) `async_stop_sound` therefore passes the readiness
-gate in exactly one case: a window is running **and** the stop would be
-correlated, that is, it carries our own cached key and that key is still fresh.
+the stop for that play used to be suppressed for the first 90 seconds after
+it, which is exactly when a user reaches for the Stop button. (How long the
+ring itself lasts is a different timer on a different layer, and nothing here
+claims to know it.) `async_stop_sound` therefore passes the readiness gate in
+exactly one case: a window is running **and** an own fresh play exists for the
+device, that is, our own cached play key exists and is still fresh. The stop
+itself carries a fresh request UUID of its own; a caller-supplied UUID plays no
+part.
 
 The polarity is deliberately the opposite of `can_play_sound()` and the manual
 locate guard, which treat a running window as the hard block and an unconfirmed
@@ -288,9 +290,10 @@ transport as passable. Two limits keep the exception honest:
   `_note_stop_transport_problem_without_extending()`, which arms a window only
   when none is running.
 
-`_stop_would_be_correlated()` is the single definition of "correlated" behind
-this gate, the `CANCELLED` outcome and the ring-start hold
-(IRR-CA-STOP-NOT-INTO-RING-START); a second inline derivation at any site is
+`_stop_would_be_correlated()` is the single definition of "an own fresh play
+exists" behind this gate and the ring-start hold
+(IRR-CA-STOP-NOT-INTO-RING-START); the outcome does not depend on it, every
+accepted tracker stop is `CANCELLED`. A second inline derivation at any site is
 the drift the extraction exists to prevent, and
 `tests/test_coordinator_locate_basics.py` pins the sites to it. It used to
 decide whether an accepted stop may spend the cached key
@@ -312,9 +315,9 @@ out without any key and was reported as "could not be matched" -- for a ring
 this integration had started itself. The key is now kept. It leaves the cache
 the way every key does: a newer accepted play replaces it, it ages past
 `SOUND_UUID_MAX_AGE_S` and the reload filter drops it, or the device is
-removed. A repeated stop carries the same key and is `CANCELLED` again; the
-cooldown exception applies to it unchanged and still cannot extend a running
-window.
+removed. The key is never sent with a stop: every stop carries a fresh request
+UUID of its own. A repeated stop is `CANCELLED` again; the cooldown exception
+applies to it unchanged and still cannot extend a running window.
 
 **IRR-CA-STOP-NOT-INTO-RING-START (hold a stop back until the ring has
 started).** Measured on a moto tag 2 (2026-10-17/18, ten rings): a stop that
@@ -331,9 +334,9 @@ push 3 arrived, and when no push 3 comes the stop goes out at the latest
 A push 3 that arrives later still yields its `ring_start_confirmed` event. The
 release reads only the session data of the latest accepted own play in
 `coordinator/ring_sessions.py` (`accepted_at`, `started_at`); there is no
-"ringing" state. The wait is logged on INFO. A stop without a key, with an aged
-or foreign key, or after an ambiguous play is sent at once, because nothing
-tells us when that ring began. A stop the readiness gate declines is declined
+"ringing" state. The wait is logged on INFO. A stop for a device without an own
+fresh accepted play, or after an ambiguous play, is sent at once, because
+nothing tells us when that ring began; a caller-supplied UUID changes nothing. A stop the readiness gate declines is declined
 at once rather than after the wait. Two stops of one device share one task and
 put one stop on the wire; unload and a stopping Home Assistant release every
 held stop as `SUPPRESSED` (never sent). Limits: the 12 s bound comes from six
@@ -375,15 +378,14 @@ relies on them.
 
 Two consequences are wired in. The receiver recognises such a push as a Play/Stop
 Sound acknowledgement when its `requestUuid` is one of the coordinator's own
-Play Sound keys (`is_own_sound_request_uuid`); a set `requestUuid` alone is not
+play or stop request IDs (`is_own_sound_request_uuid`); a set `requestUuid` alone is not
 the criterion, because locate requests set one too. The push still runs through
 the decryptor, since its secrets bundle feeds the device cache as a
 metadata-only record; only `No locations found` drops from INFO to DEBUG, next
 to a DEBUG line naming the acknowledgement. An empty locate answer keeps its
-INFO line. And an uncorrelated stop now names its case to the user
-(`StopSoundUncorrelatedReason`: no key, aged key, foreign key) instead of one
-message listing every cause; the outcome itself stays `UNCORRELATED` and stays
-an error for the caller (BSkando#195).
+INFO line. Every tracker stop carries a fresh request UUID of its own, registered
+before it is sent, so its acknowledgements are recognised as well, and every
+accepted tracker stop is `CANCELLED`.
 
 Closing it on the local path means speaking GATT directly (`0x05` with ring
 operation `0x00`), which additionally yields a stop that is independent of who
@@ -419,9 +421,9 @@ and action 5 was observed to stop the ring:
 | Aspect | Tracker / phone with canonical ID | Phone without canonical ID |
 |--------|-----------------------------------|----------------------------|
 | Ring | action 31 `startSound`, scope `device.canonicId` | phone action 1, empty message, scope field 1 = Android ID, type ANDROID |
-| Stop | action 32 `stopSound` with the cancel key | phone action 5, empty message, fresh request UUID, no cancel key |
-| Stop outcome | `CANCELLED` only with our own fresh key, otherwise `UNCORRELATED` | device-scoped: an accepted stop is `CANCELLED`, `classify_stop_correlation` returns `None` |
-| Ring-start hold | push 3 + `STOP_SOUND_DELAY_AFTER_RING_START_S`, at most `STOP_SOUND_RING_START_WAIT_MAX_S`, for our own key | not applied |
+| Stop | action 32 `stopSound`, fresh request UUID per stop (the play UUID stays internal) | phone action 5, empty message, fresh request UUID, no cancel key |
+| Stop outcome | device-scoped: an accepted stop is `CANCELLED` | device-scoped: an accepted stop is `CANCELLED`, `classify_stop_correlation` returns `None` |
+| Ring-start hold | push 3 + `STOP_SOUND_DELAY_AFTER_RING_START_S`, at most `STOP_SOUND_RING_START_WAIT_MAX_S`, for our own fresh accepted play | not applied |
 | Retries | `NOVA_MAX_RETRIES` | none for 408, 429, 5xx and network failures (`max_retries=0`); after a 401 one token refresh and one resend (`max_auth_resends=1`), no wait longer than 9 s for a refresh elsewhere |
 | Capability | `can_ring` if known, otherwise optimistic | `can_ring` (action 1) and `can_stop_ring` (action 5) from `supportedActions`, never optimistic |
 | Before the POST | the action token | readiness gate of the entry's push channel (`async_ensure_phone_channel`); not ready means `NOT_SENT` |

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,14 @@ from custom_components.googlefindmy.coordinator.helpers.cache import (
     SOUND_UUID_MAX_AGE_S,
     is_sound_uuid_expired,
 )
+
+
+def _assert_fresh_stop_uuid(sent: str | None, *not_these: str) -> None:
+    """The stop carried a fresh UUID4 of its own, none of ``not_these`` (R-8)."""
+
+    assert sent, "the stop left without a request UUID"
+    assert uuid.UUID(sent).version == 4
+    assert sent not in not_these
 
 
 @pytest.mark.asyncio
@@ -262,19 +271,12 @@ async def test_ambiguous_play_replaces_expired_cancel_key() -> None:
 
 
 @pytest.mark.asyncio
-async def test_async_stop_sound_sends_expired_cached_uuid_uncorrelated() -> None:
-    """An aged cancel key is SENT but not TRUSTED, and it survives the attempt.
+async def test_async_stop_sound_with_an_aged_play_is_cancelled_and_keeps_it() -> None:
+    """An aged play key changes nothing about the accepted stop (V-4, P-4).
 
-    Deliberate reversal of the previous behaviour. Nova queues an action until
-    the tracker is reachable, which can take hours to days (BSkando#108), so an
-    aged key may still be the handle on the ring that is audible right now. It
-    cannot hit a different ring (it is device-bound) and a fresher key would
-    have replaced it, so sending it can only help or do nothing, whereas
-    dropping it guaranteed no correlation at all.
-
-    Not trusted: the outcome stays UNCORRELATED, which reaches the user as an
-    error rather than as a confirmed cancel. Not popped: unspent, it remains
-    the best handle a second attempt has.
+    The stop is device-scoped and carries a fresh UUID of its own, so the age
+    of the play key is irrelevant to it: an accepted stop is CANCELLED. The
+    play key is neither sent nor spent (IRR-CA-STOP-KEEPS-CANCEL-KEY).
     """
 
     coordinator = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
@@ -298,24 +300,22 @@ async def test_async_stop_sound_sends_expired_cached_uuid_uncorrelated() -> None
 
     result = await coordinator.async_stop_sound("device-1")
 
-    # Aged key means unproven correlation, so the stop is not a success.
-    assert result is StopSoundOutcome.UNCORRELATED
-    # ... but it IS the key that goes on the wire, not None.
-    assert api_calls == [("device-1", "uuid-expired")]
-    # And it is not spent: no stop spends a key
-    # (IRR-CA-STOP-KEEPS-CANCEL-KEY).
+    assert result is StopSoundOutcome.CANCELLED
+    ((device_id, sent),) = api_calls
+    assert device_id == "device-1"
+    _assert_fresh_stop_uuid(sent, "uuid-expired")
+    # Not spent: no stop spends a key (IRR-CA-STOP-KEEPS-CANCEL-KEY).
     assert coordinator._sound_request_uuids == {"device-1": "uuid-expired"}  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
 async def test_fresh_cancel_key_is_reported_cancelled_and_kept() -> None:
-    """Counterpart to the aged-key case: a fresh key proves correlation.
+    """Counterpart to the aged-key case: same outcome, the key stays cached.
 
-    Same setup, only the timestamp differs. This pins that the aged-key
-    behaviour above is driven by the age and by nothing else. The CANCELLED
-    path used to spend the key it used; it now keeps it, because HTTP 200 does
-    not prove the tracker executed the stop and a repeated press needs the
-    same handle (IRR-CA-STOP-KEEPS-CANCEL-KEY).
+    Same setup, only the timestamp differs. The stop carries its own fresh
+    UUID either way. The play key is kept, because a repeated press still
+    needs it for the cooldown exception and the hold
+    (IRR-CA-STOP-KEEPS-CANCEL-KEY).
     """
 
     coordinator = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
@@ -343,7 +343,8 @@ async def test_fresh_cancel_key_is_reported_cancelled_and_kept() -> None:
     result = await coordinator.async_stop_sound("device-1")
 
     assert result is StopSoundOutcome.CANCELLED
-    assert api_calls == [("device-1", "uuid-fresh")]
+    ((_device_id, sent),) = api_calls
+    _assert_fresh_stop_uuid(sent, "uuid-fresh")
     assert coordinator._sound_request_uuids == {"device-1": "uuid-fresh"}  # type: ignore[attr-defined]
 
 
@@ -397,8 +398,8 @@ def test_is_sound_uuid_expired_boundary() -> None:
 
 
 @pytest.mark.asyncio
-async def test_async_stop_sound_uses_cached_uuid() -> None:
-    """Stop sound should look up a cached UUID when none is provided."""
+async def test_async_stop_sound_never_sends_the_cached_uuid() -> None:
+    """The cached play UUID stays internal; the stop sends a fresh one (R-9)."""
 
     coordinator = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
     coordinator._sound_request_uuids = {"device-1": "uuid-1"}  # type: ignore[attr-defined]
@@ -421,14 +422,15 @@ async def test_async_stop_sound_uses_cached_uuid() -> None:
     assert result is StopSoundOutcome.CANCELLED
     # Kept for a repeated press (IRR-CA-STOP-KEEPS-CANCEL-KEY).
     assert coordinator._sound_request_uuids == {"device-1": "uuid-1"}  # type: ignore[attr-defined]
-    assert api_calls == [("device-1", "uuid-1")]
+    ((_device_id, sent),) = api_calls
+    _assert_fresh_stop_uuid(sent, "uuid-1")
 
 
 @pytest.mark.asyncio
-async def test_async_stop_sound_warns_when_uuid_missing(
+async def test_async_stop_sound_without_a_cached_uuid_is_cancelled_quietly(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Stop sound should warn when no cached UUID is available."""
+    """No play of ours: the stop still carries a UUID, CANCELLED, no warning."""
 
     coordinator = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
     coordinator._sound_request_uuids = {}  # type: ignore[attr-defined]
@@ -449,21 +451,19 @@ async def test_async_stop_sound_warns_when_uuid_missing(
     with caplog.at_level(logging.WARNING):
         result = await coordinator.async_stop_sound("device-1")
 
-    assert result is StopSoundOutcome.UNCORRELATED
-    assert api_calls == [("device-1", None)]
-    assert "No cancel key for device-1" in caplog.text
-    assert "the ring may keep playing" in caplog.text
+    assert result is StopSoundOutcome.CANCELLED
+    ((_device_id, sent),) = api_calls
+    _assert_fresh_stop_uuid(sent)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 @pytest.mark.asyncio
-async def test_blank_request_uuid_falls_back_to_the_cached_cancel_key() -> None:
-    """A blank UUID means "no opinion", not "deliberately uncorrelated".
+async def test_blank_request_uuid_sends_a_fresh_uuid() -> None:
+    """A blank UUID means "no opinion": the stop still carries a fresh UUID.
 
-    The optional service field can be left blank, and a blank value used to
-    take a shortcut past the cached-key lookup: the stop then travelled without
-    any ``requestUuid`` (proto3 drops an empty string) while the caller was
-    told ``CANCELLED``. Two defects at once -- a live cancel key was withheld,
-    and an unprovable stop was reported as a correlated one.
+    The optional service field can be left blank. Such a stop must neither
+    travel without a ``requestUuid`` (proto3 drops an empty string) nor send
+    the cached play key; the play key stays cached.
     """
 
     for blank in ("", "   "):
@@ -490,14 +490,15 @@ async def test_blank_request_uuid_falls_back_to_the_cached_cancel_key() -> None:
 
         outcome = await coordinator.async_stop_sound("device-1", blank)
 
-        assert sent == ["cached-key"], blank
+        (stop_uuid,) = sent
+        _assert_fresh_stop_uuid(stop_uuid, "cached-key")
         assert outcome is StopSoundOutcome.CANCELLED, blank
         assert coordinator._sound_request_uuids == {"device-1": "cached-key"}  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
-async def test_blank_request_uuid_without_a_cached_key_is_uncorrelated() -> None:
-    """Blank in, no cache: the stop is submitted, but nothing proves an effect."""
+async def test_blank_request_uuid_without_a_cached_key_is_cancelled() -> None:
+    """Blank in, no cache: the stop carries a fresh UUID and is CANCELLED (V-4)."""
 
     for blank in ("", "   "):
         sent: list[str | None] = []
@@ -518,18 +519,17 @@ async def test_blank_request_uuid_without_a_cached_key_is_uncorrelated() -> None
 
         outcome = await coordinator.async_stop_sound("device-1", blank)
 
-        assert sent == [None], blank
-        assert outcome is StopSoundOutcome.UNCORRELATED, blank
+        (stop_uuid,) = sent
+        _assert_fresh_stop_uuid(stop_uuid)
+        assert outcome is StopSoundOutcome.CANCELLED, blank
 
 
 @pytest.mark.asyncio
-async def test_blank_uuid_falls_through_to_the_aged_cached_key() -> None:
-    """The cached-key fallback must not depend on how "no key" was spelled.
+async def test_blank_uuid_with_an_aged_cached_key_is_cancelled() -> None:
+    """Blank in, aged play key cached: fresh UUID out, CANCELLED, key unspent.
 
-    Before the blank values were normalised, passing "" skipped the cache
-    lookup entirely: a valid, frontal cancel key sat unused while an empty
-    field went on the wire. The key here is aged, so it is sent and reported
-    UNCORRELATED, but it is sent -- that is the regression this pins.
+    Neither the blank value nor the aged key may end up on the wire, and the
+    key is not spent or persisted again.
     """
 
     coordinator = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
@@ -560,9 +560,10 @@ async def test_blank_uuid_falls_through_to_the_aged_cached_key() -> None:
 
     outcome = await coordinator.async_stop_sound("device-1", "")
 
-    assert sent == ["stale-key"]
-    assert outcome is StopSoundOutcome.UNCORRELATED
-    # Unproven, therefore unspent: still available to a retry.
+    (stop_uuid,) = sent
+    _assert_fresh_stop_uuid(stop_uuid, "stale-key")
+    assert outcome is StopSoundOutcome.CANCELLED
+    # Unspent: still cached.
     assert coordinator._sound_request_uuids == {"device-1": "stale-key"}  # type: ignore[attr-defined]
     assert saved == []
 
@@ -639,13 +640,13 @@ async def test_a_rejected_stop_does_not_clear_the_auth_failure_state() -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_explicit_key_that_is_ours_but_aged_is_not_called_foreign(
+async def test_an_explicit_key_that_is_ours_but_aged_is_not_logged_as_ignored(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Our own aged key matches; it is only too old to vouch for.
+    """Our own aged play key from the caller is not foreign (V-3).
 
-    Warning the user that the key "does not match a live Play Sound request"
-    would be untrue, and the implicit path already tells the two apart.
+    It is not the stop ID either; the stop is CANCELLED with its own UUID, and
+    no "ignored" or "does not match" line is written for our own key.
     """
 
     coordinator = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
@@ -657,9 +658,12 @@ async def test_an_explicit_key_that_is_ours_but_aged_is_not_called_foreign(
     coordinator._note_push_transport_problem = lambda: None  # type: ignore[attr-defined]
     coordinator._set_auth_state = lambda **kwargs: None  # type: ignore[attr-defined]
 
+    sent: list[str | None] = []
+
     async def _async_stop_sound(
         device_id: str, request_uuid: str | None
     ) -> SoundDispatchOutcome:
+        sent.append(request_uuid)
         return SoundDispatchOutcome.ACCEPTED
 
     coordinator.api = SimpleNamespace(async_stop_sound=_async_stop_sound)  # type: ignore[attr-defined]
@@ -667,6 +671,8 @@ async def test_an_explicit_key_that_is_ours_but_aged_is_not_called_foreign(
     with caplog.at_level("DEBUG"):
         result = await coordinator.async_stop_sound("device-1", "uuid-aged")
 
-    assert result is StopSoundOutcome.UNCORRELATED
-    assert "does not match a live Play Sound request" not in caplog.text
-    assert "has aged out" in caplog.text
+    assert result is StopSoundOutcome.CANCELLED
+    (stop_uuid,) = sent
+    _assert_fresh_stop_uuid(stop_uuid, "uuid-aged")
+    assert "does not match" not in caplog.text
+    assert "ignored" not in caplog.text

@@ -29,6 +29,7 @@ from custom_components.googlefindmy.const import (
     SoundDispatchOutcome,
     StopSoundOutcome,
 )
+from custom_components.googlefindmy.coordinator import locate as locate_module
 from custom_components.googlefindmy.coordinator.ring_sessions import WaitResult
 from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
     DecryptionError,
@@ -40,6 +41,15 @@ from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.decrypt_
 from custom_components.googlefindmy.NovaApi.nova_request import NovaAuthError
 from tests.helpers.config_entries_stub import make_config_entry
 from tests.helpers.locate_mixin_stub import LocateStub
+
+# Every tracker stop carries a fresh request UUID (R-8); pinned to one value so
+# the tests can name it. The cached play UUID is never sent with a stop (R-9).
+_STOP = "stop-uuid-fresh"
+
+
+@pytest.fixture(autouse=True)
+def _fixed_stop_uuid(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(locate_module, "generate_random_uuid", lambda: _STOP)
 
 
 @pytest.fixture
@@ -892,10 +902,10 @@ class TestAsyncPlaySoundGating:
 
 # One row per ``SoundDispatchOutcome`` member on the stop side: (dispatch,
 # resulting StopSoundOutcome, may arm the push cooldown, may vouch for the
-# credentials). ACCEPTED lands on UNCORRELATED here because the key is passed
-# in by the caller and is none of ours -- that split is pinned by its own tests.
+# credentials). ACCEPTED lands on CANCELLED whatever key the caller passes in:
+# every accepted tracker stop is CANCELLED (V-4).
 STOP_OUTCOME_CASES: list[tuple[SoundDispatchOutcome, StopSoundOutcome, bool, bool]] = [
-    (SoundDispatchOutcome.ACCEPTED, StopSoundOutcome.UNCORRELATED, False, True),
+    (SoundDispatchOutcome.ACCEPTED, StopSoundOutcome.CANCELLED, False, True),
     (SoundDispatchOutcome.REJECTED_AUTH, StopSoundOutcome.FAILED, False, False),
     (SoundDispatchOutcome.REJECTED_RATE_LIMIT, StopSoundOutcome.FAILED, False, False),
     (SoundDispatchOutcome.REJECTED_SERVER, StopSoundOutcome.FAILED, False, False),
@@ -966,8 +976,8 @@ class TestAsyncStopSoundGating:
     async def test_blocks_when_push_not_ready(self, coord: LocateStub) -> None:
         coord._api_push_ready.return_value = False
         outcome = await coord.async_stop_sound("dev-1")
-        # A suppressed stop was never sent, so it is a failure, not a silent
-        # "uncorrelated". The service layer has to raise on it -- and it is
+        # A suppressed stop was never sent, so it is a failure, not a
+        # success. The service layer has to raise on it -- and it is
         # SUPPRESSED, not FAILED: nothing left this machine, so the advice
         # "try again shortly" is true here and false for a rejected stop.
         assert outcome is StopSoundOutcome.SUPPRESSED
@@ -990,54 +1000,52 @@ class TestAsyncStopSoundGating:
         assert outcome is StopSoundOutcome.FAILED
         coord.api.async_stop_sound.assert_awaited_once()
 
-    async def test_uses_cached_uuid_when_none_passed(self, coord: LocateStub) -> None:
+    async def test_cached_uuid_is_not_sent_but_kept(self, coord: LocateStub) -> None:
         coord._sound_request_uuids["dev-1"] = "cached-uuid"
         outcome = await coord.async_stop_sound("dev-1")
         assert outcome is StopSoundOutcome.CANCELLED
-        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", "cached-uuid")
-        # A correlated stop keeps the key for a repeated press
+        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", _STOP)
+        # The stop keeps the play key for a repeated press
         # (IRR-CA-STOP-KEEPS-CANCEL-KEY).
         assert coord._sound_request_uuids["dev-1"] == "cached-uuid"
 
     async def test_explicit_uuid_does_not_drop_our_own_cached_key(
         self, coord: LocateStub
     ) -> None:
-        """A foreign cancel key must not evict our own handle, nor claim success.
+        """A foreign key from the caller is ignored and evicts nothing (V-3).
 
-        The caller may pass the key of a *different* ring (that is precisely the
-        BSkando#195 scenario). Popping our cached key on its behalf would throw
-        away the only handle for a ring that may still be running -- and calling
-        it CANCELLED would be the same unbacked success claim one layer up:
-        correlation is something we prove, not something the caller asserts.
+        The stop carries its own fresh UUID, so the caller's string is never
+        sent, and our cached play key stays for the pushes of that play.
         """
 
         coord._sound_request_uuids["dev-1"] = "cached-uuid"
         outcome = await coord.async_stop_sound("dev-1", request_uuid="explicit")
-        assert outcome is StopSoundOutcome.UNCORRELATED
-        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", "explicit")
+        assert outcome is StopSoundOutcome.CANCELLED
+        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", _STOP)
         assert coord._sound_request_uuids["dev-1"] == "cached-uuid"
 
-    async def test_explicit_uuid_equal_to_our_fresh_key_is_correlated(
+    async def test_explicit_uuid_equal_to_our_fresh_key_is_not_the_stop_id(
         self, coord: LocateStub
     ) -> None:
-        """Passing back our own live key is the one provable caller claim.
+        """Passing back our own play key is allowed; the stop still sends its own.
 
-        It is not a foreign key at all, so it correlates -- the verdict follows
-        the proof, not the presence of an argument. Like an implicit correlated
-        stop it leaves the key in place (IRR-CA-STOP-KEEPS-CANCEL-KEY).
+        Like every stop it leaves the play key in place
+        (IRR-CA-STOP-KEEPS-CANCEL-KEY).
         """
 
         coord._sound_request_uuids["dev-1"] = "cached-uuid"
         outcome = await coord.async_stop_sound("dev-1", request_uuid="cached-uuid")
         assert outcome is StopSoundOutcome.CANCELLED
-        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", "cached-uuid")
+        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", _STOP)
         assert coord._sound_request_uuids["dev-1"] == "cached-uuid"
 
-    async def test_missing_uuid_reports_uncorrelated(self, coord: LocateStub) -> None:
+    async def test_missing_uuid_is_cancelled_with_a_fresh_uuid(
+        self, coord: LocateStub
+    ) -> None:
         outcome = await coord.async_stop_sound("dev-1")
-        # Submitted, but nothing proves an effect.
-        assert outcome is StopSoundOutcome.UNCORRELATED
-        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", None)
+        # No play of ours: the device-scoped stop still carries a UUID (V-4).
+        assert outcome is StopSoundOutcome.CANCELLED
+        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", _STOP)
 
     async def test_failure_notes_problem(self, coord: LocateStub) -> None:
         coord.api.async_stop_sound.return_value = SoundDispatchOutcome.TRANSPORT_FAILED
@@ -1058,21 +1066,21 @@ class TestAsyncStopSoundGating:
 
 
 class TestStopBreaksSelfInflictedCooldown:
-    """AP-5 / F2: the cancel key a failed play preserved must be usable at once.
+    """AP-5 / F2: a stop for the play that lost its answer must be usable at once.
 
     A play that reached the wire and then lost the answer does two things in the
-    same breath: it stores a cancel key, and it arms the 90-second push cooldown
+    same breath: it stores its play key, and it arms the 90-second push cooldown
     (correctly, because that IS a transport failure). ``_api_push_ready()``
-    short-circuits to False while the cooldown runs, so the stop that the key
-    exists for was suppressed for the first 90 seconds after that play, which is
+    short-circuits to False while the cooldown runs, so the stop for that play
+    was suppressed for the first 90 seconds after it, which is
     exactly when a user reaches for the Stop button. (How long the ring itself
     lasts is a different timer on a different layer and is not claimed here.)
     See IRR-CA-STOP-BREAKS-SELF-INFLICTED-COOLDOWN.
 
-    The exception is deliberately narrow. It applies only when the stop would be
-    correlated (our own, fresh cancel key); a stop that would report
-    UNCORRELATED buys nothing, so the anti-spam purpose of the cooldown is kept
-    for every case that has no provable benefit. It is not free either: a stop
+    The exception is deliberately narrow. It applies only while an own fresh
+    play exists for the device; the caller's key plays no part (V-3). Every
+    other stop stays suppressed, so the anti-spam purpose of the cooldown is
+    kept. It is not free either: a stop
     that used to end as SUPPRESSED now reaches the transport and can end as
     FAILED instead, which is a different service-level message. That change of
     outcome class is pinned below rather than left implicit.
@@ -1104,7 +1112,7 @@ class TestStopBreaksSelfInflictedCooldown:
         outcome = await coord.async_stop_sound("dev-1")
 
         assert outcome is StopSoundOutcome.CANCELLED
-        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", "uuid-ambiguous")
+        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", _STOP)
 
     async def test_explicit_own_fresh_key_breaks_the_cooldown(
         self, coord: LocateStub
@@ -1118,12 +1126,12 @@ class TestStopBreaksSelfInflictedCooldown:
         outcome = await coord.async_stop_sound("dev-1", request_uuid="uuid-fresh")
 
         assert outcome is StopSoundOutcome.CANCELLED
-        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", "uuid-fresh")
+        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", _STOP)
 
-    async def test_blank_explicit_key_falls_back_to_the_cached_key(
+    async def test_blank_explicit_key_follows_the_own_fresh_play(
         self, coord: LocateStub
     ) -> None:
-        """A blank argument means "no opinion" here too, not "no key"."""
+        """A blank argument means "no opinion": the own fresh play decides."""
 
         coord._api_push_ready.return_value = False
         coord._push_cooldown_until = time.monotonic() + 90.0
@@ -1132,7 +1140,7 @@ class TestStopBreaksSelfInflictedCooldown:
         outcome = await coord.async_stop_sound("dev-1", request_uuid="   ")
 
         assert outcome is StopSoundOutcome.CANCELLED
-        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", "uuid-fresh")
+        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", _STOP)
 
     async def test_a_broken_through_stop_that_fails_does_not_extend_the_window(
         self, coord: LocateStub
@@ -1166,7 +1174,7 @@ class TestStopBreaksSelfInflictedCooldown:
         outcome = await coord.async_stop_sound("dev-1")
 
         assert outcome is StopSoundOutcome.FAILED
-        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", "uuid-fresh")
+        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", _STOP)
         assert coord._push_cooldown_until == window_ends_at
 
     async def test_repeated_broken_through_stops_never_move_the_window_end(
@@ -1234,7 +1242,7 @@ class TestStopBreaksSelfInflictedCooldown:
         coord.api.async_stop_sound.side_effect = ClientConnectionError("boom")
 
         assert await coord.async_stop_sound("dev-1") is StopSoundOutcome.FAILED
-        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", "uuid-fresh")
+        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", _STOP)
         assert coord._push_cooldown_until == window_ends_at
 
     async def test_a_raised_connection_error_arms_a_window_when_none_is_running(
@@ -1260,7 +1268,7 @@ class TestStopBreaksSelfInflictedCooldown:
         two to different exception translation keys
         (``stop_sound_suppressed`` vs ``stop_sound_rejected``), so this is
         user-visible and must not drift unnoticed. The counter-case in the same
-        test keeps the old class for a stop that is NOT correlated.
+        test keeps the old class for a stop without an own fresh play.
         """
 
         coord._api_push_ready.return_value = False
@@ -1271,17 +1279,17 @@ class TestStopBreaksSelfInflictedCooldown:
         assert await coord.async_stop_sound("dev-1") is StopSoundOutcome.SUPPRESSED
         coord.api.async_stop_sound.assert_not_called()
 
-        # Same window, same transport, but now a proven key.
+        # Same window, same transport, but now an own fresh play.
         coord._sound_request_uuids["dev-1"] = "uuid-fresh"
         assert await coord.async_stop_sound("dev-1") is StopSoundOutcome.FAILED
-        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", "uuid-fresh")
+        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", _STOP)
 
     # ---- the boundary: everything below must stay suppressed ----
 
     async def test_keyless_stop_stays_suppressed_during_the_cooldown(
         self, coord: LocateStub
     ) -> None:
-        """Without a key the stop would be UNCORRELATED, so it buys nothing."""
+        """Without an own play the cooldown grants no exception."""
 
         coord._api_push_ready.return_value = False
         coord._push_cooldown_until = time.monotonic() + 90.0
@@ -1323,8 +1331,8 @@ class TestStopBreaksSelfInflictedCooldown:
         """A key older than SOUND_UUID_MAX_AGE_S cannot be the one this cooldown made.
 
         The cooldown lasts 90 seconds, the key aged past 30 minutes: it belongs
-        to an older play, and a stop carrying it would report UNCORRELATED. That
-        is the keyless case with extra steps, so it stays suppressed.
+        to an older play, not to the one that armed this window. That is the
+        keyless case with extra steps, so it stays suppressed.
         """
 
         coord._api_push_ready.return_value = False
@@ -1335,19 +1343,14 @@ class TestStopBreaksSelfInflictedCooldown:
         assert await coord.async_stop_sound("dev-1") is StopSoundOutcome.SUPPRESSED
         coord.api.async_stop_sound.assert_not_called()
 
-    async def test_foreign_explicit_key_stays_suppressed_during_the_cooldown(
+    async def test_foreign_explicit_key_follows_the_own_fresh_play_in_the_cooldown(
         self, coord: LocateStub
     ) -> None:
-        """An unverifiable key is a claim, not a handle, so it grants no exception.
+        """V-3, CA-10b: the caller's key is ignored, the own fresh play decides.
 
-        Mirrors the rule one layer down: an explicitly passed key only proves
-        correlation when it IS our own fresh cached key.
-
-        We DO hold a live key for this device here, and that is the point: the
-        discriminating fact is not "some key exists for dev-1" but "the key
-        going on the wire is ours". Sending the caller's string would report
-        CANCELLED for a ring we never addressed, and spend our own handle doing
-        it.
+        We hold a live play key for this device, so the stop passes the
+        cooldown like a stop without an argument. The caller's string is not
+        sent and does not evict our key.
         """
 
         coord._api_push_ready.return_value = False
@@ -1356,20 +1359,20 @@ class TestStopBreaksSelfInflictedCooldown:
 
         outcome = await coord.async_stop_sound("dev-1", request_uuid="foreign-uuid")
 
-        assert outcome is StopSoundOutcome.SUPPRESSED
-        coord.api.async_stop_sound.assert_not_called()
+        assert outcome is StopSoundOutcome.CANCELLED
+        coord.api.async_stop_sound.assert_awaited_once_with("dev-1", _STOP)
+        assert coord._sound_request_uuids["dev-1"] == "uuid-ours-fresh"
 
 
 class TestCorrelationPredicateIsShared:
-    """The cooldown gate, the outcome and the stop delay must read ONE definition.
+    """The cooldown gate and the stop delay must read ONE definition.
 
     ``_stop_would_be_correlated`` was extracted precisely because several
     decisions depend on the same question -- may this stop break a
-    self-inflicted push cooldown, is an accepted stop CANCELLED, and may it be
-    held back until the ring start of our play is confirmed -- and a second, inline
-    re-derivation at any site is free to drift away from the first. (The
-    second decision used to be "may an accepted stop spend the cached key";
-    a stop no longer spends it, IRR-CA-STOP-KEEPS-CANCEL-KEY.) These two tests
+    self-inflicted push cooldown, and may it be held back until the ring start
+    of our play is confirmed -- and a second, inline re-derivation at any site
+    is free to drift away from the first. The outcome no longer depends on it:
+    every accepted tracker stop is CANCELLED (V-4). These two tests
     bind the sites to the predicate by making the predicate disagree with the
     raw cache state: an inline re-derivation would read the cache and answer
     the opposite, so it cannot pass.
@@ -1389,7 +1392,7 @@ class TestCorrelationPredicateIsShared:
         coord.api.async_stop_sound.assert_not_called()
         coord._stop_would_be_correlated.assert_called_once_with("dev-1", None)
 
-    async def test_outcome_and_delay_follow_the_predicate_against_the_raw_cache(
+    async def test_delay_follows_the_predicate_against_the_raw_cache(
         self, coord: LocateStub, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Predicate says yes while the cached key has aged past the limit."""

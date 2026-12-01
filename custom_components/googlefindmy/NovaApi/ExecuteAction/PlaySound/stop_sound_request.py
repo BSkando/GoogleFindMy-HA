@@ -34,6 +34,7 @@ from custom_components.googlefindmy.NovaApi.nova_request import (
     async_nova_request,
 )
 from custom_components.googlefindmy.NovaApi.scopes import NOVA_ACTION_API_SCOPE
+from custom_components.googlefindmy.NovaApi.util import generate_random_uuid
 
 
 def stop_sound_request(
@@ -49,12 +50,14 @@ def stop_sound_request(
     Args:
         canonic_device_id: The canonical ID of the target device.
         gcm_registration_id: The FCM registration token for push notifications.
-        request_uuid: Optional request UUID matching a prior start request.
-            When ``None`` the payload carries no request UUID at all; the server
-            then has no key to correlate the stop with a running ring. A random
-            UUID is deliberately NOT generated here: by construction it cannot
-            reference a running ring, so sending one would fabricate a
-            correlation the server can only reject or ignore (BSkando#195).
+        request_uuid: Request UUID of this stop command. Every caller in this
+            integration passes a fresh UUID per stop, as Google's web client
+            does: the tracker stop is device-scoped, it does not need the UUID
+            of the play. The rule from BSkando#195 against a fresh UUID is
+            lifted, a live probe showed that such a stop silences the tracker.
+            This pure builder still forwards ``None`` unchanged (the payload
+            then has no request UUID); generating the UUID is the caller's
+            job, so the caller knows the ID its acknowledgement pushes carry.
 
     Returns:
         Hex-encoded protobuf payload for Nova transport.
@@ -104,9 +107,8 @@ async def async_submit_stop_sound_request(  # noqa: PLR0913
     Args:
         canonic_device_id: The canonical ID of the target device.
         gcm_registration_id: The FCM registration token for push notifications.
-        request_uuid: Optional request UUID matching a prior start request. When
-            omitted the stop is submitted without a cancel key (see
-            :func:`stop_sound_request`); the ring may keep playing.
+        request_uuid: Request UUID of this stop command (see
+            :func:`stop_sound_request`); callers pass a fresh one per stop.
         session: Optional aiohttp ClientSession to reuse (preferred in HA).
         namespace: Optional entry-scoped namespace to avoid cross-entry cache bleed.
         username: Optional Google account e-mail for the request context.
@@ -211,6 +213,7 @@ async def _async_cli_main(entry_id_hint: str | None = None) -> None:
     await async_submit_stop_sound_request(
         sample_canonic_device_id,
         fcm_token,
+        request_uuid=generate_random_uuid(),
         cache=cache,
         namespace=namespace,
     )

@@ -53,6 +53,7 @@ from ..NovaApi.nova_request import (
     NovaRateLimitError,
     is_credential_rejection,
 )
+from ..NovaApi.util import generate_random_uuid
 from ..phone_identity import is_phone_id
 from ..SpotApi.spot_request import SpotAuthPermanentError
 from ._mixin_typing import _MixinBase
@@ -1047,27 +1048,24 @@ class LocateOperations(_MixinBase):
     def _stop_would_be_correlated(
         self, device_id: str, request_uuid: str | None
     ) -> bool:
-        """Return True if a stop for ``device_id`` would carry a PROVEN cancel key.
+        """Return True if an own fresh play exists for ``device_id``.
 
-        Read-only, no side effects. ``request_uuid`` must already be normalised
-        (a blank string collapsed to ``None``) by ``_normalize_cancel_key``;
-        ``async_stop_sound`` and ``classify_stop_correlation`` both apply it
-        before they call this.
+        Read-only, no side effects. ``async_stop_sound`` calls it with
+        ``request_uuid=None``: a caller-supplied UUID is ignored there (V-3).
+        ``classify_stop_correlation`` still passes its normalised key
+        (``_normalize_cancel_key``); a key that is not our cached play UUID
+        answers False.
 
-        Proven means exactly one thing: the key that would go on the wire is our
-        own cached key and it is still fresh. An explicitly passed foreign
-        string is a claim, not a handle, and an aged key of ours cannot vouch
-        for the ring that is audible now. Both of those end as
-        ``StopSoundOutcome.UNCORRELATED``.
+        An own fresh play means: our own cached play UUID exists and has not
+        aged past ``SOUND_UUID_MAX_AGE_S``. The play UUID never goes on the
+        wire with a stop; every stop carries a fresh request UUID of its own.
 
-        This exists as one predicate because three decisions depend on the
-        same answer and must never drift apart: whether the stop may break a
-        self-inflicted push cooldown (IRR-CA-STOP-BREAKS-SELF-INFLICTED-COOLDOWN),
-        whether an accepted stop is reported as ``CANCELLED``, and whether the
-        stop may be held back until the ring of our latest accepted play has
-        started (IRR-CA-STOP-NOT-INTO-RING-START). The key itself is never spent by a stop
-        (IRR-CA-STOP-KEEPS-CANCEL-KEY); that used to be the second decision
-        (IRR-CA-POP-ON-CORRELATED-CANCEL-ONLY, superseded).
+        This exists as one predicate because two decisions depend on the same
+        answer and must never drift apart: whether the stop may break a
+        self-inflicted push cooldown (IRR-CA-STOP-BREAKS-SELF-INFLICTED-COOLDOWN)
+        and whether the stop may be held back until the ring of our latest
+        accepted play has started (IRR-CA-STOP-NOT-INTO-RING-START). The play
+        UUID itself is never spent by a stop (IRR-CA-STOP-KEEPS-CANCEL-KEY).
         """
         cached_uuid = self._sound_request_uuids.get(device_id)
         if cached_uuid is None:
@@ -1077,20 +1075,24 @@ class LocateOperations(_MixinBase):
         return not self._cached_sound_uuid_is_stale(device_id)
 
     def is_own_sound_request_uuid(self, request_uuid: str) -> bool:
-        """Return True if ``request_uuid`` is a Play Sound key this instance holds.
+        """Return True if ``request_uuid`` is one of our own sound request IDs.
 
         Read-only. Used by the push receiver to recognise the acknowledgement
-        pushes Nova sends after a Play or Stop Sound: they carry the play's
-        request UUID in ``fcmMetadata.requestUuid`` (measured 2026-10-17/18,
-        ten rings, H5) and no location report. A set ``requestUuid`` alone is
-        NOT the criterion, because locate requests set one too
-        (``nbe_execute_action``); only a key from this cache is. Aged keys stay
-        cached (IRR-CA-STOP-KEEPS-CANCEL-KEY) and count, so the acknowledgement
-        of a stop sent with an aged key is recognised as well.
+        pushes Nova sends after a Play or Stop Sound: they carry the request
+        UUID of that command in ``fcmMetadata.requestUuid`` (measured
+        2026-10-17/18, ten rings, H5) and no location report. A set
+        ``requestUuid`` alone is NOT the criterion, because locate requests set
+        one too (``nbe_execute_action``). Own IDs are play UUIDs and stop UUIDs:
+        any play UUID in the cache (aged ones stay cached,
+        IRR-CA-STOP-KEEPS-CANCEL-KEY), and every play or stop UUID whose
+        listening window in ``RingSessions`` is still open.
         """
         if not request_uuid:
             return False
-        return request_uuid in self._sound_request_uuids.values()
+        return (
+            self._ring_sessions().owns(request_uuid)
+            or request_uuid in self._sound_request_uuids.values()
+        )
 
     @staticmethod
     def _normalize_cancel_key(request_uuid: str | None) -> str | None:
@@ -1109,6 +1111,10 @@ class LocateOperations(_MixinBase):
         the outcome did not come from. Callers must invoke it immediately before
         ``async_stop_sound`` with nothing awaited in between: both then read the
         same cache state.
+
+        Deprecated: every accepted tracker stop is ``CANCELLED`` now (V-4), so
+        no stop outcome makes the service use this reason any more. It stays
+        only until it is removed together with the service tables that call it.
         """
         if is_phone_id(device_id):
             # A phone stop (action 5) is device-scoped and needs no key.
@@ -1390,9 +1396,9 @@ class LocateOperations(_MixinBase):
                 self._ring_sessions().note_play(
                     device_id, request_uuid, accepted=ok, accepted_at=answered_at
                 )
-            # Decide whether to (over)write the cached Stop cancel key.
+            # Decide whether to (over)write the cached play UUID.
             # api.async_play_sound returns a non-None UUID in exactly the two
-            # cases where a ring may be active and Stop needs the key: (1) the
+            # cases where a ring may be active: (1) the
             # server accepted the command (HTTP 200, ok=True) or (2) post-dispatch
             # ambiguity — a failure at/after the request reached the wire (server
             # disconnect, read timeout, or a transient 5xx that may have been
@@ -1402,8 +1408,9 @@ class LocateOperations(_MixinBase):
             # rejection such as 401/403). Storing rule: overwrite only on an
             # accepted command (ok=True) or when no key is cached yet. A merely
             # ambiguous result (ok=False with a fresh UUID) must NOT clobber a
-            # known-good key for an earlier, possibly still-ringing play —
-            # otherwise the default Stop would cancel the wrong request. With no
+            # known-good key for an earlier, possibly still-ringing play. The
+            # key is never sent with a stop (every stop carries a fresh UUID);
+            # it decides the stop's cooldown exception. With no
             # cached key — or one that has aged past SOUND_UUID_MAX_AGE_S, which
             # the reload filter would discard — the ambiguous UUID is still
             # stored, since it may be the only handle on a current ring. See
@@ -1566,49 +1573,51 @@ class LocateOperations(_MixinBase):
     ) -> StopSoundOutcome:
         """Stop sound on a device using the native async API (no executor).
 
-        **IMPORTANT**: This method retrieves the UUID from the previous Play Sound request
-        and uses it to cancel that specific request. Without it the field is absent from
-        the proto3 payload, so the server cannot correlate the stop with a running ring
-        and the device may keep ringing.
+        **IMPORTANT**: The stop is device-scoped and carries a fresh request UUID
+        of its own, generated right before it is sent, as Google's web client
+        does. The UUID of the play stays internal: it pairs push 3 of the play
+        and decides the cooldown exception and the ring-start hold, but it is
+        never sent with a stop. The stop UUID is registered with
+        ``RingSessions`` before the request leaves, so its push 3 becomes the
+        ``stop_reached_tracker`` event even when it overtakes the HTTP answer.
 
         Args:
             device_id: The canonical ID of the device.
-            request_uuid: Optional request UUID that identifies the prior play request.
+            request_uuid: Ignored (V-3). Accepted for compatibility with
+                callers that still pass a cancel key; a value other than our
+                own play UUID is logged on DEBUG. It is never the stop ID.
 
         Returns:
-            A :class:`StopSoundOutcome`. The state space is four-valued on
-            purpose: ``CANCELLED`` (submitted with a correlated cancel key),
-            ``UNCORRELATED`` (submitted without one, so nothing proves an
-            effect), ``SUPPRESSED`` (declined here because the push transport is
-            not up yet, so waiting is the remedy) and ``FAILED`` (attempted and
-            unsuccessful, which includes the missing action token that never
-            reaches the wire). A bool cannot carry the middle state, and
-            collapsing it into success is what reported a stop for a ring that
-            kept playing (BSkando#195). The two failure states split by REMEDY,
-            not by distance travelled; see ``StopSoundOutcome``.
+            A :class:`StopSoundOutcome`: ``CANCELLED`` (Nova accepted the
+            device-scoped stop; not a proof of effect, arrival at the tracker
+            is reported by the ``stop_reached_tracker`` event),
+            ``SUPPRESSED`` (declined here because the push transport is not up
+            yet or the integration is unloading, so waiting is the remedy) and
+            ``FAILED`` (attempted and unsuccessful, which includes the missing
+            action token that never reaches the wire). The two failure states
+            split by REMEDY, not by distance travelled; see
+            ``StopSoundOutcome``.
         """
-        # Blank means "no opinion" -- an optional field left empty, a template
-        # that rendered to nothing -- so it must fall through to the cached key
-        # below, never pose as one. In-process the absence of a key already has
-        # exactly one name, None, and only that name routes into the lookup.
-        # Every stop (service handler, button via the service, direct
-        # coordinator callers) passes here, and anything below the cache is too
-        # late to restore the fallback. The rule itself lives only in
-        # _normalize_cancel_key, which classify_stop_correlation applies too.
-        # Post-condition: request_uuid_to_use is None or non-blank, which is
-        # what every `is not None` check below relies on.
         if is_phone_id(device_id):
             return await self._async_stop_phone_sound(device_id)
-        request_uuid_to_use = self._normalize_cancel_key(request_uuid)
-        # True only when the key about to be sent came from our own cache AND
-        # was still fresh. An explicitly passed foreign UUID does NOT qualify:
-        # it proves nothing about a ring we started, so it neither counts as
-        # correlated nor arms the stop delay. Decided here, ABOVE the
-        # readiness gate, because that gate needs the same answer; the single
-        # definition lives in _stop_would_be_correlated().
-        used_own_fresh_key = self._stop_would_be_correlated(
-            device_id, request_uuid_to_use
-        )
+        # A caller-supplied UUID is not the stop ID (V-3): every stop carries
+        # a fresh one, generated in _async_run_tracker_stop. Blank means "no
+        # opinion" and is not worth a log line; our own play UUID is not
+        # foreign. The value itself is not logged: it is caller input.
+        supplied = self._normalize_cancel_key(request_uuid)
+        if supplied is not None and supplied != self._sound_request_uuids.get(
+            device_id
+        ):
+            _LOGGER.debug(
+                "Request UUID supplied for the Stop Sound of %s ignored: every "
+                "stop carries a fresh request UUID",
+                device_id,
+            )
+        # True only while an own fresh play exists for this device. Decided
+        # here, ABOVE the readiness gate, because that gate needs the same
+        # answer as the ring-start hold; the single definition lives in
+        # _stop_would_be_correlated().
+        used_own_fresh_key = self._stop_would_be_correlated(device_id, None)
 
         # Less strict than can_play_sound(): stopping is harmless but still
         # requires push readiness.
@@ -1629,20 +1638,19 @@ class LocateOperations(_MixinBase):
             # that arms this window, so the two overlap by construction.
             #
             # Why the first case is passable at all: a play that reached the
-            # wire and lost the answer stores a cancel key and arms the 90 s
-            # window in the same breath, so the stop that key exists for was
-            # locked out for the first 90 seconds after that play -- which is
-            # exactly when a user reaches for the Stop button
+            # wire and lost the answer stores its play UUID and arms the 90 s
+            # window in the same breath, so the stop for that play was locked
+            # out for the first 90 seconds after it -- which is exactly when a
+            # user reaches for the Stop button
             # (IRR-CA-STOP-BREAKS-SELF-INFLICTED-COOLDOWN). Nothing here claims
-            # to know how long the ring itself lasts; that is a different timer
-            # on a different layer, see the note on the aged cached key below.
-            # The window is global while keys are per device, so "the play that
-            # armed it" is the common case, not a proven one. What IS proven is
-            # that this stop can be correlated, and that is the entire benefit
-            # bought here.
+            # to know how long the ring itself lasts. The window is global
+            # while play UUIDs are per device, so "the play that armed it" is
+            # the common case, not a proven one. What IS known is that an own
+            # fresh play exists for this device, and that is the entire
+            # condition.
             #
-            # The exception is bound to a PROVEN key, so every case that could
-            # at best report UNCORRELATED stays suppressed. It is not free,
+            # The exception is bound to an own fresh play, so a stop for a
+            # device we did not ring recently stays suppressed. It is not free,
             # though, and the price is a changed outcome CLASS: a stop that
             # used to end as SUPPRESSED ("not sent, try again in a moment") now
             # reaches the transport, so it can also end as FAILED, which
@@ -1656,8 +1664,8 @@ class LocateOperations(_MixinBase):
             # _note_stop_transport_problem_without_extending().
             if used_own_fresh_key and time.monotonic() < self._push_cooldown_until:
                 _LOGGER.debug(
-                    "Push cooldown active for %s, but this stop carries our own "
-                    "fresh cancel key: sending it anyway",
+                    "Push cooldown active for %s, but an own fresh play exists "
+                    "for it: sending the stop anyway",
                     device_id,
                 )
             else:
@@ -1676,15 +1684,13 @@ class LocateOperations(_MixinBase):
         # ``asyncio.shield``. Cancelling one caller (a service call that gave
         # up) therefore never cancels the stop the others wait for (CA-3). The
         # task is a plain loop task held here and settled by
-        # ``_async_close_ring_sessions``; a joining caller's own key does not
-        # start a second stop, the shared outcome is its outcome.
+        # ``_async_close_ring_sessions``; a joining caller does not start a
+        # second stop, the shared outcome is its outcome.
         stops = self._tracker_stops()
         task = stops.get(device_id)
         if task is None:
             task = asyncio.get_running_loop().create_task(
-                self._async_run_tracker_stop(
-                    device_id, request_uuid_to_use, used_own_fresh_key
-                ),
+                self._async_run_tracker_stop(device_id, used_own_fresh_key),
                 name="googlefindmy_tracker_stop_sound",
             )
             stops[device_id] = task
@@ -1704,103 +1710,22 @@ class LocateOperations(_MixinBase):
     async def _async_run_tracker_stop(
         self,
         device_id: str,
-        request_uuid_to_use: str | None,
         used_own_fresh_key: bool,
     ) -> StopSoundOutcome:
-        """Resolve the key, hold for the ring start, send one tracker stop.
+        """Hold for the ring start, then send one tracker stop with a fresh UUID.
 
         Runs as the shared stop task of ``async_stop_sound`` after its
-        readiness gate. ``request_uuid_to_use`` is already normalised and
-        ``used_own_fresh_key`` is the answer of ``_stop_would_be_correlated``
-        for it.
-        """
-        cached_uuid_was_expired = False
-        if request_uuid_to_use is None:
-            cached_uuid = self._sound_request_uuids.get(device_id)
-            # An aged-out key is still strictly better than no key, so it is
-            # SENT but not TRUSTED.
-            #
-            # Why sent: Nova queues an action command until the tracker becomes
-            # reachable, which can take hours to days (BSkando#108). A key that
-            # aged past SOUND_UUID_MAX_AGE_S may therefore still be the handle
-            # on the ring that is audible right now. It cannot hit a different
-            # ring -- it belongs to this device, and a fresher key would have
-            # replaced it. Dropping it traded a possible correlation for a
-            # guaranteed absence of one.
-            #
-            # Why not trusted: nothing proves the aged key references the
-            # running ring, so the outcome stays UNCORRELATED and reaches the
-            # user as such. It stays cached afterwards, as every key does
-            # (IRR-CA-STOP-KEEPS-CANCEL-KEY): it is still the best handle a
-            # second attempt has.
-            #
-            # The previous justification ("the ring it referenced auto-stopped
-            # long ago") conflated two timers on two protocol layers. The FMDN
-            # BLE ring timeout (Data ID 0x05, at most 10 minutes) bounds how
-            # long a ring LASTS from the moment it starts; the Nova queue
-            # bounds how long DELIVERY takes. This timestamp records when we
-            # sent the play, not when the ring began, so nothing about the age
-            # of the key implies the ring is over.
-            cached_uuid_was_expired = cached_uuid is not None and (
-                self._cached_sound_uuid_is_stale(device_id)
-            )
-            request_uuid_to_use = cached_uuid
-            if request_uuid_to_use is None:
-                _LOGGER.warning(
-                    "No cancel key for %s; submitting an uncorrelated stop "
-                    "(the ring may keep playing)",
-                    device_id,
-                )
-            elif cached_uuid_was_expired:
-                _LOGGER.debug(
-                    "Using aged cached Play Sound UUID for %s (sent, but the "
-                    "outcome is reported as uncorrelated)",
-                    device_id,
-                )
-            else:
-                _LOGGER.debug(
-                    "Using cached Play Sound UUID for %s: %s",
-                    device_id,
-                    request_uuid_to_use,
-                )
-        else:
-            # An explicitly passed key is a CLAIM of correlation, not a proof.
-            # It proves correlation in exactly one case: it IS our own fresh
-            # cached key. Any other string -- a typo, a stale template, the key
-            # of a different ring -- is unverifiable, and reporting CANCELLED
-            # for it would be BSkando#195 one layer up: success without effect.
-            # Which of the two it is was already settled by
-            # _stop_would_be_correlated() above; re-deriving the predicate here
-            # is exactly the drift this package removed. What is left for this
-            # branch is to say, per case, what it means.
-            cached_uuid = self._sound_request_uuids.get(device_id)
-            if used_own_fresh_key:
-                # It is our own live key, so the stop is correlated and may be
-                # held back like an implicit one.
-                _LOGGER.debug(
-                    "Cancel key supplied for %s is our own live key: %s",
-                    device_id,
-                    request_uuid_to_use,
-                )
-            elif cached_uuid is not None and cached_uuid == request_uuid_to_use:
-                # Ours, but aged: it matches, it is simply too old to vouch
-                # for. Saying "does not match" here would be untrue, and the
-                # implicit path already distinguishes the two cases.
-                _LOGGER.debug(
-                    "Cancel key supplied for %s matches our cached key but it "
-                    "has aged out; sending it, reporting the stop as "
-                    "uncorrelated",
-                    device_id,
-                )
-            else:
-                _LOGGER.warning(
-                    "Cancel key for %s was supplied by the caller and does not "
-                    "match a live Play Sound request of this integration; the "
-                    "stop cannot be correlated (the ring may keep playing)",
-                    device_id,
-                )
+        readiness gate. ``used_own_fresh_key`` is the answer of
+        ``_stop_would_be_correlated``: an own fresh play exists, so the stop
+        is held until its ring has started.
 
-        if used_own_fresh_key and request_uuid_to_use is not None:
+        The stop UUID is generated right before the send and registered with
+        ``RingSessions`` first (AE-6), so a push 3 for it that arrives before
+        the HTTP answer is still recognised. The play UUID is never sent with
+        a stop; it stays cached (IRR-CA-STOP-KEEPS-CANCEL-KEY) to pair the
+        pushes of the play.
+        """
+        if used_own_fresh_key:
             try:
                 hold = await self._async_hold_stop_until_ring_started(device_id)
             except asyncio.CancelledError:
@@ -1817,9 +1742,11 @@ class LocateOperations(_MixinBase):
                 return StopSoundOutcome.SUPPRESSED
 
         try:
-            stop_outcome = await self.api.async_stop_sound(
-                device_id, request_uuid_to_use
-            )
+            # Generated and registered right before the send, after the hold:
+            # the listening window of the stop starts when it actually leaves.
+            stop_uuid = generate_random_uuid()
+            self._ring_sessions().note_stop_sent(device_id, stop_uuid)
+            stop_outcome = await self.api.async_stop_sound(device_id, stop_uuid)
             # Same rule as on the play path above. The outer test stays in its
             # negative form on purpose and is the single exception to the
             # positive-list discipline: the safe default of THIS branch is
@@ -1836,24 +1763,12 @@ class LocateOperations(_MixinBase):
                 return StopSoundOutcome.FAILED
             # An accepted submission, and only that, proves credentials worked.
             self._set_auth_state(failed=False)
-            # CANCELLED is bound to PROVEN correlation, never to "some string
-            # was sent". A key we cannot vouch for falls through to
-            # UNCORRELATED below, which is what reaches the user as an error.
-            if used_own_fresh_key:
-                # Correlated stop accepted with OUR key. The key is KEPT
-                # (IRR-CA-STOP-KEEPS-CANCEL-KEY): HTTP 200 means Nova took the
-                # stop, not that the tracker executed it, so the key may still
-                # be the only handle on a ring that is audible right now. Until
-                # it was kept, a second press sent no key at all and was
-                # reported as "could not be matched" for a ring this
-                # integration had started itself. It leaves the cache the same
-                # ways every key does: a newer play replaces it, it ages past
-                # SOUND_UUID_MAX_AGE_S and the reload filter drops it, or the
-                # device is removed.
-                return StopSoundOutcome.CANCELLED
-            # An aged key was sent unproven, so it is not trusted -- and, like
-            # every key, not spent: it remains the best handle a retry has.
-            return StopSoundOutcome.UNCORRELATED
+            # Every accepted tracker stop is CANCELLED (V-4): it is
+            # device-scoped and carries its own fresh UUID, so it does not
+            # depend on which play started the ring or how old that play is.
+            # HTTP 200 means Nova took the stop, not that the tracker executed
+            # it; arrival at the tracker is the stop_reached_tracker event.
+            return StopSoundOutcome.CANCELLED
         except asyncio.CancelledError:
             if not self._closed_by_us():
                 raise

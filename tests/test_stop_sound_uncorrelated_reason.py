@@ -4,26 +4,20 @@
 ``StopSoundOutcome.UNCORRELATED`` stays one outcome and stays an error for the
 caller (BSkando#195). What changed is the message: "no key", "aged key" and
 "foreign key" have different remedies, so each gets its own translation key.
-The case is read by ``classify_stop_correlation`` from the same state that
-``async_stop_sound`` decides on; these tests pin that both agree, that the
-service handler reads the case before the stop, and that every new key is
-present, complete and localized.
+The case is read by ``classify_stop_correlation``. Since every accepted tracker
+stop is ``CANCELLED`` (V-4), no stop outcome uses the case any more; the
+remaining tests pin the tables until they are removed together.
 """
 
 from __future__ import annotations
 
 import json
 import pathlib
-import time
-from typing import Any
 
 import pytest
 
 from custom_components.googlefindmy import services
-from custom_components.googlefindmy.const import (
-    StopSoundOutcome,
-    StopSoundUncorrelatedReason,
-)
+from custom_components.googlefindmy.const import StopSoundUncorrelatedReason
 from custom_components.googlefindmy.coordinator.helpers.cache import (
     SOUND_UUID_MAX_AGE_S,
 )
@@ -37,62 +31,6 @@ _NEW_KEYS = {
     StopSoundUncorrelatedReason.FOREIGN_KEY: "stop_sound_cancel_key_foreign",
 }
 _COMPONENT = pathlib.Path(services.__file__).parent
-
-
-def _aged(coordinator: Any) -> None:
-    coordinator._sound_request_timestamps[_DEV] = (
-        time.time() - SOUND_UUID_MAX_AGE_S - 60
-    )
-
-
-# (cached key, aged?, supplied key, expected reason)
-_CASES = [
-    pytest.param(_OWN, False, None, None, id="own-fresh-implicit"),
-    pytest.param(_OWN, False, _OWN, None, id="own-fresh-supplied"),
-    pytest.param(None, False, None, StopSoundUncorrelatedReason.NO_KEY, id="no-key"),
-    pytest.param(None, False, "  ", StopSoundUncorrelatedReason.NO_KEY, id="blank"),
-    pytest.param(
-        _OWN, True, None, StopSoundUncorrelatedReason.AGED_KEY, id="aged-implicit"
-    ),
-    pytest.param(
-        _OWN, True, _OWN, StopSoundUncorrelatedReason.AGED_KEY, id="aged-supplied"
-    ),
-    pytest.param(
-        _OWN, False, "other", StopSoundUncorrelatedReason.FOREIGN_KEY, id="foreign"
-    ),
-    pytest.param(
-        None,
-        False,
-        "other",
-        StopSoundUncorrelatedReason.FOREIGN_KEY,
-        id="foreign-no-cache",
-    ),
-]
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("events")
-@pytest.mark.parametrize(("cached", "aged", "supplied", "expected"), _CASES)
-async def test_reason_matches_the_outcome_of_the_stop(
-    cached: str | None,
-    aged: bool,
-    supplied: str | None,
-    expected: StopSoundUncorrelatedReason | None,
-) -> None:
-    """``None`` exactly when the stop is CANCELLED; otherwise the named case."""
-
-    coordinator = _coordinator([], uuids={_DEV: cached} if cached else None)
-    if aged:
-        _aged(coordinator)
-
-    reason = coordinator.classify_stop_correlation(_DEV, supplied)
-    outcome = await coordinator.async_stop_sound(_DEV, supplied)
-
-    assert reason is expected
-    if expected is None:
-        assert outcome is StopSoundOutcome.CANCELLED
-    else:
-        assert outcome is StopSoundOutcome.UNCORRELATED
 
 
 @pytest.mark.asyncio

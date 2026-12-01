@@ -4,11 +4,11 @@
 Both rules rest on a live test against a moto tag 2 (2026-10-17/18, ten rings,
 recorded in the fork's issue tracker as the follow-up to BSkando#209):
 
-* **The cancel key survives a correlated stop.** A stop that went out with our
-  own fresh key used to pop that key, so a second press sent no key at all and
-  was reported as "could not be matched" for a ring this integration had
-  started itself. The key is now kept until it ages out or a newer play
-  replaces it; a repeated stop carries the same key again.
+* **The play key survives a stop.** A stop used to pop the key of our own
+  play, so a second press lost the cooldown exception and the hold for a ring
+  this integration had started itself. The key is now kept until it ages out
+  or a newer play replaces it. It is never sent with a stop: every stop
+  carries a fresh request UUID of its own (R-8).
 
 * **A stop is not sent into the start of the ring.** In two of two runs a stop
   that reached the tracker roughly when the ring was about to start left the
@@ -18,14 +18,18 @@ recorded in the fork's issue tracker as the follow-up to BSkando#209):
   start is confirmed (push 3) plus ``STOP_SOUND_DELAY_AFTER_RING_START_S``, and
   at most until ``STOP_SOUND_RING_START_WAIT_MAX_S`` after the acceptance when
   no confirmation comes. Only our own accepted play arms the hold: a stop
-  without a key, with an aged key, with a foreign key, or after a merely
-  ambiguous play is sent at once, because nothing tells us when that ring
-  began. The full event-based timeline is pinned in
-  ``tests/test_stop_waits_for_ring_start.py``.
+  for a device without one, with an aged one, or after a merely ambiguous
+  play is sent at once, because nothing tells us when that ring began. A
+  caller-supplied UUID changes nothing (V-3). The full event-based timeline is
+  pinned in ``tests/test_stop_waits_for_ring_start.py``.
+
+Stop UUIDs are numbered (``stop-1``, ``stop-2``) by an autouse fixture, so each
+send names the fresh UUID it carried.
 """
 
 from __future__ import annotations
 
+import itertools
 import logging
 import time
 from collections.abc import Callable
@@ -40,6 +44,7 @@ from custom_components.googlefindmy.const import (
     StopSoundOutcome,
 )
 from custom_components.googlefindmy.coordinator import GoogleFindMyCoordinator
+from custom_components.googlefindmy.coordinator import locate as locate_module
 from custom_components.googlefindmy.coordinator.ring_sessions import (
     AcceptedPlay,
     RingSessions,
@@ -52,6 +57,16 @@ _WAIT_MAX_S = 12.0
 # Clock time at which every stop below is issued (fake clock).
 _NOW = 100.0
 _PUSH3_START = SoundActionFeedback(phase="start", accepted=False, executed=True)
+
+
+@pytest.fixture(autouse=True)
+def _numbered_stop_uuids(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every stop carries a fresh UUID; number them so a send can name it."""
+
+    numbers = itertools.count(1)
+    monkeypatch.setattr(
+        locate_module, "generate_random_uuid", lambda: f"stop-{next(numbers)}"
+    )
 
 
 @pytest.fixture
@@ -135,7 +150,7 @@ def test_ring_start_wait_max_matches_the_measured_boundary() -> None:
 async def test_a_correlated_stop_keeps_the_cancel_key_for_a_second_press(
     events: list[tuple[str, object]],
 ) -> None:
-    """K9: the second press carries the same key and is still correlated."""
+    """K9: the play key survives both presses; each press sends its own UUID."""
 
     coordinator = _coordinator(events, uuids={"device-1": "uuid-1"})
 
@@ -144,7 +159,7 @@ async def test_a_correlated_stop_keeps_the_cancel_key_for_a_second_press(
 
     assert first is StopSoundOutcome.CANCELLED
     assert second is StopSoundOutcome.CANCELLED
-    assert events == [("send", "uuid-1"), ("send", "uuid-1")]
+    assert events == [("send", "stop-1"), ("send", "stop-2")]
     assert coordinator._sound_request_uuids == {"device-1": "uuid-1"}  # type: ignore[attr-defined]
 
 
@@ -154,9 +169,9 @@ async def test_a_kept_key_lets_a_repeated_stop_through_a_running_cooldown(
 ) -> None:
     """The cooldown exception still applies to the repeated stop, and cannot feed itself.
 
-    Before the key was kept, the second press had no key, so it was not
-    correlated and the gate suppressed it while a window ran. Now it is our own
-    fresh key again: it goes out, and a transport failure on it leaves the
+    Before the key was kept, the second press found no own play, so the gate
+    suppressed it while a window ran. Now our own fresh play is still known:
+    the stop goes out, and a transport failure on it leaves the
     running window exactly where it was
     (IRR-CA-STOP-BREAKS-SELF-INFLICTED-COOLDOWN).
     """
@@ -185,7 +200,7 @@ async def test_a_kept_key_lets_a_repeated_stop_through_a_running_cooldown(
     second = await coordinator.async_stop_sound("device-1")
 
     assert second is StopSoundOutcome.FAILED
-    assert events[-1] == ("send", "uuid-1")
+    assert events[-1] == ("send", "stop-2")
     assert coordinator._push_cooldown_until == window_ends_at  # type: ignore[attr-defined]
 
 
@@ -266,7 +281,7 @@ async def test_a_stop_three_seconds_after_acceptance_waits_at_most_until_twelve(
         result = await coordinator.async_stop_sound("device-1")
 
     assert result is StopSoundOutcome.CANCELLED
-    assert events == [("wait", _WAIT_MAX_S - 3.0), ("send", "uuid-1")]
+    assert events == [("wait", _WAIT_MAX_S - 3.0), ("send", "stop-1")]
     assert "Stop Sound deferred" in caplog.text
 
 
@@ -285,28 +300,28 @@ async def test_a_stop_thirteen_seconds_after_acceptance_is_sent_at_once(
     result = await coordinator.async_stop_sound("device-1")
 
     assert result is StopSoundOutcome.CANCELLED
-    assert events == [("send", "uuid-1")]
+    assert events == [("send", "stop-1")]
 
 
 @pytest.mark.asyncio
 async def test_a_stop_without_a_key_is_never_deferred(
     events: list[tuple[str, object]],
 ) -> None:
-    """No key of ours, no known start: the stop goes out at once."""
+    """No play of ours, no known start: the stop goes out at once, CANCELLED (V-4)."""
 
     coordinator = _coordinator(events)
 
     result = await coordinator.async_stop_sound("device-1")
 
-    assert result is StopSoundOutcome.UNCORRELATED
-    assert events == [("send", None)]
+    assert result is StopSoundOutcome.CANCELLED
+    assert events == [("send", "stop-1")]
 
 
 @pytest.mark.asyncio
-async def test_a_foreign_key_is_not_deferred_by_our_own_recent_play(
+async def test_a_foreign_key_follows_our_own_recent_play(
     events: list[tuple[str, object]],
 ) -> None:
-    """The delay belongs to our key; a caller-supplied foreign key does not inherit it."""
+    """V-3: a caller-supplied foreign key is ignored; the hold of our play applies."""
 
     coordinator = _coordinator(
         events,
@@ -316,8 +331,8 @@ async def test_a_foreign_key_is_not_deferred_by_our_own_recent_play(
 
     result = await coordinator.async_stop_sound("device-1", "uuid-foreign")
 
-    assert result is StopSoundOutcome.UNCORRELATED
-    assert events == [("send", "uuid-foreign")]
+    assert result is StopSoundOutcome.CANCELLED
+    assert events == [("wait", _WAIT_MAX_S - 3.0), ("send", "stop-1")]
 
 
 @pytest.mark.asyncio
@@ -341,7 +356,7 @@ async def test_an_older_confirmed_start_does_not_release_a_newer_play(
     result = await coordinator.async_stop_sound("device-1")
 
     assert result is StopSoundOutcome.CANCELLED
-    assert events == [("wait", _WAIT_MAX_S - 3.0), ("send", "uuid-new")]
+    assert events == [("wait", _WAIT_MAX_S - 3.0), ("send", "stop-1")]
 
 
 @pytest.mark.asyncio
@@ -364,7 +379,7 @@ async def test_a_confirmed_start_shortens_the_hold_to_the_pause_after_it(
     result = await coordinator.async_stop_sound("device-1")
 
     assert result is StopSoundOutcome.CANCELLED
-    assert events == [("wait", 0.5), ("send", "uuid-1")]
+    assert events == [("wait", 0.5), ("send", "stop-1")]
 
 
 @pytest.mark.asyncio
@@ -393,9 +408,9 @@ async def test_the_delay_follows_the_correlation_predicate_when_it_says_no(
 
     The session alone matches here (same key, accepted three seconds ago), so
     a hold that read the session without asking the predicate would wait. The predicate is
-    the single definition behind the cooldown gate, the CANCELLED outcome and
-    this delay; the counterpart in test_coordinator_locate_basics.py pins the
-    "yes" direction.
+    the single definition behind the cooldown gate and this delay; the
+    outcome does not depend on it (V-4). The counterpart in
+    test_coordinator_locate_basics.py pins the "yes" direction.
     """
 
     coordinator = _coordinator(
@@ -407,5 +422,5 @@ async def test_the_delay_follows_the_correlation_predicate_when_it_says_no(
 
     result = await coordinator.async_stop_sound("device-1")
 
-    assert result is StopSoundOutcome.UNCORRELATED
-    assert events == [("send", "uuid-1")]
+    assert result is StopSoundOutcome.CANCELLED
+    assert events == [("send", "stop-1")]

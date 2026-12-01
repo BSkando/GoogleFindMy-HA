@@ -24,6 +24,7 @@ to the event loop. Expected offsets come from each test's own timeline.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import time
 from collections.abc import Callable
@@ -60,6 +61,9 @@ _LISTEN_MAX_S = 1800.0
 _DEV = "tracker-1"
 _PLAY = "0123456789abcdef-play-0001"
 _PLAY_2 = "fedcba9876543210-play-0002"
+# Every stop carries a fresh request UUID (R-8); the harness numbers them.
+_STOP_1 = "stop-uuid-0001"
+_STOP_2 = "stop-uuid-0002"
 
 _PUSH3_START = SoundActionFeedback(phase="start", accepted=False, executed=True)
 _PUSH1_START = SoundActionFeedback(phase="start", accepted=True, executed=False)
@@ -140,6 +144,13 @@ def _harness(
     # the sessions read the same fake clock.
     monkeypatch.setattr(
         locate_module, "time", SimpleNamespace(monotonic=clock, time=time.time)
+    )
+    # Deterministic stop UUIDs, so a test can name the one that went out.
+    stop_numbers = itertools.count(1)
+    monkeypatch.setattr(
+        locate_module,
+        "generate_random_uuid",
+        lambda: f"stop-uuid-{next(stop_numbers):04d}",
     )
 
     coordinator = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
@@ -228,7 +239,7 @@ async def test_stop_waits_for_push3_then_v1(monkeypatch: pytest.MonkeyPatch) -> 
     await _settle()
 
     assert task.result() is StopSoundOutcome.CANCELLED
-    assert h.sends == [_PLAY]
+    assert h.sends == [_STOP_1]
     assert [(e.kind, e.seconds_since_accepted) for e in h.events] == [
         ("ring_start_confirmed", 3.0)
     ]
@@ -249,7 +260,7 @@ async def test_stop_without_push3_goes_at_v2_without_start_event(
     await _settle()
 
     assert task.result() is StopSoundOutcome.CANCELLED
-    assert h.sends == [_PLAY]
+    assert h.sends == [_STOP_1]
     assert h.events == []
 
 
@@ -275,7 +286,7 @@ async def test_late_push3_after_fallback_stop_emits_start_event(
 
     assert [e.kind for e in h.events] == ["ring_start_confirmed"]
     assert h.events[0].seconds_since_accepted == pytest.approx(19.9)
-    assert h.sends == [_PLAY]
+    assert h.sends == [_STOP_1]
 
 
 async def test_push3_before_play_answer_is_replayed(
@@ -311,7 +322,7 @@ async def test_push3_before_play_answer_is_replayed(
     h.scheduler.fire_only_pending()
     await _settle()
     assert task.result() is StopSoundOutcome.CANCELLED
-    assert h.sends == [_PLAY]
+    assert h.sends == [_STOP_1]
 
 
 async def test_hold_releases_without_any_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -347,7 +358,7 @@ async def test_stop_after_started_window_goes_immediately(
 
     h.clock.now = stop_at
     assert await h.coordinator.async_stop_sound(_DEV) is StopSoundOutcome.CANCELLED
-    assert h.sends == [_PLAY]
+    assert h.sends == [_STOP_1]
     assert h.scheduler.timers == []
 
 
@@ -372,7 +383,7 @@ async def test_stop_shortly_after_push3_waits_remaining_v1(
     h.scheduler.fire_only_pending()
     await _settle()
     assert task.result() is StopSoundOutcome.CANCELLED
-    assert h.sends == [_PLAY]
+    assert h.sends == [_STOP_1]
 
 
 async def test_push1_does_not_release_the_hold(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -423,7 +434,7 @@ async def test_hold_follows_the_latest_accepted_play(
     h.scheduler.fire_only_pending()
     await _settle()
     assert task.result() is StopSoundOutcome.CANCELLED
-    assert h.sends == [_PLAY_2]
+    assert h.sends == [_STOP_1]
 
 
 async def test_ambiguous_play_does_not_arm_the_hold(
@@ -440,7 +451,7 @@ async def test_ambiguous_play_does_not_arm_the_hold(
 
     h.clock.now = 1.0
     assert await h.coordinator.async_stop_sound(_DEV) is StopSoundOutcome.CANCELLED
-    assert h.sends == [_PLAY]
+    assert h.sends == [_STOP_1]
     assert h.scheduler.timers == []
 
     h.clock.now = 6.0
@@ -492,7 +503,7 @@ async def test_device_forgotten_during_hold_sends_at_once(
     await _settle()
 
     assert task.result() is StopSoundOutcome.CANCELLED
-    assert h.sends == [_PLAY]
+    assert h.sends == [_STOP_1]
     assert h.scheduler.pending() == []
 
 
@@ -517,7 +528,12 @@ async def test_suppressed_stop_does_not_wait(monkeypatch: pytest.MonkeyPatch) ->
 async def test_cooldown_exception_only_for_own_fresh_play(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A running cooldown passes only a stop for our own fresh play."""
+    """A running cooldown passes only a stop for a device with our own fresh play.
+
+    The caller-supplied UUID plays no part (V-3, CA-10b): a stop with a foreign
+    UUID follows our own play like any other, and without an own play a
+    supplied UUID does not open the cooldown either.
+    """
 
     h = _harness(monkeypatch)
     await _play(h, at=0.0)
@@ -528,14 +544,18 @@ async def test_cooldown_exception_only_for_own_fresh_play(
     foreign = await h.coordinator.async_stop_sound(_DEV, "uuid-foreign")
     own = await h.coordinator.async_stop_sound(_DEV)
 
-    assert foreign is StopSoundOutcome.SUPPRESSED
+    assert foreign is StopSoundOutcome.CANCELLED
     assert own is StopSoundOutcome.CANCELLED
-    assert h.sends == [_PLAY]
+    assert h.sends == [_STOP_1, _STOP_2]
 
     other = _harness(monkeypatch)
     other.coordinator._api_push_ready = lambda: False
     other.coordinator._push_cooldown_until = 1000.0
     assert await other.coordinator.async_stop_sound(_DEV) is StopSoundOutcome.SUPPRESSED
+    assert (
+        await other.coordinator.async_stop_sound(_DEV, _PLAY)
+        is StopSoundOutcome.SUPPRESSED
+    )
     assert other.sends == []
 
 
@@ -557,12 +577,12 @@ async def test_parallel_stops_send_once(monkeypatch: pytest.MonkeyPatch) -> None
 
     assert first.result() is StopSoundOutcome.CANCELLED
     assert second.result() is StopSoundOutcome.CANCELLED
-    assert h.sends == [_PLAY]
+    assert h.sends == [_STOP_1]
 
     # The shared task is gone; the next stop is a new one.
     h.clock.now = 30.0
     assert await h.coordinator.async_stop_sound(_DEV) is StopSoundOutcome.CANCELLED
-    assert h.sends == [_PLAY, _PLAY]
+    assert h.sends == [_STOP_1, _STOP_2]
 
 
 async def test_cancelled_first_caller_keeps_shared_stop(
@@ -588,7 +608,7 @@ async def test_cancelled_first_caller_keeps_shared_stop(
     await _settle()
 
     assert second.result() is StopSoundOutcome.CANCELLED
-    assert h.sends == [_PLAY]
+    assert h.sends == [_STOP_1]
 
 
 def _seed_for_shutdown(coordinator: Any) -> None:
@@ -694,7 +714,7 @@ async def test_shutdown_during_send_reports_failed(
     h.coordinator.api.async_stop_sound = _hanging_stop
     await _play(h, at=0.0)
     task = await _stop_in_background(h, at=20.0)
-    assert h.sends == [_PLAY]
+    assert h.sends == [_STOP_1]
 
     await h.coordinator._async_on_hass_stop(MagicMock())
     await asyncio.sleep(0)
