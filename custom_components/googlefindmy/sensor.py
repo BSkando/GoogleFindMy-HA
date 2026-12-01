@@ -1933,8 +1933,9 @@ class GoogleFindMyOutlierHoldSensor(GoogleFindMyDeviceEntity, SensorEntity):
     - ``unconfirmed`` while the published fix is a held report that was
       released after the hold timed out, until the next published report.
 
-    ``None`` (HA state ``unknown``) when the coordinator has no such accessor
-    or returns anything outside these three states. The state is not added to
+    ``None`` (HA state ``unknown``) when the entity has no device id, when the
+    coordinator has no callable accessor of that name, or when it returns
+    anything outside these three states. The state is not added to
     the device_tracker attributes. The hold lives in memory only, so after a
     reload or a restart the sensor shows ``none``.
     """
