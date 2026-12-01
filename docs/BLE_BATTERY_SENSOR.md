@@ -316,20 +316,24 @@ and creates no log noise. INFO is not visible by default, so a level
 choice should not rest on default visibility. Repeated /
 per-advertisement logs stay at DEBUG.
 
-### 6.3  `resolve_eid()` is a public API with no internal callers
+### 6.3  `resolve_eid()` is a public API with internal and external callers
 
 **Symptom:** During initial debugging, it looked like `resolve_eid()`
 was never called because no callers existed within the googlefindmy
 codebase.
 
 **Root cause:** `resolve_eid()` is intentionally a **public API** for
-external consumers (e.g., Bermuda).  The integration itself never calls
-it.  The EID resolution path is driven entirely by the external BLE
-scanner.
+external consumers (e.g., Bermuda), and their calls do not show up in a
+search of this repository.  The integration also has one caller of its
+own: the BLE scanner (`_fmdn_advertisement_callback` in
+`fmdn_finder/ble_scanner.py`) calls `resolve_eid()` for every FMDN
+advertisement that Home Assistant delivers to it once the resolver is
+set up, and it is on by default (section 4).  With Bermuda installed, both feed the same resolver.
 
 **Lesson:** When tracing a data path, check external consumers (other
-integrations) in addition to internal callers.  The
-`Ephemeral_Identifier_Resolver_API.md` documents this contract.
+integrations) in addition to internal callers, and search for the
+internal ones before concluding there are none.  The
+`Ephemeral_Identifier_Resolver_API.md` documents the external contract.
 
 ### 6.4  Cloud attribute removed; battery comes from BLE only (see section 6)
 
