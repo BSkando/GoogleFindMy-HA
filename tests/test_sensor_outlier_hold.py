@@ -18,15 +18,19 @@ no attribute for it. The tests pin:
 - the device_tracker attributes carry nothing of the hold.
 
 The lifecycle itself (when a report is held, released or dropped) is covered
-in ``tests/test_cache_outlier_hold.py``; here the store is set the way that
-code leaves it. Time is driven by ``freezer``, listed first.
+in ``tests/test_cache_outlier_hold.py``; most tests here set the store the way
+that code leaves it, and one drives it through that code (push, tick, next
+report) and checks the state each coordinator update writes. Time is driven
+by ``freezer``, listed first.
 """
 
 from __future__ import annotations
 
 import importlib
 import json
+import math
 from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -34,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from custom_components.googlefindmy.const import (
+    DEFAULT_STALE_THRESHOLD,
     OPT_STALE_THRESHOLD,
     SERVICE_SUBENTRY_KEY,
     TRACKER_SUBENTRY_KEY,
@@ -347,3 +352,91 @@ async def test_no_tracker_attribute_is_added(
             assert attributes, "the tracker publishes attributes for the row"
             assert not [key for key in attributes if "outlier" in key or "hold" in key]
             assert state not in attributes.values()
+
+
+@pytest.mark.asyncio
+async def test_each_write_carries_the_state_the_hold_path_left(
+    freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store changes only through the coordinator's own code here.
+
+    A push holds the report, the tick's release step publishes it unconfirmed,
+    the next report ends that; after each step the sensor handles the
+    coordinator update the way every core path ends, and the state it writes is
+    read live. Only the zone lookup is replaced (this module runs on the
+    Home Assistant stubs); the real lookup is covered in
+    ``tests/test_cache_outlier_hold.py``.
+    """
+    cache = importlib.import_module("custom_components.googlefindmy.coordinator.cache")
+    centre = (45.0, -30.0)  # fictitious, not a place anyone lives
+    radius_m = 95.0
+
+    def _offset(east_m: float, north_m: float) -> tuple[float, float]:
+        earth = 6_371_008.8
+        return (
+            centre[0] + math.degrees(north_m / earth),
+            centre[1]
+            + math.degrees(east_m / (earth * math.cos(math.radians(centre[0])))),
+        )
+
+    def _zone(_hass: Any, lat: float, lon: float, accuracy: float) -> str | None:
+        north = math.radians(lat - centre[0]) * 6_371_008.8
+        east = (
+            math.radians(lon - centre[1])
+            * 6_371_008.8
+            * math.cos(math.radians(centre[0]))
+        )
+        return "zone.home" if math.hypot(east, north) - radius_m < accuracy else None
+
+    monkeypatch.setattr(cache, "_zone_verdict", _zone)
+
+    def _foreign(offset: tuple[float, float], accuracy: float, seen: float) -> Any:
+        lat, lon = _offset(*offset)
+        return {
+            "latitude": lat,
+            "longitude": lon,
+            "accuracy": accuracy,
+            "last_seen": seen,
+            "is_own_report": False,
+            "status": "AGGREGATED",
+            "location_type": "sensor",
+        }
+
+    coordinator, entity = await _setup()
+    # The default stale threshold: the harness's 600 s would age the fix out.
+    coordinator.config_entry = make_config_entry(
+        entry_id="entry-hold", options={OPT_STALE_THRESHOLD: DEFAULT_STALE_THRESHOLD}
+    )
+    coordinator._device_update_history = {}
+    coordinator._round_trip_anchors = {}
+    coordinator.increment_stat = lambda *_a, **_k: None
+    coordinator._apply_report_type_cooldown = lambda *_a, **_k: None
+    coordinator._is_on_hass_loop = lambda: True
+    coordinator._run_on_hass_loop = lambda *_a, **_k: None
+    written: list[str | None] = []
+    entity.async_write_ha_state = lambda: written.append(entity.native_value)
+    entity.coordinator_has_device = lambda: True
+    entity.refresh_device_label_from_coordinator = lambda **_kwargs: None
+    entity.maybe_update_device_registry_name = lambda _name: None
+
+    def _at(wall: float) -> None:
+        freezer.move_to(datetime.fromtimestamp(wall, tz=UTC))
+
+    t0 = 1_800_000_000.0
+    _at(t0 + 172)
+    coordinator.update_device_cache("dev-1", _foreign((15.7, -60.1), 13.53, t0))
+    entity._handle_coordinator_update()
+    _at(t0 + 1172)  # 116 m report 173 m away, out of the zone: held
+    coordinator.update_device_cache(
+        "dev-1", _foreign((167.0, -144.7), 116.0, t0 + 1149)
+    )
+    entity._handle_coordinator_update()
+    _at(t0 + 1172 + 1800)  # tick at the timeout: released unconfirmed
+    coordinator._release_due_outlier_holds()
+    entity._handle_coordinator_update()
+    _at(t0 + 1172 + 1815)  # next report of the device: published, ends the note
+    coordinator.update_device_cache("dev-1", _foreign((1.4, -98.0), 63.35, t0 + 2300))
+    entity._handle_coordinator_update()
+
+    assert written == ["none", "held", "unconfirmed", "none"]
+    assert coordinator._device_location_data["dev-1"]["last_seen"] == t0 + 2300

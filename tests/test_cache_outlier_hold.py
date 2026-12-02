@@ -2193,3 +2193,94 @@ async def test_pending_hold_is_released_as_usual_after_switching_off(
         assert row["last_seen"] == T0
         assert coord.get_outlier_hold_state("dev") == "held"
         assert _timeout_counts(coord) == (1, 0, 0, 0)
+
+
+# --- Nested zones: the verdict is the active zone, not zone membership ---
+
+NEST_HOME_ID = "zone.test_nest_home"
+NEST_HOME_RADIUS_M = 500.0
+NEST_SMALL_ID = "zone.test_nest_small"
+NEST_SMALL_OFFSET = (600.0, 0.0)
+NEST_SMALL_RADIUS_M = 30.0
+NEST_A = (0.0, 0.0)  # 10 m fix: in the large zone only
+NEST_B = (560.0, 0.0)  # 100 m report: reaches into both zones
+
+
+async def _setup_nested_zones(hass: HomeAssistant, *, small: bool) -> None:
+    """Load a large zone and, with ``small``, a small zone at its edge.
+
+    The small zone's centre lies outside the large one, so a report can reach
+    into both by its radius while its active zone (the smallest one it reaches)
+    is the small one.
+    """
+    from homeassistant.components import zone
+
+    zone.async_setup_track_zone_entity_ids(hass)
+    zones = [(NEST_HOME_ID, (0.0, 0.0), NEST_HOME_RADIUS_M)]
+    if small:
+        zones.append((NEST_SMALL_ID, NEST_SMALL_OFFSET, NEST_SMALL_RADIUS_M))
+    for entity_id, offset, radius in zones:
+        lat, lon = _place(*offset)
+        hass.states.async_set(
+            entity_id, "0", {"latitude": lat, "longitude": lon, "radius": radius}
+        )
+    await hass.async_block_till_done()
+    a = {"accuracy": 10.0, **dict(zip(("latitude", "longitude"), _place(*NEST_A)))}
+    assert _active_zone(hass, a) == NEST_HOME_ID, "nested zones were not loaded"
+
+
+def _zones_of(hass: HomeAssistant, row: dict[str, Any]) -> tuple[str | None, set[str]]:
+    """Active zone and every zone the row reaches, as the zone helper sees them."""
+    from homeassistant.components import zone
+
+    in_zones = getattr(zone, "async_in_zones", None)
+    if in_zones is None:
+        pytest.skip("async_in_zones is missing on this Home Assistant release")
+    active, members = in_zones(hass, row["latitude"], row["longitude"], row["accuracy"])
+    return (None if active is None else active.entity_id), set(members)
+
+
+@pytest.mark.parametrize("small", [True, False])
+@pytest.mark.asyncio
+async def test_nested_zones_hold_on_a_change_of_the_active_zone_only(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+    small: bool,
+) -> None:
+    """A coarse report still reaching the large zone is held only when its
+    active zone is another one.
+
+    With the small zone loaded, the report reaches both zones and its active
+    zone is the small one: the tracker state would change, so the report is
+    held, and after the timeout it is published as unconfirmed although it
+    still reaches the large zone. Without the small zone the same report keeps
+    the large zone as its active zone and is published at once.
+    """
+    await _setup_nested_zones(hass, small=small)
+    coord = _coordinator(hass)
+    _push(coord, freezer, T0 + 172, _foreign(NEST_A, 10.0, T0))
+    b = _foreign(NEST_B, 100.0, T0 + 1149)
+    active, members = _zones_of(hass, b)
+    assert NEST_HOME_ID in members
+    assert active == (NEST_SMALL_ID if small else NEST_HOME_ID)
+
+    after_b = _push(coord, freezer, HELD_AT, b)
+
+    if not small:
+        assert after_b["last_seen"] == T0 + 1149
+        assert coord.get_outlier_hold_state("dev") == "none"
+        assert _timeout_counts(coord) == (0, 0, 0, 0)
+        return
+    assert after_b["last_seen"] == T0
+    assert coord.get_outlier_hold_state("dev") == "held"
+
+    _tick(coord, freezer, HELD_AT + TIMEOUT_S)
+
+    row = coord._device_location_data["dev"]
+    assert row["last_seen"] == T0 + 1149
+    assert coord.get_outlier_hold_state("dev") == "unconfirmed"
+    assert _timeout_counts(coord) == (1, 0, 0, 1)
+    active, members = _zones_of(hass, row)
+    assert active == NEST_SMALL_ID
+    assert NEST_HOME_ID in members  # still in the large zone, state changed anyway
