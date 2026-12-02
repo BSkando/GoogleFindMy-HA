@@ -659,7 +659,9 @@ def _outlier_hold_intercepts(
     coarse outlier and is what a hold keeps. ``new_data`` is the row the fusion
     would publish; the zone verdicts, for holding and for resolving, judge
     that row, because where the circles overlap the weighting can keep a
-    coarse report inside the zone the raw position has left.
+    coarse report inside the zone the raw position has left. A hold also
+    needs the raw report out of the zone by its own radius: the timeout
+    publishes the raw row, and one still inside would be no departure.
     """
     if not existing or existing.get("latitude") is None:
         return False
@@ -760,11 +762,14 @@ def _outlier_hold_intercepts(
     # hass in the legacy suites never reaches the zone helpers for a fix that
     # cannot be held anyway. The wrapper calls this function inside
     # try/except Exception and publishes the report if it raises (fail-open).
-    # The verdict after is the one of the row that would be published: a
-    # report the fusion keeps in the zone is no departure to hold.
+    # Both rows must leave the zone: the one that would be published now (a
+    # report the fusion keeps in the zone is no departure to hold) and the raw
+    # one the timeout would publish (a narrower fused radius can put the
+    # published row out while the raw radius still reaches into the zone).
     try:
         zone_before = _zone_verdict(hass, e_lat, e_lon, e_acc)
         zone_after = _zone_verdict(hass, p_lat, p_lon, p_acc)
+        zone_raw = _zone_verdict(hass, n_lat, n_lon, n_acc)
     except Exception as err:  # fail-open by contract
         _LOGGER.debug(
             "Outlier hold skipped for %s: zone check failed (%s)",
@@ -772,7 +777,7 @@ def _outlier_hold_intercepts(
             type(err).__name__,
         )
         return False
-    if zone_before is None or zone_after == zone_before:
+    if zone_before is None or zone_before in (zone_after, zone_raw):
         return False
     row = dict(raw)
     row["_fusion_report_id"] = report_id

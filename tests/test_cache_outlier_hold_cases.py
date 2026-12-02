@@ -251,7 +251,9 @@ async def test_accuracy_gate_has_the_same_freshness_limit(
     ("distance", "acc", "pred_acc", "age"),
     [
         (109.0, 100.0, 10.0, 600),  # numbers meet the rule, predecessor in no zone
-        (223.0, 105.0, 30.0, 9586),  # factor 3.5, predecessor stale
+        # factor 3.5 and a stale predecessor exclude it as well; only
+        # control_01 binds the zone rule on its own
+        (223.0, 105.0, 30.0, 9586),
     ],
     ids=["control_01", "control_02"],
 )

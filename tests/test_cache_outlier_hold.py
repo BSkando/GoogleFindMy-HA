@@ -491,6 +491,41 @@ async def test_report_the_fusion_keeps_in_the_zone_is_not_held(
 
 
 @pytest.mark.asyncio
+async def test_report_inside_by_its_own_radius_is_not_held(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A fused exit is not held while the raw report still reaches the zone.
+
+    The fused row keeps the predecessor's 20 m and lies about 22 m beyond the
+    radius, so it leaves the zone; the raw report lies 98 m beyond it at
+    100 m and is still inside. Held, it would be published at the timeout
+    inside the zone and marked unconfirmed without any exit, so the fusion
+    publishes its exit at once, as without the hold.
+    """
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    edge = (_diag(114.0), 20.0)
+    before = _push(coord, freezer, T0 + 172, _foreign(edge[0], edge[1], T0))
+    assert _active_zone(hass, before) == ZONE_ID
+    report = _foreign(_diag(193.0), 100.0, T0 + 1149)
+    assert _active_zone(hass, report) == ZONE_ID  # the raw radius reaches in
+
+    after = _push(coord, freezer, T0 + 1172, report)
+
+    expected = _weighted_mean(
+        (_place(*edge[0]), edge[1]), (_place(*_diag(193.0)), 100.0)
+    )
+    assert after["last_seen"] == T0 + 1149
+    assert _distance_m((after["latitude"], after["longitude"]), expected) <= 0.01
+    assert after["accuracy"] == 20.0
+    assert _active_zone(hass, after) != ZONE_ID
+    assert _hold_store(coord) == {}
+    assert coord.stat_counts["outlier_holds"] == 0
+
+
+@pytest.mark.asyncio
 async def test_overlapping_report_the_fusion_takes_out_of_the_zone_is_held(
     hass: HomeAssistant,
     use_real_homeassistant_modules: None,
@@ -1029,7 +1064,8 @@ async def test_resolving_report_is_judged_with_the_published_radius(
     The geometry of the held overlap case; the next report overlaps the edge
     fix again and fuses to about 24.7 m beyond the radius at 20 m, which is
     out of the zone. With its own 81 m radius the same position would count
-    as inside and discard the held report.
+    as inside and discard the held report. The raw report alone confirms as
+    well, so this binds the radius, not the position, of the judged row.
     """
     edge = (_diag(114.0), 20.0)
     coord, _before, _after = await _edge_then(
