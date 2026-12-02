@@ -59,6 +59,7 @@ from .coordinator import (
     location_age_seconds,
     resolve_stale_threshold,
 )
+from .coordinator.helpers.geo import OUTLIER_HOLD_STATES
 from .entity import (
     GoogleFindMyDeviceEntity,
     GoogleFindMyEntity,
@@ -125,6 +126,17 @@ COARSE_FIX_DESCRIPTION = SensorEntityDescription(
     key="coarse_fix",
     translation_key="coarse_fix",
     device_class=SensorDeviceClass.TIMESTAMP,
+    entity_category=EntityCategory.DIAGNOSTIC,
+)
+
+# Diagnostic enum, enabled by default; icons come from icons.json. ``none``
+# most of the time, so it sits with the diagnostics; see
+# GoogleFindMyOutlierHoldSensor. No tracker attribute carries this state.
+OUTLIER_HOLD_DESCRIPTION = SensorEntityDescription(
+    key="outlier_hold",
+    translation_key="outlier_hold",
+    device_class=SensorDeviceClass.ENUM,
+    options=list(OUTLIER_HOLD_STATES),
     entity_category=EntityCategory.DIAGNOSTIC,
 )
 
@@ -676,8 +688,8 @@ async def async_setup_entry(
                             added_unique_ids.add(pc_uid)
                         entities.append(plus_code_entity)
 
-                    # --- Location status and coarse-fix sensors (always,
-                    # alongside LastSeen) ---
+                    # --- Location status, coarse-fix and hold-state sensors
+                    # (always, alongside LastSeen) ---
                     # In this setup path they are built only here, right after
                     # LastSeen was added for this device for the first time,
                     # and their unique_ids are derived from the same device id:
@@ -694,6 +706,14 @@ async def async_setup_entry(
                     )
                     entities.append(
                         GoogleFindMyCoarseFixSensor(
+                            coordinator,
+                            device,
+                            subentry_key=tracker_scope.subentry_key,
+                            subentry_identifier=tracker_identifier,
+                        )
+                    )
+                    entities.append(
+                        GoogleFindMyOutlierHoldSensor(
                             coordinator,
                             device,
                             subentry_key=tracker_scope.subentry_key,
@@ -1041,6 +1061,9 @@ async def async_setup_entry(
                     expected.add(
                         f"{DOMAIN}_{entry_id}_{tracker_scope.identifier}_{dev_id}_coarse_fix"
                     )
+                    expected.add(
+                        f"{DOMAIN}_{entry_id}_{tracker_scope.identifier}_{dev_id}_outlier_hold"
+                    )
             return expected
 
         def _build_entities(missing: set[str]) -> list[SensorEntity]:
@@ -1087,6 +1110,7 @@ async def async_setup_entry(
                     pc_uid = f"{DOMAIN}_{entry_id}_{tracker_scope.identifier}_{dev_id}_plus_code"
                     st_uid = f"{DOMAIN}_{entry_id}_{tracker_scope.identifier}_{dev_id}_location_status"
                     cf_uid = f"{DOMAIN}_{entry_id}_{tracker_scope.identifier}_{dev_id}_coarse_fix"
+                    oh_uid = f"{DOMAIN}_{entry_id}_{tracker_scope.identifier}_{dev_id}_outlier_hold"
                     if ls_uid in missing:
                         built.append(
                             GoogleFindMyLastSeenSensor(
@@ -1117,6 +1141,15 @@ async def async_setup_entry(
                     if cf_uid in missing:
                         built.append(
                             GoogleFindMyCoarseFixSensor(
+                                coordinator,
+                                device,
+                                subentry_key=tracker_scope.subentry_key,
+                                subentry_identifier=tracker_scope.identifier,
+                            )
+                        )
+                    if oh_uid in missing:
+                        built.append(
+                            GoogleFindMyOutlierHoldSensor(
                                 coordinator,
                                 device,
                                 subentry_key=tracker_scope.subentry_key,
@@ -1878,6 +1911,98 @@ class GoogleFindMyLocationStatusSensor(GoogleFindMyDeviceEntity, SensorEntity):
             self.async_write_ha_state()
             return
         self.refresh_device_label_from_coordinator(log_prefix="LocationStatus")
+        current_name = self._device.get("name")
+        if isinstance(current_name, str):
+            self.maybe_update_device_registry_name(current_name)
+        self.async_write_ha_state()
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Expose DeviceInfo using the shared entity helper."""
+
+        return super().device_info
+
+
+# ----------------------------- Per-Device Outlier Hold -------------------------
+
+
+class GoogleFindMyOutlierHoldSensor(GoogleFindMyDeviceEntity, SensorEntity):
+    """Per-device diagnostic enum with the outlier hold state of the device.
+
+    Read live on every coordinator tick from ``get_outlier_hold_state``:
+
+    - ``none`` most of the time;
+    - ``held`` while a single coarse crowd-sourced report that would take the
+      tracker out of its zone waits for the next report of the device;
+    - ``unconfirmed`` while the published fix is a held report that was
+      released after the hold timed out, until the next published report.
+
+    ``None`` (HA state ``unknown``) when the entity has no device id, when the
+    coordinator has no callable accessor of that name, or when it returns
+    anything outside these three states. The state is not added to
+    the device_tracker attributes. The hold lives in memory only, so after a
+    reload or a restart the sensor shows ``none``.
+    """
+
+    _attr_has_entity_name = True
+    _attr_entity_registry_enabled_default = True
+    entity_description = OUTLIER_HOLD_DESCRIPTION
+
+    def __init__(
+        self,
+        coordinator: GoogleFindMyCoordinator,
+        device: dict[str, Any],
+        *,
+        subentry_key: str,
+        subentry_identifier: str,
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(
+            coordinator,
+            device,
+            subentry_key=subentry_key,
+            subentry_identifier=subentry_identifier,
+            fallback_label=device.get("name"),
+        )
+        self._device_id: str | None = device.get("id")
+        safe_id = self._device_id if self._device_id is not None else "unknown"
+        entry_id = self.entry_id or "default"
+        self._attr_unique_id = self.build_unique_id(
+            DOMAIN,
+            entry_id,
+            subentry_identifier,
+            f"{safe_id}_outlier_hold",
+            separator="_",
+        )
+
+    @property
+    def native_value(self) -> str | None:
+        """Return ``none``/``held``/``unconfirmed`` or ``None`` when unknown."""
+        dev_id = self._device_id
+        if not dev_id:
+            return None
+        get_state = getattr(self.coordinator, "get_outlier_hold_state", None)
+        if not callable(get_state):
+            return None
+        state = get_state(dev_id)
+        return state if state in OUTLIER_HOLD_STATES else None
+
+    @property
+    def available(self) -> bool:
+        """Mirror device presence, falling back to coordinator availability."""
+        if not super().available:
+            return False
+        if not self._device_id:
+            return False
+        return self.coordinator_has_device()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Keep the device label in sync and push the recomputed state."""
+        if not self.coordinator_has_device():
+            self.async_write_ha_state()
+            return
+        self.refresh_device_label_from_coordinator(log_prefix="OutlierHold")
         current_name = self._device.get("name")
         if isinstance(current_name, str):
             self.maybe_update_device_registry_name(current_name)

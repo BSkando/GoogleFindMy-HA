@@ -12,6 +12,7 @@ Methods moved here:
 - _merge_with_existing_cache_row: Merge new data with existing cache
 - _haversine_distance: Calculate distance between two coordinates
 - _apply_weighted_location_fusion: Apply weighted location fusion
+- _fuse_and_gate: Fusion and gates without the outlier hold
 """
 
 from __future__ import annotations
@@ -24,15 +25,19 @@ from collections import deque
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
+from homeassistant.components import zone as ha_zone
+
 from ..const import (
     _EID_REFRESH_DEBOUNCE_S,
     DATA_EID_RESOLVER,
     DEFAULT_ACCURACY_GATE_ENABLED,
     DEFAULT_MAX_PLAUSIBLE_SPEED_MPS,
+    DEFAULT_OUTLIER_HOLD_ENABLED,
     DEFAULT_ROUNDTRIP_CONFIRM,
     DEFAULT_SPEED_GATE_ENABLED,
     DOMAIN,
     OPT_ACCURACY_GATE_ENABLED,
+    OPT_OUTLIER_HOLD_ENABLED,
     OPT_ROUNDTRIP_CONFIRM,
     OPT_SPEED_GATE_ENABLED,
     ROUND_TRIP_ANCHOR_RADIUS_M,
@@ -58,8 +63,11 @@ from .helpers.geo import (
     ACCURACY_GATE_RATIO,
     DEFAULT_ACCURACY_FALLBACK_M,
     MIN_PHYSICAL_ACCURACY_M,
+    OUTLIER_HOLD_STATES,
+    OUTLIER_HOLD_TIMEOUT_S,
     is_reliable_fix,
     location_age_seconds,
+    outlier_hold_criteria_met,
     resolve_stale_threshold,
     select_display_row,
 )
@@ -153,6 +161,18 @@ def _normalize_metadata_keys(data: dict[str, Any]) -> dict[str, Any]:
         if normalized_key not in result:
             result[normalized_key] = value
     return result
+
+
+def _inverse_square_weight(radius: float) -> float:
+    """Return ``1 / r**2`` with ``r`` floored at ``MIN_PHYSICAL_ACCURACY_M``.
+
+    A radius whose square overflows a float (above ~1.3e154 m) weighs 0, the
+    limit of ``1 / r**2``; below that bound every weight is a positive float.
+    """
+    try:
+        return 1 / (max(MIN_PHYSICAL_ACCURACY_M, radius) ** 2)
+    except OverflowError:
+        return 0.0
 
 
 class _GateMetrics(NamedTuple):
@@ -369,6 +389,422 @@ def _accuracy_gate_rejects(
         existing_age,
         threshold,
     )
+    return True
+
+
+_HOLD_HELD = "held"
+_HOLD_UNCONFIRMED = "unconfirmed"
+_HELD_IDS_MAX = 8
+
+
+def _zone_verdict(
+    hass: Any, latitude: float, longitude: float, accuracy: float
+) -> str | None:
+    """Return the entity id of the zone Home Assistant would put this fix in.
+
+    Same call the device tracker of the running Home Assistant makes: the first
+    element of ``zone.async_in_zones`` where that function exists, otherwise
+    ``zone.async_active_zone``. Releases before ``async_in_zones``, the declared
+    floor among them, only have the latter, and their device tracker calls it.
+    """
+    in_zones = getattr(ha_zone, "async_in_zones", None)
+    if in_zones is not None:
+        active, _zones = in_zones(hass, latitude, longitude, accuracy)
+    else:
+        active = ha_zone.async_active_zone(hass, latitude, longitude, accuracy)
+    return active.entity_id if active is not None else None
+
+
+def _carry_unconfirmed_last_seen(previous: Mapping[str, Any] | None) -> Any:
+    """Return the ``last_seen`` of a published row that is still unconfirmed.
+
+    A new hold replaces the device's entry, and the entry is also where the
+    "published unconfirmed" note lives. Carrying that ``last_seen`` into
+    the new entry keeps the note, so the overlap branch still does not fuse with
+    an unconfirmed row while the next report is held.
+    """
+    if not previous:
+        return None
+    if previous.get("state") == _HOLD_UNCONFIRMED:
+        return previous.get("last_seen")
+    return previous.get("unconfirmed_last_seen")
+
+
+def _point_of(row: Mapping[str, Any] | None) -> tuple[float, float] | None:
+    """Return the row's (latitude, longitude), or None when either is missing."""
+    if not row:
+        return None
+    lat = _coerce_float_impl(row.get("latitude"))
+    lon = _coerce_float_impl(row.get("longitude"))
+    if lat is None or lon is None:
+        return None
+    return lat, lon
+
+
+def _is_unconfirmed_row(
+    coord: Any, device_id: str, existing: Mapping[str, Any]
+) -> bool:
+    """Return True when the published row is out only because its hold timed out.
+
+    The note sits in the device's entry: as ``last_seen`` of an ``unconfirmed``
+    entry, or carried as ``unconfirmed_last_seen`` while a newer report is held.
+    """
+    store = getattr(coord, "_device_outlier_hold", None)
+    marked = _carry_unconfirmed_last_seen(store.get(device_id) if store else None)
+    return (
+        marked is not None
+        and _normalize_epoch_seconds(existing.get("last_seen")) == marked
+    )
+
+
+def _held_report_ids(entry: Mapping[str, Any] | None) -> tuple[Any, ...]:
+    """Return the identities held in *entry*'s hold, newest last, no ``None``."""
+    if not entry or entry.get("state") != _HOLD_HELD:
+        return ()
+    ids = tuple(entry.get("held_ids") or ())
+    current = (entry.get("row") or {}).get("_fusion_report_id")
+    if current is not None and current not in ids:
+        ids = (*ids, current)
+    return tuple(i for i in ids if i is not None)
+
+
+def _is_repeat_of_held_report(
+    entry: Mapping[str, Any] | None, report_id: Any, seen: float | None
+) -> bool:
+    """Return True when the report is the held one delivered again.
+
+    Keyed on the fusion identity (stamp, raw position and radius): two crowd
+    reports of the same second are two reports, not a repeat. Every report held
+    in this hold counts (``held_ids``), so two reports that alternate on poll
+    and push are not held again. Only when either side has no identity does the
+    normalised ``last_seen`` decide; a ``None`` there never matches, so a
+    stampless report is not taken for a repeat.
+    """
+    if not entry or entry.get("state") != _HOLD_HELD:
+        return False
+    held_ids = _held_report_ids(entry)
+    if report_id is not None and held_ids:
+        return report_id in held_ids
+    held_seen = entry.get("last_seen")
+    return seen is not None and held_seen is not None and seen == held_seen
+
+
+_RESOLUTION_STATS = {
+    "confirmed": "outlier_hold_confirms",
+    "discarded": "outlier_hold_discards",
+}
+
+
+def _resolution_of(
+    hass: Any,
+    device_id: str,
+    entry: Mapping[str, Any],
+    point: tuple[float, float],
+    accuracy: Any,
+) -> str:
+    """Return how a further report resolves the held one.
+
+    ``"discarded"`` only when the report is back in the zone the hold was taken
+    from, judged by the zone call the hold itself used, with the radius the
+    tracker hands Home Assistant. No verdict at all (no radius, an error in the
+    zone check) confirms the exit: only a report back in the zone says the held
+    one was wrong.
+    """
+    radius = _coerce_float_impl(accuracy)
+    verdict: str | None = None
+    if radius is not None:
+        try:
+            verdict = _zone_verdict(hass, point[0], point[1], radius)
+        except Exception as err:  # fail-open by contract
+            _LOGGER.debug(
+                "Outlier hold for %s: zone check of the resolving report failed (%s)",
+                device_id,
+                type(err).__name__,
+            )
+    if verdict is not None and verdict == entry.get("zone"):
+        return "discarded"
+    return "confirmed"
+
+
+def _settle_outlier_hold(  # noqa: PLR0913
+    coord: Any,
+    device_id: str,
+    committed: Mapping[str, Any],
+    *,
+    own_point: tuple[float, float] | None,
+    previous_point: tuple[float, float] | None,
+    resolution: Any,
+    released: bool,
+) -> None:
+    """Apply the outlier hold markers after the report has committed.
+
+    Three cases, in this order. A released report whose position the commit
+    took is published unconfirmed now. A resolution marker ends the device's
+    hold and counts the outcome. A report of its own (own coordinates that moved
+    from the previous row, another ``last_seen``) ends the unconfirmed state;
+    a commit that keeps the unconfirmed position moves the note to its
+    ``last_seen``. ``own_point`` is the report's position before the merge,
+    which fills in missing coordinates from the previous row, and before the
+    fusion of ``update_device_cache``; on the poll and locate paths the fusion
+    ran beforehand, which leaves a report on an unconfirmed row unfused.
+    """
+    store = getattr(coord, "_device_outlier_hold", None)
+    seen = _normalize_epoch_seconds(committed.get("last_seen"))
+    if released:
+        # The merge can keep the previous position (same stamp, higher rank);
+        # then nothing was published unconfirmed, and the release counts as a
+        # discard in ``_release_due_outlier_holds``.
+        if own_point is None or _point_of(committed) != own_point:
+            return
+        if store is None:
+            store = {}
+            coord._device_outlier_hold = store
+        store[device_id] = {"state": _HOLD_UNCONFIRMED, "last_seen": seen}
+        coord.increment_stat("outlier_hold_timeouts")
+        _LOGGER.debug("Outlier hold timed out for %s: published unconfirmed", device_id)
+        return
+    if not store:
+        return
+    entry = store.get(device_id)
+    if entry is None:
+        return
+    stat = _RESOLUTION_STATS.get(resolution)
+    if stat is not None and entry.get("state") == _HOLD_HELD:
+        del store[device_id]
+        coord.increment_stat(stat)
+        _LOGGER.debug("Outlier hold %s for %s", resolution, device_id)
+        return
+    unconfirmed = entry.get("state") == _HOLD_UNCONFIRMED
+    if (
+        unconfirmed
+        and own_point is not None
+        and own_point != previous_point
+        and seen != entry.get("last_seen")
+    ):
+        del store[device_id]
+        _LOGGER.debug("Outlier hold: unconfirmed state ended for %s", device_id)
+        return
+    # A commit that carries the unconfirmed position on (a push without
+    # coordinates, a semantic poll) gives the row a new ``last_seen``; the
+    # no-fusion note follows it, or the next report would be fused with the
+    # position nobody confirmed.
+    note = "last_seen" if unconfirmed else "unconfirmed_last_seen"
+    if (
+        entry.get(note) is not None
+        and seen is not None
+        and _point_of(committed) == previous_point
+    ):
+        entry[note] = seen
+
+
+def _mirror_unconfirmed_note(
+    coord: Any, source_id: str, target_id: str, adopted: Mapping[str, Any]
+) -> None:
+    """Give a shared device that adopted *adopted* the source's unconfirmed note.
+
+    The propagation copies the source's committed row to its siblings, so a
+    sibling shows the same position and must not fuse its next report with it
+    while nobody has confirmed it. A sibling holding a report of its own
+    keeps the hold and carries the note, as a new hold over an unconfirmed row
+    does. When the adopted row is not unconfirmed, the sibling's note ends,
+    because the row it named was just replaced: an ``unconfirmed`` entry is
+    dropped, and a held entry loses the carried note, which the release step
+    would otherwise restore after a discarded release.
+    """
+    store = getattr(coord, "_device_outlier_hold", None)
+    seen = _normalize_epoch_seconds(adopted.get("last_seen"))
+    if not store or seen is None:
+        return
+    entry = store.get(target_id)
+    if not _is_unconfirmed_row(coord, source_id, adopted):
+        if entry is not None and entry.get("state") == _HOLD_UNCONFIRMED:
+            del store[target_id]
+        elif entry is not None:
+            entry.pop("unconfirmed_last_seen", None)
+        return
+    if entry is not None and entry.get("state") == _HOLD_HELD:
+        entry["unconfirmed_last_seen"] = seen
+    else:
+        store[target_id] = {"state": _HOLD_UNCONFIRMED, "last_seen": seen}
+
+
+def _outlier_hold_enabled(coord: Any) -> bool:
+    """Read the outlier hold switch live, like the gate options.
+
+    Switching it off needs no branch of its own: a change in the settings
+    step asks for a reload of the entry, and the new coordinator starts
+    without a hold, so a held report is dropped. Without a reload a
+    pending hold is resolved or released as usual; only new holds stop.
+    """
+    entry = getattr(coord, "config_entry", None)
+    options = getattr(entry, "options", None)
+    if not isinstance(options, Mapping):
+        return DEFAULT_OUTLIER_HOLD_ENABLED
+    return bool(options.get(OPT_OUTLIER_HOLD_ENABLED, DEFAULT_OUTLIER_HOLD_ENABLED))
+
+
+def _outlier_hold_intercepts(
+    coord: Any,
+    device_id: str,
+    new_data: dict[str, Any],
+    raw: Mapping[str, Any],
+    existing: Mapping[str, Any] | None,
+) -> bool:
+    """Return True when the report is held (or is a repeat of the held one).
+
+    Runs after every gate of the fusion has accepted the report, so the accuracy
+    gate (#216) and the speed gate keep every report they reject. A module
+    function for the reason ``_accuracy_gate_rejects`` gives. Fail-open in every
+    doubtful case: no hass, no zone, an error in the zone check, an own report,
+    a substituted radius. ``raw`` is the report as it arrived, before the
+    overlap branch rewrote its coordinates; it decides whether the report is a
+    coarse outlier and is what a hold keeps. ``new_data`` is the row the fusion
+    would publish; the zone verdicts, for holding and for resolving, judge
+    that row, because where the circles overlap the weighting can keep a
+    coarse report inside the zone the raw position has left. A hold also
+    needs the raw report out of the zone by its own radius: the timeout
+    publishes the raw row, and one still inside would be no departure.
+    """
+    if not existing or existing.get("latitude") is None:
+        return False
+    report_id = new_data.get("_fusion_report_id")
+    if _is_fused_report(coord, device_id, report_id):
+        return False
+    hass = getattr(coord, "hass", None)
+    if hass is None:
+        return False
+    # Coordinates of the raw report first: a report without its own
+    # coordinates, or one that only carries the predecessor's coordinates on
+    # (semantic poll, should_preserve_previous_coordinates), neither resolves
+    # nor ends a hold and is never held.
+    n_lat = _coerce_float_impl(raw.get("latitude"))
+    n_lon = _coerce_float_impl(raw.get("longitude"))
+    e_lat = _coerce_float_impl(existing.get("latitude"))
+    e_lon = _coerce_float_impl(existing.get("longitude"))
+    # The position the fusion would publish (the raw one unless the circles
+    # overlap, then the weighted mean or a trusted anchor's snap-back).
+    p_lat = _coerce_float_impl(new_data.get("latitude"))
+    p_lon = _coerce_float_impl(new_data.get("longitude"))
+    if (
+        n_lat is None
+        or n_lon is None
+        or e_lat is None
+        or e_lon is None
+        or p_lat is None
+        or p_lon is None
+    ):
+        return False
+    if (n_lat, n_lon) == (e_lat, e_lon):
+        return False
+    published = (p_lat, p_lon)
+    # Reports that are never held: a substituted radius, a trusted row (a
+    # configured radius, not a measurement) and the device's own report. They
+    # are exempt from the repeat match, so one that shares the held report's
+    # last_seen is not swallowed as the held report delivered again.
+    exempt = (
+        bool(raw.get("_accuracy_substituted"))
+        or raw.get("location_type") == "trusted"
+        or (bool(raw.get("is_own_report")) and not bool(raw.get("is_network_report")))
+    )
+    store = getattr(coord, "_device_outlier_hold", None)
+    entry = store.get(device_id) if store else None
+    seen = _normalize_epoch_seconds(raw.get("last_seen"))
+    # The held report delivered again (next poll, manual locate, push) stays
+    # held: it is swallowed without a counter and resolves nothing.
+    if not exempt and _is_repeat_of_held_report(entry, report_id, seen):
+        _LOGGER.debug("Outlier hold: repeat of the held report for %s", device_id)
+        return True
+    # Any further report of this device resolves its hold, own or foreign, of
+    # any accuracy, and is never held itself. The marker is applied only after
+    # the commit in ``update_device_cache``: a report the significance gate
+    # drops resolves nothing.
+    if entry is not None and entry.get("state") == _HOLD_HELD:
+        new_data["_outlier_hold_resolution"] = _resolution_of(
+            hass, device_id, entry, published, new_data.get("accuracy")
+        )
+        return False
+    # The switch only stops new holds; a hold that is already pending is
+    # resolved above as usual (none survives the reload a change causes).
+    if not _outlier_hold_enabled(coord):
+        return False
+    if exempt:
+        return False
+    # The predecessor must be a reliable and fresh fix, judged exactly as the
+    # accuracy gate (#216) judges it, and the report must carry a measured
+    # radius: an estimated one is not a reason to hold anything.
+    n_acc = _coerce_float_impl(raw.get("accuracy"))
+    e_acc = _coerce_float_impl(existing.get("accuracy"))
+    p_acc = _coerce_float_impl(new_data.get("accuracy"))
+    if (
+        n_acc is None
+        or not math.isfinite(n_acc)
+        or n_acc < MIN_PHYSICAL_ACCURACY_M
+        or e_acc is None
+        or p_acc is None
+        or not is_reliable_fix(existing)
+    ):
+        return False
+    existing_age = location_age_seconds(existing, time.time())
+    if (
+        existing_age is None
+        or existing_age < 0
+        or existing_age > resolve_stale_threshold(coord)
+    ):
+        return False
+    # A stamp the significance gate drops by itself stays its drop: holding
+    # it would count a hold for a report that could never commit.
+    if _stamp_verdict(coord, device_id, raw).rejected_downstream:
+        return False
+    distance = _haversine_distance_impl(e_lat, e_lon, n_lat, n_lon)
+    if not outlier_hold_criteria_met(
+        new_acc=n_acc, existing_acc=e_acc, distance_m=distance
+    ):
+        return False
+    # Pure number criteria above run before the zone check: a MagicMock
+    # hass in the legacy suites never reaches the zone helpers for a fix that
+    # cannot be held anyway. The wrapper calls this function inside
+    # try/except Exception and publishes the report if it raises (fail-open).
+    # Both rows must leave the zone: the one that would be published now (a
+    # report the fusion keeps in the zone is no departure to hold) and the raw
+    # one the timeout would publish (a narrower fused radius can put the
+    # published row out while the raw radius still reaches into the zone).
+    try:
+        zone_before = _zone_verdict(hass, e_lat, e_lon, e_acc)
+        zone_after = _zone_verdict(hass, p_lat, p_lon, p_acc)
+        zone_raw = _zone_verdict(hass, n_lat, n_lon, n_acc)
+    except Exception as err:  # fail-open by contract
+        _LOGGER.debug(
+            "Outlier hold skipped for %s: zone check failed (%s)",
+            device_id,
+            type(err).__name__,
+        )
+        return False
+    if zone_before is None or zone_before in (zone_after, zone_raw):
+        return False
+    row = dict(raw)
+    row["_fusion_report_id"] = report_id
+    for key in (
+        "_supersede_round_trip_anchor",
+        "_round_trip_anchor_seed",
+        "_round_trip_anchor_consume",
+    ):
+        row.pop(key, None)  # a held report has no anchor contact
+    if store is None:
+        store = {}
+        coord._device_outlier_hold = store
+    store[device_id] = {
+        "state": _HOLD_HELD,
+        "row": row,
+        "zone": zone_before,
+        "held_at": time.time(),
+        "last_seen": seen,
+        # every report held in this hold stays a repeat of it (bounded ring)
+        "held_ids": (*_held_report_ids(entry), report_id)[-_HELD_IDS_MAX:],
+        # keep the no-fusion note of a still unconfirmed published row
+        "unconfirmed_last_seen": _carry_unconfirmed_last_seen(entry),
+    }
+    coord.increment_stat("outlier_holds")
+    _LOGGER.debug("Outlier hold: held a coarse report for %s", device_id)
     return True
 
 
@@ -887,6 +1323,60 @@ class CacheOperations(_MixinBase):
             return None
         return row
 
+    def _release_due_outlier_holds(self) -> None:
+        """Publish held reports nobody resolved within the timeout.
+
+        Called first in every coordinator tick. Published as they arrived: not
+        fused, with their own ``last_seen`` and without a second pass through
+        the accuracy and speed gates (``_fusion_preapplied``); the commit marks
+        the row unconfirmed. A release that does not land (the significance
+        gate drops it, the merge keeps the previous position, the update
+        raises) counts as a discard, so confirmations, discards and timeouts
+        add up to the holds. An error in the update never breaks the tick;
+        the entries themselves are written only by this module.
+        """
+        store = getattr(self, "_device_outlier_hold", None)
+        if not store:
+            return
+        now = time.time()
+        for device_id, entry in list(store.items()):
+            if entry.get("state") != _HOLD_HELD:
+                continue
+            if now - float(entry["held_at"]) < OUTLIER_HOLD_TIMEOUT_S:
+                continue
+            del store[device_id]
+            row = dict(entry["row"])
+            landed = False
+            # A newer published row makes the significance gate drop the release
+            # before any settle runs; skip the call in that common case.
+            if not _stamp_verdict(self, device_id, row).rejected_downstream:
+                row["_fusion_preapplied"] = True
+                row["_accuracy_counted"] = True
+                row["_outlier_hold_release"] = True
+                try:
+                    self.update_device_cache(device_id, row, source="outlier_hold")
+                except Exception as err:  # noqa: BLE001 - the tick must survive
+                    _LOGGER.debug(
+                        "Outlier hold release failed for %s (%s)",
+                        device_id,
+                        type(err).__name__,
+                    )
+                # Measured, not assumed: only the commit writes this entry.
+                after = store.get(device_id)
+                landed = after is not None and after.get("state") == _HOLD_UNCONFIRMED
+            if landed:
+                continue
+            self.increment_stat("outlier_hold_discards")  # superseded
+            carried = entry.get("unconfirmed_last_seen")
+            if carried is not None and device_id not in store:
+                # the published row is still the unconfirmed one: keep the note
+                store[device_id] = {"state": _HOLD_UNCONFIRMED, "last_seen": carried}
+
+    def get_outlier_hold_state(self, device_id: str) -> str:
+        """Return ``none``, ``held`` or ``unconfirmed`` for the device."""
+        entry = (getattr(self, "_device_outlier_hold", None) or {}).get(device_id)
+        return str(entry["state"]) if entry else OUTLIER_HOLD_STATES[0]
+
     def prime_device_location_cache(self, device_id: str, data: dict[str, Any]) -> None:
         """Prime the internal location cache with externally-provided data.
 
@@ -916,6 +1406,12 @@ class CacheOperations(_MixinBase):
         # before the first poll. The device_tracker already calls this on restore
         # (device_tracker.py) with the same row its private last-good restores
         # from, keeping the two last-good caches in sync by construction.
+        # A primed row replaces the predecessor a hold was judged against, and a
+        # held report was never published: drop both without publishing.
+        # Not counted as a discard: no later report decided against it.
+        hold_store = getattr(self, "_device_outlier_hold", None)
+        if hold_store is not None:
+            hold_store.pop(device_id, None)
         self._record_last_good_location(device_id, data)
 
     def seed_device_last_seen(self, device_id: str, timestamp: float) -> None:
@@ -1108,7 +1604,9 @@ class CacheOperations(_MixinBase):
         """
         # Thread safety: marshal to HA loop if needed
         if not self._is_on_hass_loop():
-            self._run_on_hass_loop(self.update_device_cache, device_id, location_data)
+            self._run_on_hass_loop(
+                self.update_device_cache, device_id, location_data, source=source
+            )
             return
 
         if not isinstance(location_data, dict):
@@ -1167,9 +1665,10 @@ class CacheOperations(_MixinBase):
         has_location_payload = (
             slot.get("latitude") is not None or slot.get("longitude") is not None
         )
-        if slot.get("metadata_only") and incoming_metadata_only is False:
-            slot.pop("metadata_only", None)
-        elif (
+        # ``slot`` carries the incoming ``metadata_only`` unchanged (no step above
+        # renames or copies it), so a truthy flag never meets an explicit
+        # ``False`` here; only ``True`` keeps the flag once coordinates arrive.
+        if (
             slot.get("metadata_only")
             and has_location_payload
             and incoming_metadata_only is not True
@@ -1228,6 +1727,11 @@ class CacheOperations(_MixinBase):
 
         report_hint = slot.get("_report_hint")
         fusion_preapplied = bool(slot.pop("_fusion_preapplied", False))
+        # The position before the merge fills it in and before the fusion
+        # below rewrites it (poll and locate fused beforehand, which leaves a
+        # report on an unconfirmed row unfused): the outlier hold judges "a
+        # report of its own" on this (see ``_settle_outlier_hold``).
+        own_point = _point_of(slot)
 
         if not fusion_preapplied and not self._apply_weighted_location_fusion(
             device_id, slot
@@ -1260,6 +1764,11 @@ class CacheOperations(_MixinBase):
         # Read by the accuracy gate during fusion above; must never reach the
         # cached row.
         slot.pop("_accuracy_substituted", None)
+        # Outlier hold markers: popped here so they never reach the cached row,
+        # applied only after the commit below (same discipline as the anchor
+        # intents): a payload the significance gate drops resolves nothing.
+        hold_resolution = slot.pop("_outlier_hold_resolution", None)
+        hold_release = bool(slot.pop("_outlier_hold_release", False))
 
         status = slot.get("status")
 
@@ -1403,6 +1912,17 @@ class CacheOperations(_MixinBase):
                 self._round_trip_anchors = _anchors
             _anchors[device_id] = anchor_seed
 
+        # Outlier hold (post-commit): the resolving report is the cached row now.
+        _settle_outlier_hold(
+            self,
+            device_id,
+            slot,
+            own_point=own_point,
+            previous_point=_point_of(previous_cached),
+            resolution=hold_resolution,
+            released=hold_release,
+        )
+
         # FIX #155: Only count background_updates for non-poll sources
         # to avoid double-counting with polled_updates.
         if source != "poll":
@@ -1530,6 +2050,9 @@ class CacheOperations(_MixinBase):
             # The target now holds this report, so it remembers it like a direct
             # commit would; only targets that adopted the row get here.
             _book_fused_report(self, target_id, fusion_report_id)
+            # The sibling shows the source's row now, so it also takes over
+            # whether that row is unconfirmed (outlier hold).
+            _mirror_unconfirmed_note(self, source_device_id, target_id, merged)
 
             # F-CODEX-9: the superseding clear-jump was propagated to this
             # shared target, so invalidate its stale round-trip anchor too -
@@ -1787,9 +2310,33 @@ class CacheOperations(_MixinBase):
            back to the anchor instead of drifting.
         4. Standard sensor fixes are fused with inverse-square weighting when
            their accuracy circles overlap; clear jumps simply pass through.
+        5. Last of all, the outlier hold may hold a report every gate
+           accepted; see ``_outlier_hold_intercepts``.
 
         Returns True when the caller should continue processing the payload.
         """
+        raw = dict(new_data)
+        existing = self._device_location_data.get(device_id)
+        # Called through the class, not ``self``: the fusion suites pass a
+        # ``MagicMock(spec=CacheOperations)`` as self, and a method looked up there
+        # would be a truthy Mock instead of the fusion.
+        if not CacheOperations._fuse_and_gate(self, device_id, new_data):
+            return False
+        try:
+            held = _outlier_hold_intercepts(self, device_id, new_data, raw, existing)
+        except Exception as err:  # fail-open of the whole step
+            _LOGGER.debug(
+                "Outlier hold skipped for %s: %s", device_id, type(err).__name__
+            )
+            return True
+        return not held
+
+    def _fuse_and_gate(
+        self,
+        device_id: str,
+        new_data: dict[str, Any],
+    ) -> bool:
+        """Fusion and gates without the outlier hold; see the public caller."""
         # Identify the report as it arrived, before any branch below rewrites its
         # coordinates in place. Set on every path, cold start included, because
         # every committed report is remembered (see ``update_device_cache``).
@@ -2191,11 +2738,18 @@ class CacheOperations(_MixinBase):
                 return False
             return True
 
+        # Never average a new fix with a position nobody confirmed: the row
+        # was published only because its hold timed out.
+        if _is_unconfirmed_row(self, device_id, existing):
+            return True
+
         # Overlapping accuracy circles: fuse with inverse-square weighting
         # Use MIN_PHYSICAL_ACCURACY_M (0.001m) as floor to preserve sub-meter weight
         # and prevent division by zero. Valid sub-meter accuracy gets proper weight.
-        w_old = 1 / (max(MIN_PHYSICAL_ACCURACY_M, existing_acc) ** 2)
-        w_new = 1 / (max(MIN_PHYSICAL_ACCURACY_M, new_acc) ** 2)
+        # A radius beyond float squares weighs 0 (``_inverse_square_weight``);
+        # when both do, there is nothing to weigh and the report passes unfused.
+        w_old = _inverse_square_weight(existing_acc)
+        w_new = _inverse_square_weight(new_acc)
         total_w = w_old + w_new
         if total_w == 0:
             return True
@@ -2263,9 +2817,13 @@ class CacheOperations(_MixinBase):
             best_accuracy = new_acc_raw
         elif valid_existing:
             best_accuracy = existing_acc_raw
-        else:
+        else:  # pragma: no cover - unreachable, see below
             # Neither is valid - use conservative fallback
             # This ensures Home Assistant always gets a valid gps_accuracy attribute
+            # Unreachable today: an invalid raw accuracy (None, not finite, <= 0)
+            # is the fallback in ``_safe_accuracy``, and both sides at the
+            # fallback return before the fusion (FIX #155), an order pinned by
+            # the both-error-code case in ``tests/test_cache_fusion_validity.py``.
             best_accuracy = DEFAULT_ACCURACY_FALLBACK_M
 
         # ALWAYS write back a valid accuracy - never leave it as None or missing

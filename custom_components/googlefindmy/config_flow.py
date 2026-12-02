@@ -136,6 +136,7 @@ from .const import (
     DEFAULT_MAP_VIEW_ENABLED,
     DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
     DEFAULT_OPTIONS,
+    DEFAULT_OUTLIER_HOLD_ENABLED,
     DEFAULT_ROUNDTRIP_CONFIRM,
     DEFAULT_SEMANTIC_DETECTION_RADIUS,
     DEFAULT_SHOW_LOCATION_AGE,
@@ -157,6 +158,7 @@ from .const import (
     OPT_MAP_VIEW_ENABLED,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_OPTIONS_SCHEMA_VERSION,
+    OPT_OUTLIER_HOLD_ENABLED,
     OPT_ROUNDTRIP_CONFIRM,
     OPT_SEMANTIC_LOCATIONS,
     OPT_SHOW_LOCATION_AGE,
@@ -9611,6 +9613,9 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             OPT_ACCURACY_GATE_ENABLED: _get(
                 OPT_ACCURACY_GATE_ENABLED, DEFAULT_ACCURACY_GATE_ENABLED
             ),
+            OPT_OUTLIER_HOLD_ENABLED: _get(
+                OPT_OUTLIER_HOLD_ENABLED, DEFAULT_OUTLIER_HOLD_ENABLED
+            ),
             # Advanced override (F3): additional secrets.json watch paths, one per
             # line. Empty by default; the zero-config container-data path is
             # watched automatically without this option. Rendered as a text block
@@ -9740,6 +9745,7 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
         _register(vol.Optional(OPT_SPEED_GATE_ENABLED), bool)
         _register(vol.Optional(OPT_ROUNDTRIP_CONFIRM), bool)
         _register(vol.Optional(OPT_ACCURACY_GATE_ENABLED), bool)
+        _register(vol.Optional(OPT_OUTLIER_HOLD_ENABLED), bool)
         # Advanced override (F3): extra secrets.json watch paths (one per line).
         if selector is not None:
             _register(

@@ -382,7 +382,7 @@ second time and move the published position towards the raw fix without a new lo
 same report: the normalised `last_seen`, the raw latitude and longitude, the accuracy if it is valid, whether that accuracy is only the fallback estimate and whether the
 report arrives as a trusted anchor (a semantic mapping writes the configured geometry, so an ordinary stampless report can match it), as an 8-byte digest. It
 is not `_tally_identity`, which keys on the timestamp alone and would merge two different reports of one second. The identity is
-formed at the entry of `_apply_weighted_location_fusion`, before any branch rewrites the coordinates, travels as the transient
+formed at the entry of `_fuse_and_gate` (the fusion body, which `_apply_weighted_location_fusion` calls before the outlier hold), before any branch rewrites the coordinates, travels as the transient
 marker `_fusion_report_id` (popped in `update_device_cache` before sanitize, stripped by prefix in the fallbacks) and is booked
 into a per-device ring of `_FUSED_REPORT_MEMORY` identities only AFTER the row is committed - for every committed row, fused or
 taken over as a clear jump, and only when it is not in the ring yet, so the repeats of one report cannot evict another report of
@@ -406,6 +406,34 @@ after a restart the first repeat of a report is fused once per device, then the 
 `gate_rejected` and `duplicate_*` cases), `tests/test_cache_fusion_duplicate_paths.py` (the three real entry points, a clear jump,
 a trusted takeover, markers, purge, priming, shared devices) and `tests/test_device_tracker_tick_writes.py::test_redelivered_report_is_reported_not_changed`
 (the repeat is a `state_reported`, not a `state_changed`, through the real state machine).
+
+**Outlier hold.** A single crowd-sourced report that every gate of the fusion has accepted can still be held instead of published:
+`coordinator/cache.py::_outlier_hold_intercepts` holds it when `coordinator/helpers/geo.py::outlier_hold_criteria_met` is met
+(coarser than `OUTLIER_HOLD_MIN_ACCURACY_M`, much less accurate than the reliable, fresh predecessor, at most
+`OUTLIER_HOLD_MAX_DISTANCE_FACTOR` radii away) and the row the fusion would publish takes the tracker out of the zone the
+predecessor is in. That row, not the raw report, is judged: where the circles overlap, the weighting can keep a coarse report
+inside the zone, and holding it then would publish an exit at the timeout that the fusion never made. The raw report must
+also be out of the zone by its own radius, because the timeout publishes it: a narrower fused radius alone would hold a report
+that, released, still lies inside and is marked unconfirmed without any exit. The device's own reports, trusted rows and
+substituted radii are never held. The next report of the device resolves the hold after it
+has committed (`_settle_outlier_hold`): outside the zone as well confirms the departure, back inside discards the held report,
+again judged by the row that report publishes.
+Without a further report, `_release_due_outlier_holds` (first step of every tick in `polling.py`) publishes the held report as it arrived after
+`OUTLIER_HOLD_TIMEOUT_S`, unfused and marked unconfirmed, so the next overlapping report is not averaged with it. Shared devices
+that adopt such a row in `_propagate_location_to_shared_devices` take over the source's note through `_mirror_unconfirmed_note`
+(the timeout is counted once, on the source). The counters `outlier_holds`, `outlier_hold_confirms`, `outlier_hold_discards` and
+`outlier_hold_timeouts` add up within one run only: the counters are persisted, `_device_outlier_hold` is not. Lifecycle: the store
+starts empty in `GoogleFindMyCoordinator.__init__` and is never saved, so a restart or reload drops a held report without
+publishing it; `purge_device` and `prime_device_location_cache` drop the device's entry as well, and none of these drops counts as
+a discard. The option `outlier_hold_enabled` (default on) is read live by `_outlier_hold_enabled` and only stops new holds. A
+change in the settings step asks for a reload through `_schedule_claimed_reload`, so turning it off (or changing any other setting)
+drops a held report once the reload runs, and a reload another owner has already scheduled normally drops it as well. Where no
+reload runs at all (the core has no usable lever, scheduling it raises, the entry is in a state that is not reloaded, or a reload
+latch was left set), and where a scheduled reload still ends without reloading (`_schedule_claimed_reload` does not follow the
+reload it scheduled; Home Assistant's `async_unload` can raise `OperationNotAllowed` for the entry's state by the time it runs), a
+pending hold is resolved or released as usual. The
+functions allowed to name the store are pinned in `_HOLD_STORE_INVENTORY` of `tests/test_cache_outlier_hold.py`; a new one is
+added there with its reason.
 
 ### Authentication failure propagation
 

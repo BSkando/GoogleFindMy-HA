@@ -811,6 +811,10 @@ class GoogleFindMyCoordinator(
         self._round_trip_anchors: dict[
             str, dict[str, Any]
         ] = {}  # device_id -> {"lat": float, "lon": float, "ts": float}
+        # Outlier hold: per device at most one held report, or the note
+        # that the published row was released unconfirmed. RAM-only on purpose:
+        # a restart drops a held report without publishing it.
+        self._device_outlier_hold: dict[str, dict[str, Any]] = {}
         self._device_names: dict[str, str] = {}  # device_id -> human name
         self._device_caps: dict[
             str, dict[str, Any]
@@ -966,6 +970,12 @@ class GoogleFindMyCoordinator(
             # cold start, an unreliable cached fix or a stale one - those are
             # accepted, because a coarse position still beats none at all.
             "accuracy_gate_rejects": 0,
+            # Outlier hold: a coarse foreign report leaving a zone was
+            # held, and how each hold ended (confirmed, discarded, timed out).
+            "outlier_holds": 0,
+            "outlier_hold_confirms": 0,
+            "outlier_hold_discards": 0,
+            "outlier_hold_timeouts": 0,
             # Canonicless drops on the last main poll (transition-independent
             # diagnostics aggregate). Absolute per-poll values, not increments;
             # listed here so the restore path (iterates self.stats.keys()) and the
@@ -3039,6 +3049,11 @@ class GoogleFindMyCoordinator(
         self._device_last_good_location.pop(device_id, None)
         # Round-trip anchor shares the same lifecycle as the location caches above.
         self._round_trip_anchors.pop(device_id, None)
+        # The outlier hold belongs to the purged device; its held report was never
+        # published and is dropped with it, without counting a discard.
+        hold_store = getattr(self, "_device_outlier_hold", None)
+        if hold_store is not None:
+            hold_store.pop(device_id, None)
         # The identities of fused reports belong to the cached row they describe: a
         # device re-added under the same id must fuse its first report, not refuse it
         # as a repeat. Read defensively because the store is created lazily.

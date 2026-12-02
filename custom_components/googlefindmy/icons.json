@@ -77,6 +77,13 @@
       "coarse_fix": {
         "default": "mdi:map-marker-radius"
       },
+      "outlier_hold": {
+        "default": "mdi:map-marker-question-outline",
+        "state": {
+          "held": "mdi:map-marker-alert-outline",
+          "unconfirmed": "mdi:map-marker-question"
+        }
+      },
       "semantic_labels": {
         "default": "mdi:format-list-text"
       },

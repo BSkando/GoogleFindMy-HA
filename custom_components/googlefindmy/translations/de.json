@@ -281,6 +281,7 @@
           "speed_gate_enabled": "Unmögliche Standortsprünge verwerfen",
           "roundtrip_confirm_enabled": "Legitime Rückkehrbewegungen wiederherstellen",
           "accuracy_gate_enabled": "Groben Fix verwerfen, der einen besseren verdrängen würde",
+          "outlier_hold_enabled": "Einzelnen ungenauen Bericht beim Verlassen einer Zone zurückhalten",
           "google_home_filter_enabled": "Google-Home-Geräte filtern",
           "google_home_filter_keywords": "Filter-Schlüsselwörter (kommagetrennt)",
           "enable_stats_entities": "Statistik-Entitäten erstellen",
@@ -296,6 +297,7 @@
           "speed_gate_enabled": "Wenn aktiviert (Standard), wird ein Standort-Fix verworfen, der eine physikalisch unmögliche Geschwindigkeit erfordern würde (zum Beispiel eine Crowd-Meldung, die den Tracker binnen Sekunden hunderte Kilometer entfernt verortet), statt einen Teleport auszulösen. Eigene GPS-Meldungen passieren immer. Nur deaktivieren, wenn legitime schnelle Bewegungen fälschlich verworfen werden.",
           "roundtrip_confirm_enabled": "Wenn aktiviert (Standard), wird eine Crowd-Meldung, die das Geschwindigkeits-Gate als Teleport verwerfen würde, stattdessen akzeptiert, sofern sie innerhalb von etwa 15 Minuten wieder nahe der Position landet, die kurz vor einem zuvor akzeptierten weiten Sprung galt. So wird eine legitime Rückkehrbewegung wiederhergestellt, statt den Tracker an der entfernten Position stranden zu lassen. Greift ausschließlich dort, wo das Geschwindigkeits-Gate sonst verwerfen würde. Deaktivieren, wenn der Tracker zwischen zwei Orten hin- und herspringt.",
           "accuracy_gate_enabled": "Wenn aktiviert (Standard), wird ein eingehender Standort-Fix verworfen, sofern er deutlich außerhalb des Unsicherheitskreises der zwischengespeicherten Position liegt, mindestens viermal ungenauer ist als sie, mindestens 200 m grob ist und diese zwischengespeicherte Position zugleich zuverlässig und noch frisch ist. Ohne bessere Alternative wird nie etwas verworfen: bei einem Kaltstart oder wenn die zwischengespeicherte Position unzuverlässig oder veraltet ist, wird ein grober Fix immer akzeptiert. Das verhindert, dass eine weiträumige Crowd-Meldung den Tracker verschiebt und ihn - weil Home Assistant den Genauigkeitsradius als Zonentoleranz verwendet - fälschlich als zu Hause meldet. Nur deaktivieren, wenn der Verdacht besteht, dass dieses Gate selbst ein Problem verursacht. Ein verworfener Fix wird vom Sensor 'Verworfene Grobortung' des Geräts angezeigt, bis ein gleich alter oder neuerer Fix übernommen wird, der verworfene Fix älter als der Standort-Timeout ist oder die Integration neu geladen wird (wie bei einem Neustart von Home Assistant); die übrige Zeit zeigt dieser Sensor unbekannt, und das ist normal.",
+          "outlier_hold_enabled": "Wenn aktiviert (Standard), wird ein einzelner Bericht aus dem Netzwerk zurückgehalten statt angezeigt, wenn er ungenauer als 75 m ist, mindestens viermal ungenauer als die aktuelle Position, höchstens zehnmal so weit entfernt wie seine eigene Genauigkeit und den Tracker aus seiner Zone führen würde. Der nächste Bericht entscheidet: Liegt er ebenfalls außerhalb der Zone, wird er angezeigt und der zurückgehaltene verworfen; liegt er wieder in der Zone, wird der zurückgehaltene verworfen. Kommt binnen 30 Minuten kein Bericht, wird der zurückgehaltene angezeigt, und der Sensor 'Haltezustand' des Geräts zeigt ihn bis zum nächsten Bericht als unbestätigt. Eigene Berichte des Geräts werden nie zurückgehalten, und die Option 'Groben Fix verwerfen, der einen besseren verdrängen würde' bleibt davon unberührt. Änderst du eine Einstellung, auch beim Ausschalten dieser Option, wird ein zurückgehaltener Bericht verworfen.",
           "delete_caches_on_remove": "Löscht zwischengespeicherte Tokens und Gerätemetadaten, wenn dieser Eintrag entfernt wird.",
           "map_view_token_expiration": "Wenn aktiviert, laufen die Token für die Kartenansicht nach 1 Woche ab. Wenn deaktiviert (Standard), laufen die Token nicht ab.",
           "map_view_enabled": "Standardmäßig aktiviert. Wenn deaktiviert, werden Kartenansicht-Anfragen wie mit einem ungültigen Token abgelehnt und Geräte-Links gelöscht. Bestehende Freigabelinks werden nicht erneuert; könnte ein Link geleakt sein, nutze 'Ablauf von Kartenansicht-Tokens aktivieren' (bis zu zwei Wochen, falls bereits aktiviert).",
@@ -727,6 +729,14 @@
           "coarse_accuracy": {
             "name": "Genauigkeit der Grobortung (m)"
           }
+        }
+      },
+      "outlier_hold": {
+        "name": "Haltezustand",
+        "state": {
+          "none": "Keiner",
+          "held": "Zurückgehalten",
+          "unconfirmed": "Unbestätigt"
         }
       },
       "last_seen": {

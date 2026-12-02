@@ -281,6 +281,7 @@
           "speed_gate_enabled": "Reject impossible location jumps",
           "roundtrip_confirm_enabled": "Recover legitimate return trips",
           "accuracy_gate_enabled": "Discard a coarse fix that would displace a better one",
+          "outlier_hold_enabled": "Hold back a single coarse report that leaves a zone",
           "google_home_filter_enabled": "Filter Google Home devices",
           "google_home_filter_keywords": "Filter keywords (comma-separated)",
           "enable_stats_entities": "Create statistics entities",
@@ -296,6 +297,7 @@
           "speed_gate_enabled": "When enabled (default), a location fix that would require physically impossible speed (for example a crowd-sourced report placing the tracker hundreds of km away within seconds) is rejected instead of teleporting the tracker. Own GPS reports always pass. Disable only if legitimate fast movements are being dropped.",
           "roundtrip_confirm_enabled": "When enabled (default), a crowd fix that the speed gate would reject as a teleport is accepted instead if it lands back near the position from just before an earlier accepted long jump, within about 15 minutes. This recovers a legitimate return trip rather than leaving the tracker stranded at the far position. It only ever applies where the speed gate would otherwise reject. Disable if you see the tracker flapping between two places.",
           "accuracy_gate_enabled": "When enabled (default), an incoming location fix is discarded if it lies clearly outside the uncertainty circle of the cached position, is at least four times less accurate than it, at least 200 m coarse, and that cached position is both reliable and still fresh. Nothing is ever discarded without a better alternative: a coarse fix is always accepted on a cold start, or when the cached position is unreliable or stale. This stops a wide crowd-sourced report from moving the tracker and - because Home Assistant uses the accuracy radius as the zone tolerance - from falsely reporting it as home. Disable only if you suspect this gate itself is causing a problem. A discarded fix is shown by the device's 'Discarded coarse fix' sensor until a fix that is as new or newer is accepted, the discarded fix is older than the stale threshold, or the integration is reloaded (as on a Home Assistant restart); the rest of the time that sensor shows unknown, which is normal.",
+          "outlier_hold_enabled": "When enabled (default), a single crowd-sourced report is held back instead of shown when it is coarser than 75 m, at least four times less accurate than the current position, no farther away than ten times its own accuracy, and would take the tracker out of the zone it is in. The next report decides: if it is outside that zone as well, it is shown and the held report is dropped; if it is back in the zone, the held report is dropped. If no report arrives within 30 minutes, the held report is shown, and the device's 'Hold state' sensor marks it as unconfirmed until the next report. The device's own reports are never held, and the 'Discard a coarse fix that would displace a better one' option is not affected. Changing any setting, including turning this off, drops a held report.",
           "delete_caches_on_remove": "Remove cached tokens and device metadata when this entry is deleted.",
           "map_view_token_expiration": "When enabled, map view tokens expire after 1 week. When disabled (default), tokens do not expire.",
           "map_view_enabled": "Enabled by default. When disabled, Map View requests are refused like an invalid token and device links are cleared. Does not rotate existing share links; if one may have leaked, use \"Enable map view token expiration\" (allow up to two weeks if it was already on).",
@@ -727,6 +729,14 @@
           "coarse_accuracy": {
             "name": "Coarse accuracy (m)"
           }
+        }
+      },
+      "outlier_hold": {
+        "name": "Hold state",
+        "state": {
+          "none": "None",
+          "held": "Held",
+          "unconfirmed": "Unconfirmed"
         }
       },
       "last_seen": {
