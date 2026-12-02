@@ -734,8 +734,8 @@
       "outlier_hold": {
         "name": "Haltezustand",
         "state": {
-          "none": "Kein",
-          "held": "Gehalten",
+          "none": "Keiner",
+          "held": "Zurückgehalten",
           "unconfirmed": "Unbestätigt"
         }
       },
