@@ -1044,14 +1044,12 @@ class LocateOperations(_MixinBase):
                 "restarting it"
             )
 
-    def _stop_would_be_correlated(
-        self, device_id: str, request_uuid: str | None
-    ) -> bool:
+    def _stop_would_be_correlated(self, device_id: str) -> bool:
         """Return True if an own fresh play exists for ``device_id``.
 
-        Read-only, no side effects. ``async_stop_sound``, its only caller,
-        passes ``request_uuid=None``: a caller-supplied UUID is ignored there
-        (V-3). A key that is not our cached play UUID would answer False.
+        Read-only, no side effects. It takes no request UUID: a caller-supplied
+        UUID is ignored by ``async_stop_sound``, its only caller (V-3), so no
+        UUID can take part in the answer.
 
         An own fresh play means: our own cached play UUID exists and has not
         aged past ``SOUND_UUID_MAX_AGE_S``. The play UUID never goes on the
@@ -1066,8 +1064,6 @@ class LocateOperations(_MixinBase):
         """
         cached_uuid = self._sound_request_uuids.get(device_id)
         if cached_uuid is None:
-            return False
-        if request_uuid is not None and request_uuid != cached_uuid:
             return False
         return not self._cached_sound_uuid_is_stale(device_id)
 
@@ -1601,7 +1597,7 @@ class LocateOperations(_MixinBase):
         # here, ABOVE the readiness gate, because that gate needs the same
         # answer as the ring-start hold; the single definition lives in
         # _stop_would_be_correlated().
-        used_own_fresh_key = self._stop_would_be_correlated(device_id, None)
+        used_own_fresh_key = self._stop_would_be_correlated(device_id)
 
         # Less strict than can_play_sound(): stopping is harmless but still
         # requires push readiness.

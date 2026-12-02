@@ -112,6 +112,18 @@ Phones that Google lists without a canonical ID are reached through phone action
 
 Regression tests: `tests/test_phone_ring_paths.py` (gate, stamp, the shared steps on the tracker side) and `tests/test_phone_locate_flow.py`.
 
+### Sound acknowledgement feed (ring events)
+
+Google answers every Play Sound and Stop Sound of this instance with three pushes that carry the request UUID in `fcmMetadata.requestUuid`; push 3 reports a start executed by the tracker or a stop that reached it (`docs/PLAY_SOUND_ARCHITECTURE.md`, Path B). `FcmReceiverHA` hands these pushes to the coordinator's ring sessions, which turn push 3 of an own request into the `ring_start_confirmed` or `stop_reached_tracker` event of the tracker's **Ring** entity. Keep these rules when changing it:
+
+- Order in `_handle_notification_async`: the dead-token reset stays the first statement (see above). After the canonical ID and the target entries are resolved, the locate callback `cb` is read from `location_update_callbacks`, then `await self._feed_sound_feedback(entry_id, canonic_id, hex_string)` runs, and only then the unchanged `if cb:` branch. The feed runs ahead of the callback branch, so a push 3 reaches the ring sessions while a locate for the same tracker is running, and the locate keeps running: the callback still gets the same push. `cb` is read before the `await`, so a locate that unregisters during the feed does not move its push to another branch.
+- Account scope: `_feed_sound_feedback` asks only `self._coordinators_for_entries({entry_id})`, the coordinators of the entry whose channel delivered the push, never every coordinator that knows `canonic_id`. Another account never sees this account's pushes.
+- Cost: it asks each of them `expects_sound_feedback(canonic_id)`, a read-only method of the coordinator mixin `LocateOperations` (`coordinator/locate.py`) that never raises, and keeps only those that answer exactly `True` (a `MagicMock` or partial coordinator does not count). Without one, nothing else happens: no executor job, no second parse. Otherwise it parses the push a second time in the executor (`decoder_module.parse_device_update_protobuf`), reads `decoder_module.sound_action_feedback_of` and the `requestUuid`, returns on `None` or an empty ID, and calls `coordinator.note_sound_feedback(canonic_id, request_uuid, feedback)` for each of them.
+- Errors stay local: the whole feed runs in one `try`/`except Exception` (`# noqa: BLE001 - never break the push path`). A failure logs one DEBUG line with the first eight characters of the canonical ID, the entry ID and `describe_exception(err)`, never the payload, a full ID or a token (root `AGENTS.md` section 5), and the push then takes its path of before (locate callback or background update).
+- Not fed: pushes that `_deliver_phone_push` takes and pushes without a canonical ID; phone rows have no ring sessions.
+
+Regression tests: `tests/test_sound_feedback_push_routing.py` (feed with and without a locate callback, read order of `cb`, entry scope, errors, the second parse only with an open window, `expects_sound_feedback`) and `tests/test_sound_acknowledgement_push.py`.
+
 ## Token lifecycle & standalone persistence
 
 ### Token hierarchy

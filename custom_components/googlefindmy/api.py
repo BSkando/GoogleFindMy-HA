@@ -2250,8 +2250,9 @@ class GoogleFindMyAPI:
 
             `ACCEPTED` means Nova accepted the submission (HTTP 200). This is
             NOT a confirmation that the device received or executed the command: no
-            ExecuteActionResponse schema exists and no FCM callback is
-            registered for sound, so nothing on this path can observe the ring.
+            ExecuteActionResponse schema exists, so the HTTP answer cannot
+            observe the ring. A ring start is reported separately, by the
+            ``ring_start_confirmed`` event when push 3 arrives.
             See IRR-CA-NO-RING-CONFIRMATION in
             docs/PLAY_SOUND_ARCHITECTURE.md.
 
@@ -2530,9 +2531,9 @@ class GoogleFindMyAPI:
             `ACCEPTED` means Nova accepted the submission (HTTP 200). It is NOT a
             confirmation that the device received or executed the command, and
             in particular not that the ring stopped: no ExecuteActionResponse
-            schema exists and no FCM callback is registered for sound, so
-            nothing on this path can observe the ring. See
-            IRR-CA-NO-RING-CONFIRMATION in docs/PLAY_SOUND_ARCHITECTURE.md.
+            schema exists, so the HTTP answer cannot observe the ring, and no
+            push reports the end of a ring. See IRR-CA-NO-RING-CONFIRMATION in
+            docs/PLAY_SOUND_ARCHITECTURE.md.
             Arrival at the tracker is reported by the ``stop_reached_tracker``
             event when push 3 arrives; it does not prove that anything was
             ringing.

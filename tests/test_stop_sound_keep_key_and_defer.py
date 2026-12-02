@@ -418,7 +418,7 @@ async def test_the_delay_follows_the_correlation_predicate_when_it_says_no(
         uuids={"device-1": "uuid-1"},
         accepted_at={"device-1": ("uuid-1", 3.0)},
     )
-    coordinator._stop_would_be_correlated = lambda _d, _u: False  # type: ignore[method-assign]
+    coordinator._stop_would_be_correlated = lambda _d: False  # type: ignore[method-assign]
 
     result = await coordinator.async_stop_sound("device-1")
 

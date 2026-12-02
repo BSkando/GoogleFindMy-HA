@@ -1390,7 +1390,7 @@ class TestCorrelationPredicateIsShared:
 
         assert await coord.async_stop_sound("dev-1") is StopSoundOutcome.SUPPRESSED
         coord.api.async_stop_sound.assert_not_called()
-        coord._stop_would_be_correlated.assert_called_once_with("dev-1", None)
+        coord._stop_would_be_correlated.assert_called_once_with("dev-1")
 
     async def test_delay_follows_the_predicate_against_the_raw_cache(
         self, coord: LocateStub, monkeypatch: pytest.MonkeyPatch
