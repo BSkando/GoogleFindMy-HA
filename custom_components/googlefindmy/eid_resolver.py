@@ -2165,10 +2165,11 @@ class GoogleFindMyEIDResolver:
         firmware that advertises a constant EID forever: the registration
         tool prints the counter-0 EID as the advertisement key, and the
         firmware carries it as a constant without computing it.
-        The time-anchored and lock windows move with the wall clock and never
-        contain counter 0, so without this window such a tracker never
-        resolves over BLE. The window is independent of the lock: a lock
-        created by a hit at counter 0 still walks forward in time.
+        The time-anchored windows move with the wall clock and never contain
+        counter 0. A lock window covers counter 0 only for a few rotation
+        periods after a hit there (``_is_static_eid``), so without this
+        window such a tracker never resolves over BLE in the first place, and
+        stops resolving once the lock has walked forward in time.
         """
 
         identity = work_item.identity

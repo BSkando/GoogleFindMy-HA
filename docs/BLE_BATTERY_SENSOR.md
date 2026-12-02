@@ -123,7 +123,8 @@ static counter-0 EIDs"):
 - **A raw flags byte `0x00` counts as no flags byte** (`absent`): no battery
   level, no UWT bit. Stock GoogleFindMyTools firmware sends that byte fixed
   and never XORs it, so decoding it would return the mask itself. Matches
-  outside the counter-0 window still decode `0x00`.
+  outside the counter-0 window still decode `0x00`. A level decoded earlier
+  from another byte stays shown until its sighting is 7 days old.
 - **The frame byte stays the device's statement.** Stock firmware sends frame
   type `0x41` fixed, so it reports UWT mode as on all the time; this counts as
   what the device asserts, as for every other tracker.
