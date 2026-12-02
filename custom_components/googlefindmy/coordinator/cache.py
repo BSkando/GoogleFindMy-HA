@@ -543,8 +543,10 @@ def _settle_outlier_hold(  # noqa: PLR0913
     hold and counts the outcome. A report of its own (own coordinates that moved
     from the previous row, another ``last_seen``) ends the unconfirmed state;
     a commit that keeps the unconfirmed position moves the note to its
-    ``last_seen``. ``own_point`` is the report's position before the fusion
-    and the merge, which fill in missing coordinates from the previous row.
+    ``last_seen``. ``own_point`` is the report's position before the merge,
+    which fills in missing coordinates from the previous row, and before the
+    fusion of ``update_device_cache``; on the poll and locate paths the fusion
+    ran beforehand, which leaves a report on an unconfirmed row unfused.
     """
     store = getattr(coord, "_device_outlier_hold", None)
     seen = _normalize_epoch_seconds(committed.get("last_seen"))
@@ -1725,9 +1727,10 @@ class CacheOperations(_MixinBase):
 
         report_hint = slot.get("_report_hint")
         fusion_preapplied = bool(slot.pop("_fusion_preapplied", False))
-        # The position as the report brought it, before the fusion rewrites it
-        # and the merge fills it in: the outlier hold judges "a report of its
-        # own" on this (see ``_settle_outlier_hold``).
+        # The position before the merge fills it in and before the fusion
+        # below rewrites it (poll and locate fused beforehand, which leaves a
+        # report on an unconfirmed row unfused): the outlier hold judges "a
+        # report of its own" on this (see ``_settle_outlier_hold``).
         own_point = _point_of(slot)
 
         if not fusion_preapplied and not self._apply_weighted_location_fusion(

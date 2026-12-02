@@ -1965,6 +1965,9 @@ def test_restart_starts_without_hold() -> None:
 
 # File and function of every line that names the hold store. A new line
 # elsewhere, or a listed function that no longer names it, turns this red.
+# Not seen: a writer that reaches the store under another name (a parameter
+# or local alias, ``getattr``/``setattr`` with a built string, ``vars()``);
+# today every alias goes to a reading helper only.
 _HOLD_STORE_INVENTORY = {
     ("coordinator/main.py", "__init__"),
     ("coordinator/main.py", "purge_device"),
@@ -1978,25 +1981,45 @@ _HOLD_STORE_INVENTORY = {
 }
 
 
-def test_every_writer_of_the_hold_store_is_known() -> None:
-    """Every line naming ``_device_outlier_hold`` sits in a function of the inventory."""
+def test_every_line_naming_the_hold_store_is_known() -> None:
+    """Every line naming ``_device_outlier_hold`` sits in a function of the inventory.
+
+    The one exception is the bare type declaration on ``_MixinBase``: an
+    annotation without a value writes nothing.
+    """
     import ast
 
     package = Path(__file__).resolve().parents[1] / "custom_components" / "googlefindmy"
     found: set[tuple[str, str]] = set()
+    declared: set[tuple[str, str]] = set()
     outside: list[str] = []
     for path in sorted(package.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
         if "_device_outlier_hold" not in text:
             continue
+        tree = ast.parse(text)
         spans = [
             (node.lineno, node.end_lineno or node.lineno, node.name)
-            for node in ast.walk(ast.parse(text))
+            for node in ast.walk(tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         ]
+        bare = {
+            (item.lineno, node.name)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ClassDef)
+            for item in node.body
+            if isinstance(item, ast.AnnAssign)
+            and item.value is None
+            and isinstance(item.target, ast.Name)
+            and item.target.id == "_device_outlier_hold"
+        }
         rel = path.relative_to(package).as_posix()
         for number, line in enumerate(text.splitlines(), start=1):
             if "_device_outlier_hold" not in line:
+                continue
+            declared_here = {name for line_no, name in bare if line_no == number}
+            if declared_here:
+                declared.update((rel, name) for name in declared_here)
                 continue
             enclosing = [s for s in spans if s[0] <= number <= s[1]]
             if not enclosing:
@@ -2007,6 +2030,7 @@ def test_every_writer_of_the_hold_store_is_known() -> None:
 
     assert outside == []
     assert found == _HOLD_STORE_INVENTORY
+    assert declared == {("coordinator/_mixin_typing.py", "_MixinBase")}
 
 
 # --- Option outlier_hold_enabled ---
