@@ -120,6 +120,11 @@
           "off": "mdi:radar-off"
         }
       }
+    },
+    "event": {
+      "ring": {
+        "default": "mdi:volume-high"
+      }
     }
   }
 }

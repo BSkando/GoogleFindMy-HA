@@ -816,6 +816,19 @@
       "automatic_location_polling": {
         "name": "Automatyczne odpytywanie lokalizacji"
       }
+    },
+    "event": {
+      "ring": {
+        "name": "Dzwonienie",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring_start_confirmed": "Potwierdzono rozpoczęcie dzwonienia",
+              "stop_reached_tracker": "Zatrzymanie dotarło do lokalizatora"
+            }
+          }
+        }
+      }
     }
   },
   "issues": {

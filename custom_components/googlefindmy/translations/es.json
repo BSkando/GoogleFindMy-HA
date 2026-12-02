@@ -816,6 +816,19 @@
       "automatic_location_polling": {
         "name": "Sondeo automático de ubicación"
       }
+    },
+    "event": {
+      "ring": {
+        "name": "Sonido",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring_start_confirmed": "Inicio del sonido confirmado",
+              "stop_reached_tracker": "Detención recibida por el rastreador"
+            }
+          }
+        }
+      }
     }
   },
   "issues": {

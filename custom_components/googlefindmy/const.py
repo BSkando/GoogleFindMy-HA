@@ -540,6 +540,7 @@ TRACKER_SUBENTRY_TRANSLATION_KEY: str = TRACKER_SUBENTRY_KEY
 TRACKER_FEATURE_PLATFORMS: tuple[str, ...] = (
     "button",
     "device_tracker",
+    "event",
     "sensor",
     "switch",
 )

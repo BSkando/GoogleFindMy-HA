@@ -1009,6 +1009,7 @@ def _stub_homeassistant() -> None:
         SENSOR = "sensor"
         BINARY_SENSOR = "binary_sensor"
         SWITCH = "switch"
+        EVENT = "event"
 
     const_module.EVENT_HOMEASSISTANT_STARTED = "start"
     const_module.EVENT_HOMEASSISTANT_STOP = "stop"
@@ -2202,6 +2203,61 @@ def _stub_homeassistant() -> None:
     switch_module.SwitchEntityDescription = SwitchEntityDescription
     sys.modules["homeassistant.components.switch"] = switch_module
     setattr(components_pkg, "switch", switch_module)
+
+    event_platform_module = ModuleType("homeassistant.components.event")
+
+    class EventEntity(_entity_base()):  # pragma: no cover - stub
+        """Event entity stub with the platform contract the integration uses.
+
+        As in Home Assistant, ``_trigger_event`` rejects a type missing from
+        ``event_types`` with ``ValueError`` and records the type, the attributes
+        and the UTC time; ``state`` is that time in ISO format (``None`` before
+        the first event), ``state_attributes`` the type plus the attributes.
+        Callbacks given to ``async_on_remove`` run on ``async_remove``.
+        tests/test_ring_event_entity.py checks these names in the real core.
+        """
+
+        _attr_event_types: list[str] = []
+
+        @property
+        def event_types(self) -> list[str]:
+            return list(self._attr_event_types)
+
+        def _trigger_event(
+            self, event_type: str, event_attributes: dict[str, Any] | None = None
+        ) -> None:
+            if event_type not in self.event_types:
+                raise ValueError(f"Invalid event type {event_type} for {self}")
+            self.__dict__["_stub_last_event"] = (
+                datetime.now(UTC),
+                event_type,
+                dict(event_attributes or {}),
+            )
+
+        @property
+        def state(self) -> str | None:
+            last = self.__dict__.get("_stub_last_event")
+            return None if last is None else last[0].isoformat(timespec="milliseconds")
+
+        @property
+        def state_attributes(self) -> dict[str, Any]:
+            last = self.__dict__.get("_stub_last_event")
+            if last is None:
+                return {"event_type": None}
+            return {"event_type": last[1], **last[2]}
+
+        def async_on_remove(self, func: Callable[[], None]) -> None:
+            self.__dict__.setdefault("_stub_on_remove", []).append(func)
+
+        async def async_remove(self, *, force_remove: bool = False) -> None:
+            del force_remove
+            callbacks = self.__dict__.get("_stub_on_remove", [])
+            while callbacks:
+                callbacks.pop()()
+
+    event_platform_module.EventEntity = EventEntity
+    sys.modules["homeassistant.components.event"] = event_platform_module
+    setattr(components_pkg, "event", event_platform_module)
 
     binary_sensor_module = ModuleType("homeassistant.components.binary_sensor")
 

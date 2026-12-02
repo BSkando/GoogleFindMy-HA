@@ -816,6 +816,19 @@
       "automatic_location_polling": {
         "name": "Automatische locatie-polling"
       }
+    },
+    "event": {
+      "ring": {
+        "name": "Rinkelen",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring_start_confirmed": "Start van rinkelen bevestigd",
+              "stop_reached_tracker": "Stop aangekomen bij tracker"
+            }
+          }
+        }
+      }
     }
   },
   "issues": {

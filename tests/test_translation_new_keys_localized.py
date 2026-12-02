@@ -39,6 +39,9 @@ NEW_KEYS: tuple[str, ...] = (
     "config.progress.automatic_polling_notice_tracker",
     "exceptions.stop_sound_unknown_outcome.message",
     "services.stop_sound.fields.request_uuid.description",
+    "entity.event.ring.name",
+    "entity.event.ring.state_attributes.event_type.state.ring_start_confirmed",
+    "entity.event.ring.state_attributes.event_type.state.stop_reached_tracker",
 )
 
 # The discovery card title is the account address alone; there is no word to

@@ -816,6 +816,19 @@
       "automatic_location_polling": {
         "name": "Automatic location polling"
       }
+    },
+    "event": {
+      "ring": {
+        "name": "Ring",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring_start_confirmed": "Ring start confirmed",
+              "stop_reached_tracker": "Stop reached tracker"
+            }
+          }
+        }
+      }
     }
   },
   "issues": {

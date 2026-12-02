@@ -816,6 +816,19 @@
       "automatic_location_polling": {
         "name": "Interrogation automatique de position"
       }
+    },
+    "event": {
+      "ring": {
+        "name": "Sonnerie",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring_start_confirmed": "Début de la sonnerie confirmé",
+              "stop_reached_tracker": "Arrêt reçu par le traceur"
+            }
+          }
+        }
+      }
     }
   },
   "issues": {
