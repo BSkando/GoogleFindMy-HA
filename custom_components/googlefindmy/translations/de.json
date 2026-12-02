@@ -395,6 +395,10 @@
         "device_id": {
           "name": "Gerät",
           "description": "Wähle ein Gerät aus (oder übergib eine kanonische ID über die Entwicklerwerkzeuge)."
+        },
+        "request_uuid": {
+          "name": "Anfrage-UUID (veraltet)",
+          "description": "Veraltet und wird ignoriert. Jeder Stopp trägt eine neue Anfrage-UUID, wie auf der Find-Hub-Website von Google."
         }
       }
     },
@@ -919,19 +923,10 @@
       "message": "Stop Sound für {device_id} konnte nicht abgeschlossen werden. Der Log-Eintrag zu diesem Versuch nennt den Grund; meist ist es eine abgelaufene Anmeldung, ein fehlendes Token, ein Server- oder Netzwerkfehler oder eine Ratenbegrenzung."
     },
     "stop_sound_suppressed": {
-      "message": "Stop Sound für {device_id} wurde nicht gesendet. Home Assistant kann das Gerät gerade nicht erreichen; versuche es gleich noch einmal."
+      "message": "Stop Sound für {device_id} wurde nicht gesendet. Home Assistant kann das Gerät gerade nicht erreichen, oder die Integration wird entladen oder Home Assistant fährt herunter; versuche es gleich noch einmal."
     },
-    "stop_sound_uncorrelated": {
-      "message": "Stop Sound für {device_id} wurde gesendet, konnte aber dem laufenden Klingeln nicht zugeordnet werden: Das Klingeln wurde anderswo gestartet, oder der hier vorliegende Schlüssel ist zu alt, um dafür einzustehen. Google kann den Stopp möglicherweise nicht zuordnen, das Gerät klingelt dann weiter. Drücke die Taste am Tracker oder warte, bis das Klingeln von selbst endet."
-    },
-    "stop_sound_no_cancel_key": {
-      "message": "Stop Sound für {device_id} wurde gesendet, aber diese Instanz hat keinen Schlüssel für ein Klingeln auf diesem Gerät. Das Klingeln wurde vermutlich anderswo gestartet, etwa in der App Find Hub. Google kann den Stopp dann möglicherweise nicht zuordnen, und das Gerät klingelt weiter. Beende es dort, wo es gestartet wurde, drücke die Taste am Tracker oder warte, bis das Klingeln von selbst endet."
-    },
-    "stop_sound_cancel_key_aged": {
-      "message": "Stop Sound für {device_id} wurde mit dem Schlüssel des letzten Klingelns dieser Instanz gesendet, aber der Schlüssel ist älter als 30 Minuten und kann nicht für das jetzige Klingeln einstehen. Das Gerät klingelt möglicherweise weiter. Drücke die Taste am Tracker oder warte, bis das Klingeln von selbst endet."
-    },
-    "stop_sound_cancel_key_foreign": {
-      "message": "Stop Sound für {device_id} wurde mit der angegebenen Request-UUID gesendet, aber sie gehört zu keinem Klingeln, das diese Instanz gestartet hat. Nichts belegt, dass der Stopp das laufende Klingeln trifft, das Gerät klingelt möglicherweise weiter. Lass die Request-UUID leer, damit der eigene Schlüssel dieser Instanz verwendet wird, drücke die Taste am Tracker oder warte, bis das Klingeln von selbst endet."
+    "stop_sound_unknown_outcome": {
+      "message": "Ton stoppen für {device_id} endete mit einem unerwarteten internen Ergebnis. Details stehen im Home-Assistant-Protokoll."
     },
     "missing_token_cache": {
       "message": "Token-Cache fehlt. Bitte den eintragsbezogenen TokenCache übergeben (z. B. entry.runtime_data.token_cache)."

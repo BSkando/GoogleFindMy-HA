@@ -34,7 +34,6 @@ from ..const import (
     PlaySoundOutcome,
     SoundDispatchOutcome,
     StopSoundOutcome,
-    StopSoundUncorrelatedReason,
 )
 from ..NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
     DecryptionError,
@@ -1050,11 +1049,9 @@ class LocateOperations(_MixinBase):
     ) -> bool:
         """Return True if an own fresh play exists for ``device_id``.
 
-        Read-only, no side effects. ``async_stop_sound`` calls it with
-        ``request_uuid=None``: a caller-supplied UUID is ignored there (V-3).
-        ``classify_stop_correlation`` still passes its normalised key
-        (``_normalize_cancel_key``); a key that is not our cached play UUID
-        answers False.
+        Read-only, no side effects. ``async_stop_sound``, its only caller,
+        passes ``request_uuid=None``: a caller-supplied UUID is ignored there
+        (V-3). A key that is not our cached play UUID would answer False.
 
         An own fresh play means: our own cached play UUID exists and has not
         aged past ``SOUND_UUID_MAX_AGE_S``. The play UUID never goes on the
@@ -1098,36 +1095,6 @@ class LocateOperations(_MixinBase):
     def _normalize_cancel_key(request_uuid: str | None) -> str | None:
         """Collapse a blank cancel key to ``None``; see ``async_stop_sound``."""
         return (request_uuid or "").strip() or None
-
-    def classify_stop_correlation(
-        self, device_id: str, request_uuid: str | None
-    ) -> StopSoundUncorrelatedReason | None:
-        """Return why a stop for ``device_id`` would be UNCORRELATED, or ``None``.
-
-        Read-only, no side effects. ``None`` means the stop would carry a proven
-        key (``_stop_would_be_correlated``). It exists so the service layer can
-        tell the user WHICH case it is (K10), and it is built on the same
-        predicate rather than beside it, so the message can never claim a case
-        the outcome did not come from. Callers must invoke it immediately before
-        ``async_stop_sound`` with nothing awaited in between: both then read the
-        same cache state.
-
-        Deprecated: every accepted tracker stop is ``CANCELLED`` now (V-4), so
-        no stop outcome makes the service use this reason any more. It stays
-        only until it is removed together with the service tables that call it.
-        """
-        if is_phone_id(device_id):
-            # A phone stop (action 5) is device-scoped and needs no key.
-            return None
-        key = self._normalize_cancel_key(request_uuid)
-        if self._stop_would_be_correlated(device_id, key):
-            return None
-        cached_uuid = self._sound_request_uuids.get(device_id)
-        if key is not None and key != cached_uuid:
-            return StopSoundUncorrelatedReason.FOREIGN_KEY
-        if cached_uuid is None:
-            return StopSoundUncorrelatedReason.NO_KEY
-        return StopSoundUncorrelatedReason.AGED_KEY
 
     def _ring_sessions(self) -> RingSessions:
         """Return the ring sessions of this coordinator, created on first use.

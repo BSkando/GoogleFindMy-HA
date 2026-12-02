@@ -395,6 +395,10 @@
         "device_id": {
           "name": "Dispositivo",
           "description": "Selecione um dispositivo Encontre Meu Google (ou passe um ID canônico por meio das Ferramentas do Desenvolvedor)."
+        },
+        "request_uuid": {
+          "name": "UUID do pedido (obsoleto)",
+          "description": "Obsoleto e ignorado. Cada paragem leva um novo UUID de pedido, tal como no site Find Hub da Google."
         }
       }
     },
@@ -919,19 +923,10 @@
       "message": "Não foi possível concluir o Stop Sound para {device_id}. A entrada de registo desta tentativa indica o motivo; normalmente é um início de sessão expirado, um token em falta, um erro de servidor ou de rede, ou um limite de pedidos."
     },
     "stop_sound_suppressed": {
-      "message": "O Stop Sound para {device_id} não foi enviado. O Home Assistant não consegue alcançar o dispositivo neste momento; tente novamente dentro de instantes."
+      "message": "O Stop Sound para {device_id} não foi enviado. O Home Assistant não consegue alcançar o dispositivo neste momento, ou a integração está a ser encerrada ou o Home Assistant está a encerrar; tente novamente dentro de instantes."
     },
-    "stop_sound_uncorrelated": {
-      "message": "O Stop Sound para {device_id} foi enviado, mas não foi possível associá-lo ao toque em curso: foi iniciado noutro local, ou a chave que esta instância possui é demasiado antiga para servir de garantia. A Google pode não conseguir associar a paragem ao toque, pelo que o dispositivo pode continuar a tocar. Prima o botão no localizador ou aguarde que o toque termine."
-    },
-    "stop_sound_no_cancel_key": {
-      "message": "O Stop Sound para {device_id} foi enviado, mas esta instância não tem nenhuma chave de um toque neste dispositivo. O toque foi provavelmente iniciado noutro local, por exemplo na app Find Hub, pelo que a Google pode não conseguir associar a paragem e o dispositivo pode continuar a tocar. Pare-o onde foi iniciado, prima o botão no localizador ou aguarde que o toque termine."
-    },
-    "stop_sound_cancel_key_aged": {
-      "message": "O Stop Sound para {device_id} foi enviado com a chave do último toque iniciado por esta instância, mas essa chave tem mais de 30 minutos e não pode garantir o toque atual, pelo que o dispositivo pode continuar a tocar. Prima o botão no localizador ou aguarde que o toque termine."
-    },
-    "stop_sound_cancel_key_foreign": {
-      "message": "O Stop Sound para {device_id} foi enviado com o request UUID indicado, mas este não pertence a nenhum toque iniciado por esta instância, pelo que nada garante que a paragem corresponda ao toque em curso e o dispositivo pode continuar a tocar. Deixe o request UUID vazio para usar a chave desta instância, prima o botão no localizador ou aguarde que o toque termine."
+    "stop_sound_unknown_outcome": {
+      "message": "A ação Parar som para {device_id} terminou com um resultado interno inesperado. Consulte o registo do Home Assistant para ver os detalhes."
     },
     "missing_token_cache": {
       "message": "Cache de token ausente. "

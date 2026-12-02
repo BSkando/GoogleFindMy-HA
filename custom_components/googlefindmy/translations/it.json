@@ -395,6 +395,10 @@
         "device_id": {
           "name": "Dispositivo",
           "description": "Seleziona un dispositivo Google Find My (oppure passa un ID canonico tramite Strumenti per sviluppatori)."
+        },
+        "request_uuid": {
+          "name": "UUID della richiesta (deprecato)",
+          "description": "Deprecato e ignorato. Ogni arresto porta un nuovo UUID della richiesta, come sul sito web Find Hub di Google."
         }
       }
     },
@@ -919,19 +923,10 @@
       "message": "Non è stato possibile completare Stop Sound per {device_id}. La voce di log di questo tentativo ne indica il motivo; di solito è un accesso scaduto, un token mancante, un errore del server o di rete, oppure un limite di frequenza."
     },
     "stop_sound_suppressed": {
-      "message": "Stop Sound per {device_id} non è stato inviato. Home Assistant al momento non riesce a raggiungere il dispositivo; riprova tra un istante."
+      "message": "Stop Sound per {device_id} non è stato inviato. Home Assistant al momento non riesce a raggiungere il dispositivo, oppure l'integrazione viene arrestata o Home Assistant si sta spegnendo; riprova tra un istante."
     },
-    "stop_sound_uncorrelated": {
-      "message": "Stop Sound per {device_id} è stato inviato, ma non è stato possibile associarlo alla suoneria in corso: è stata avviata altrove, oppure la chiave di cui dispone questa istanza è troppo vecchia per garantirla. Google potrebbe non riuscire ad associare l'arresto alla suoneria, quindi il dispositivo potrebbe continuare a suonare. Premi il pulsante sul tracker o attendi che la suoneria termini."
-    },
-    "stop_sound_no_cancel_key": {
-      "message": "Stop Sound per {device_id} è stato inviato, ma questa istanza non ha alcuna chiave per una suoneria su questo dispositivo. Probabilmente la suoneria è stata avviata altrove, ad esempio nell'app Find Hub, quindi Google potrebbe non riuscire ad associare l'arresto e il dispositivo potrebbe continuare a suonare. Fermala dove è stata avviata, premi il pulsante sul tracker o attendi che la suoneria termini."
-    },
-    "stop_sound_cancel_key_aged": {
-      "message": "Stop Sound per {device_id} è stato inviato con la chiave dell'ultima suoneria avviata da questa istanza, ma la chiave ha più di 30 minuti e non può garantire la suoneria attuale, quindi il dispositivo potrebbe continuare a suonare. Premi il pulsante sul tracker o attendi che la suoneria termini."
-    },
-    "stop_sound_cancel_key_foreign": {
-      "message": "Stop Sound per {device_id} è stato inviato con il request UUID indicato, ma non appartiene a nessuna suoneria avviata da questa istanza, quindi nulla garantisce che l'arresto corrisponda alla suoneria in corso e il dispositivo potrebbe continuare a suonare. Lascia vuoto il request UUID per usare la chiave di questa istanza, premi il pulsante sul tracker o attendi che la suoneria termini."
+    "stop_sound_unknown_outcome": {
+      "message": "L'azione Interrompi suono per {device_id} si è conclusa con un risultato interno imprevisto. Controlla il log di Home Assistant per i dettagli."
     },
     "missing_token_cache": {
       "message": "Cache del token mancante. Fornisci il TokenCache specifico della voce (ad esempio entry.runtime_data.token_cache)."

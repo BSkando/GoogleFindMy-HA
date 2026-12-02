@@ -51,11 +51,7 @@ play_sound:
 stop_sound:
   name: Stop Sound
   description: >-
-    Stop the sound on a Google Find My device. If this instance does not hold the
-    cancel key of the running ring (it was started from a phone or elsewhere), the
-    stop is still submitted, but the action reports that it could not be correlated
-    and the device may keep ringing. That report is an error, so a script stops at
-    this step unless you set continue_on_error.
+    Stop the sound on a Google Find My device.
     When called by a user, this action requires control permission on the device's
     entities; automations and scripts without a user context are not affected.
   target:
@@ -71,13 +67,10 @@ stop_sound:
         device:
           integration: googlefindmy
     request_uuid:
-      name: Request UUID (optional)
+      name: Request UUID (deprecated)
       description: >-
-        Normally leave this empty: the integration then uses the cancel key it stored for
-        the ring it started itself, which is the only key whose correlation it can prove.
-        Only fill it in if you obtained a key from another source. A key that does not
-        match a live Play Sound request of this instance is reported as an error, because
-        the stop cannot be correlated and the device may keep ringing.
+        Deprecated and ignored. Every stop carries a fresh request UUID, like Google's
+        Find Hub website.
       required: false
       selector:
         text:

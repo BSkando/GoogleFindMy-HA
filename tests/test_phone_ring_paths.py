@@ -730,15 +730,6 @@ async def test_stop_button_follows_can_stop_ring(
     assert coordinator.can_stop_sound(_TRACKER) is True
 
 
-async def test_phone_stop_is_never_uncorrelated(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    api = _api(monkeypatch, _Receiver())
-    coordinator = _coordinator(api)
-    assert coordinator.classify_stop_correlation(_PHONE, None) is None
-    assert coordinator.classify_stop_correlation(_PHONE, "foreign") is None
-
-
 async def test_phone_stop_suppressed_while_push_not_ready(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

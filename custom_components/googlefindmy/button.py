@@ -1315,10 +1315,11 @@ class GoogleFindMyStopSoundButton(GoogleFindMyButtonEntity):
             )
         except (ServiceValidationError, Unauthorized):
             # This button is the primary path for BSkando#195: it is where a
-            # user learns that the ring could not be correlated and may keep
-            # playing. That message exists in ten languages; a log line reaches
-            # none of them. Let HA show it. A permission rejection is an answer
-            # to the person pressing, not a crash either.
+            # user learns that a stop was not sent, was rejected, or ended with
+            # an unexpected internal result. That message exists in ten
+            # languages; a log line reaches none of them. Let HA show it. A
+            # permission rejection is an answer to the person pressing, not a
+            # crash either.
             raise
         except Exception as err:
             _LOGGER.error("Error stopping sound on %s: %s", device_name, err)
