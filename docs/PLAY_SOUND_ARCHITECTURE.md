@@ -480,8 +480,9 @@ event with the measured latency.
 - **What does not wait.** A stop for a device without an own fresh accepted
   play is sent at once, because nothing tells us when that ring began; a
   caller-supplied UUID changes nothing. An ambiguous play neither arms nor
-  releases the hold: a stop after it waits only while an earlier accepted play
-  of the same device is still fresh and unconfirmed. A stop the
+  releases the hold: a stop after it waits only as long as an earlier accepted
+  play of the same device would hold it anyway (unconfirmed, up to the bound
+  after acceptance, or confirmed and still within the short wait after push 3). A stop the
   readiness gate declines is declined at once rather than after the wait.
 - **Concurrency and unload.** Two stops of one device share one task and put
   one stop on the wire; every caller waits on it through `asyncio.shield`.
