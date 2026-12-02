@@ -1091,6 +1091,23 @@ class LocateOperations(_MixinBase):
             or request_uuid in self._sound_request_uuids.values()
         )
 
+    def expects_sound_feedback(self, device_id: str) -> bool:
+        """Return True while a sound acknowledgement for ``device_id`` can matter.
+
+        Read-only. True while a play for the device is pending or a play or
+        stop listening window in ``RingSessions`` is open. The push receiver
+        asks this before it parses a push a second time, so pushes outside
+        any window cost nothing extra. Never raises: on a defect it answers
+        False, and the push takes its path of today.
+        """
+        try:
+            return self._ring_sessions().expects_feedback(device_id)
+        except Exception as err:  # noqa: BLE001 - must never reach the receiver
+            _LOGGER.debug(
+                "Sound feedback window check failed (%s)", describe_exception(err)
+            )
+            return False
+
     @staticmethod
     def _normalize_cancel_key(request_uuid: str | None) -> str | None:
         """Collapse a blank cancel key to ``None``; see ``async_stop_sound``."""

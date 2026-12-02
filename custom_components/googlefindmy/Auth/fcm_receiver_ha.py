@@ -2713,7 +2713,12 @@ class FcmReceiverHA:
             )
             target_coordinators = self._coordinators_for_entries(target_entries)
 
+            # Read the locate callback before the feed awaits: a locate that
+            # unregisters meanwhile (its ``finally``) must not move this push
+            # to another branch. The feed runs ahead of the callback branch,
+            # so a push 3 also reaches the ring sessions during a locate (P1).
             cb = self.location_update_callbacks.get(canonic_id)
+            await self._feed_sound_feedback(entry_id, canonic_id, hex_string)
             if cb:
                 # Real locate data delivery: stamp the data-delivery clock for
                 # every routed target entry and clear any watchdog backoff state,
@@ -2885,9 +2890,10 @@ class FcmReceiverHA:
         """Return True if the push acknowledges a Play/Stop Sound of this entry.
 
         The criterion is ``fcmMetadata.requestUuid`` being one of the entry's own
-        Play Sound keys, never a set ``requestUuid`` alone (locate requests set
-        one too). Only selects a log level; any error answers False, so the
-        push path behaves exactly as before.
+        sound request IDs (play keys and open stop IDs, see
+        ``is_own_sound_request_uuid``), never a set ``requestUuid`` alone
+        (locate requests set one too). Only selects a log level; any error
+        answers False, so the push path behaves exactly as before.
         """
         try:
             request_uuid = device_update.fcmMetadata.requestUuid
@@ -2904,6 +2910,48 @@ class FcmReceiverHA:
                 describe_exception(err),
             )
             return False
+
+    async def _feed_sound_feedback(
+        self, entry_id: str, canonic_id: str, hex_string: str
+    ) -> None:
+        """Hand a sound acknowledgement to the ring sessions of the channel's entry.
+
+        Only the coordinators of ``entry_id`` (the entry whose channel
+        delivered the push) are asked, never every coordinator that knows
+        ``canonic_id``: another account must not see this account's pushes.
+        The push is parsed a second time, in the executor, only while one of
+        them expects feedback for the device, so pushes outside a listening
+        window cost no executor job. Best effort: any error stays here and
+        is logged at DEBUG without payload or full IDs.
+        """
+        try:
+            coordinators = [
+                coordinator
+                for coordinator in self._coordinators_for_entries({entry_id})
+                if coordinator.expects_sound_feedback(canonic_id) is True
+            ]
+            if not coordinators:
+                return
+            device_update = await _call_in_executor(
+                decoder_module.parse_device_update_protobuf, hex_string
+            )
+            feedback = decoder_module.sound_action_feedback_of(device_update)
+            request_uuid = device_update.fcmMetadata.requestUuid
+            if (
+                feedback is None
+                or not isinstance(request_uuid, str)
+                or not request_uuid
+            ):
+                return
+            for coordinator in coordinators:
+                coordinator.note_sound_feedback(canonic_id, request_uuid, feedback)
+        except Exception as err:  # noqa: BLE001 - never break the push path
+            _LOGGER.debug(
+                "Sound feedback for %s on entry %s not fed: %s",
+                canonic_id[:8],
+                entry_id,
+                describe_exception(err),
+            )
 
     def _prepare_coordinator_payload(
         self, coordinator: Any, key: tuple[str, str], payload: dict[str, Any]
