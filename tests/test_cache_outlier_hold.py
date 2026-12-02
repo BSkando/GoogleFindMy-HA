@@ -429,6 +429,104 @@ async def test_report_inside_the_zone_is_not_held(
     assert coord.stat_counts["outlier_holds"] == 0
 
 
+def _diag(metres: float) -> tuple[float, float]:
+    """North-east offset ``metres`` from the zone centre: both coordinates move."""
+    side = metres / math.sqrt(2.0)
+    return (side, side)
+
+
+def _weighted_mean(
+    first: tuple[tuple[float, float], float], second: tuple[tuple[float, float], float]
+) -> tuple[float, float]:
+    """Independent 1/acc**2 mean of two (lat, lon) points, not the cache code."""
+    (p1, a1), (p2, a2) = first, second
+    w1, w2 = 1.0 / a1**2, 1.0 / a2**2
+    return (
+        (p1[0] * w1 + p2[0] * w2) / (w1 + w2),
+        (p1[1] * w1 + p2[1] * w2) / (w1 + w2),
+    )
+
+
+async def _edge_then(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    edge: tuple[tuple[float, float], float],
+    report: dict[str, Any],
+) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    """Publish a precise fix near the zone edge, then deliver ``report``."""
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    before = _push(coord, freezer, T0 + 172, _foreign(edge[0], edge[1], T0))
+    assert _active_zone(hass, before) == ZONE_ID
+    assert _active_zone(hass, report) != ZONE_ID  # the raw report has left
+    return coord, before, _push(coord, freezer, T0 + 1172, report)
+
+
+@pytest.mark.asyncio
+async def test_report_the_fusion_keeps_in_the_zone_is_not_held(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Overlapping coarse report: the hold judges the fused row, not the raw one.
+
+    The raw report meets every number criterion and is out of the zone, but
+    its circle overlaps the precise predecessor at the edge, so the fusion
+    publishes a position about 1 m further out that is still in the zone.
+    Holding the raw report would publish it unfused at the timeout: a
+    departure the fusion never made.
+    """
+    edge = (_diag(95.0), 10.0)
+    report = _foreign(_diag(200.0), 100.0, T0 + 1149)
+    coord, _before, after = await _edge_then(hass, freezer, edge, report)
+
+    expected = _weighted_mean(
+        (_place(*edge[0]), edge[1]), (_place(*_diag(200.0)), 100.0)
+    )
+    assert after["last_seen"] == T0 + 1149
+    assert _distance_m((after["latitude"], after["longitude"]), expected) <= 0.01
+    assert _active_zone(hass, after) == ZONE_ID
+    assert _hold_store(coord) == {}
+    assert coord.stat_counts["outlier_holds"] == 0
+
+
+@pytest.mark.asyncio
+async def test_overlapping_report_the_fusion_takes_out_of_the_zone_is_held(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Overlap alone does not exempt a report: a fused exit is still held.
+
+    The predecessor sits 1 m inside the edge (19 m beyond the radius at 20 m
+    accuracy); the fused row would lie about 24.7 m beyond it at 20 m, so it
+    would leave the zone, and the raw report is held as it arrived.
+    """
+    edge = (_diag(114.0), 20.0)
+    report = _foreign(_diag(213.0), 81.0, T0 + 1149)
+    fused = _weighted_mean((_place(*edge[0]), edge[1]), (_place(*_diag(213.0)), 81.0))
+    coord, before, after = await _edge_then(hass, freezer, edge, report)
+
+    assert (
+        _active_zone(
+            hass, {"latitude": fused[0], "longitude": fused[1], "accuracy": 20.0}
+        )
+        != ZONE_ID
+    )
+    assert after["last_seen"] == T0
+    assert (after["latitude"], after["longitude"]) == (
+        before["latitude"],
+        before["longitude"],
+    )
+    held = _hold_store(coord)["dev"]
+    assert held["state"] == "held"
+    assert (held["row"]["latitude"], held["row"]["longitude"]) == (
+        report["latitude"],
+        report["longitude"],
+    )
+    assert coord.stat_counts["outlier_holds"] == 1
+
+
 @pytest.mark.asyncio
 async def test_accuracy_gate_rejection_still_belongs_to_216(
     hass: HomeAssistant,
@@ -878,6 +976,77 @@ async def test_exit_confirmed_by_next_report_outside_zone(
     published = (after["latitude"], after["longitude"])
     assert after["last_seen"] == T0 + 1209
     assert _distance_m(published, _place(*b3_offset)) <= 0.01
+    assert _hold_store(coord) == {}
+    assert _resolution_counts(coord) == (1, 1, 0)
+
+
+@pytest.mark.asyncio
+async def test_report_the_fusion_brings_back_into_the_zone_discards(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The resolving report is judged by the row it publishes, not its raw one.
+
+    A is at the zone edge, the held report stands where B2 stands relative
+    to A on the 26th. The next report is raw out of the zone, but it overlaps
+    A and fuses into a position inside: the tracker never left, so the held
+    report was wrong and is discarded, not confirmed.
+    """
+    edge = (_diag(95.0), 13.53)
+    held_offset = (
+        edge[0][0] + B2_26[0] - A_26[0],
+        edge[0][1] + B2_26[1] - A_26[1],
+    )
+    coord, _before, after_held = await _edge_then(
+        hass, freezer, edge, _foreign(held_offset, 116.0, T0 + 1149)
+    )
+    assert after_held["last_seen"] == T0
+    assert _hold_store(coord)["dev"]["state"] == "held"
+    back = _foreign(_diag(200.0), 100.0, T0 + 2300)
+    assert _active_zone(hass, back) != ZONE_ID
+
+    after = _push(coord, freezer, T0 + 2685, back)
+
+    expected = _weighted_mean(
+        (_place(*edge[0]), edge[1]), (_place(*_diag(200.0)), 100.0)
+    )
+    assert after["last_seen"] == T0 + 2300
+    assert _distance_m((after["latitude"], after["longitude"]), expected) <= 0.01
+    assert _active_zone(hass, after) == ZONE_ID
+    assert _hold_store(coord) == {}
+    assert _resolution_counts(coord) == (1, 0, 1)
+
+
+@pytest.mark.asyncio
+async def test_resolving_report_is_judged_with_the_published_radius(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A fused row out of the zone confirms, though its raw radius reaches in.
+
+    The geometry of the held overlap case; the next report overlaps the edge
+    fix again and fuses to about 24.7 m beyond the radius at 20 m, which is
+    out of the zone. With its own 81 m radius the same position would count
+    as inside and discard the held report.
+    """
+    edge = (_diag(114.0), 20.0)
+    coord, _before, _after = await _edge_then(
+        hass, freezer, edge, _foreign(_diag(213.0), 81.0, T0 + 1149)
+    )
+    assert _hold_store(coord)["dev"]["state"] == "held"
+    again = _foreign(_diag(213.5), 81.0, T0 + 1209)
+    fused = _weighted_mean((_place(*edge[0]), edge[1]), (_place(*_diag(213.5)), 81.0))
+    as_raw_radius = {"latitude": fused[0], "longitude": fused[1], "accuracy": 81.0}
+    assert _active_zone(hass, as_raw_radius) == ZONE_ID
+
+    after = _push(coord, freezer, T0 + 1232, again)
+
+    assert after["last_seen"] == T0 + 1209
+    assert _distance_m((after["latitude"], after["longitude"]), fused) <= 0.01
+    assert after["accuracy"] == 20.0
+    assert _active_zone(hass, after) != ZONE_ID
     assert _hold_store(coord) == {}
     assert _resolution_counts(coord) == (1, 1, 0)
 

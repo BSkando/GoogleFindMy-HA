@@ -395,10 +395,13 @@ a trusted takeover, markers, purge, priming, shared devices) and `tests/test_dev
 **Outlier hold.** A single crowd-sourced report that every gate of the fusion has accepted can still be held instead of published:
 `coordinator/cache.py::_outlier_hold_intercepts` holds it when `coordinator/helpers/geo.py::outlier_hold_criteria_met` is met
 (coarser than `OUTLIER_HOLD_MIN_ACCURACY_M`, much less accurate than the reliable, fresh predecessor, at most
-`OUTLIER_HOLD_MAX_DISTANCE_FACTOR` radii away) and the report would take the tracker out of the zone the predecessor is in. The
+`OUTLIER_HOLD_MAX_DISTANCE_FACTOR` radii away) and the row the fusion would publish takes the tracker out of the zone the
+predecessor is in. That row, not the raw report, is judged: where the circles overlap, the weighting can keep a coarse report
+inside the zone, and holding it then would publish an exit at the timeout that the fusion never made. The
 device's own reports, trusted rows and substituted radii are never held. The next report of the device resolves the hold after it
-has committed (`_settle_outlier_hold`): outside the zone as well confirms the departure, back inside discards the held report.
-Without a further report, `_release_due_outlier_holds` (first step of every tick in `polling.py`) publishes it after
+has committed (`_settle_outlier_hold`): outside the zone as well confirms the departure, back inside discards the held report,
+again judged by the row that report publishes.
+Without a further report, `_release_due_outlier_holds` (first step of every tick in `polling.py`) publishes the held report as it arrived after
 `OUTLIER_HOLD_TIMEOUT_S`, unfused and marked unconfirmed, so the next overlapping report is not averaged with it. Shared devices
 that adopt such a row in `_propagate_location_to_shared_devices` take over the source's note through `_mirror_unconfirmed_note`
 (the timeout is counted once, on the source). The counters `outlier_holds`, `outlier_hold_confirms`, `outlier_hold_discards` and

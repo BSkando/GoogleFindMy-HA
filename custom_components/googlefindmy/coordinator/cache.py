@@ -655,7 +655,11 @@ def _outlier_hold_intercepts(
     function for the reason ``_accuracy_gate_rejects`` gives. Fail-open in every
     doubtful case: no hass, no zone, an error in the zone check, an own report,
     a substituted radius. ``raw`` is the report as it arrived, before the
-    overlap branch rewrote its coordinates.
+    overlap branch rewrote its coordinates; it decides whether the report is a
+    coarse outlier and is what a hold keeps. ``new_data`` is the row the fusion
+    would publish; the zone verdicts, for holding and for resolving, judge
+    that row, because where the circles overlap the weighting can keep a
+    coarse report inside the zone the raw position has left.
     """
     if not existing or existing.get("latitude") is None:
         return False
@@ -673,10 +677,22 @@ def _outlier_hold_intercepts(
     n_lon = _coerce_float_impl(raw.get("longitude"))
     e_lat = _coerce_float_impl(existing.get("latitude"))
     e_lon = _coerce_float_impl(existing.get("longitude"))
-    if n_lat is None or n_lon is None or e_lat is None or e_lon is None:
+    # The position the fusion would publish (the raw one unless the circles
+    # overlap, then the weighted mean or a trusted anchor's snap-back).
+    p_lat = _coerce_float_impl(new_data.get("latitude"))
+    p_lon = _coerce_float_impl(new_data.get("longitude"))
+    if (
+        n_lat is None
+        or n_lon is None
+        or e_lat is None
+        or e_lon is None
+        or p_lat is None
+        or p_lon is None
+    ):
         return False
     if (n_lat, n_lon) == (e_lat, e_lon):
         return False
+    published = (p_lat, p_lon)
     # Reports that are never held: a substituted radius, a trusted row (a
     # configured radius, not a measurement) and the device's own report. They
     # are exempt from the repeat match, so one that shares the held report's
@@ -700,7 +716,7 @@ def _outlier_hold_intercepts(
     # drops resolves nothing.
     if entry is not None and entry.get("state") == _HOLD_HELD:
         new_data["_outlier_hold_resolution"] = _resolution_of(
-            hass, device_id, entry, (n_lat, n_lon), raw.get("accuracy")
+            hass, device_id, entry, published, new_data.get("accuracy")
         )
         return False
     # The switch only stops new holds; a hold that is already pending is
@@ -714,11 +730,13 @@ def _outlier_hold_intercepts(
     # radius: an estimated one is not a reason to hold anything.
     n_acc = _coerce_float_impl(raw.get("accuracy"))
     e_acc = _coerce_float_impl(existing.get("accuracy"))
+    p_acc = _coerce_float_impl(new_data.get("accuracy"))
     if (
         n_acc is None
         or not math.isfinite(n_acc)
         or n_acc < MIN_PHYSICAL_ACCURACY_M
         or e_acc is None
+        or p_acc is None
         or not is_reliable_fix(existing)
     ):
         return False
@@ -742,9 +760,11 @@ def _outlier_hold_intercepts(
     # hass in the legacy suites never reaches the zone helpers for a fix that
     # cannot be held anyway. The wrapper calls this function inside
     # try/except Exception and publishes the report if it raises (fail-open).
+    # The verdict after is the one of the row that would be published: a
+    # report the fusion keeps in the zone is no departure to hold.
     try:
         zone_before = _zone_verdict(hass, e_lat, e_lon, e_acc)
-        zone_after = _zone_verdict(hass, n_lat, n_lon, n_acc)
+        zone_after = _zone_verdict(hass, p_lat, p_lon, p_acc)
     except Exception as err:  # fail-open by contract
         _LOGGER.debug(
             "Outlier hold skipped for %s: zone check failed (%s)",
