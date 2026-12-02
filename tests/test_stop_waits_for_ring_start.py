@@ -216,6 +216,7 @@ def test_hold_constants_are_the_decided_values() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_stop_waits_for_push3_then_v1(monkeypatch: pytest.MonkeyPatch) -> None:
     """Push 3 at t=3.0 s releases the stop at exactly t=3.0 s + V-1."""
 
@@ -245,6 +246,7 @@ async def test_stop_waits_for_push3_then_v1(monkeypatch: pytest.MonkeyPatch) -> 
     ]
 
 
+@pytest.mark.asyncio
 async def test_stop_without_push3_goes_at_v2_without_start_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -264,6 +266,7 @@ async def test_stop_without_push3_goes_at_v2_without_start_event(
     assert h.events == []
 
 
+@pytest.mark.asyncio
 async def test_late_push3_after_fallback_stop_emits_start_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -289,6 +292,7 @@ async def test_late_push3_after_fallback_stop_emits_start_event(
     assert h.sends == [_STOP_1]
 
 
+@pytest.mark.asyncio
 async def test_push3_before_play_answer_is_replayed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -325,6 +329,7 @@ async def test_push3_before_play_answer_is_replayed(
     assert h.sends == [_STOP_1]
 
 
+@pytest.mark.asyncio
 async def test_hold_releases_without_any_state(monkeypatch: pytest.MonkeyPatch) -> None:
     """P-3: the release follows ``started_at`` + V-1 only; no ringing state exists."""
 
@@ -345,6 +350,7 @@ async def test_hold_releases_without_any_state(monkeypatch: pytest.MonkeyPatch) 
     assert not hasattr(h.coordinator, "is_device_ringing")
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stop_at", [3.0 + _V1, 5.0, 600.0])
 async def test_stop_after_started_window_goes_immediately(
     monkeypatch: pytest.MonkeyPatch, stop_at: float
@@ -362,6 +368,7 @@ async def test_stop_after_started_window_goes_immediately(
     assert h.scheduler.timers == []
 
 
+@pytest.mark.asyncio
 async def test_stop_shortly_after_push3_waits_remaining_v1(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -386,6 +393,7 @@ async def test_stop_shortly_after_push3_waits_remaining_v1(
     assert h.sends == [_STOP_1]
 
 
+@pytest.mark.asyncio
 async def test_push1_does_not_release_the_hold(monkeypatch: pytest.MonkeyPatch) -> None:
     """ER-1: only push 3 (executed) counts; push 1 (accepted) neither emits nor releases."""
 
@@ -405,6 +413,7 @@ async def test_push1_does_not_release_the_hold(monkeypatch: pytest.MonkeyPatch) 
     assert task.result() is StopSoundOutcome.SUPPRESSED
 
 
+@pytest.mark.asyncio
 async def test_hold_follows_the_latest_accepted_play(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -437,6 +446,7 @@ async def test_hold_follows_the_latest_accepted_play(
     assert h.sends == [_STOP_1]
 
 
+@pytest.mark.asyncio
 async def test_ambiguous_play_does_not_arm_the_hold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -461,6 +471,7 @@ async def test_ambiguous_play_does_not_arm_the_hold(
     ]
 
 
+@pytest.mark.asyncio
 async def test_wait_is_logged_on_info_without_device_id(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -488,6 +499,7 @@ async def test_wait_is_logged_on_info_without_device_id(
     assert _DEV not in info[0].getMessage()
 
 
+@pytest.mark.asyncio
 async def test_device_forgotten_during_hold_sends_at_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -512,6 +524,7 @@ async def test_device_forgotten_during_hold_sends_at_once(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_suppressed_stop_does_not_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     """The readiness gate stands before every wait: SUPPRESSED at once."""
 
@@ -525,6 +538,7 @@ async def test_suppressed_stop_does_not_wait(monkeypatch: pytest.MonkeyPatch) ->
     assert h.scheduler.timers == []
 
 
+@pytest.mark.asyncio
 async def test_cooldown_exception_only_for_own_fresh_play(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -559,6 +573,7 @@ async def test_cooldown_exception_only_for_own_fresh_play(
     assert other.sends == []
 
 
+@pytest.mark.asyncio
 async def test_parallel_stops_send_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two stops of one device share one task: one stop on the wire."""
 
@@ -585,6 +600,7 @@ async def test_parallel_stops_send_once(monkeypatch: pytest.MonkeyPatch) -> None
     assert h.sends == [_STOP_1, _STOP_2]
 
 
+@pytest.mark.asyncio
 async def test_cancelled_first_caller_keeps_shared_stop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -624,6 +640,7 @@ def _seed_for_shutdown(coordinator: Any) -> None:
     coordinator._async_unload = _noop
 
 
+@pytest.mark.asyncio
 async def test_shutdown_releases_waiters(monkeypatch: pytest.MonkeyPatch) -> None:
     """Unload: every waiting stop returns SUPPRESSED, unsent, within one loop turn."""
 
@@ -645,6 +662,7 @@ async def test_shutdown_releases_waiters(monkeypatch: pytest.MonkeyPatch) -> Non
     await h.coordinator.async_shutdown()
 
 
+@pytest.mark.asyncio
 async def test_hass_stop_closes_ring_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
     """A stopping HA unloads no entries (EE-49); its stop handler closes too."""
 
@@ -662,6 +680,7 @@ async def test_hass_stop_closes_ring_sessions(monkeypatch: pytest.MonkeyPatch) -
     assert h.events == []
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("push3_first", [False, True])
 async def test_closing_the_sessions_alone_suppresses_a_held_stop(
     monkeypatch: pytest.MonkeyPatch, push3_first: bool
@@ -684,6 +703,7 @@ async def test_closing_the_sessions_alone_suppresses_a_held_stop(
     assert h.scheduler.pending() == []
 
 
+@pytest.mark.asyncio
 async def test_stop_after_close_is_suppressed(monkeypatch: pytest.MonkeyPatch) -> None:
     """A stop for our own play after unload is not sent (AE-8)."""
 
@@ -696,6 +716,7 @@ async def test_stop_after_close_is_suppressed(monkeypatch: pytest.MonkeyPatch) -
     assert h.sends == []
 
 
+@pytest.mark.asyncio
 async def test_shutdown_during_send_reports_failed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -722,6 +743,7 @@ async def test_shutdown_during_send_reports_failed(
     assert task.result() is StopSoundOutcome.FAILED
 
 
+@pytest.mark.asyncio
 async def test_a_cancelled_stop_task_outside_close_propagates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -741,6 +763,7 @@ async def test_a_cancelled_stop_task_outside_close_propagates(
     assert _DEV not in h.coordinator._pending_tracker_stops
 
 
+@pytest.mark.asyncio
 async def test_a_cancelled_send_outside_close_propagates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -768,6 +791,7 @@ async def test_a_cancelled_send_outside_close_propagates(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_subscribe_ring_events_never_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -797,6 +821,7 @@ async def test_subscribe_ring_events_never_raises(
     assert h.coordinator.note_sound_feedback(_DEV, _PLAY, _PUSH3_START) is False
 
 
+@pytest.mark.asyncio
 async def test_ring_sessions_are_created_lazily_once() -> None:
     """EE-24: coordinators built via ``__new__`` get the store on first use."""
 

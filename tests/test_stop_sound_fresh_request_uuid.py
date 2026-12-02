@@ -23,7 +23,6 @@ Fake clock throughout; nothing waits for wall-clock time.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 import uuid
@@ -187,6 +186,7 @@ async def _stop(h: Harness, request_uuid: str | None = None) -> StopSoundOutcome
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_stop_carries_fresh_uuid_not_play_uuid(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -204,6 +204,7 @@ async def test_stop_carries_fresh_uuid_not_play_uuid(
     assert h.coordinator._sound_request_uuids[_DEV] == _PLAY
 
 
+@pytest.mark.asyncio
 async def test_two_stops_two_distinct_uuids(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each stop is its own request: two stops, two UUIDs, neither the play's."""
 
@@ -221,6 +222,7 @@ async def test_two_stops_two_distinct_uuids(monkeypatch: pytest.MonkeyPatch) -> 
     assert _PLAY not in h.wire
 
 
+@pytest.mark.asyncio
 async def test_stop_without_own_play_still_carries_uuid(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -234,6 +236,7 @@ async def test_stop_without_own_play_still_carries_uuid(
     _assert_fresh_uuid(sent)
 
 
+@pytest.mark.asyncio
 async def test_stop_uuid_registered_before_send(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -272,6 +275,7 @@ async def test_stop_uuid_registered_before_send(
     assert event.seconds_since_sent > 0
 
 
+@pytest.mark.asyncio
 async def test_accepted_stop_with_aged_play_is_cancelled(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -298,6 +302,7 @@ async def test_accepted_stop_with_aged_play_is_cancelled(
     assert "without a cancel key" not in caplog.text
 
 
+@pytest.mark.asyncio
 async def test_caller_supplied_uuid_is_ignored(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -321,6 +326,7 @@ async def test_caller_supplied_uuid_is_ignored(
     assert "caller-uuid-1" not in caplog.text
 
 
+@pytest.mark.asyncio
 async def test_own_play_uuid_from_the_caller_is_not_the_stop_id(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -343,6 +349,7 @@ async def test_own_play_uuid_from_the_caller_is_not_the_stop_id(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_api_generates_uuid_when_none(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -396,7 +403,8 @@ class _DummyCache:
         self._values[key] = value
 
 
-def test_cli_stop_carries_fresh_uuid(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_cli_stop_carries_fresh_uuid(monkeypatch: pytest.MonkeyPatch) -> None:
     """The CLI helper sends a fresh UUID per run, never an empty one."""
 
     monkeypatch.delenv("GOOGLEFINDMY_ENTRY_ID", raising=False)
@@ -423,8 +431,8 @@ def test_cli_stop_carries_fresh_uuid(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda key: "example-canonic-id" if key == "sample_canonic_device_id" else None,
     )
 
-    asyncio.run(stop_module._async_cli_main("entry-one"))
-    asyncio.run(stop_module._async_cli_main("entry-one"))
+    await stop_module._async_cli_main("entry-one")
+    await stop_module._async_cli_main("entry-one")
 
     first, second = wire
     _assert_fresh_uuid(first)

@@ -20,7 +20,6 @@ from __future__ import annotations
 import base64
 import logging
 import time
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -31,6 +30,7 @@ from custom_components.googlefindmy.Auth.fcm_receiver_ha import FcmReceiverHA
 from custom_components.googlefindmy.coordinator import GoogleFindMyCoordinator
 from custom_components.googlefindmy.coordinator.ring_sessions import RingEvent
 from custom_components.googlefindmy.ProtoDecoders import DeviceUpdate_pb2
+from tests.helpers.config_entries_stub import make_config_entry
 
 _DEVICE = "tracker-canonic-0123456789"
 _PLAY = "0f1e2d3c-play-0000-0000-000000000001"
@@ -73,7 +73,7 @@ def _payload(hex_string: str, *, token: str | None = None) -> dict[str, Any]:
 
 def _coordinator(entry_id: str) -> Any:
     coordinator: Any = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
-    coordinator.config_entry = SimpleNamespace(entry_id=entry_id, options={})
+    coordinator.config_entry = make_config_entry(entry_id=entry_id, options={})
     coordinator._sound_request_uuids = {}
     coordinator._sound_request_timestamps = {}
     return coordinator
@@ -223,7 +223,7 @@ async def test_feedback_errors_never_break_push_path(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     broken = MagicMock()
-    broken.config_entry = SimpleNamespace(entry_id=_ENTRY, options={})
+    broken.config_entry = make_config_entry(entry_id=_ENTRY, options={})
     broken.is_ignored = MagicMock(return_value=False)
     broken.expects_sound_feedback = MagicMock(return_value=True)
     broken.note_sound_feedback = MagicMock(side_effect=RuntimeError(_PLAY))

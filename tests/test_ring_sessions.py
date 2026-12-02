@@ -889,6 +889,7 @@ def test_failing_subscriber_does_not_block_others(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_wait_until_times_out_at_the_deadline() -> None:
     h = _harness()
     h.clock.now = 3.0
@@ -901,6 +902,7 @@ async def test_wait_until_times_out_at_the_deadline() -> None:
     assert await task is WaitResult.TIMEOUT
 
 
+@pytest.mark.asyncio
 async def test_wait_until_past_deadline_returns_at_once() -> None:
     h = _harness()
     h.clock.now = 5.0
@@ -908,6 +910,7 @@ async def test_wait_until_past_deadline_returns_at_once() -> None:
     assert h.scheduler.timers == []
 
 
+@pytest.mark.asyncio
 async def test_close_releases_wait_until_and_cancels_its_timer() -> None:
     h = _harness()
     task = asyncio.ensure_future(h.sessions.async_wait_until(10.0))
@@ -922,6 +925,7 @@ async def test_close_releases_wait_until_and_cancels_its_timer() -> None:
     assert await h.sessions.async_wait_until(20.0) is WaitResult.CLOSED
 
 
+@pytest.mark.asyncio
 async def test_cancelled_wait_until_cancels_its_timer() -> None:
     h = _harness()
     task = asyncio.ensure_future(h.sessions.async_wait_until(10.0))
