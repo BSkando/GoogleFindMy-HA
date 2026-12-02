@@ -330,6 +330,32 @@ async def test_push3_before_play_answer_is_replayed(
 
 
 @pytest.mark.asyncio
+async def test_receiver_gate_open_while_play_request_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CA-2 at the receiver gate: feedback is expected before Nova answers.
+
+    The push receiver feeds a push only when ``expects_sound_feedback`` is
+    True. A push 3 that overtakes the HTTP answer therefore depends on the
+    play being registered as pending before the request is sent.
+    """
+
+    h = _harness(monkeypatch)
+    seen_during_request: list[bool] = []
+
+    async def _play(device_id: str) -> PlaySoundResult:
+        seen_during_request.append(h.coordinator.expects_sound_feedback(_DEV))
+        return PlaySoundResult(SoundDispatchOutcome.ACCEPTED, _PLAY)
+
+    h.coordinator.api.async_play_sound = _play
+    assert h.coordinator.expects_sound_feedback(_DEV) is False
+
+    assert await h.coordinator.async_play_sound(_DEV) is PlaySoundOutcome.ACCEPTED
+
+    assert seen_during_request == [True]
+
+
+@pytest.mark.asyncio
 async def test_hold_releases_without_any_state(monkeypatch: pytest.MonkeyPatch) -> None:
     """P-3: the release follows ``started_at`` + V-1 only; no ringing state exists."""
 

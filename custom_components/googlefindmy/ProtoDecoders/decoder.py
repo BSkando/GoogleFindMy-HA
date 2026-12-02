@@ -714,7 +714,8 @@ def trackable_components_of(registration: object) -> int | None:
 
 # Inner fields of `LocationInformation.locationInformationField1/2` (observed
 # 2026-11-30, n=2 models, 3 rings): #1 = accepted by Google, #3 = executed by
-# the tracker. Only these lengths of #3 were measured as executed; every other
+# the tracker. The field comments in DeviceUpdate.proto cover a longer span
+# (2026-11-30 to 2026-12-01) that also includes a start that did not ring. Only these lengths of #3 were measured as executed; every other
 # shape stays undecided (`executed=None`), because a failure was once seen with
 # a longer outer field whose inner layout was not recorded.
 _SOUND_INNER_ACCEPTED = 1
