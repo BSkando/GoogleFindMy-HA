@@ -546,27 +546,60 @@ def test_rotating_tracker_cannot_decode_probe_keeps_raw_hex(
     ), caplog.text
 
 
-# Every form a battery level takes in a log line: the label of the resolver
-# lines, the raw level after ``battery=`` and the percentage of the sensor line.
+# Forms a battery level or a flags value takes in a log line: the label of the
+# resolver lines, a percentage (sign or word), a digit after a key that names
+# the battery, a level, a percentage or a raw value, and a hex value after a
+# key that names the decoded byte, the mask or the flags. Blind spots: a level
+# written as a bare number without such a key, or under a key that names none
+# of these; ``test_battery_level_forms_pattern`` pins what it does match.
 _BATTERY_LEVEL_FORMS = re.compile(
     r"\b(?:UNSUPPORTED|NORMAL|LOW|CRITICALLY_LOW)\b"
-    r"|\b(?:100|25|5) ?%"
-    r"|battery(?:_level|_pct)?=\d"
+    r"|\b(?:100|25|5)\s*(?:%|(?i:percent)\b)"
+    r"|(?i:\b\w*(?:battery|level|pct|percent|raw)\w*\s*[=:]?\s*\d)"
+    r"|(?i:\b\w*(?:decoded|mask|flags)\w*\s*[=:]\s*(?:0x)?[0-9a-f]{2}\b)"
 )
 
 
+@pytest.mark.parametrize(
+    ("line", "matches"),
+    [
+        ("battery=LOW", True),
+        ("(battery=25%)", True),
+        ("battery_level=1", True),
+        ("battery_pct=100", True),
+        ("battery_raw_level=1", True),
+        ("level=1", True),
+        ("pct 100", True),
+        ("battery: 100 percent", True),
+        ("at 25 %", True),
+        ("decoded=0x03", True),
+        ("mask=c4", True),
+        ("flags_hex=0x41", True),
+        ("(battery=withheld)", False),
+        ("decoded=withheld mask=withheld", False),
+        ("BLE battery sensor created for device=can-mcu", False),
+    ],
+)
+def test_battery_level_forms_pattern(line: str, matches: bool) -> None:
+    """The pattern of the sensor-setup test catches each listed form."""
+    assert bool(_BATTERY_LEVEL_FORMS.search(line)) is matches
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("static", [True, False], ids=["static", "rotating"])
 async def test_battery_sensor_setup_line_follows_the_static_check(
     static: bool,
     stub_coordinator_factory: Any,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The sensor platform logs the first battery state of a device at INFO.
 
     The state comes from the real resolver and goes through the real sensor
     setup, so the test also covers where the static check is taken. For a
-    static hit no record of the feed or of the setup, from any logger, may
-    carry the battery level in any form: label, raw level or percentage. The
+    static hit no record of the feed, the setup or a later update, from any
+    logger, may carry the battery level in a form ``_BATTERY_LEVEL_FORMS``
+    knows: label, raw level, percentage or a flags hex value. The
     level plus one capture of the advertisement gives the two battery bits of
     the fixed mask. A rotating tracker keeps its percentage.
     """
@@ -602,6 +635,22 @@ async def test_battery_sensor_setup_line_follows_the_static_check(
     assert created == [
         f"BLE battery sensor created for device={CANONICAL_ID} (battery={shown})"
     ], created
+
+    # NORMAL back to LOW after creation: the update path of the sensor.
+    # NOW is older than the 7-day limit, so the limit is lifted here; the
+    # new value then proves that the path ran with the new state.
+    entity = harness.battery()[0][0]
+    monkeypatch.setattr(entity, "async_write_ha_state", lambda: None)
+    monkeypatch.setattr(
+        "custom_components.googlefindmy.sensor._sighting_within_limit",
+        lambda _wall: True,
+    )
+    low = DECODED_FLAGS ^ mask
+    assert _resolve(resolver, bytes([0x41]) + eid + bytes([low]), at=NOW + 3)
+    entity._handle_coordinator_update()
+    assert entity.native_value == 25, entity.native_value
+    # Not covered here: the binary_sensor platform (UWT sensor) and a
+    # restart with restored state; the harness builds the sensor platform only.
     if static:
         for record in caplog.records:
             message = record.getMessage()
