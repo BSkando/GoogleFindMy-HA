@@ -547,16 +547,23 @@ def test_rotating_tracker_cannot_decode_probe_keeps_raw_hex(
 
 
 # Forms a battery level or a flags value takes in a log line: the label of the
-# resolver lines, a percentage (sign or word), a digit after a key that names
-# the battery, a level, a percentage or a raw value, and a hex value after a
-# key that names the decoded byte, the mask or the flags. Blind spots: a level
-# written as a bare number without such a key, or under a key that names none
-# of these; ``test_battery_level_forms_pattern`` pins what it does match.
+# resolver lines (any case after a key that names the battery or a level), a
+# percentage (sign or word, with or without decimals, ``None%`` for level 0),
+# a digit after a key that names the battery, a level, a percentage or a raw
+# value, and a hex or decimal value after a key that names the decoded byte,
+# the mask or the flags (``0x`` form also without separator). Blind spots: a
+# level written as a bare number without such a key, under a key that names
+# none of these, or as a word other than the four labels;
+# ``test_battery_level_forms_pattern`` pins what it does match.
 _BATTERY_LEVEL_FORMS = re.compile(
     r"\b(?:UNSUPPORTED|NORMAL|LOW|CRITICALLY_LOW)\b"
-    r"|\b(?:100|25|5)\s*(?:%|(?i:percent)\b)"
+    r"|(?i:\b\w*(?:battery|level)\w*\s*[=:]?\s*"
+    r"(?:unsupported|normal|low|critically_low)\b)"
+    r"|\b(?:100|25|5)(?:\.\d+)?\s*(?:%|(?i:percent)\b)"
+    r"|\bNone\s*%"
     r"|(?i:\b\w*(?:battery|level|pct|percent|raw)\w*\s*[=:]?\s*\d)"
-    r"|(?i:\b\w*(?:decoded|mask|flags)\w*\s*[=:]\s*(?:0x)?[0-9a-f]{2}\b)"
+    r"|(?i:\b\w*(?:decoded|mask|flags)\w*"
+    r"(?:\s*[=:]\s*(?:0x)?[0-9a-f]{1,2}|\s*[=:]\s*\d{1,3}|\s+0x[0-9a-f]{1,2})\b)"
 )
 
 
@@ -575,7 +582,18 @@ _BATTERY_LEVEL_FORMS = re.compile(
         ("decoded=0x03", True),
         ("mask=c4", True),
         ("flags_hex=0x41", True),
+        ("decoded=0x5", True),
+        ("decoded=5", True),
+        ("decoded_flags=5", True),
+        ("flags=5", True),
+        ("mask=196", True),
+        ("mask 0xc4", True),
+        ("battery=low", True),
+        ("battery=None%", True),
+        ("at 25.0 %", True),
         ("(battery=withheld)", False),
+        ("flags_hex=withheld", False),
+        ("FMDN_FLAGS_PROBE device=can-mcu", False),
         ("decoded=withheld mask=withheld", False),
         ("BLE battery sensor created for device=can-mcu", False),
     ],
@@ -637,8 +655,7 @@ async def test_battery_sensor_setup_line_follows_the_static_check(
     ], created
 
     # NORMAL back to LOW after creation: the update path of the sensor.
-    # NOW is older than the 7-day limit, so the limit is lifted here; the
-    # new value then proves that the path ran with the new state.
+    # NOW is older than the 7-day limit, so the limit is lifted here.
     entity = harness.battery()[0][0]
     monkeypatch.setattr(entity, "async_write_ha_state", lambda: None)
     monkeypatch.setattr(
@@ -647,8 +664,13 @@ async def test_battery_sensor_setup_line_follows_the_static_check(
     )
     low = DECODED_FLAGS ^ mask
     assert _resolve(resolver, bytes([0x41]) + eid + bytes([low]), at=NOW + 3)
+    assert entity._last_observation_wall != NOW + 3
     entity._handle_coordinator_update()
-    assert entity.native_value == 25, entity.native_value
+    # ``native_value`` reads the resolver afresh on every access and proves
+    # nothing about the path; only the update path stores the value and the
+    # sighting time of the new state.
+    assert entity._attr_native_value == 25, entity._attr_native_value
+    assert entity._last_observation_wall == NOW + 3, entity._last_observation_wall
     # Not covered here: the binary_sensor platform (UWT sensor) and a
     # restart with restored state; the harness builds the sensor platform only.
     if static:
