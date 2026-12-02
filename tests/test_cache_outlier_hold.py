@@ -1178,6 +1178,33 @@ async def test_other_device_report_leaves_hold_alone(
 
 
 @pytest.mark.asyncio
+async def test_second_device_holds_its_own_outlier_while_the_first_holds(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Each device has its own hold: a pending hold elsewhere changes nothing.
+
+    While the first device holds B2, the second device delivers the same kind
+    of outlier from its own published fix. A lookup that found the first
+    device's entry would take the second report for a resolution or a repeat
+    and publish or swallow it instead of holding it.
+    """
+    coord, _after = await _a_then(hass, freezer, _b2())
+    first = _hold_store(coord)["dev"]
+
+    freezer.move_to(datetime.fromtimestamp(T0 + 1300, tz=UTC))
+    coord.update_device_cache("dev2", _foreign(A_26, 13.53, T0 + 1290))
+    freezer.move_to(datetime.fromtimestamp(T0 + 1400, tz=UTC))
+    coord.update_device_cache("dev2", _foreign(B2_26, 116.0, T0 + 1390))
+
+    assert coord._device_location_data["dev2"]["last_seen"] == T0 + 1290
+    assert coord.get_outlier_hold_state("dev2") == "held"
+    assert _hold_store(coord)["dev"] == first
+    assert _resolution_counts(coord) == (2, 0, 0)
+
+
+@pytest.mark.asyncio
 async def test_zone_error_on_resolving_report_confirms(
     hass: HomeAssistant,
     use_real_homeassistant_modules: None,
