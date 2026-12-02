@@ -236,7 +236,7 @@ the sensor keeps its value when fed hourly for 8 days, and the value expires
 | `FMDN_FLAGS_PROBE` (first decode) | **INFO** | Once per device (lifetime of resolver instance) | Confirms the BLE battery pipeline works end-to-end |
 | `FMDN_FLAGS_PROBE CANNOT_DECODE` | **INFO** | Once per device when decode fails | Diagnostics for missing XOR mask, missing flags byte or truncated payload; `raw_hex` is `withheld` for a static EID |
 | `BLE battery changed` | DEBUG | On every battery level change | Track battery transitions |
-| `BLE battery sensor created` | **INFO** | Once per device when the entity is created from a first BLE battery state | Confirms sensor appeared in HA |
+| `BLE battery sensor created` | **INFO** | Once per device when the entity is created from a first BLE battery state | Confirms sensor appeared in HA; the level is `withheld` for a static EID |
 | `BLE battery sensor created from entity registry` | DEBUG | Once per device and setup when the entity is created from its registry entry without BLE data (with BLE data the INFO record above is logged) | Shows the sensor came back at setup without BLE data |
 | `Discarding restored BLE battery value` | DEBUG | At restore, when the stored state carries no BLE sighting time | Explains why a restored value is not shown |
 
@@ -255,7 +255,10 @@ microcontroller trackers, window `mcu_static`) the probe, every
 `FMDN_FLAGS_CONFLICT` line (the first at INFO, repeats at DEBUG),
 `FMDN_UWT_TRANSITION` and the DEBUG line `BLE battery changed` keep their
 level but write `withheld` instead of the flags byte, the XOR mask, the
-decoded byte and the battery level. The `CANNOT_DECODE` form of the probe,
+decoded byte and the battery level. The sensor platform's INFO line
+`BLE battery sensor created` does the same for the level; it reads the
+static check from `BLEBatteryState.static_eid`, which the resolver sets
+when it stores the state. The `CANNOT_DECODE` form of the probe,
 which the stock firmware's fixed `0x00` flags byte takes, writes
 `raw_hex=withheld`: the raw bytes hold the whole EID and the flags byte.
 The mask of a rotating tracker changes with its EID; the counter-0 mask and

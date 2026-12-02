@@ -388,6 +388,10 @@ class BLEBatteryState:
             with a smaller wall stamp must not be mistaken for an older one.
             Defaults to ``-inf`` ("no ordering knowledge") for states built
             elsewhere, so that any real sighting supersedes them.
+        static_eid: True when the state comes from the fixed counter-0 window
+            (``_is_static_eid``). The mask of such a tracker never changes,
+            so log lines outside the resolver write ``withheld`` instead of
+            the level, as the resolver's own lines do.
     """
 
     battery_level: int
@@ -396,6 +400,7 @@ class BLEBatteryState:
     decoded_flags: int
     observed_at_wall: float
     observed_at_monotonic: float = -math.inf
+    static_eid: bool = False
 
 
 @dataclass(slots=True)
@@ -4505,6 +4510,7 @@ class GoogleFindMyEIDResolver:
                 decoded_flags=decoded,
                 observed_at_wall=now_wall,
                 observed_at_monotonic=observation.monotonic,
+                static_eid=_is_static_eid(metadata),
             )
 
             battery_labels = {

@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -35,6 +37,7 @@ from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
 from custom_components.googlefindmy.SpotApi.CreateBleDevice.config import (
     mcu_fast_pair_model_id,
 )
+from tests.test_ble_battery_sensor_setup import TRACKER_KEY, _Harness
 
 # Synthetic key, no relation to any real tracker.
 EIK = hashlib.sha256(b"googlefindmy-test-mcu-static-eik").digest()
@@ -541,6 +544,68 @@ def test_rotating_tracker_cannot_decode_probe_keeps_raw_hex(
         and record.getMessage().endswith(f" raw_hex={payload.hex()}")
         for record in caplog.records
     ), caplog.text
+
+
+# Every form a battery level takes in a log line: the label of the resolver
+# lines, the raw level after ``battery=`` and the percentage of the sensor line.
+_BATTERY_LEVEL_FORMS = re.compile(
+    r"\b(?:UNSUPPORTED|NORMAL|LOW|CRITICALLY_LOW)\b"
+    r"|\b(?:100|25|5) ?%"
+    r"|battery(?:_level|_pct)?=\d"
+)
+
+
+@pytest.mark.parametrize("static", [True, False], ids=["static", "rotating"])
+async def test_battery_sensor_setup_line_follows_the_static_check(
+    static: bool,
+    stub_coordinator_factory: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The sensor platform logs the first battery state of a device at INFO.
+
+    The state comes from the real resolver and goes through the real sensor
+    setup, so the test also covers where the static check is taken. For a
+    static hit no record of the feed or of the setup, from any logger, may
+    carry the battery level in any form: label, raw level or percentage. The
+    level plus one capture of the advertisement gives the two battery bits of
+    the fixed mask. A rotating tracker keeps its percentage.
+    """
+    caplog.set_level(logging.DEBUG)
+    resolver = _new_resolver_with_hass()
+    if static:
+        _build(resolver, _identity(fast_pair_model_id=mcu_fast_pair_model_id), now=NOW)
+        eid, mask = _static_eid(), _flags_mask()
+    else:
+        _build(resolver, _identity(fast_pair_model_id=None), now=NOW)
+        eid, mask = _rotating_eid_and_mask(resolver)
+    # LOW, then NORMAL: the sensor is created from the NORMAL state (100 %).
+    _feed_flag_logs(resolver, eid, mask, at=NOW)
+    # The pattern is not blind: it matches the rotating tracker's lines.
+    assert static or any(
+        _BATTERY_LEVEL_FORMS.search(record.getMessage()) for record in caplog.records
+    ), caplog.text
+
+    harness = _Harness(
+        stub_coordinator_factory,
+        devices_by_key={TRACKER_KEY: [{"id": CANONICAL_ID, "name": "Tag"}]},
+        resolver=resolver,
+    )
+    await harness.setup()
+
+    assert len(harness.battery()) == 1
+    created = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("BLE battery sensor created for device=")
+    ]
+    shown = "withheld" if static else "100%"
+    assert created == [
+        f"BLE battery sensor created for device={CANONICAL_ID} (battery={shown})"
+    ], created
+    if static:
+        for record in caplog.records:
+            message = record.getMessage()
+            assert not _BATTERY_LEVEL_FORMS.search(message), message
 
 
 def _resolve_one(
