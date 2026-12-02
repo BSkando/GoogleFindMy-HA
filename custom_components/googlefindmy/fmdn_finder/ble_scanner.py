@@ -143,13 +143,20 @@ async def async_setup_ble_scanner(
         )
 
         if match is not None:
+            # The user's own tracker: its MAC rotates with the EID, class (a),
+            # and is logged in full. A static counter-0 EID (DIY firmware)
+            # rotates neither its EID nor its MAC (AGENTS.md section 5,
+            # "Static EIDs are not class (a)"): the EID prefix is withheld and
+            # the MAC masked like a foreign one.
             _LOGGER.debug(
                 "BLE scan: resolved %s → device=%s (canonical=%s) "
                 "mac=%s rssi=%d frame=0x%02x svc=%s",
-                payload[:4].hex(),
+                "withheld" if match.static_eid else payload[:4].hex(),
                 match.device_id[:8],
                 (match.canonical_id or "?")[:8],
-                ble_address,
+                _mask_address_for_logs(ble_address)
+                if match.static_eid
+                else ble_address,
                 rssi,
                 frame_type if frame_type is not None else 0,
                 "FEAA" if service_uuid == FEAA_SERVICE_UUID else "FE2C",
@@ -167,8 +174,8 @@ async def async_setup_ble_scanner(
                 # An advertisement that did not resolve belongs to somebody
                 # else's tracker until proven otherwise: its MAC is class (c)
                 # (AGENTS.md section 5) and is logged masked. The resolved
-                # branch above logs the MAC of the user's own tracker in full,
-                # class (a), because it rotates with the EID.
+                # branch above logs the MAC of the user's own rotating tracker
+                # in full, class (a), because it rotates with the EID.
                 _LOGGER.debug(
                     "BLE scan: unresolved FMDN adv prefix=%s "
                     "mac=%s rssi=%d frame=0x%02x len=%d",

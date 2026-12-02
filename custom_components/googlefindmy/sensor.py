@@ -733,11 +733,15 @@ async def async_setup_entry(
                         known_battery_ids.add(dev_id)
                         entities.append(battery_entity)
                         if battery_state is not None:
+                            # A static EID has a fixed flags mask: the level
+                            # plus one captured advertisement would give its
+                            # two battery bits for good.
                             _LOGGER.info(
-                                "BLE battery sensor created for device=%s "
-                                "(battery=%s%%)",
+                                "BLE battery sensor created for device=%s (battery=%s)",
                                 dev_id,
-                                battery_state.battery_pct,
+                                "withheld"
+                                if battery_state.static_eid
+                                else f"{battery_state.battery_pct}%",
                             )
                         else:
                             _LOGGER.debug(

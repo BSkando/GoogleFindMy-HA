@@ -289,6 +289,15 @@ LOCK_TTL_SECONDS = 7 * 24 * 60 * 60
 LOCK_CONFIRMATION_TTL_SECONDS = 90 * 60
 TRUNCATED_FRAME_LOG_WINDOW_SECONDS = 60
 VALID_ANCHOR_BASES: set[str] = {"unix", "pair_date", "secrets_creation_date"}
+
+# MCU_STATIC_TIME_BASIS: Window label for the fixed counter-0 EID of DIY
+# microcontroller trackers (``is_mcu_tracker``). The GoogleFindMyTools ESP32 and
+# Zephyr firmwares advertise a constant EID entered into the firmware; the
+# registration tool prints it as the advertisement key for counter 0, the
+# firmware does not compute it. No time-anchored window ever reaches it. Like
+# ``lock_tracking`` it is not an anchor basis and never enters
+# ``_known_offsets``.
+MCU_STATIC_TIME_BASIS = "mcu_static"
 KNOWN_OFFSET_KEY_LENGTH = 2
 
 # LOCK_TRACKING_WINDOW_STEPS: Number of rotation periods to scan around the
@@ -341,6 +350,13 @@ class EIDMatch(NamedTuple):
     is_reversed: bool
     # The FMDN component series the EID belongs to, ``None`` for the EIK series.
     component: int | None = None
+    # ``True`` when the hit came from the fixed counter-0 window (``mcu_static``
+    # in ``timestamp_bases``). Set by ``resolve_eid``/``resolve_eid_all`` on the
+    # returned copy, never on the match stored in the lookup: a caller without
+    # the metadata (the BLE scanner) needs it to withhold the EID and to mask
+    # the MAC, neither of which rotates (root AGENTS.md, section 5, "Static
+    # EIDs are not class (a)").
+    static_eid: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -372,6 +388,10 @@ class BLEBatteryState:
             with a smaller wall stamp must not be mistaken for an older one.
             Defaults to ``-inf`` ("no ordering knowledge") for states built
             elsewhere, so that any real sighting supersedes them.
+        static_eid: True when the state comes from the fixed counter-0 window
+            (``_is_static_eid``). The mask of such a tracker never changes,
+            so log lines outside the resolver write ``withheld`` instead of
+            the level, as the resolver's own lines do.
     """
 
     battery_level: int
@@ -380,6 +400,7 @@ class BLEBatteryState:
     decoded_flags: int
     observed_at_wall: float
     observed_at_monotonic: float = -math.inf
+    static_eid: bool = False
 
 
 @dataclass(slots=True)
@@ -392,7 +413,9 @@ class BLEScanInfo:
     connection.
 
     Attributes:
-        ble_address: Current BLE MAC address (rotates every ~15 min on FMDN).
+        ble_address: Current BLE MAC address (rotates with the EID on FMDN;
+            fixed for DIY trackers with a static EID, see root AGENTS.md,
+            section 5, "Static EIDs are not class (a)").
         observed_at: Monotonic timestamp (:func:`time.monotonic` clock) of
             the scan, i.e. of the advertisement, not of its processing.
         observed_at_wall: Wall-clock timestamp of the same scan.
@@ -1072,6 +1095,52 @@ class UwtSource(StrEnum):
 FlagsOrigin = Literal["framed", "guessed", "absent"]
 
 
+def _is_static_eid(metadata: Mapping[str, Any]) -> bool:
+    """Return whether a match came from the fixed counter-0 window.
+
+    ``timestamp_bases`` is checked, not ``timestamp_basis``: for up to one
+    rotation period after the first hit the lock window also yields counter 0
+    and wins the registration.
+    """
+    return MCU_STATIC_TIME_BASIS in (metadata.get("timestamp_bases") or ())
+
+
+def _withhold_if_static(text: str, metadata: Mapping[str, Any]) -> str:
+    """Return ``text``, or ``"withheld"`` for a match of a static EID.
+
+    For log fields that print a device's hashed flags, its EID or a part of
+    the EID. A static EID never rotates either: the whole value replays the
+    advertisement and a prefix recognises the tracker (root AGENTS.md,
+    section 5, "Static EIDs are not class (a)"). The mask of a rotating
+    tracker changes with its EID; the mask of the counter-0 EID never changes,
+    and log lines, DEBUG included, get pasted into public issues. The frame type is clear text
+    and the reserved flag bits are zero, so a capture of the advertisement
+    already gives every mask bit except the two battery bits; the mask, the
+    decoded byte or the battery level in such a line would supply the rest for
+    good. The line keeps its level: a one-time probe stays visible at INFO
+    (docs/BLE_BATTERY_SENSOR.md, section 6.2).
+    """
+    return "withheld" if _is_static_eid(metadata) else text
+
+
+def _drop_stock_mcu_flags(
+    flags_byte: int | None, flags_origin: FlagsOrigin, metadata: Mapping[str, Any]
+) -> tuple[int | None, FlagsOrigin]:
+    """Treat the stock firmware's fixed 0x00 flags byte as no flags byte.
+
+    Stock GoogleFindMyTools firmware advertises the counter-0 EID with a fixed
+    0x00 hashed-flags byte. Decoding that byte returns the mask itself: a
+    battery level and a UWT bit made of key material alone. Only matches of
+    the counter-0 window qualify (``_is_static_eid``), so rotating trackers
+    keep decoding 0x00 as before. The rule and its tests are listed in
+    custom_components/googlefindmy/AGENTS.md, section "Hashed-flags byte of
+    static counter-0 EIDs"; change both together.
+    """
+    if flags_byte == 0x00 and _is_static_eid(metadata):
+        return None, "absent"
+    return flags_byte, flags_origin
+
+
 class _FlagsReading(NamedTuple):
     """What the hashed-flags decoder saw for one matched advertisement.
 
@@ -1081,12 +1150,14 @@ class _FlagsReading(NamedTuple):
     position the matched geometry defines, ``"guessed"`` by
     ``_guess_flags_byte``, ``"absent"`` when no byte was found. ``decoded``
     is the whole XOR-decoded flags byte, ``None`` when nothing was decoded;
-    the measurement channel logs it next to the mode.
+    the measurement channel logs it next to the mode, except for a static EID
+    (``static_eid``), whose mask it would give away (``_withhold_if_static``).
     """
 
     uwt_bit: bool | None
     origin: FlagsOrigin
     decoded: int | None = None
+    static_eid: bool = False
 
 
 def _effective_uwt_mode(
@@ -2077,11 +2148,52 @@ class GoogleFindMyEIDResolver:
             min_relative_window=min_relative_window,
             allow_unix_basis=not fallback_discovery,
         )
+        static_windows = self._compute_mcu_static_windows(work_item)
         if lock_windows:
             lock_windows.extend(relative_windows)
+            lock_windows.extend(static_windows)
             return self._dedupe_windows(lock_windows), invalid_hint
 
+        relative_windows.extend(static_windows)
         return self._dedupe_windows(relative_windows), invalid_hint
+
+    @staticmethod
+    def _compute_mcu_static_windows(work_item: WorkItem) -> list[WindowSpec]:
+        """Return the counter-0 window for DIY microcontroller trackers.
+
+        Trackers registered with GoogleFindMyTools (``is_mcu_tracker``) run
+        firmware that advertises a constant EID forever: the registration
+        tool prints the counter-0 EID as the advertisement key, and the
+        firmware carries it as a constant without computing it.
+        The time-anchored windows move with the wall clock and never contain
+        counter 0. A lock window exists only after a hit; one created by a
+        hit at counter 0 covers counter 0 for a few rotation periods and wins
+        the registration for up to one (``_is_static_eid``), then walks
+        forward in time. The first hit of such a tracker therefore needs this
+        window, and so does every hit after the lock has moved on.
+        """
+
+        identity = work_item.identity
+        # getattr: test doubles stand in for the identity.
+        if not is_mcu_tracker(
+            device_type=getattr(identity, "device_type", None),
+            fast_pair_model_id=getattr(identity, "fast_pair_model_id", None),
+        ):
+            return []
+        return [
+            WindowSpec(
+                time_basis=MCU_STATIC_TIME_BASIS,
+                candidate_value=0,
+                windows=(
+                    WindowCandidate(
+                        timestamp=0,
+                        semantic_offset=0,
+                        time_basis=MCU_STATIC_TIME_BASIS,
+                        candidate_value=0,
+                    ),
+                ),
+            )
+        ]
 
     def _compute_lock_windows(
         self,
@@ -3730,8 +3842,9 @@ class GoogleFindMyEIDResolver:
             match.canonical_id,
             match.is_reversed,
             match.time_offset,
-            candidate_prefix,
-            raw_prefix,
+            # A static EID never rotates: its prefix recognises the tracker.
+            _withhold_if_static(candidate_prefix, metadata),
+            _withhold_if_static(raw_prefix, metadata),
         )
 
     def _resolve_eid_internal(  # noqa: PLR0911, PLR0912
@@ -4024,7 +4137,11 @@ class GoogleFindMyEIDResolver:
                         old_seen_mono=None,
                     )
                     self._log_uwt_event(
-                        match, track, event, decoded=reading.decoded, clock=clock
+                        match,
+                        track,
+                        event,
+                        reading=reading,
+                        clock=clock,
                     )
                 continue
             # The state moves only after the event was built and stored: if
@@ -4045,7 +4162,11 @@ class GoogleFindMyEIDResolver:
             )
             track.state = mode
             self._log_uwt_event(
-                match, track, event, decoded=reading.decoded, clock=clock
+                match,
+                track,
+                event,
+                reading=reading,
+                clock=clock,
             )
 
     @staticmethod
@@ -4066,13 +4187,17 @@ class GoogleFindMyEIDResolver:
         track: _UwtTrack,
         event: UwtTransitionEvent,
         *,
-        decoded: int | None,
+        reading: _FlagsReading,
         clock: ObservationClock,
     ) -> None:
         """Write ``FMDN_UWT_TRANSITION`` at INFO within the budget, else DEBUG.
 
         Every event is written; the budget only decides the level. The event
-        history keeps all of them either way.
+        history keeps all of them either way. For a static EID
+        (``reading.static_eid``, ``_withhold_if_static``) it writes
+        ``decoded=withheld`` instead of the byte. Lowering the line to DEBUG
+        instead would break the budget: only an INFO line resets
+        ``suppressed``, so such a device would log a resync on every sighting.
         """
         if self._uwt_budget_free(track, clock.monotonic):
             level = logging.INFO
@@ -4094,7 +4219,13 @@ class GoogleFindMyEIDResolver:
             event.source,
             event.flags,
             event.frame,
-            f"0x{decoded:02x}" if decoded is not None else "none",
+            (
+                "withheld"
+                if reading.static_eid
+                else f"0x{reading.decoded:02x}"
+                if reading.decoded is not None
+                else "none"
+            ),
             event.payload_len,
             event.poll_age_s if event.poll_age_s is not None else "none",
             event.prev_seen_age_s if event.prev_seen_age_s is not None else "none",
@@ -4272,6 +4403,9 @@ class GoogleFindMyEIDResolver:
         else:
             flags_byte = _guess_flags_byte(raw)
             flags_origin = "guessed" if flags_byte is not None else "absent"
+        flags_byte, flags_origin = _drop_stock_mcu_flags(
+            flags_byte, flags_origin, metadata
+        )
         uwt_bit: bool | None = None
         decoded_flags: int | None = None
 
@@ -4367,7 +4501,7 @@ class GoogleFindMyEIDResolver:
                     matches=matches,
                     observed_frame=observed_frame,
                     uwt_mode=uwt_mode,
-                    decoded=decoded,
+                    decoded=_withhold_if_static(f"0x{decoded:02x}", metadata),
                     payload_len=length,
                 )
 
@@ -4378,6 +4512,7 @@ class GoogleFindMyEIDResolver:
                 decoded_flags=decoded,
                 observed_at_wall=now_wall,
                 observed_at_monotonic=observation.monotonic,
+                static_eid=_is_static_eid(metadata),
             )
 
             battery_labels = {
@@ -4409,21 +4544,23 @@ class GoogleFindMyEIDResolver:
                     continue
                 self._ble_battery_state[storage_key] = state
 
-                # First decode per device → INFO probe log (once per device)
+                # First decode per device → INFO probe log (once per device);
+                # flag fields withheld for a static EID (_withhold_if_static).
                 if storage_key not in self._flags_logged_devices:
                     _LOGGER.info(
                         "FMDN_FLAGS_PROBE device=%s canonical=%s "
-                        "flags_byte=0x%02x xor_mask=0x%02x decoded=0x%02x "
-                        "battery=%s(%d) battery_pct=%s uwt_mode=%s "
+                        "flags_byte=%s xor_mask=%s decoded=%s "
+                        "battery=%s battery_pct=%s uwt_mode=%s "
                         "observed_frame=%s payload_len=%d",
                         match.device_id,
                         match.canonical_id,
-                        flags_byte,
-                        xor_mask,
-                        decoded,
-                        battery_label,
-                        battery_raw,
-                        battery_pct,
+                        _withhold_if_static(f"0x{flags_byte:02x}", metadata),
+                        _withhold_if_static(f"0x{xor_mask:02x}", metadata),
+                        _withhold_if_static(f"0x{decoded:02x}", metadata),
+                        _withhold_if_static(
+                            f"{battery_label}({battery_raw})", metadata
+                        ),
+                        _withhold_if_static(str(battery_pct), metadata),
                         uwt_mode,
                         f"0x{observed_frame:02x}"
                         if observed_frame is not None
@@ -4432,27 +4569,35 @@ class GoogleFindMyEIDResolver:
                     )
                     self._flags_logged_devices.add(storage_key)
                 elif prev is not None and prev.battery_level != battery_raw:
-                    # Battery level changed → DEBUG log
+                    # Battery level changed → DEBUG log; withheld for a static
+                    # EID like the INFO lines: DEBUG logs reach issues too.
                     _LOGGER.debug(
-                        "BLE battery changed device=%s %s(%d)→%s(%d)",
+                        "BLE battery changed device=%s %s→%s",
                         storage_key,
-                        battery_labels.get(prev.battery_level, "?"),
-                        prev.battery_level,
-                        battery_label,
-                        battery_raw,
+                        _withhold_if_static(
+                            f"{battery_labels.get(prev.battery_level, '?')}"
+                            f"({prev.battery_level})",
+                            metadata,
+                        ),
+                        _withhold_if_static(
+                            f"{battery_label}({battery_raw})", metadata
+                        ),
                     )
         elif "component" not in metadata:
             # Cannot decode — log once per device at INFO for diagnostics. A
             # component series has no probe of its own and must not use up the
-            # one of the device.
+            # one of the device. The raw bytes hold the EID and the flags byte:
+            # withheld for a static EID, which never rotates
+            # (_withhold_if_static); the stock firmware's 0x00 byte lands here.
             for match in matches:
                 storage_key = match.canonical_id or match.device_id
                 if storage_key not in self._flags_logged_devices:
                     _max_hex = 40  # noqa: PLR2004
-                    raw_hex = (
+                    raw_hex = _withhold_if_static(
                         raw.hex()
                         if length <= _max_hex
-                        else raw[:_max_hex].hex() + "..."
+                        else raw[:_max_hex].hex() + "...",
+                        metadata,
                     )
                     _LOGGER.info(
                         "FMDN_FLAGS_PROBE device=%s canonical=%s "
@@ -4469,7 +4614,9 @@ class GoogleFindMyEIDResolver:
                         raw_hex,
                     )
                     self._flags_logged_devices.add(storage_key)
-        return _FlagsReading(uwt_bit, flags_origin, decoded_flags)
+        return _FlagsReading(
+            uwt_bit, flags_origin, decoded_flags, _is_static_eid(metadata)
+        )
 
     # ------------------------------------------------------------------
     # Public BLE battery API
@@ -4609,9 +4756,10 @@ class GoogleFindMyEIDResolver:
                 *now*. Omitting it keeps the old behaviour.
         """
         clock = _observation_clock(observed_at)
-        matches, _, _ = self._resolve_eid_internal(eid_bytes, clock=clock)
+        matches, candidate, _ = self._resolve_eid_internal(eid_bytes, clock=clock)
         if not matches:
             return None
+        matches = self._mark_static_matches(matches, candidate)
         if ble_address is not None:
             self._record_ble_scan_info(matches, ble_address, clock=clock)
         # Return the match with the smallest absolute time_offset (best match)
@@ -4640,10 +4788,25 @@ class GoogleFindMyEIDResolver:
                 :func:`time.monotonic` clock; see :meth:`resolve_eid`.
         """
         clock = _observation_clock(observed_at)
-        matches, _, _ = self._resolve_eid_internal(eid_bytes, clock=clock)
+        matches, candidate, _ = self._resolve_eid_internal(eid_bytes, clock=clock)
         if matches and ble_address is not None:
             self._record_ble_scan_info(matches, ble_address, clock=clock)
-        return matches
+        return self._mark_static_matches(matches, candidate)
+
+    def _mark_static_matches(
+        self, matches: list[EIDMatch], candidate: bytes | None
+    ) -> list[EIDMatch]:
+        """Return copies with ``static_eid`` set when the hit was static.
+
+        ``candidate`` is the EID that matched (``None`` for a heuristic hit,
+        which has no lookup metadata). The list from the lookup is not
+        modified.
+        """
+        if candidate is None or not _is_static_eid(
+            self._lookup_metadata.get(candidate) or {}
+        ):
+            return matches
+        return [match._replace(static_eid=True) for match in matches]
 
     def _extract_candidates(self, payload: bytes) -> tuple[list[bytes], int | None]:
         """Legacy view: candidate bytes plus the payload-level frame type.
@@ -4807,7 +4970,7 @@ class GoogleFindMyEIDResolver:
         matches: list[EIDMatch],
         observed_frame: int,
         uwt_mode: bool,
-        decoded: int,
+        decoded: str,
         payload_len: int,
     ) -> None:
         """Record a disagreement between the frame type and the UWT flag bit.
@@ -4829,6 +4992,8 @@ class GoogleFindMyEIDResolver:
         ``device_id`` in the field this log would have filled with the
         canonical one. A measurement channel that cannot be joined with the
         probe log it is meant to explain is worthless as a diagnostic.
+        ``decoded`` arrives formatted, ``withheld`` for a static EID like the
+        probe line (``_withhold_if_static``).
         """
 
         frame_says_uwt = observed_frame == MODERN_FRAME_TYPE
@@ -4843,7 +5008,7 @@ class GoogleFindMyEIDResolver:
                 self._frame_conflict_log_at[(storage_key, observed_frame)] = now
                 _LOGGER.info(
                     "FMDN_FLAGS_CONFLICT device=%s canonical=%s frame=0x%02x "
-                    "uwt_bit=%s decoded=0x%02x payload_len=%d; frame type and "
+                    "uwt_bit=%s decoded=%s payload_len=%d; frame type and "
                     "flags bit disagree, sensor value passed through unchanged",
                     match.device_id,
                     match.canonical_id,
@@ -4865,7 +5030,7 @@ class GoogleFindMyEIDResolver:
             self._frame_conflict_log_at[key] = now
             _LOGGER.debug(
                 "FMDN_FLAGS_CONFLICT device=%s canonical=%s frame=0x%02x "
-                "uwt_bit=%s decoded=0x%02x payload_len=%d; frame type and "
+                "uwt_bit=%s decoded=%s payload_len=%d; frame type and "
                 "flags bit disagree, sensor value passed through unchanged",
                 match.device_id,
                 match.canonical_id,
