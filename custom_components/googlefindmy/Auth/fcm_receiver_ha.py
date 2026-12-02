@@ -2922,8 +2922,11 @@ class FcmReceiverHA:
         The push is parsed a second time, in the executor, only while one of
         them expects feedback for the device, so pushes outside a listening
         window cost no executor job. Best effort: any error stays here and
-        is logged at DEBUG without payload or full IDs.
+        is logged at DEBUG without payload or full IDs. Without a channel
+        entry there is no account to ask, so nothing is looked up at all.
         """
+        if not entry_id:
+            return
         try:
             coordinators = [
                 coordinator
