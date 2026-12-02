@@ -941,3 +941,52 @@ def test_now_reads_the_injected_clock() -> None:
     h = _harness()
     h.clock.now = 42.5
     assert h.sessions.now() == 42.5
+
+
+# --------------------------------------------------------------------------
+# Device IDs are matched case-insensitively (Codex P2 on PR #1512)
+# --------------------------------------------------------------------------
+
+# Four spellings of one canonical ID. Each call site below uses a different
+# one, so a single key lookup that skips the normalisation splits the device.
+_DEV_PLAY = "DEV-A"
+_DEV_PUSH = "Dev-A"
+_DEV_SUBSCRIBE = "dev-A"
+_DEV_QUERY = "dEV-a"
+
+
+def test_device_id_spelling_does_not_split_one_device() -> None:
+    h = _harness(_DEV_SUBSCRIBE)
+    h.sessions.note_play_pending(_DEV_PLAY)
+    h.sessions.note_play(_DEV_PLAY, _PLAY, accepted=True, accepted_at=0.0)
+    h.clock.now = 2.0
+    h.sessions.note_stop_sent(_DEV_PLAY, _STOP)
+
+    assert h.sessions.expects_feedback(_DEV_QUERY) is True
+    assert h.sessions.latest_accepted_play(_DEV_QUERY) == AcceptedPlay(_PLAY, 0.0, None)
+
+    h.clock.now = 4.0
+    started = h.sessions.note_feedback(_DEV_PUSH, _PLAY, _PUSH3_START)
+    h.clock.now = 6.0
+    stopped = h.sessions.note_feedback(_DEV_PUSH, _STOP, _PUSH3_STOP)
+
+    assert started is True
+    assert stopped is True
+    # The event keeps the spelling the push receiver passed in.
+    assert h.events == [
+        _event("ring_start_confirmed", _PLAY, since_accepted=4.0, device_id=_DEV_PUSH),
+        _event("stop_reached_tracker", _STOP, since_sent=4.0, device_id=_DEV_PUSH),
+    ]
+    assert h.sessions.latest_accepted_play(_DEV_QUERY) == AcceptedPlay(_PLAY, 0.0, 4.0)
+
+
+def test_forget_device_matches_any_spelling() -> None:
+    h = _harness()
+    _accepted_play(h)
+    h.sessions.note_stop_sent(_DEV, _STOP)
+
+    h.sessions.forget_device(_DEV.upper())
+
+    assert h.sessions.expects_feedback(_DEV) is False
+    assert h.sessions.owns(_STOP) is False
+    assert h.sessions.latest_accepted_play(_DEV) is None

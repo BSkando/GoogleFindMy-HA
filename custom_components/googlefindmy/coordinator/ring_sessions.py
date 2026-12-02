@@ -76,7 +76,9 @@ class RingEvent:
 
     Attributes:
         kind: ``ring_start_confirmed`` or ``stop_reached_tracker``.
-        device_id: Canonical ID of the tracker the request was for.
+        device_id: Canonical ID of the tracker the request was for, spelled
+            as the emitting call passed it (the push, or ``note_play`` when a
+            buffered push is replayed); compare it case-insensitively.
         request_id: The first eight characters of the request ID.
         seconds_since_accepted: Start only, and only for an accepted play:
             seconds from the HTTP answer to push 3. ``None`` otherwise,
@@ -147,13 +149,24 @@ def _request_id(uuid: str) -> str:
     return uuid[:REQUEST_ID_PREFIX_LEN]
 
 
+def _device_key(device_id: str) -> str:
+    """Return the dictionary key for ``device_id``: canonical IDs ignore case.
+
+    The play/stop path and the push receiver may spell the same canonical ID
+    differently; the repo compares these IDs case-insensitively elsewhere
+    (``location_request``, ``foreign_reading_tracker``).
+    """
+    return device_id.lower()
+
+
 class RingSessions:
     """Own ring sessions, pending stops and the events push 3 proves.
 
     One instance per coordinator. Commands (``note_*``, ``forget_device``,
     ``close``) change the bookkeeping; queries (``expects_feedback``,
     ``owns``, ``latest_accepted_play``, ``started_at``) only read it and trim
-    expired windows against the clock without mutating anything.
+    expired windows against the clock without mutating anything. Every
+    ``device_id`` argument is matched case-insensitively.
 
     Args:
         clock: Monotonic clock in seconds; ``time.monotonic`` by default.
@@ -297,7 +310,7 @@ class RingSessions:
 
         Subscribers stay registered; they belong to the entity's lifecycle.
         """
-        device = self._devices.pop(device_id, None)
+        device = self._devices.pop(_device_key(device_id), None)
         if device is None:
             return
         for session in device.sessions:
@@ -331,7 +344,7 @@ class RingSessions:
         """
         if self._closed:
             return lambda: None
-        callbacks = self._subscribers.setdefault(device_id, [])
+        callbacks = self._subscribers.setdefault(_device_key(device_id), [])
         callbacks.append(callback)
 
         def _unsubscribe() -> None:
@@ -418,7 +431,7 @@ class RingSessions:
 
     def latest_accepted_play(self, device_id: str) -> AcceptedPlay | None:
         """Return the newest accepted, unexpired own play, never an ambiguous one."""
-        device = self._devices.get(device_id)
+        device = self._devices.get(_device_key(device_id))
         if device is None:
             return None
         now = self._clock()
@@ -452,7 +465,7 @@ class RingSessions:
 
     def expects_feedback(self, device_id: str) -> bool:
         """Return ``True`` while a play is pending or any window is open."""
-        device = self._devices.get(device_id)
+        device = self._devices.get(_device_key(device_id))
         if device is None:
             return False
         now = self._clock()
@@ -467,7 +480,7 @@ class RingSessions:
     # ------------------------------------------------------------------
 
     def _device(self, device_id: str) -> _Device:
-        return self._devices.setdefault(device_id, _Device())
+        return self._devices.setdefault(_device_key(device_id), _Device())
 
     def _session_alive(self, session: _Session, now: float) -> bool:
         return now - session.requested_at < self._listen_max_s
@@ -585,7 +598,7 @@ class RingSessions:
         )
 
     def _emit(self, event: RingEvent) -> None:
-        for callback in list(self._subscribers.get(event.device_id, ())):
+        for callback in list(self._subscribers.get(_device_key(event.device_id), ())):
             try:
                 callback(event)
             except Exception:  # noqa: BLE001 - one subscriber must not block others
