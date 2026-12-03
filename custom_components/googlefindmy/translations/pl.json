@@ -281,6 +281,7 @@
           "speed_gate_enabled": "Odrzucaj niemożliwe skoki lokalizacji",
           "roundtrip_confirm_enabled": "Odzyskuj prawidłowe podróże powrotne",
           "accuracy_gate_enabled": "Odrzucaj niedokładną lokalizację, która wyparłaby lepszą",
+          "outlier_hold_enabled": "Wstrzymuj pojedynczy niedokładny raport, który wyprowadziłby poza strefę",
           "google_home_filter_enabled": "Filtruj urządzenia Google Home",
           "google_home_filter_keywords": "Słowa kluczowe filtra (oddzielone przecinkami)",
           "enable_stats_entities": "Twórz encje statystyczne",
@@ -296,6 +297,7 @@
           "speed_gate_enabled": "Gdy jest włączone (domyślnie), ustalenie lokalizacji, które wymagałoby fizycznie niemożliwej prędkości (na przykład zgłoszenie społecznościowe umieszczające lokalizator setki km dalej w ciągu kilku sekund), jest odrzucane zamiast teleportować lokalizator. Zgłoszenia z własnego GPS zawsze przechodzą. Wyłącz tylko wtedy, gdy prawidłowe szybkie ruchy są pomijane.",
           "roundtrip_confirm_enabled": "Gdy jest włączone (domyślnie), zgłoszenie społecznościowe, które filtr prędkości odrzuciłby jako teleportację, jest mimo to akceptowane, jeśli w ciągu około 15 minut wraca w pobliże pozycji sprzed wcześniej zaakceptowanego długiego skoku. Odzyskuje to prawidłową podróż powrotną, zamiast pozostawiać lokalizator uwięziony w odległej pozycji. Działa tylko tam, gdzie filtr prędkości i tak by odrzucił. Wyłącz, jeśli widzisz, że lokalizator przeskakuje między dwoma miejscami.",
           "accuracy_gate_enabled": "Gdy opcja jest włączona (domyślnie), przychodząca lokalizacja jest odrzucana, jeśli leży wyraźnie poza okręgiem niepewności pozycji w pamięci podręcznej, jest co najmniej czterokrotnie mniej dokładna niż ona, ma dokładność gorszą niż 200 m, a ta zapisana pozycja jest jednocześnie wiarygodna i wciąż świeża. Nic nie jest odrzucane bez lepszej alternatywy: niedokładna lokalizacja jest zawsze przyjmowana przy zimnym starcie oraz wtedy, gdy zapisana pozycja jest niewiarygodna lub przestarzała. Dzięki temu szeroki raport z sieci nie przesuwa lokalizatora i nie powoduje, że Home Assistant błędnie zgłasza go jako w domu, ponieważ traktuje promień dokładności jako tolerancję strefy. Wyłącz tę opcję tylko wtedy, gdy podejrzewasz, że to ona powoduje problem. Czujnik 'Odrzucona niedokładna lokalizacja' urządzenia pokazuje odrzuconą lokalizację, dopóki nie zostanie zaakceptowana równie nowa lub nowsza lokalizacja, odrzucona lokalizacja nie przekroczy progu nieaktualności albo integracja nie zostanie ponownie załadowana (jak przy ponownym uruchomieniu Home Assistant); przez resztę czasu czujnik pokazuje stan nieznany, co jest normalne.",
+          "outlier_hold_enabled": "Gdy opcja jest włączona (domyślnie), pojedynczy raport z sieci jest wstrzymywany zamiast wyświetlany, jeśli jest mniej dokładny niż 75 m, co najmniej czterokrotnie mniej dokładny niż bieżąca pozycja, leży nie dalej niż dziesięciokrotność jego własnej niedokładności i wyprowadziłby lokalizator ze strefy, w której się znajduje. Decyduje następny raport: jeśli również leży poza tą strefą, jest wyświetlany, a wstrzymany raport jest odrzucany; jeśli wrócił do strefy, wstrzymany raport jest odrzucany. Jeśli w ciągu 30 minut nie nadejdzie żaden raport, wstrzymany raport jest wyświetlany, a czujnik 'Stan wstrzymania' urządzenia oznacza go jako niepotwierdzony do czasu następnego raportu. Raporty samego urządzenia nigdy nie są wstrzymywane, a opcja 'Odrzucaj niedokładną lokalizację, która wyparłaby lepszą' pozostaje bez zmian. Gdy zmienisz dowolne ustawienie, także wyłączając tę opcję, wstrzymany raport zostanie odrzucony.",
           "delete_caches_on_remove": "Usuwa buforowane tokeny i metadane urządzeń podczas usuwania tego wpisu.",
           "map_view_token_expiration": "Po włączeniu tokeny widoku mapy wygasają po 1 tygodniu. Po wyłączeniu (domyślnie) nie wygasają.",
           "map_view_enabled": "Domyślnie włączone. Po wyłączeniu żądania widoku mapy są odrzucane jak przy nieprawidłowym tokenie, a linki urządzeń są usuwane. Nie unieważnia istniejących linków; jeśli link mógł wyciec, użyj 'Włącz wygasanie tokenu widoku mapy' (do dwóch tygodni, jeśli było już włączone).",
@@ -731,6 +733,14 @@
           "coarse_accuracy": {
             "name": "Dokładność niedokładnej lokalizacji (m)"
           }
+        }
+      },
+      "outlier_hold": {
+        "name": "Stan wstrzymania",
+        "state": {
+          "none": "Brak",
+          "held": "Wstrzymany",
+          "unconfirmed": "Niepotwierdzony"
         }
       },
       "last_seen": {

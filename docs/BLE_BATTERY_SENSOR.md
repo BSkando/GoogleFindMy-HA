@@ -112,6 +112,31 @@ The XOR mask is computed for **all** EID windows (previous, current,
 next) so the resolver can decode the flags regardless of which rotation
 window the tracker is currently broadcasting.
 
+### Static counter-0 EIDs (DIY firmware)
+
+DIY microcontroller trackers (`is_mcu_tracker`, Fast Pair model `003200`)
+also get the fixed counter-0 window `mcu_static`; its mask is computed from
+timestamp 0, like its EID. Three rules apply to matches of that window
+(`custom_components/googlefindmy/AGENTS.md`, section "Hashed-flags byte of
+static counter-0 EIDs"):
+
+- **A raw flags byte `0x00` counts as no flags byte** (`absent`): no battery
+  level, no UWT bit. Stock GoogleFindMyTools firmware sends that byte fixed
+  and never XORs it, so decoding it would return the mask itself. Matches
+  outside the counter-0 window still decode `0x00`. A level decoded earlier
+  from another byte stays shown until its sighting is 7 days old.
+- **The frame byte stays the device's statement.** Stock firmware sends frame
+  type `0x41` fixed, so it reports UWT mode as on all the time; this counts as
+  what the device asserts, as for every other tracker.
+- **The evidence is weaker than for a rotating tracker.** The counter-0 EID
+  never changes, so one captured advertisement can be replayed without time
+  limit near any Home Assistant adapter or proxy and fakes presence and room.
+  The flags byte is an XOR without integrity protection: without the mask an
+  attacker can still set the UWT bit at will, but can move the battery level
+  only blindly (a chosen level is hit one time in four) unless the current
+  level is known. Log lines withhold the mask and the level for that reason
+  (section 5).
+
 ---
 
 ## 4. Sensor creation and restore
@@ -159,6 +184,50 @@ nothing: until the first sighting it shows `unknown` for a present device and
 without resolver data, otherwise the INFO record `UWT-Mode binary sensor
 created`.
 
+### What keeps the sighting fresh
+
+The 7-day limit counts from the sighting time the resolver stored last, and
+the resolver stores a new one each time it processes an advertisement. The
+value therefore stays only as long as the feeder keeps handing advertisements
+to the resolver, unchanged ones included. This matters for a tracker with a
+static EID (the counter-0 window `mcu_static`): its advertisement never
+changes, so a feeder that forwards only changed advertisements would let the
+value expire after 7 days while the tag is still sending.
+
+- **Bermuda polls, so its feed keeps the value fresh.** On every refresh
+  (about once per second) Bermuda reads each scanner's
+  `discovered_devices_and_advertisement_data` and calls `resolve_eid_all()`
+  for every advertisement whose scanner stamp is newer than the start of the
+  refresh minus 3 s (`jleinenbach/bermuda`, `coordinator.py`
+  `_async_gather_advert_data`, and `fmdn/integration.py`). For remote scanners
+  (proxies) habluetooth 7.1.2 renews that stamp on every advertisement, also an
+  unchanged one: both the short path for unchanged raw data
+  (`base_scanner.py:549`, new time at `:565`) and the general path
+  (`base_scanner.py:720`, stored at `:723`) set a new `info.time`. For a local
+  adapter Bermuda has no stamp and feeds the advertisement on every refresh.
+- **A feeder that lives on callbacks alone does not.** Home Assistant's
+  advertisement callbacks fire only on changed data: the manager returns
+  before dispatching when manufacturer data, service data, service UUIDs and
+  name are unchanged (habluetooth 7.1.2 `manager.py:1315` to `:1349`). The
+  BLE scanner (`fmdn_finder/ble_scanner.py`, `async_register_callback`) is
+  such a feeder, and it is on by default: setup registers it whenever the
+  `bluetooth` integration is loaded, independent of
+  `FEATURE_FMDN_FINDER_ENABLED` (`_async_setup_shared_ble_scanner` in
+  `__init__.py`). Without Bermuda it is the only feeder, so the value of a
+  static-EID tracker can expire while the tag is still sending.
+- **With Bermuda, the sighting time is the processing time.** Bermuda calls
+  the resolver without `observed_at` and without `ble_address`, so
+  `observed_at_wall` is the moment of the call (`_observation_clock()` in
+  `eid_resolver.py`), not the time the tag sent. On a local adapter the time
+  keeps advancing for a while after the tag has gone, until BlueZ drops the
+  device from its cache.
+
+These statements are derived from code, not checked on a live system.
+`tests/test_ble_battery_freshness_static_eid.py` pins our side: an unchanged
+advertisement fed through `resolve_eid_all()` moves the sighting time forward,
+the sensor keeps its value when fed hourly for 8 days, and the value expires
+7 days after the last delivery.
+
 ---
 
 ## 5. Logging strategy
@@ -166,9 +235,9 @@ created`.
 | Log | Level | When | Purpose |
 |---|---|---|---|
 | `FMDN_FLAGS_PROBE` (first decode) | **INFO** | Once per device (lifetime of resolver instance) | Confirms the BLE battery pipeline works end-to-end |
-| `FMDN_FLAGS_PROBE CANNOT_DECODE` | DEBUG | Once per device when decode fails | Diagnostics for missing XOR mask or truncated payload |
+| `FMDN_FLAGS_PROBE CANNOT_DECODE` | **INFO** | Once per device when decode fails | Diagnostics for missing XOR mask, missing flags byte or truncated payload; `raw_hex` is `withheld` for a static EID |
 | `BLE battery changed` | DEBUG | On every battery level change | Track battery transitions |
-| `BLE battery sensor created` | **INFO** | Once per device when the entity is created from a first BLE battery state | Confirms sensor appeared in HA |
+| `BLE battery sensor created` | **INFO** | Once per device when the entity is created from a first BLE battery state | Confirms sensor appeared in HA; the level is `withheld` for a static EID |
 | `BLE battery sensor created from entity registry` | DEBUG | Once per device and setup when the entity is created from its registry entry without BLE data (with BLE data the INFO record above is logged) | Shows the sensor came back at setup without BLE data |
 | `Discarding restored BLE battery value` | DEBUG | At restore, when the stored state carries no BLE sighting time | Explains why a restored value is not shown |
 
@@ -181,6 +250,24 @@ appears only once INFO is enabled for the integration, for example with
 `custom_components.googlefindmy: info` (step 2 of "Reporting P-256 tracker
 results" in the README shows two ways to set it). The log view under **Settings → System → Logs** lists warnings and errors only; the
 probe appears in the full log.
+
+For a tracker with a static EID (the fixed counter-0 EID of DIY
+microcontroller trackers, window `mcu_static`) the probe, every
+`FMDN_FLAGS_CONFLICT` line (the first at INFO, repeats at DEBUG),
+`FMDN_UWT_TRANSITION` and the DEBUG line `BLE battery changed` keep their
+level but write `withheld` instead of the flags byte, the XOR mask, the
+decoded byte and the battery level. The sensor platform's INFO line
+`BLE battery sensor created` does the same for the level; it reads the
+static check from `BLEBatteryState.static_eid`, which the resolver sets
+when it stores the state. The `CANNOT_DECODE` form of the probe,
+which the stock firmware's fixed `0x00` flags byte takes, writes
+`raw_hex=withheld`: the raw bytes hold the whole EID and the flags byte.
+The mask of a rotating tracker changes with its EID; the counter-0 mask and
+EID never do, and log lines get pasted into public issues. The frame type is
+clear text and the reserved flag bits are zero, so a capture of the
+advertisement already gives every mask bit except the two battery bits, and
+those fields would supply the rest; the whole EID would let anybody replay
+the advertisement. The battery sensor itself is unaffected.
 
 ---
 
@@ -233,20 +320,26 @@ and creates no log noise. INFO is not visible by default, so a level
 choice should not rest on default visibility. Repeated /
 per-advertisement logs stay at DEBUG.
 
-### 6.3  `resolve_eid()` is a public API with no internal callers
+### 6.3  `resolve_eid()` is a public API with internal and external callers
 
-**Symptom:** During initial debugging, it looked like `resolve_eid()`
-was never called because no callers existed within the googlefindmy
-codebase.
+**Symptom:** When this section was first written, it looked like
+`resolve_eid()` was never called, because at that time no callers
+existed within the googlefindmy codebase.
 
 **Root cause:** `resolve_eid()` is intentionally a **public API** for
-external consumers (e.g., Bermuda).  The integration itself never calls
-it.  The EID resolution path is driven entirely by the external BLE
-scanner.
+external consumers (e.g., Bermuda), and their calls do not show up in a
+search of this repository.  A caller of its own was added later: the
+BLE scanner (`_fmdn_advertisement_callback` in
+`fmdn_finder/ble_scanner.py`) calls `resolve_eid()` for every FMDN
+advertisement that Home Assistant delivers to it once the resolver is
+set up, and it is on by default (section 4).  With Bermuda installed,
+both feed the same resolver.
 
 **Lesson:** When tracing a data path, check external consumers (other
-integrations) in addition to internal callers.  The
-`Ephemeral_Identifier_Resolver_API.md` documents this contract.
+integrations) in addition to internal callers, and repeat the search
+for internal callers whenever the code changes: a finding such as "no
+callers" goes stale.  The `Ephemeral_Identifier_Resolver_API.md`
+documents the external contract.
 
 ### 6.4  Cloud attribute removed; battery comes from BLE only (see section 6)
 
@@ -280,8 +373,10 @@ extract the flags byte.
 Tests live in `tests/test_ble_battery_sensor.py`,
 `tests/test_ble_battery_sensor_setup.py` (creation at setup from the entity
 registry and on the first sighting), `tests/test_ble_battery_sensor_max_age.py`
-(the 7-day limit) and `tests/test_uwt_mode_binary_sensor_setup.py` (the same
-creation paths for the unwanted tracking mode binary sensor). They cover:
+(the 7-day limit), `tests/test_ble_battery_freshness_static_eid.py` (fresh
+sightings from an unchanged static-EID advertisement) and
+`tests/test_uwt_mode_binary_sensor_setup.py` (the same creation paths for the
+unwanted tracking mode binary sensor). They cover:
 
 - Battery state storage and retrieval via canonical_id
 - All battery levels (UNSUPPORTED, NORMAL, LOW, CRITICALLY_LOW)
@@ -313,4 +408,5 @@ that the storage key matches the lookup key in test scenarios.
 | `tests/test_ble_battery_sensor.py` | (module) | Decoding, storage and sensor behaviour |
 | `tests/test_ble_battery_sensor_setup.py` | (module) | Creation at setup and on the first sighting |
 | `tests/test_ble_battery_sensor_max_age.py` | (module) | 7-day limit of the shown value |
+| `tests/test_ble_battery_freshness_static_eid.py` | (module) | Fresh sightings and the 7-day limit for an unchanged static-EID advertisement |
 | `tests/test_uwt_mode_binary_sensor_setup.py` | (module) | Creation paths of the unwanted tracking mode sensor |

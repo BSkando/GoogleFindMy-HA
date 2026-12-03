@@ -42,6 +42,10 @@ from custom_components.googlefindmy.fmdn_finder.ble_scanner import (
     async_setup_ble_scanner,
     async_unload_ble_scanner,
 )
+from custom_components.googlefindmy.SpotApi.CreateBleDevice.config import (
+    mcu_fast_pair_model_id,
+)
+from tests import test_eid_resolver_mcu_static as mcu
 
 _BT_MODULE = "homeassistant.components.bluetooth"
 
@@ -262,7 +266,9 @@ async def test_callback_resolves_match_with_ble_address(
     registration and restores it across restarts, and only this value lets
     the resolver date a replayed sighting correctly.
     """
-    match = SimpleNamespace(device_id="device12345678", canonical_id="canon12345678")
+    match = SimpleNamespace(
+        device_id="device12345678", canonical_id="canon12345678", static_eid=False
+    )
     resolver = Mock()
     resolver.resolve_eid.return_value = match
     _bucket, callback = await _setup_and_capture(fake_bluetooth, resolver)
@@ -289,7 +295,9 @@ async def test_callback_handles_unknown_frame_type(
     Exercises the ``frame_type is None`` branch (payload[0] not in the frame
     set): resolution proceeds, the log falls back to frame 0.
     """
-    match = SimpleNamespace(device_id="device12345678", canonical_id=None)
+    match = SimpleNamespace(
+        device_id="device12345678", canonical_id=None, static_eid=False
+    )
     resolver = Mock()
     resolver.resolve_eid.return_value = match
     _bucket, callback = await _setup_and_capture(fake_bluetooth, resolver)
@@ -352,6 +360,88 @@ async def test_callback_masks_unresolved_advertisement_mac(
     assert "mac=...E:FF" in caplog.text
     assert "AA:BB:CC:DD:EE:FF" not in caplog.text
     assert resolver.resolve_eid.call_args.kwargs["ble_address"] == "AA:BB:CC:DD:EE:FF"
+
+
+def _real_resolver_callback_lines(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    callback: object,
+    payload: bytes,
+) -> list[str]:
+    """Feed ``payload`` through the captured callback at the resolver's ``NOW``."""
+    monotonic = 50_000.0
+    monkeypatch.setattr(ble_scanner.time, "time", lambda: float(mcu.NOW))
+    monkeypatch.setattr(ble_scanner.time, "monotonic", lambda: monotonic)
+    caplog.set_level(logging.DEBUG)
+    caplog.clear()
+    callback(  # type: ignore[operator]
+        _service_info({FEAA_SERVICE_UUID: payload}, time=monotonic), None
+    )
+    return [record.getMessage() for record in caplog.records]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("firmware", ["stock", "diy"])
+async def test_callback_withholds_mac_and_eid_of_static_hit(
+    fake_bluetooth: SimpleNamespace,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    firmware: str,
+) -> None:
+    """Root AGENTS.md section 5, "Static EIDs are not class (a)": the scanner
+    runs whether or not the finder is enabled, and a resolved DIY tracker
+    advertises a fixed counter-0 EID from a fixed MAC. Its resolved line keeps
+    firing, with the EID prefix withheld and the MAC masked; no record of the
+    whole callback carries the clear-text MAC or any run of three EID bytes.
+
+    Driven through the real callback and a real resolver, so the flag the
+    scanner reads is the one ``resolve_eid`` sets.
+    """
+    resolver = mcu._new_resolver_with_hass()
+    identity = mcu._identity(fast_pair_model_id=mcu_fast_pair_model_id)
+    mcu._build(resolver, identity, now=mcu.NOW)
+    _bucket, callback = await _setup_and_capture(fake_bluetooth, resolver)
+    payload = (
+        mcu._stock_advertisement() if firmware == "stock" else mcu._advertisement()
+    )
+    eid = mcu._static_eid()
+    eid_windows = {eid[i : i + 3].hex() for i in range(len(eid) - 2)}
+
+    lines = _real_resolver_callback_lines(caplog, monkeypatch, callback, payload)
+
+    resolved = [line for line in lines if line.startswith("BLE scan: resolved ")]
+    assert len(resolved) == 1, lines
+    assert resolved[0].startswith(
+        "BLE scan: resolved withheld \u2192 device=reg-mcu (canonical=can-mcu) "
+        "mac=...E:FF "
+    ), resolved
+    for line in lines:
+        assert "aa:bb:cc:dd:ee:ff" not in line.lower(), line
+        for window in eid_windows:
+            assert window not in line.lower(), line
+
+
+@pytest.mark.asyncio
+async def test_callback_logs_rotating_hit_in_full(
+    fake_bluetooth: SimpleNamespace,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The MAC and the EID prefix of a rotating tracker are class (a): its
+    resolved line keeps both in clear text."""
+    resolver = mcu._new_resolver_with_hass()
+    mcu._build(resolver, mcu._identity(fast_pair_model_id=None), now=mcu.NOW)
+    eid, mask = mcu._rotating_eid_and_mask(resolver)
+    payload = bytes([MODERN_FRAME_TYPE]) + eid + bytes([mcu.DECODED_FLAGS ^ mask])
+    _bucket, callback = await _setup_and_capture(fake_bluetooth, resolver)
+
+    lines = _real_resolver_callback_lines(caplog, monkeypatch, callback, payload)
+
+    resolved = [line for line in lines if line.startswith("BLE scan: resolved ")]
+    assert resolved == [
+        f"BLE scan: resolved {payload[:4].hex()} \u2192 device=reg-mcu "
+        "(canonical=can-mcu) mac=AA:BB:CC:DD:EE:FF rssi=-50 frame=0x41 svc=FEAA"
+    ], lines
 
 
 # --------------------------------------------------------------------------- #

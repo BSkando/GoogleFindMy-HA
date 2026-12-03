@@ -150,7 +150,10 @@ _MASKERS = frozenset(
 # is `service_info.address`, the MAC of an FMDN advertisement. The resolved
 # branch logs it in full: the advertisement belongs to one of the user's own
 # trackers and the MAC rotates with the EID (`eid_resolver.py`,
-# `EIDMatch.ble_address` docstring; `docs/FMDN.md` S3.5). The unresolved
+# `BLEScanInfo` docstring; `docs/FMDN.md` S3.5). A static counter-0 EID (DIY
+# firmware, `EIDMatch.static_eid`) does not rotate its MAC; for it the same
+# call passes the MAC through `_mask_address_for_logs` (pinned by
+# `test_callback_withholds_mac_and_eid_of_static_hit`). The unresolved
 # branch of the same module masks it (somebody else's tracker until proven
 # otherwise, class (c)). The exception is keyed by (path, leaf, format-string
 # prefix) so that it excuses exactly that one site and not every `ble_address`

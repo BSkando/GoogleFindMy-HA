@@ -20,6 +20,21 @@ The frame byte does not carry the EID length. Per the [Find Hub Network Accessor
 
 "Does not apply" is decided by the lookup result, not by byte 7 alone: byte 7 of a raw-header payload is EID material and matches 0x40/0x41 once in 256 rotation windows. Probe both geometries and let the successful candidate define the geometry, including the position of the optional hashed-flags byte (`EidCandidate.offset + len(eid)`). Do not re-derive that position from the payload afterwards — the match already answered it, and re-deriving it guesses a second time. `EidCandidate.layout` is the discriminator for whether the position is known at all: `"framed"` and `"bare"` know it (for `"bare"` the answer is "there is no flags byte"), `"window"` does not, because a sliding-window offset is a find position rather than a parsed layout.
 
+### Hashed-flags byte of static counter-0 EIDs (DIY firmware)
+
+Stock GoogleFindMyTools firmware (`ESP32Firmware/main/main.c`, `ZephyrFirmware/app/src/main.c`, checked 2026-11-25) sends a fixed frame byte `0x41` and a fixed hashed-flags byte `0x00`. It never XORs that byte with the mask, so decoding it yields the mask itself: a battery level and a UWT bit that depend only on the key, not on the device.
+
+* When the window metadata of a match carries `MCU_STATIC_TIME_BASIS` in `timestamp_bases` and the raw (undecoded) flags byte is `0x00`, record the flags as `FlagsOrigin` `"absent"`: no battery level, no UWT bit. Reason: a value derived from the key is not an observation, and a sensor showing it presents fiction as data.
+* Check the set `timestamp_bases`, not the single `timestamp_basis`. Reason: the lock window built from the first counter-0 hit also lands on counter 0 and registers first, so for up to one rotation period the EID carries `timestamp_basis == "lock_tracking"` (pinned by `tests/test_eid_resolver_mcu_static.py::test_stock_zero_flags_byte_stays_unknown_while_lock_window_covers_counter_0`).
+* Apply the rule to static counter-0 matches only. Reason: a spec-conformant rotating tracker legitimately encrypts to `0x00` in one of 256 states; reading it as absent would change what Google and vendor trackers report (pinned by `tests/test_eid_resolver_mcu_static.py::test_non_mcu_tracker_zero_flags_byte_still_decodes_from_mask`).
+* The cost is accepted on purpose: for a static EID the mask is fixed too, so DIY firmware that implements hashed flags cannot report the one state whose encoded byte is `0x00` whenever its mask equals that state (about one key in 32). That state is not read as unknown: the resolver writes no new state, so the battery sensor keeps the last decoded level until that sighting is older than `BLE_BATTERY_RESTORE_MAX_AGE_S` (7 days), and the UWT binary sensor keeps its last value while the device stays present, but only until Home Assistant restarts or the integration unloads its last loaded config entry (a reload with one account does that): it restores nothing, so afterwards it shows unknown until a byte other than `0x00` arrives. A device that never sent another state gets neither sensor, because both are created with the first decoded state. Reason: a level observed earlier ages out like any held value, while a level decoded from `0x00` would be key material; turning the held value into unknown at once is a separate change to the freshness logic and is not part of this rule.
+* The frame byte `0x41` keeps counting as the device's own statement that UWT mode is on, as for every other tracker. Reason: it is what the device asserts, not a value derived from key material; document it, do not override it.
+* Every log line that prints a device's hashed flags writes `withheld` instead of the flags byte, the mask, the decoded byte and the battery level whenever the match is static, at any level (`FMDN_FLAGS_PROBE`, `FMDN_FLAGS_CONFLICT`, `FMDN_UWT_TRANSITION`, the DEBUG battery-change line, and the INFO line `BLE battery sensor created` in `sensor.py`). Route every new field of this kind through `_withhold_if_static`, which applies the same `timestamp_bases` check as above. Outside the resolver, read `BLEBatteryState.static_eid`, which the resolver sets from the same check. Reason: the frame type is clear text and the reserved bits are zero, so one capture of the advertisement already gives six of the eight mask bits; a static mask never changes, and log lines get pasted into public issues, so a line with any of these values would supply the two battery bits for good (pinned by `tests/test_eid_resolver_mcu_static.py::test_static_eid_keeps_flags_mask_out_of_info_log` and `tests/test_eid_resolver_mcu_static.py::test_battery_sensor_setup_line_follows_the_static_check`; rotating trackers keep their values, pinned by `tests/test_eid_resolver_mcu_static.py::test_rotating_tracker_flags_log_lines_unchanged`).
+* Keep the line at its level; do not demote it to DEBUG instead. Reason: a one-time probe must stay visible at INFO (`docs/BLE_BATTERY_SENSOR.md`, section 6.2), and only an INFO line resets the suppression counter of `FMDN_UWT_TRANSITION`, so a demoted line would log a resync on every sighting.
+* General form for any field: when a firmware is known to leave a field unfilled, record the field as absent instead of decoding it. Reason: decoding an unfilled field always produces a plausible-looking value, so the error is invisible downstream.
+
+For firmware authors: a real battery level reaches this integration only as `flags XOR mask`, where `mask` is the least significant (last) byte of the SHA-256 digest of `r` for the counter-0 EID. Counter 0 means the same counter as the EID itself, not the rotation slot of the current time; the static window computes its mask from timestamp 0 (pinned by `tests/test_eid_resolver_mcu_static.py::test_static_eid_flags_decode_with_counter_0_mask_long_after_pairing`). For a static EID the mask is static too, so the registration tool can print it next to the advertisement key and the firmware needs no cryptography. An unencrypted flags byte does not work here, because the decoder XORs every byte it reads with the mask. A firmware without battery data can instead omit the flags byte (frame `0x40`, 21 bytes of service data): the integration then records the flags as absent.
+
 ### SPOT/gRPC client reminder
 
 When reusing the shared grpclib transport (`SpotGrpcTransport`), keep SSL context creation lazy and ensure ALPN includes `h2`. The transport helper already sets the protocol list and should be closed on unload so new channels negotiate HTTP/2 cleanly. Its `Channel` subclass overrides grpclib's private `_create_connection` to add Happy Eyeballs; `tests/test_spot_grpc_happy_eyeballs.py` fails when the upstream method body changes, and a change belongs in both the subclass and that test's literal.
@@ -367,7 +382,7 @@ second time and move the published position towards the raw fix without a new lo
 same report: the normalised `last_seen`, the raw latitude and longitude, the accuracy if it is valid, whether that accuracy is only the fallback estimate and whether the
 report arrives as a trusted anchor (a semantic mapping writes the configured geometry, so an ordinary stampless report can match it), as an 8-byte digest. It
 is not `_tally_identity`, which keys on the timestamp alone and would merge two different reports of one second. The identity is
-formed at the entry of `_apply_weighted_location_fusion`, before any branch rewrites the coordinates, travels as the transient
+formed at the entry of `_fuse_and_gate` (the fusion body, which `_apply_weighted_location_fusion` calls before the outlier hold), before any branch rewrites the coordinates, travels as the transient
 marker `_fusion_report_id` (popped in `update_device_cache` before sanitize, stripped by prefix in the fallbacks) and is booked
 into a per-device ring of `_FUSED_REPORT_MEMORY` identities only AFTER the row is committed - for every committed row, fused or
 taken over as a clear jump, and only when it is not in the ring yet, so the repeats of one report cannot evict another report of
@@ -391,6 +406,34 @@ after a restart the first repeat of a report is fused once per device, then the 
 `gate_rejected` and `duplicate_*` cases), `tests/test_cache_fusion_duplicate_paths.py` (the three real entry points, a clear jump,
 a trusted takeover, markers, purge, priming, shared devices) and `tests/test_device_tracker_tick_writes.py::test_redelivered_report_is_reported_not_changed`
 (the repeat is a `state_reported`, not a `state_changed`, through the real state machine).
+
+**Outlier hold.** A single crowd-sourced report that every gate of the fusion has accepted can still be held instead of published:
+`coordinator/cache.py::_outlier_hold_intercepts` holds it when `coordinator/helpers/geo.py::outlier_hold_criteria_met` is met
+(coarser than `OUTLIER_HOLD_MIN_ACCURACY_M`, much less accurate than the reliable, fresh predecessor, at most
+`OUTLIER_HOLD_MAX_DISTANCE_FACTOR` radii away) and the row the fusion would publish takes the tracker out of the zone the
+predecessor is in. That row, not the raw report, is judged: where the circles overlap, the weighting can keep a coarse report
+inside the zone, and holding it then would publish an exit at the timeout that the fusion never made. The raw report must
+also be out of the zone by its own radius, because the timeout publishes it: a narrower fused radius alone would hold a report
+that, released, still lies inside and is marked unconfirmed without any exit. The device's own reports, trusted rows and
+substituted radii are never held. The next report of the device resolves the hold after it
+has committed (`_settle_outlier_hold`): outside the zone as well confirms the departure, back inside discards the held report,
+again judged by the row that report publishes.
+Without a further report, `_release_due_outlier_holds` (first step of every tick in `polling.py`) publishes the held report as it arrived after
+`OUTLIER_HOLD_TIMEOUT_S`, unfused and marked unconfirmed, so the next overlapping report is not averaged with it. Shared devices
+that adopt such a row in `_propagate_location_to_shared_devices` take over the source's note through `_mirror_unconfirmed_note`
+(the timeout is counted once, on the source). The counters `outlier_holds`, `outlier_hold_confirms`, `outlier_hold_discards` and
+`outlier_hold_timeouts` add up within one run only: the counters are persisted, `_device_outlier_hold` is not. Lifecycle: the store
+starts empty in `GoogleFindMyCoordinator.__init__` and is never saved, so a restart or reload drops a held report without
+publishing it; `purge_device` and `prime_device_location_cache` drop the device's entry as well, and none of these drops counts as
+a discard. The option `outlier_hold_enabled` (default on) is read live by `_outlier_hold_enabled` and only stops new holds. A
+change in the settings step asks for a reload through `_schedule_claimed_reload`, so turning it off (or changing any other setting)
+drops a held report once the reload runs, and a reload another owner has already scheduled normally drops it as well. Where no
+reload runs at all (the core has no usable lever, scheduling it raises, the entry is in a state that is not reloaded, or a reload
+latch was left set), and where a scheduled reload still ends without reloading (`_schedule_claimed_reload` does not follow the
+reload it scheduled; Home Assistant's `async_unload` can raise `OperationNotAllowed` for the entry's state by the time it runs), a
+pending hold is resolved or released as usual. The
+functions allowed to name the store are pinned in `_HOLD_STORE_INVENTORY` of `tests/test_cache_outlier_hold.py`; a new one is
+added there with its reason.
 
 ### Authentication failure propagation
 

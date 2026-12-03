@@ -77,6 +77,8 @@ class _MixinBase:
     _device_last_good_location: dict[str, dict[str, Any]]
     _round_trip_anchors: dict[str, dict[str, Any]]
     _device_caps: dict[str, dict[str, Any]]
+    # Outlier hold: at most one held report or unconfirmed note per device.
+    _device_outlier_hold: dict[str, dict[str, Any]]
     _present_last_seen: dict[str, float]
     # Subentry ids already reported as holding an allow-list that selects
     # nothing. Unlike its neighbours here this one is created lazily on first
@@ -469,6 +471,10 @@ class _MixinBase:
         device_id: str,
         committed: Mapping[str, Any],
     ) -> None:
+        raise NotImplementedError
+
+    def _release_due_outlier_holds(self) -> None:
+        """Implemented in CacheOperations; called by the polling tick."""
         raise NotImplementedError
 
     def is_replayed_report(
