@@ -1463,7 +1463,8 @@ async def test_async_step_reconfigure_legacy_update_preserves_options(
         flow._auth_data[DATA_AUTH_METHOD] = config_flow._AUTH_METHOD_INDIVIDUAL
         result = await flow.async_step_device_selection(
             {
-                OPT_LOCATION_POLL_INTERVAL: 120,
+                # The form takes minutes: 10 min are stored as 600 s.
+                OPT_LOCATION_POLL_INTERVAL: 10,
                 OPT_DEVICE_POLL_DELAY: 5,
                 OPT_MAP_VIEW_TOKEN_EXPIRATION: True,
             }
@@ -1488,7 +1489,7 @@ async def test_async_step_reconfigure_legacy_update_preserves_options(
     assert fallback_kwargs["data"][OPT_MAP_VIEW_TOKEN_EXPIRATION] is True
 
     assert entry.options[OPT_OPTIONS_SCHEMA_VERSION] == 2
-    assert entry.options[OPT_LOCATION_POLL_INTERVAL] == 120
+    assert entry.options[OPT_LOCATION_POLL_INTERVAL] == 600
     assert entry.options[OPT_MAP_VIEW_TOKEN_EXPIRATION] is True
     assert hass.config_entries.reloaded == [entry.entry_id]
 

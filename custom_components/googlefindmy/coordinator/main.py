@@ -151,6 +151,7 @@ from ..const import (
     CONTRIBUTOR_MODE_IN_ALL_AREAS,
     DEFAULT_CONTRIBUTOR_MODE,
     # Core / options
+    DEFAULT_LOCATION_POLL_INTERVAL,
     DEFAULT_MIN_POLL_INTERVAL,
     DEFAULT_OPTIONS,
     DEFAULT_SEMANTIC_DETECTION_RADIUS,
@@ -163,10 +164,13 @@ from ..const import (
     OPT_AUTOMATIC_POLLING_ENABLED,
     OPT_IGNORED_DEVICES,
     OPT_SEMANTIC_LOCATIONS,
+    OPT_TRACKER_POLL_INTERVALS,
+    PHONE_DEFAULT_POLL_INTERVAL_S,
     UPDATE_INTERVAL,
     coerce_changed_at_map,
     coerce_device_id_list,
     coerce_ignored_mapping,
+    coerce_tracker_poll_interval_mapping,
 )
 from ..ha_typing import DataUpdateCoordinator, callback
 from ..NovaApi.ExecuteAction.LocatePhone.phone_status import PhoneStatus
@@ -1922,6 +1926,88 @@ class GoogleFindMyCoordinator(
                 self._schedule_automatic_polling_notice(device_id)
             else:
                 self._dismiss_automatic_polling_notice(device_id)
+
+    def _get_tracker_poll_intervals(self) -> dict[str, int]:
+        """Return the own poll intervals by device id, read live and clamped.
+
+        Read from ``config_entry.options`` on every call, like the switch
+        lists, so a value set during a running cycle is seen at the next
+        device. A corrupt stored option yields no own value instead of
+        stopping a refresh.
+        """
+        try:
+            entry = getattr(self, "config_entry", None)
+            if entry is not None:
+                return coerce_tracker_poll_interval_mapping(
+                    entry.options.get(OPT_TRACKER_POLL_INTERVALS)
+                )
+        except Exception as err:  # defensive: a corrupt option must not stop a refresh
+            _LOGGER.debug(
+                "Reading the per-device poll intervals failed; "
+                "treating no device as having its own interval: %s",
+                err,
+            )
+        return {}
+
+    def _account_poll_interval(self) -> int:
+        """Return the account interval, or the default if it is not usable.
+
+        ``location_poll_interval`` is filled at setup from options before data
+        (``_opt`` in ``__init__.py``). A value that is not a finite positive
+        number (``bool``, ``NaN``, ``inf``, a string, zero) falls back to
+        ``DEFAULT_LOCATION_POLL_INTERVAL``. It is not clamped here: the cycle
+        code reads the same attribute unclamped, and both must agree.
+        """
+        raw: object = getattr(self, "location_poll_interval", None)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return DEFAULT_LOCATION_POLL_INTERVAL
+        if not math.isfinite(raw) or raw <= 0:
+            return DEFAULT_LOCATION_POLL_INTERVAL
+        return int(raw)
+
+    def get_tracker_poll_interval(self, device_id: str) -> int:
+        """Return the automatic location request interval of ``device_id``.
+
+        Cascade: the device's own value, else the account interval, else
+        ``DEFAULT_LOCATION_POLL_INTERVAL``. Own values are clamped to
+        ``TRACKER_POLL_INTERVAL_MIN_S`` .. ``TRACKER_POLL_INTERVAL_MAX_S``.
+
+        A phone row without a canonical ID (``is_phone_id``) does not follow
+        the account interval: without an own value it gets the class default
+        ``PHONE_DEFAULT_POLL_INTERVAL_S``. A phone listed with a canonical ID is
+        asked with the tracker request and follows the cascade like a tracker.
+        """
+        own = self._get_tracker_poll_intervals().get(device_id)
+        if own is not None:
+            return own
+        if is_phone_id(device_id):
+            return PHONE_DEFAULT_POLL_INTERVAL_S
+        return self._account_poll_interval()
+
+    @callback
+    def async_set_tracker_poll_interval(self, device_id: str, seconds: int) -> bool:
+        """Store ``seconds`` as the own poll interval of ``device_id``.
+
+        Copy-on-write: a new mapping is built and stored, the stored one is
+        never changed in place and the empty default of ``DEFAULT_OPTIONS`` is
+        never taken over as an object. ``async_update_entry`` compares old and
+        new options with ``!=``, so an in-place change would compare equal, not
+        be stored, and be lost at the next restart. The value is clamped like a
+        stored one; a value that is not a finite number stores nothing.
+        Return whether the entry was updated.
+        """
+        entry = getattr(self, "config_entry", None)
+        if entry is None or not isinstance(device_id, str) or not device_id:
+            return False
+        coerced = coerce_tracker_poll_interval_mapping({device_id: seconds})
+        if device_id not in coerced:
+            return False
+        new_intervals = {**self._get_tracker_poll_intervals(), **coerced}
+        new_options = dict(entry.options)
+        new_options[OPT_TRACKER_POLL_INTERVALS] = new_intervals
+        return bool(
+            self.hass.config_entries.async_update_entry(entry, options=new_options)
+        )
 
     def _schedule_automatic_polling_notice(self, device_id: str) -> None:
         """Plan the notification task for ``device_id`` as a background task.

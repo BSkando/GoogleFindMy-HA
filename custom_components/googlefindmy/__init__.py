@@ -37,6 +37,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import os
 import socket
 import time
@@ -197,6 +198,8 @@ from .const import (
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_MIN_POLL_INTERVAL,
     OPT_OPTIONS_SCHEMA_VERSION,
+    OPT_POLL_INTERVAL_EXACT,
+    OPT_TRACKER_POLL_INTERVALS,
     OPTION_KEYS,
     OPTIONAL_CREDENTIAL_KEYS,
     SECRETS_EXTRA_WATCH_PATHS,
@@ -210,6 +213,8 @@ from .const import (
     SUBENTRY_TYPE_SERVICE,
     SUBENTRY_TYPE_TRACKER,
     TRACKER_FEATURE_PLATFORMS,
+    TRACKER_POLL_INTERVAL_MAX_S,
+    TRACKER_POLL_INTERVAL_MIN_S,
     TRACKER_SUBENTRY_KEY,
     TRACKER_SUBENTRY_TRANSLATION_KEY,
     TRANSLATION_KEY_CACHE_PURGED,
@@ -220,6 +225,7 @@ from .const import (
     coerce_changed_at_map,
     coerce_device_id_list,
     coerce_ignored_mapping,
+    coerce_tracker_poll_interval_mapping,
     frozen_attributes_issue_id,
     is_owner_key_version_issue_for,
     map_token_hex_digest,
@@ -237,6 +243,7 @@ from .entry_self_write import (
 )
 from .ha_typing import CloudDiscoveryRuntime, callback
 from .KeyBackup.vault_web_api import OWNER_KEY_VERSIONS_FIELD
+from .phone_identity import is_phone_id
 from .SpotApi.spot_grpc_transport import SPOT_GRPC_TRANSPORT
 
 # Shared FCM provider (HA-managed singleton)
@@ -6211,6 +6218,124 @@ async def _async_soft_migrate_data_to_options(
         hass.config_entries.async_update_entry(entry, options=new_options)
 
 
+# The account interval an entry without a stored (or with an unusable) value
+# had before ``DEFAULT_LOCATION_POLL_INTERVAL`` was raised: 300 s, the value of
+# that constant up to this change. Read only by the one-time conversion below,
+# for the phones it gives an own value; after the marker it is never read
+# again, so it is no second default. It must not be the current constant.
+_LEGACY_ACCOUNT_POLL_INTERVAL_S = 300
+# Floor of the automatic phone request before this change (the value of
+# ``PHONE_MIN_AUTO_POLL_INTERVAL_S``, which a later change removes). Read only by
+# the one-time conversion below.
+_LEGACY_PHONE_FLOOR_S = 900
+
+
+def _finite_poll_seconds(value: object) -> int | None:
+    """Return a stored poll interval as ``int``, or ``None`` if it is unusable.
+
+    ``bool``, strings and non-finite floats are unusable; a finite float is
+    truncated like ``int()`` would.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
+        return int(value)
+    return None
+
+
+def _phone_interval_after_conversion(account: int) -> int:
+    """Return the own interval a phone gets from the converted account value.
+
+    The smallest multiple of ``account`` that exceeds 900 s: a phone row was
+    asked at the first cycle at least 900 s after its last request, so with
+    cycles shorter than about 60 s its spacing was that multiple (EE-126).
+    """
+    return (_LEGACY_PHONE_FLOOR_S // account + 1) * account
+
+
+def _poll_interval_after_conversion(stored: int) -> int:
+    """Return the spacing a stored account interval produced before the marker.
+
+    The poll timer ticks every 60 s and starts a cycle at the first tick after
+    the interval has elapsed, so a stored ``x`` meant ``60 * (x // 60 + 1)``
+    seconds between cycles; the result is kept within the allowed range.
+    """
+    return min(
+        TRACKER_POLL_INTERVAL_MAX_S,
+        max(TRACKER_POLL_INTERVAL_MIN_S, 60 * (stored // 60 + 1)),
+    )
+
+
+async def _async_soft_migrate_poll_interval(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> None:
+    """Convert the stored account interval once to the exact spacing; idempotent.
+
+    Until the marker ``OPT_POLL_INTERVAL_EXACT`` existed, a stored account
+    interval ``x`` produced cycles every ``60 * (x // 60 + 1)`` seconds (at
+    least 300 s from now on). Without the marker the stored value is replaced
+    by that spacing, so the update neither raises nor lowers the load of an
+    existing account; a missing or unusable value is left alone and the
+    account falls back to ``DEFAULT_LOCATION_POLL_INTERVAL``. Value and marker
+    are written in one ``async_update_entry``. With the marker nothing
+    happens, so a second setup cannot raise the value again: 360 before the
+    conversion and 360 after it cannot be told apart by value. A new entry
+    carries the marker from the config flow.
+
+    Same idiom as ``_async_soft_migrate_data_to_options``: it runs on every
+    setup instead of from ``async_migrate_entry``, so no version bump is
+    needed. The value is read options before data, like the setup reads it.
+    """
+    if OPT_POLL_INTERVAL_EXACT in entry.options:
+        return
+    new_options = dict(entry.options)
+    old = _finite_poll_seconds(_opt(entry, OPT_LOCATION_POLL_INTERVAL, None))
+    new: int | None = None
+    if old is not None:
+        new = _poll_interval_after_conversion(old)
+        new_options[OPT_LOCATION_POLL_INTERVAL] = new
+    new_options[OPT_POLL_INTERVAL_EXACT] = True
+
+    # Phones without a canonical ID now get a class default of 900 s instead
+    # of following the account. Every such phone whose automatic requests are
+    # on keeps its previous spacing as an own value, so the update does not ask
+    # it more often (for cycles up to about 60 s). The switch state is read as
+    # ``is_automatic_polling_enabled`` reads it: an id in both lists is off.
+    account = new
+    if account is None:
+        account = _poll_interval_after_conversion(_LEGACY_ACCOUNT_POLL_INTERVAL_S)
+    disabled = set(
+        coerce_device_id_list(entry.options.get(OPT_AUTOMATIC_POLLING_DISABLED))
+    )
+    phones = [
+        dev
+        for dev in coerce_device_id_list(
+            entry.options.get(OPT_AUTOMATIC_POLLING_ENABLED)
+        )
+        if dev not in disabled and is_phone_id(dev)
+    ]
+    own = coerce_tracker_poll_interval_mapping(
+        entry.options.get(OPT_TRACKER_POLL_INTERVALS)
+    )
+    added = 0
+    for dev in phones:
+        if dev not in own:
+            own[dev] = _phone_interval_after_conversion(account)
+            added += 1
+    if added:
+        new_options[OPT_TRACKER_POLL_INTERVALS] = own
+
+    _LOGGER.info(
+        "POLL_INTERVAL_MIGRATED old=%s new=%s phones=%d",
+        old,
+        new,
+        added,
+    )
+    hass.config_entries.async_update_entry(entry, options=new_options)
+
+
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Migrate a config entry to the latest schema and enforce duplicate policy."""
 
@@ -9104,6 +9229,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyConfigEntry) -> bool:
     _migrate_entry_identifier_namespaces(hass, entry)
     _register_automatic_polling_notice_cleanup(hass, entry)
     await _async_soft_migrate_data_to_options(hass, entry)
+    await _async_soft_migrate_poll_interval(hass, entry)
     await _async_migrate_unique_ids(hass, entry)
     await _async_relink_button_devices(hass, entry)
     await _async_relink_subentry_entities(hass, entry)

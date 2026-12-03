@@ -62,9 +62,11 @@ from .const import (
     OPT_LOCATION_POLL_INTERVAL,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_MIN_POLL_INTERVAL,
+    OPT_TRACKER_POLL_INTERVALS,
     PHONE_ID_KEY_CACHE_NAME,
     coerce_changed_at_map,
     coerce_device_id_list,
+    coerce_tracker_poll_interval_mapping,
 )
 from .KeyBackup.vault_web_api import OWNER_KEY_VERSIONS_FIELD, from_bundle_field
 from .redaction import REDACTED, async_redact_data
@@ -786,6 +788,11 @@ async def async_get_config_entry_diagnostics(
     automatic_changed_at = coerce_changed_at_map(
         effective_config.get(OPT_AUTOMATIC_POLLING_CHANGED_AT)
     )
+    own_intervals = sorted(
+        coerce_tracker_poll_interval_mapping(
+            effective_config.get(OPT_TRACKER_POLL_INTERVALS)
+        ).values()
+    )
 
     effective_config_for_diag = dict(effective_config)
     effective_config_for_diag.pop("min_accuracy_threshold", None)
@@ -816,6 +823,9 @@ async def async_get_config_entry_diagnostics(
         effective_config_for_diag[OPT_AUTOMATIC_POLLING_CHANGED_AT] = [REDACTED] * len(
             automatic_changed_at
         )
+    # Keyed by canonical device id: only the values, sorted, never the keys.
+    if OPT_TRACKER_POLL_INTERVALS in effective_config_for_diag:
+        effective_config_for_diag[OPT_TRACKER_POLL_INTERVALS] = list(own_intervals)
 
     if keywords_count:
         effective_config_for_diag[OPT_GOOGLE_HOME_FILTER_KEYWORDS] = [
@@ -869,6 +879,9 @@ async def async_get_config_entry_diagnostics(
         "ignored_devices_count": ignored_count,
         "automatic_polling_disabled_count": len(automatic_off),
         "automatic_polling_enabled_count": len(automatic_on),
+        "tracker_poll_intervals_count": len(own_intervals),
+        "tracker_poll_interval_min": own_intervals[0] if own_intervals else None,
+        "tracker_poll_interval_max": own_intervals[-1] if own_intervals else None,
     }
 
     # --- Device & entity registry counts (anonymized) ---
