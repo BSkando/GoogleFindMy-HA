@@ -2568,7 +2568,7 @@ def fixture_stub_coordinator_factory() -> Callable[..., type[Any]]:
                 return None
 
             def push_updated(
-                self, _ids: list[str]
+                self, _ids: list[str], *, reset_baseline: bool = True
             ) -> None:  # pragma: no cover - optional
                 return None
 

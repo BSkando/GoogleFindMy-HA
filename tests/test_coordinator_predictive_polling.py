@@ -112,10 +112,16 @@ def _prime_cached_devices(
 
 
 @pytest.mark.asyncio
-async def test_predictive_polling_defers_until_predicted_window(
+async def test_prediction_holds_back_only_its_tracker(
     coordinator: GoogleFindMyCoordinator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Imminent updates schedule a short retry with buffer instead of polling immediately."""
+    """An imminent report holds back its own tracker, not the account cycle.
+
+    ``dev-id`` reports every 120 s and its next report is predicted 120 s
+    ahead, within its interval; ``dev-2`` has no history. The account cycle
+    is due. It starts without a short retry and asks ``dev-2`` alone: the
+    prediction blocks ``dev-id`` until the report plus the buffer.
+    """
 
     wall_now = time.time()
     coordinator._device_update_history["dev-id"] = deque(
@@ -123,6 +129,11 @@ async def test_predictive_polling_defers_until_predicted_window(
         maxlen=4,
     )
     _prime_cached_devices(coordinator, wall_now)
+    coordinator._last_device_list = [{"id": "dev-id"}, {"id": "dev-2"}]
+    effective_interval = max(
+        coordinator.location_poll_interval, coordinator.min_poll_interval
+    )
+    coordinator._last_poll_mono = time.monotonic() - effective_interval
     baseline_polls = sum(
         1 for _, name in coordinator.hass.created if name == f"{DOMAIN}.poll_cycle"
     )
@@ -130,7 +141,7 @@ async def test_predictive_polling_defers_until_predicted_window(
     scheduled: list[float] = []
     coordinator._schedule_short_retry = scheduled.append
 
-    poll_cycle = AsyncMock()
+    poll_cycle = AsyncMock(return_value=None)
     coordinator._async_start_poll_cycle = poll_cycle
 
     monkeypatch.setattr(coordinator, "_ensure_service_device_exists", lambda: None)
@@ -147,19 +158,35 @@ async def test_predictive_polling_defers_until_predicted_window(
     )
     monkeypatch.setattr(coordinator, "_store_subentry_snapshots", lambda _snap: None)
 
-    result = await coordinator._async_update_data()
-
-    assert result == []
-    assert scheduled, "Predictive retry should be scheduled when update is imminent"
-    expected_delay = (
-        coordinator._get_predicted_poll_time() - time.time()
-    ) + _PREDICTION_BUFFER_S
-    assert scheduled[0] == pytest.approx(expected_delay, rel=0.1)
-    poll_names = [
-        name for _, name in coordinator.hass.created if name == f"{DOMAIN}.poll_cycle"
+    await coordinator._async_update_data()
+    poll_tasks = [
+        task
+        for task, name in coordinator.hass.created
+        if name == f"{DOMAIN}.poll_cycle"
     ]
-    assert len(poll_names) == baseline_polls
-    assert poll_cycle.await_count == 0
+    assert len(poll_tasks) == baseline_polls + 1
+    await asyncio.wait_for(poll_tasks[-1], timeout=1)
+
+    assert not scheduled
+    assert poll_cycle.await_count == 1
+    asked = [dev["id"] for dev in poll_cycle.await_args.args[0]]
+    assert asked == ["dev-2"]
+
+    # The block ends at the predicted report plus the buffer.
+    now = time.monotonic()
+    blocks = coordinator._predicted_poll_blocks(now)
+    predicted = coordinator._get_predicted_poll_times()["dev-id"]
+    assert set(blocks) == {"dev-id"}
+    assert blocks["dev-id"] == pytest.approx(
+        now + (predicted - time.time()) + _PREDICTION_BUFFER_S, abs=0.5
+    )
+    devices = [{"id": "dev-id"}, {"id": "dev-2"}]
+    assert coordinator._order_due_poll_devices(devices, now) == [{"id": "dev-2"}]
+    # Control: without the prediction the same tracker is due at once, so the
+    # block, not its schedule, held it back.
+    del coordinator._device_update_history["dev-id"]
+    due = [dev["id"] for dev in coordinator._order_due_poll_devices(devices, now)]
+    assert due == ["dev-id", "dev-2"]
 
 
 @pytest.mark.asyncio
@@ -168,7 +195,7 @@ async def test_predictive_overdue_does_not_poll_below_cadence_floor(
 ) -> None:
     """An overdue prediction must not pull polling below the cadence floor.
 
-    Stage 1 makes ``effective_interval`` govern the cadence: predictive
+    ``effective_interval`` governs the cadence: predictive
     pre-fetch no longer fires while ``elapsed < effective_interval``. Here
     ``elapsed == min_poll_interval`` (the API safety floor) but stays below
     ``effective_interval``, so no poll is scheduled even though the device's
@@ -214,7 +241,7 @@ async def test_predictive_overdue_does_not_poll_below_cadence_floor(
         if name == f"{DOMAIN}.poll_cycle"
     ]
     # Below the cadence floor the overdue prediction is suppressed: no poll,
-    # and no short retry is scheduled (that only happens on predictive_block).
+    # and no short retry is scheduled.
     assert len(poll_tasks) == baseline_polls
     assert not short_retries
     assert poll_cycle.await_count == 0
@@ -228,11 +255,8 @@ async def test_predictive_overdue_polls_at_cadence_floor(
 
     Guard companion to the below-floor case: with ``elapsed >= effective_interval``
     the regular cadence branch admits the poll, and this test proves the overdue
-    prediction (``predictive_due``) neither blocks it nor triggers a short retry.
-    The discriminating coverage of the new ``elapsed >= effective_interval`` term
-    on the predictive branch itself lives in the pure-function unit tests
-    (``test_coordinator_update.py``); at integration level ``predictive_block``
-    is not freely settable, so the cadence branch is the only realistic path.
+    prediction neither blocks it nor triggers a short retry: a prediction in the
+    past blocks nothing (``_predicted_poll_blocks``).
     Uses the same ``max(location_poll_interval, min_poll_interval)`` the
     coordinator computes (no magic value).
     """

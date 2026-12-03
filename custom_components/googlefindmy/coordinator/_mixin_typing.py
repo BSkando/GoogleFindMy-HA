@@ -232,6 +232,12 @@ class _MixinBase:
     def effective_tracker_poll_interval(self, device_id: str) -> int:
         raise NotImplementedError
 
+    def _reanchor_poll_schedule(self, dev_id: str, at: float) -> None:
+        raise NotImplementedError
+
+    def _persist_poll_anchors(self) -> None:
+        raise NotImplementedError
+
     def locate_request_counts(self, device_id: str) -> tuple[int, int]:
         raise NotImplementedError
 

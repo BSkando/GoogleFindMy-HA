@@ -50,9 +50,11 @@ from tests.test_coordinator_automatic_polling import (
     _Hass,
 )
 from tests.test_coordinator_poll_cadence_characterization import (
+    _DEVICE_POLL_DELAY_S,
     _REQUEST_DURATION_S,
     _TICK_FRACTION_S,
     _CadenceAPI,
+    _drain,
     _FakeClock,
     _grid,
     _offsets,
@@ -995,3 +997,379 @@ async def test_restore_creates_the_anchor_map_when_missing(
     anchor = coord._poll_anchor_mono.get(_A)
     assert anchor is not None
     assert stamp - 100.0 - _EPS_S <= anchor <= uptime_clock.monotonic() - 100.0
+
+
+# ---------------------------------------------------------------------------
+# Push, the cycle's own answer and the manual locate
+# ---------------------------------------------------------------------------
+
+# A plausible fix; ``last_seen`` is added per request.
+_FIX: dict[str, Any] = {"latitude": 49.89, "longitude": 10.89, "accuracy": 20.0}
+
+
+class _PostFirstFixAPI(_CadenceAPI):
+    """A request that POSTs as it starts, takes ``duration`` and returns a fix."""
+
+    duration = _REQUEST_DURATION_S
+
+    async def async_get_device_location(self, dev_id: str, _dev_name: str) -> Any:
+        self.calls.append((dev_id, self._clock.mono))
+        nova_request_module._notify_request_dispatch()
+        self._clock.advance(self.duration)
+        return {**_FIX, "last_seen": self._clock.wall}
+
+
+def _record_reanchors(
+    monkeypatch: pytest.MonkeyPatch, coord: GoogleFindMyCoordinator
+) -> list[tuple[str, float]]:
+    """Log every anchor a location report sets, and still set it."""
+    calls: list[tuple[str, float]] = []
+    original = coord._reanchor_poll_schedule
+
+    def record(dev_id: str, at: float) -> None:
+        calls.append((dev_id, at))
+        original(dev_id, at)
+
+    monkeypatch.setattr(coord, "_reanchor_poll_schedule", record)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_push_shifts_only_reported_tracker(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """A location push moves the reported tracker's due time to push + x.
+
+    Every other tracker keeps its due time, and the account baseline stays.
+    """
+    coord, clock, _api, start = _setup(
+        monkeypatch, uptime_clock, devices=_ROWS, own={_A: 300, _B: 300}
+    )
+    await _refresh_at(coord, clock, start)
+    before = dict(_anchors(coord))
+    baseline = coord._last_poll_mono
+    assert set(before) == {_A, _B}
+
+    clock.advance_to(start + 100.0)
+    coord.push_updated([_A])
+
+    assert _anchors(coord)[_A] == pytest.approx(start + 100.0, abs=_TOLERANCE_S)
+    assert _anchors(coord)[_B] == before[_B]
+    assert coord._last_poll_mono == baseline
+    # Due times: the reported tracker one interval after the push, the other
+    # one interval after its own attempt.
+    assert _due_ids(coord, before[_B] + 300.0 - _EPS_S) == []
+    assert _due_ids(coord, before[_B] + 300.0) == [_B]
+    assert _due_ids(coord, start + 400.0 - _EPS_S) == [_B]
+    assert _due_ids(coord, start + 400.0) == [_B, _A]
+
+
+@pytest.mark.asyncio
+async def test_push_without_device_ids_moves_no_anchor(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """A push that names no tracker anchors none and stores nothing."""
+    coord, clock, _api, start = _setup(
+        monkeypatch, uptime_clock, devices=_ROWS, own={_A: 300, _B: 300}
+    )
+    await _refresh_at(coord, clock, start)
+    before = dict(_anchors(coord))
+    cache = _AnchorCache()
+    coord._cache = cache
+
+    clock.advance_to(start + 100.0)
+    coord.push_updated(reset_baseline=True)
+    await asyncio.gather(*coord.hass.background)
+
+    assert _anchors(coord) == before
+    assert [key for key, _value in cache.writes if key == _ANCHOR_KEY] == []
+
+
+@pytest.mark.asyncio
+async def test_ack_keeps_tracker_anchor(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """An update without a location keeps the anchor and still marks presence."""
+    coord, clock, _api, start = _setup(
+        monkeypatch, uptime_clock, devices=_ROWS, own={_A: 300, _B: 300}
+    )
+    await _refresh_at(coord, clock, start)
+    before = dict(_anchors(coord))
+
+    clock.advance_to(start + 100.0)
+    coord.push_updated([_A], reset_baseline=False)
+
+    assert _anchors(coord) == before
+    assert coord._present_last_seen[_A] == pytest.approx(clock.mono)
+
+
+@pytest.mark.asyncio
+async def test_push_stores_the_new_anchor(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """A new anchor from a push is stored as a wall-clock epoch at once."""
+    coord, clock, _api, start = _setup(
+        monkeypatch, uptime_clock, devices=_ROWS, own={_A: 300, _B: 300}
+    )
+    await _refresh_at(coord, clock, start)
+    cache = _AnchorCache()
+    coord._cache = cache
+
+    clock.advance_to(start + 100.0)
+    coord.push_updated([_A])
+    await asyncio.gather(*coord.hass.background)
+
+    writes = [value for key, value in cache.writes if key == _ANCHOR_KEY]
+    assert len(writes) == 1
+    assert writes[0][_A] == pytest.approx(clock.wall, abs=_EPS_S)
+
+
+@pytest.mark.asyncio
+async def test_cycle_own_push_keeps_raster(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """The cycle's own answer anchors nothing; each gap stays x.
+
+    Three trackers at x = 300 s; each request POSTs as it starts and answers
+    with a fix r = 31 s later. The anchor is the POST stamp of the attempt,
+    so every tracker is asked again exactly 300 s after its previous POST.
+    The account gate is lowered to 1 s and each refresh runs at a due time,
+    so the schedule alone decides who is asked; the 60 s tick and the
+    account cycle are out of scope here.
+
+    The answer comes before the attempt's own schedule step, which sets the
+    anchor to the POST stamp again; an anchor the answer set would be
+    overwritten before any gap could show it. So the test also asserts that
+    the answer sets no anchor at all.
+
+    The prediction from the report history is switched off: each answer here
+    is a report, and a prediction from reports that only the polls caused
+    holds back the next poll of the same tracker. That effect is older than
+    the per-tracker schedule and has its own tests.
+    """
+    rows = [_TRACKER_ROW, _OTHER_ROW, {"id": "trk-c", "name": "Tag C"}]
+    coord, clock, api, start = _setup(
+        monkeypatch,
+        uptime_clock,
+        _PostFirstFixAPI,
+        devices=rows,
+        own={"trk-a": 300, "trk-b": 300, "trk-c": 300},
+    )
+    api.duration = 31.0
+    coord.location_poll_interval = 1
+    coord.min_poll_interval = 1
+    monkeypatch.setattr(coord, "_get_predicted_poll_times", dict)
+    reanchors = _record_reanchors(monkeypatch, coord)
+
+    await _refresh_at(coord, clock, start)
+    # One cycle asked all three: POSTs at 0, 36 and 72 (r + 5 s delay).
+    posts = [0.0, 31.0 + _DEVICE_POLL_DELAY_S, 2 * (31.0 + _DEVICE_POLL_DELAY_S)]
+    assert [_offsets(api, row["id"], start) for row in rows] == [[t] for t in posts]
+    for k in range(1, 6):
+        for t in posts:
+            await _refresh_at(coord, clock, start + 300.0 * k + t)
+
+    assert reanchors == []
+    for row in rows:
+        times = _offsets(api, row["id"], start)
+        assert len(times) == 6, (row["id"], times)
+        assert _gaps(times) == [pytest.approx(300.0, abs=_TOLERANCE_S)] * 5
+        assert _anchors(coord)[row["id"]] == pytest.approx(
+            start + times[-1], abs=_TOLERANCE_S
+        )
+
+
+@pytest.mark.asyncio
+async def test_manual_locate_anchors_only_its_tracker_on_its_post_stamp(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """A manual locate anchors its own tracker on the POST stamp, not its end.
+
+    The request POSTs as it starts and answers 2.5 s later, so the POST stamp
+    and the end differ. A second anchoring by the update that publishes the
+    answer would move the anchor to the end. The other tracker, the account
+    baseline and the stored anchors of the other tracker stay.
+    """
+    coord, clock, api, start = _setup(
+        monkeypatch,
+        uptime_clock,
+        _PostFirstFixAPI,
+        devices=_ROWS,
+        own={_A: 300, _B: 300},
+        interval=600,
+    )
+    await _refresh_at(coord, clock, start)
+    before = dict(_anchors(coord))
+    baseline = coord._last_poll_mono
+    cache = _AnchorCache()
+    coord._cache = cache
+    reanchors = _record_reanchors(monkeypatch, coord)
+
+    clock.advance_to(start + 100.0)
+    result = await coord.async_locate_device(_A)
+    await _drain(coord)
+
+    post = coord._locate_requested_mono[_A]
+    assert result
+    assert post == pytest.approx(start + 100.0)
+    assert clock.mono == pytest.approx(start + 100.0 + _REQUEST_DURATION_S)
+    assert reanchors == [(_A, post)]
+    assert _anchors(coord)[_A] == post
+    assert _anchors(coord)[_B] == before[_B]
+    assert coord._last_poll_mono == baseline
+    writes = [value for key, value in cache.writes if key == _ANCHOR_KEY]
+    assert len(writes) == 1
+    assert writes[0][_A] == pytest.approx(clock.wall - (clock.mono - post), abs=_EPS_S)
+
+
+@pytest.mark.asyncio
+async def test_manual_locate_due_again_one_tracker_interval_after_its_post(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """x = 300 under an account at 600: due 300 s after the manual POST.
+
+    The anchor and the floor carry the distance; no owner cooldown enters
+    the schedule. The selection decides here: until the wake-up time per
+    account, the request itself waits for the next account cycle.
+    """
+    coord, clock, _api, start = _setup(
+        monkeypatch,
+        uptime_clock,
+        _PostFirstFixAPI,
+        devices=[_TRACKER_ROW],
+        own={_A: 300},
+        interval=600,
+    )
+    await _refresh_at(coord, clock, start)
+
+    clock.advance_to(start + 100.0)
+    assert await coord.async_locate_device(_A)
+    await _drain(coord)
+    post = coord._locate_requested_mono[_A]
+
+    rows = [_TRACKER_ROW]
+    clock.advance_to(post + 300.0 - _EPS_S)
+    assert coord._order_due_poll_devices(rows, clock.mono) == []
+    clock.advance_to(post + 300.0)
+    assert coord._order_due_poll_devices(rows, clock.mono) == rows
+
+
+@pytest.mark.parametrize("account", [360, 86400])
+@pytest.mark.asyncio
+async def test_presence_ttl_ignores_tracker_interval(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock, account: int
+) -> None:
+    """Presence follows the device list (300 s), not any poll interval."""
+    coord, clock, _api, start = _setup(
+        monkeypatch,
+        uptime_clock,
+        devices=[_TRACKER_ROW],
+        own={_A: 86400},
+        interval=account,
+    )
+
+    await _refresh_at(coord, clock, start)
+
+    assert coord._presence_ttl_s == 600
+
+
+@pytest.mark.asyncio
+async def test_force_poll_due_makes_every_tracker_due(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """``force_poll_due`` drops every anchor; the floor still holds."""
+    coord, clock, _api, start = _setup(
+        monkeypatch, uptime_clock, devices=_ROWS, own={_A: 3600, _B: 3600}
+    )
+    await _refresh_at(coord, clock, start)
+    later = start + 120.0
+    assert _due_ids(coord, later) == []
+
+    coord.force_poll_due()
+
+    assert _anchors(coord) == {}
+    assert _due_ids(coord, later) == [_A, _B]
+
+
+@pytest.mark.asyncio
+async def test_purge_device_drops_its_schedule(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """A purged device leaves no anchor and no attempt time behind."""
+    coord, clock, _api, start = _setup(
+        monkeypatch, uptime_clock, devices=_ROWS, own={_A: 300, _B: 300}
+    )
+    await _refresh_at(coord, clock, start)
+    assert {_A, _B} <= set(_anchors(coord))
+
+    coord.purge_device(_A)
+
+    assert _A not in _anchors(coord)
+    assert _A not in _last_sent(coord)
+    assert _B in _anchors(coord)
+    assert _B in _last_sent(coord)
+
+
+@pytest.mark.asyncio
+async def test_push_skips_an_ignored_tracker(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """An ignored tracker is not polled, so a push gives it no anchor."""
+    coord, clock, _api, start = _setup(
+        monkeypatch, uptime_clock, devices=_ROWS, own={_A: 300, _B: 300}
+    )
+    await _refresh_at(coord, clock, start)
+    before = dict(_anchors(coord))
+    monkeypatch.setattr(coord, "_get_ignored_set", lambda: {_A})
+
+    clock.advance_to(start + 100.0)
+    coord.push_updated([_A, _B])
+
+    assert _anchors(coord)[_A] == before[_A]
+    assert _anchors(coord)[_B] == pytest.approx(start + 100.0, abs=_TOLERANCE_S)
+
+
+class _SpamFilter:
+    """A Google Home filter that drops every semantic detection."""
+
+    def should_filter_detection(
+        self, _device_id: str, _semantic_name: str
+    ) -> tuple[bool, None]:
+        return True, None
+
+
+class _PostFirstSemanticAPI(_PostFirstFixAPI):
+    """Like ``_PostFirstFixAPI``, but the fix carries a semantic name."""
+
+    async def async_get_device_location(self, dev_id: str, _dev_name: str) -> Any:
+        fix = await super().async_get_device_location(dev_id, _dev_name)
+        return {**fix, "semantic_name": "Living room speaker"}
+
+
+@pytest.mark.asyncio
+async def test_filtered_manual_locate_still_anchors_on_its_post_stamp(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """A locate the spam filter drops was still answered, so it anchors."""
+    coord, clock, _api, start = _setup(
+        monkeypatch,
+        uptime_clock,
+        _PostFirstSemanticAPI,
+        devices=_ROWS,
+        own={_A: 300, _B: 300},
+        interval=600,
+    )
+    await _refresh_at(coord, clock, start)
+    before = dict(_anchors(coord))
+    monkeypatch.setattr(coord, "_get_google_home_filter", _SpamFilter)
+    reanchors = _record_reanchors(monkeypatch, coord)
+
+    clock.advance_to(start + 100.0)
+    result = await coord.async_locate_device(_A)
+    await _drain(coord)
+
+    post = coord._locate_requested_mono[_A]
+    assert result == {}
+    assert reanchors == [(_A, post)]
+    assert _anchors(coord)[_A] == post
+    assert _anchors(coord)[_B] == before[_B]

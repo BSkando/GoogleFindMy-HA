@@ -561,12 +561,12 @@ async def test_prediction_ignores_switched_off_and_ignored_histories(
     # A tracker without a stored choice is off and must not steer it either.
     coord._device_update_history["dev-no-choice"] = _regular_history(now)
 
-    assert coord._get_predicted_poll_time() is None
+    assert coord._get_predicted_poll_times() == {}
 
     # Control: the same history on a tracker that is on does predict, so the
     # assertion above is not met by a history the predictor rejects anyway.
     coord._device_update_history["dev-on"] = _regular_history(now)
-    assert coord._get_predicted_poll_time() == pytest.approx(now + 30.0)
+    assert coord._get_predicted_poll_times() == {"dev-on": pytest.approx(now + 30.0)}
 
 
 # ---------------------------------------------------------------------------

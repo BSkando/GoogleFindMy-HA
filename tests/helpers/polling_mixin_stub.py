@@ -8,7 +8,7 @@ PR 1.A.3 (Phase 2, AP-B): exercise the simple polling mixin methods
 ``_apply_report_type_cooldown``, ``is_polling``,
 ``get_fcm_acquire_duration_seconds``, ``get_last_poll_duration_seconds``,
 ``_clear_fcm_deferral``, ``_nudge_fcm_supervisor``,
-``_get_predicted_poll_time``, ``_note_push_transport_problem``,
+``_get_predicted_poll_times``, ``_note_push_transport_problem``,
 ``force_poll_due``) without the full coordinator. ``_MixinBase`` is
 runtime-empty, so a minimal subclass seeds every attribute the mixin reads
 and pre-mocks cross-mixin methods (``_entry_id``, ``get_metric``,
@@ -120,7 +120,7 @@ class PollingStub(PollingOperations):
         self._get_duration = MagicMock(return_value=None)
         self.async_set_updated_data = MagicMock(return_value=None)
         self._reindex_poll_targets_from_device_registry = MagicMock(return_value=None)
-        # Owned by the main coordinator; read by ``_get_predicted_poll_time``.
+        # Owned by the main coordinator; read by ``_get_predicted_poll_times``.
         self._get_ignored_set = MagicMock(return_value=set())
         self.is_automatic_polling_enabled = MagicMock(return_value=True)
 

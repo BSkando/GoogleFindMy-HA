@@ -114,6 +114,9 @@ class LocateStub(LocateOperations):
         self.claim_report_for_tally = MagicMock(return_value=True)
         self.note_error = MagicMock(return_value=None)
         self.push_updated = MagicMock(return_value=None)
+        # Owned by the polling mixin; a manual locate anchors its tracker.
+        self._reanchor_poll_schedule = MagicMock(return_value=None)
+        self._persist_poll_anchors = MagicMock(return_value=None)
         self._short_error_message = MagicMock(return_value="short-err")
         self._async_save_sound_uuids = AsyncMock(return_value=None)
         self.async_set_updated_data = MagicMock(return_value=None)

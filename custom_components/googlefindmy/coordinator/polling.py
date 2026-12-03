@@ -24,7 +24,7 @@ Methods moved here:
 - _is_fcm_ready_soft: Check if push transport appears ready
 - _note_fcm_deferral: Escalation timeline for FCM not ready
 - _clear_fcm_deferral: Clear escalation on FCM ready
-- _get_predicted_poll_time: Predict next update time
+- _get_predicted_poll_times: Predict the next update time of each tracker
 - _note_push_transport_problem: Enter cooldown after push failure
 - force_poll_due: Force next poll immediately
 """
@@ -1266,8 +1266,12 @@ class PollingOperations(_MixinBase):
             pass
 
     # -------------------- Poll timing prediction --------------------
-    def _get_predicted_poll_time(self) -> float | None:
-        """Predict the earliest next update time based on device histories.
+    def _get_predicted_poll_times(self) -> dict[str, float]:
+        """Predict the next update time of each tracker from its history.
+
+        Returns a wall-clock time per tracker id. A tracker with fewer than
+        two updates, or with intervals that scatter by more than 300 s, has
+        no prediction.
 
         The histories of ignored trackers and of trackers whose automatic
         location requests are switched off (#242) are skipped. Both sets are read
@@ -1278,10 +1282,10 @@ class PollingOperations(_MixinBase):
 
         history_store = getattr(self, "_device_update_history", None)
         if not history_store:
-            return None
+            return {}
 
         excluded = self._get_ignored_set()
-        predictions: list[float] = []
+        predictions: dict[str, float] = {}
 
         for dev_id, history in history_store.items():
             if dev_id in excluded or not self.is_automatic_polling_enabled(dev_id):
@@ -1297,12 +1301,32 @@ class PollingOperations(_MixinBase):
             if len(intervals) >= 2 and stdev(intervals) > 300:
                 continue
 
-            predictions.append(history[-1] + avg_interval)
+            predictions[dev_id] = history[-1] + avg_interval
 
+        return predictions
+
+    def _predicted_poll_blocks(self, now: float) -> dict[str, float]:
+        """Return the end of the prediction block of each tracker.
+
+        A tracker whose next report is predicted within its own interval
+        is not asked before ``_PREDICTION_BUFFER_S`` after the prediction:
+        the report is likely to answer what the request would ask. The
+        block holds back only that tracker. ``now`` is a reading of the
+        monotonic clock; the wall-clock prediction is moved onto it by its
+        distance from the present. A prediction in the past or beyond the
+        tracker's interval blocks nothing.
+        """
+        predictions = self._get_predicted_poll_times()
         if not predictions:
-            return None
-
-        return min(predictions)
+            return {}
+        wall_now = time.time()
+        blocks: dict[str, float] = {}
+        for dev_id, predicted in predictions.items():
+            time_until = predicted - wall_now
+            interval = float(self.effective_tracker_poll_interval(dev_id))
+            if 0 < time_until <= interval:
+                blocks[dev_id] = now + time_until + _PREDICTION_BUFFER_S
+        return blocks
 
     # -------------------- Push transport error handling --------------------
     def _note_push_transport_problem(self, cooldown_s: int = 90) -> None:
@@ -1636,36 +1660,18 @@ class PollingOperations(_MixinBase):
                     self._last_list_poll_mono = list_check_mono
                     fresh_list_ids = {dev["id"] for dev in filtered_devices}
 
-            # Presence TTL derives from the effective poll cadence
             effective_interval = max(
                 self.location_poll_interval, self.min_poll_interval
             )
-            self._presence_ttl_s = _calculate_presence_ttl_impl(effective_interval, 120)
+            # Presence is fed by the device list, pushes and manual locates,
+            # not by the poll cadence, so its lifetime follows the device
+            # list, which refreshes every DEVICE_LIST_POLL_INTERVAL seconds in
+            # every account. A long tracker interval must not keep a tracker
+            # that was removed at Google present for days.
+            self._presence_ttl_s = _calculate_presence_ttl_impl(
+                DEVICE_LIST_POLL_INTERVAL, 120
+            )
             now_mono = time.monotonic()
-
-            predicted_target = self._get_predicted_poll_time()
-            predictive_due = False
-            predictive_block = False
-            if predicted_target is not None:
-                wall_now = time.time()
-                time_until = predicted_target - wall_now
-
-                if 0 < time_until <= effective_interval:
-                    delay = time_until + _PREDICTION_BUFFER_S
-                    _LOGGER.debug(
-                        "Predictive polling: update expected in %.1fs; scheduling retry in %.1fs (buffer=%ss)",
-                        time_until,
-                        delay,
-                        _PREDICTION_BUFFER_S,
-                    )
-                    self._schedule_short_retry(delay)
-                    predictive_block = True
-                elif time_until <= 0:
-                    _LOGGER.debug(
-                        "Predictive polling: update overdue by %.1fs; polling now if limits allow.",
-                        abs(time_until),
-                    )
-                    predictive_due = True
 
             # Cold-start guard: if the very first seen list is empty, treat it as transient
             if not filtered_devices and self._last_nonempty_wall == 0.0:
@@ -1854,9 +1860,9 @@ class PollingOperations(_MixinBase):
                 self._last_transient_auth_error = None
 
             # Keep the trackers that are due by their own schedule, in due
-            # order (``_order_due_poll_devices``). The per-device poll cooldown
-            # after a throttled report enters as a block: it still holds a
-            # tracker back, and it never moves the schedule.
+            # order (``_order_due_poll_devices``). A report predicted within a
+            # tracker's interval enters as a block of that tracker only: it
+            # holds the tracker back and never moves its schedule.
             if devices_to_poll:
                 devices_to_poll = self._order_due_poll_devices(
                     devices_to_poll, now_mono
@@ -1873,15 +1879,11 @@ class PollingOperations(_MixinBase):
             )
 
             elapsed_since_poll = now_mono - self._last_poll_mono
-            hard_limit_passed = elapsed_since_poll >= self.min_poll_interval
 
             # Use helper to determine if poll cycle is due
             due = _is_poll_cycle_due_impl(
                 elapsed=elapsed_since_poll,
                 effective_interval=effective_interval,
-                predictive_block=predictive_block,
-                predictive_due=predictive_due,
-                hard_limit_passed=hard_limit_passed,
                 is_cold_start=is_cold_start,
             )
             if self._poll_cycle_teardown:
@@ -2075,13 +2077,18 @@ class PollingOperations(_MixinBase):
         Each device runs on its own schedule
         (``coordinator/helpers/poll_schedule.py``): due one interval
         (``effective_tracker_poll_interval``) after its anchor, never sooner
-        than ``min_poll_interval`` after its last attempt, and not before its
-        poll cooldown ends. A device without an anchor is due at once. Equal
-        due times keep the order of ``devices``.
+        than ``min_poll_interval`` after its last attempt, and not before the
+        block from its predicted report ends (``_predicted_poll_blocks``). A
+        device without an anchor is due at once. Equal due times keep the
+        order of ``devices``.
+
+        The cooldown a manual locate writes to ``_device_poll_cooldown_until``
+        is not read here: after a manual locate the new anchor and the floor
+        keep the distance.
         """
         anchors = self._poll_schedule_map("_poll_anchor_mono")
         last_sent = self._poll_schedule_map("_poll_last_sent_mono")
-        cooldowns = getattr(self, "_device_poll_cooldown_until", None) or {}
+        blocks = self._predicted_poll_blocks(now)
         by_id: dict[str, dict[str, Any]] = {}
         candidates: list[PollCandidate] = []
         for dev in devices:
@@ -2096,7 +2103,7 @@ class PollingOperations(_MixinBase):
                     interval=float(self.effective_tracker_poll_interval(dev_id)),
                     last_sent=last_sent.get(dev_id),
                     floor=float(self.min_poll_interval),
-                    blocked_until=cooldowns.get(dev_id),
+                    blocked_until=blocks.get(dev_id),
                 )
             )
         return [by_id[dev_id] for dev_id in order_due_devices(candidates, now)]
@@ -2119,6 +2126,22 @@ class PollingOperations(_MixinBase):
         last_sent = self._poll_schedule_map("_poll_last_sent_mono")
         anchors[dev_id] = advance_anchor(anchors.get(dev_id), sent_at, interval, 0.0)
         last_sent[dev_id] = sent_at
+
+    def _reanchor_poll_schedule(self, dev_id: str, at: float) -> None:
+        """Anchor the schedule of ``dev_id`` on a location report at ``at``.
+
+        A report (a push that carries a location, a successful manual
+        locate) answers what the next automatic request would ask, so the
+        next one is due one interval after the report. Only the anchor
+        moves: the time of the last attempt, from which the floor counts,
+        stays, because a report is not an attempt of the cycle. ``at`` is a
+        reading of the monotonic clock. The caller stores the anchors
+        (``_persist_poll_anchors``) once it has anchored every tracker of
+        the report.
+        """
+        interval = float(self.effective_tracker_poll_interval(dev_id))
+        anchors = self._poll_schedule_map("_poll_anchor_mono")
+        anchors[dev_id] = advance_anchor(anchors.get(dev_id), at, interval, 0.0)
 
     def _persist_poll_anchors(self) -> None:
         """Store the anchor of each tracker for the next start.
@@ -2767,7 +2790,11 @@ class PollingOperations(_MixinBase):
                         _any_device_got_data = True
 
                         # Immediate per-device update for more responsive UI during long poll cycles.
-                        self.push_updated([dev_id])
+                        # The cycle anchors its own answer at the end of the
+                        # attempt (``_advance_poll_schedule``); anchoring it
+                        # here on the answer time would stretch every gap by
+                        # the duration of the request.
+                        self.push_updated([dev_id], reset_baseline=False)
 
                     except TimeoutError as terr:
                         if self.is_fcm_connected:

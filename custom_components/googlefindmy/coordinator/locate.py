@@ -68,6 +68,7 @@ from .helpers.locate_clock import (
     ensure_locate_stamps,
     stamp_on_dispatch,
 )
+from .helpers.poll_schedule import finite_or_none
 from .ring_sessions import RingEvent, RingSessions, WaitResult
 
 if TYPE_CHECKING:
@@ -341,6 +342,22 @@ class LocateOperations(_MixinBase):
             return False
         return True
 
+    def _reanchor_on_manual_locate(self, device_id: str) -> None:
+        """Anchor the automatic schedule of ``device_id`` on this manual locate.
+
+        The anchor is the POST stamp of the request (``_locate_requested_mono``),
+        the moment Google was asked; without a usable stamp it is now. The
+        caller then publishes with ``push_updated(..., reset_baseline=False)``:
+        anchoring again there would move the schedule to the end of the
+        request, later by the request's duration.
+        """
+        stamps = getattr(self, "_locate_requested_mono", None) or {}
+        stamp = finite_or_none(stamps.get(device_id))
+        self._reanchor_poll_schedule(
+            device_id, stamp if stamp is not None else time.monotonic()
+        )
+        self._persist_poll_anchors()
+
     # ---------------------------- Passthrough API ---------------------------
     async def async_locate_device(self, device_id: str) -> dict[str, Any]:
         """Locate a device using the native async API (no executor).
@@ -370,7 +387,9 @@ class LocateOperations(_MixinBase):
             - Mirror the Google Home spam filter used by the polling path.
             - Preserve previous coordinates for semantic-only locations.
             - Validate coordinates/accuracy and apply significance gating.
-            - Push a fresh snapshot via `push_updated([device_id])`.
+            - Anchor the tracker's poll schedule on the POST stamp of this
+              locate, then push a fresh snapshot via
+              `push_updated([device_id], reset_baseline=False)`.
         """
         # Import helpers lazily to avoid circular imports
         from .helpers.cache import sanitize_decoder_row as _sanitize_decoder_row
@@ -523,10 +542,11 @@ class LocateOperations(_MixinBase):
                                 "Filtering out Google Home spam detection for %s (manual locate)",
                                 name,
                             )
-                            # Successful but filtered: reset baseline, clear cooldown, and refresh UI.
-                            self._last_poll_mono = time.monotonic()
+                            # Successful but filtered: anchor the schedule on this
+                            # request, clear cooldown, and refresh UI.
+                            self._reanchor_on_manual_locate(device_id)
                             self._locate_cooldown_until.pop(device_id, None)
-                            self.push_updated([device_id])
+                            self.push_updated([device_id], reset_baseline=False)
                             return {}
                         if replacement_attrs:
                             prev_location = self._device_location_data.get(device_id)
@@ -629,11 +649,11 @@ class LocateOperations(_MixinBase):
                 self.update_device_cache(device_id, slot)
 
                 # Successful manual locate:
-                # - reset poll baseline,
+                # - anchor the automatic schedule of this tracker on the request,
                 # - set a per-device poll cooldown (owner purge window) using a dynamic guess
-                #   clamped into guardrails,
+                #   clamped into guardrails; the poll cycle no longer reads it,
                 # - set the same cooldown for manual locate button to avoid spamming.
-                self._last_poll_mono = time.monotonic()
+                self._reanchor_on_manual_locate(device_id)
                 dynamic_guess = max(
                     float(DEFAULT_MIN_POLL_INTERVAL), float(self.location_poll_interval)
                 )
@@ -654,7 +674,7 @@ class LocateOperations(_MixinBase):
                 # Touch presence for the device (a fresh interaction implies it exists)
                 self._present_last_seen[device_id] = now_mono
 
-                self.push_updated([device_id])
+                self.push_updated([device_id], reset_baseline=False)
                 return location_data or {}
             except SpotAuthPermanentError as auth_err:
                 self._set_auth_state(

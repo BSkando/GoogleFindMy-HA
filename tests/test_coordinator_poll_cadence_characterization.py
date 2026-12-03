@@ -333,10 +333,16 @@ async def test_cadence_today_account_intervals(
     )
 
 
-async def test_cadence_today_push_reset_moves_the_next_poll(
+async def test_cadence_push_without_device_ids_moves_no_poll(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
 ) -> None:
-    """A push with ``reset_baseline`` restarts the interval from the push."""
+    """A push without device ids moves no schedule.
+
+    Before the per-tracker schedule such a push reset the baseline of the
+    whole account and moved both trackers to 540. A location report now
+    anchors only the trackers it names; a push that names none reports no
+    tracker and leaves every schedule and the account baseline as it was.
+    """
     start = uptime_clock.start + _TICK_FRACTION_S
     clock = _FakeClock(start)
     api = _CadenceAPI(clock)
@@ -347,13 +353,10 @@ async def test_cadence_today_push_reset_moves_the_next_poll(
     coord.push_updated(reset_baseline=True)
     await _run(coord, clock, _grid(start + 240, start + 720))
 
-    # Without the push: 0, 360, 720. With it: due at 200 + 300 = 500,
-    # first tick at or after that is 540. The baseline belongs to the whole
-    # account, so the push moves the tracker it did not report on as well.
-    assert _offsets(api, "trk-a", start) == [0.0, 540.0]
+    # As without the push: 0, 360, 720.
+    assert _offsets(api, "trk-a", start) == [0.0, 360.0, 720.0]
     assert _offsets(api, "trk-b", start) == [
-        _SECOND_TRACKER_LAG_S,
-        540.0 + _SECOND_TRACKER_LAG_S,
+        t + _SECOND_TRACKER_LAG_S for t in [0.0, 360.0, 720.0]
     ]
 
 
@@ -424,22 +427,40 @@ _MANUAL_AT_S = 200.0
 # The owner cooldown of a manual locate is clamped into
 # [_COOLDOWN_OWNER_MIN_S, _COOLDOWN_OWNER_MAX_S] of coordinator/locate.py.
 _MANUAL_COOLDOWN_MAX_S = 600.0
-# Polls of trk-a before the manual locate, and the first poll after it.
-_MANUAL_BEFORE = {60: [0.0, 120.0], 300: [0.0], 900: [0.0]}
-_MANUAL_FIRST_AFTER = {60: 300.0, 300: 540.0, 900: 1140.0}
-_MANUAL_SPACING_S = {60: 120, 300: 360, 900: 960}
+# Requests of both trackers over the window, the manual locate of trk-a at
+# 200 included. The account cycle keeps its own grid: the manual locate no
+# longer moves its baseline. trk-a is due one interval after the POST stamp
+# of the manual locate (202.5) and is asked by the first cycle at or after
+# that; trk-b keeps its schedule and is asked alone, and so first, in a
+# cycle that finds trk-a not yet due. With 900 s the next cycle after trk-a
+# is due (1102.5) starts only at 1860, after the window: until the wake-up
+# per account, a tracker waits for the account cycle.
+_MANUAL_OFFSETS_A = {
+    60: [0.0, 120.0, 200.0, *[float(t) for t in range(360, 1801, 120)]],
+    300: [0.0, 200.0, 720.0, 1080.0, 1440.0, 1800.0],
+    900: [0.0, 200.0],
+}
+_MANUAL_OFFSETS_B = {
+    60: [2.5, 122.5, 240.0, *[float(t) + 2.5 for t in range(360, 1801, 120)]],
+    300: [2.5, 360.0, 722.5, 1082.5, 1442.5, 1802.5],
+    900: [2.5, 960.0],
+}
+# End of the last cycle before the manual locate; the locate leaves it.
+_MANUAL_BASELINE_S = {60: 125.0, 300: 5.0, 900: 5.0}
 
 
-@pytest.mark.parametrize("interval", sorted(_MANUAL_FIRST_AFTER))
-async def test_cadence_today_manual_locate_resets_the_account_baseline(
+@pytest.mark.parametrize("interval", sorted(_MANUAL_OFFSETS_A))
+async def test_cadence_manual_locate_anchors_only_its_tracker(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock, interval: int
 ) -> None:
-    """A successful manual locate restarts the interval of the whole account.
+    """A successful manual locate anchors its own tracker on its POST stamp.
 
-    The locate stamps ``_last_poll_mono`` at its end and sets a per-device
-    cooldown of ``clamp(max(60, x), 60, 600)``. That cooldown never ends after
-    the new baseline is due, so today it does not move the cadence; the next
-    automatic poll follows the baseline alone, for both trackers.
+    Before the per-tracker schedule it stamped ``_last_poll_mono`` and moved
+    both trackers. Now only the anchor of the located tracker moves, to the
+    POST stamp of the request; the account baseline and the other tracker
+    keep theirs. The per-device cooldown of ``clamp(max(60, x), 60, 600)`` is
+    still written (removed with the locate guards), but the poll cycle no
+    longer reads it.
     """
     start = uptime_clock.start + _TICK_FRACTION_S
     clock = _FakeClock(start)
@@ -456,7 +477,8 @@ async def test_cadence_today_manual_locate_resets_the_account_baseline(
     manual_end = start + _MANUAL_AT_S + _REQUEST_DURATION_S
     cooldown_end = manual_end + min(float(interval), _MANUAL_COOLDOWN_MAX_S)
     assert result
-    assert coord._last_poll_mono == pytest.approx(manual_end)
+    assert coord._last_poll_mono == pytest.approx(start + _MANUAL_BASELINE_S[interval])
+    assert coord._poll_anchor_mono["trk-a"] == pytest.approx(manual_end)
     assert coord._device_poll_cooldown_until == {"trk-a": pytest.approx(cooldown_end)}
     assert coord._locate_cooldown_until == {"trk-a": pytest.approx(cooldown_end)}
     # The POST stamp of the manual locate (helpers/locate_clock.py) reads the
@@ -466,19 +488,8 @@ async def test_cadence_today_manual_locate_resets_the_account_baseline(
 
     await _run(coord, clock, _grid(start + 240, start + _WINDOW_S))
 
-    after = [
-        float(t)
-        for t in range(
-            int(_MANUAL_FIRST_AFTER[interval]),
-            int(_WINDOW_S) + 1,
-            _MANUAL_SPACING_S[interval],
-        )
-    ]
-    before = _MANUAL_BEFORE[interval]
-    assert _offsets(api, "trk-a", start) == [*before, _MANUAL_AT_S, *after]
-    assert _offsets(api, "trk-b", start) == [
-        t + _SECOND_TRACKER_LAG_S for t in [*before, *after]
-    ]
+    assert _offsets(api, "trk-a", start) == _MANUAL_OFFSETS_A[interval]
+    assert _offsets(api, "trk-b", start) == _MANUAL_OFFSETS_B[interval]
 
 
 # A phone listed without a canonical ID: its automatic request is the phone

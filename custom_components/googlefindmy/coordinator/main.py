@@ -2354,7 +2354,9 @@ class GoogleFindMyCoordinator(
             cached.get("last_updated", 0) if isinstance(cached, Mapping) else 0
         )
         age = max(0.0, wall_now - float(last_updated_ts))
-        entry["status"] = determine_location_status(age, self.location_poll_interval)
+        entry["status"] = determine_location_status(
+            age, self.effective_tracker_poll_interval(dev_id)
+        )
         return True
 
     def _build_snapshot_from_cache(
@@ -3323,13 +3325,18 @@ class GoogleFindMyCoordinator(
 
         This **does not** trigger a poll. It:
         - Immediately pushes cache state to entities via `async_set_updated_data()`.
-        - Optionally resets the internal poll baseline to 'now' to prevent an immediate
-          re-poll when push-driven updates arrive (`reset_baseline=True` by default).
+        - With `reset_baseline=True` (default) anchors the schedule of each
+          reported tracker on now, so its next automatic request is due one
+          interval after this report; other trackers keep their schedule, and
+          without `device_ids` no schedule moves.
         - Optionally limits the snapshot to `device_ids`; otherwise includes all known devices.
 
         Args:
             device_ids: An optional list of device IDs to include in the update.
-            reset_baseline: If True (default), reset the scheduler baseline to now.
+            reset_baseline: True if the push carries a new location of the
+                reported trackers. False for an update that carries none or
+                anchors elsewhere: the cycle's own answer, a manual locate,
+                an acknowledgement without coordinates.
         """
         if not self._is_on_hass_loop():
             self._run_on_hass_loop(
@@ -3339,8 +3346,20 @@ class GoogleFindMyCoordinator(
 
         wall_now = time.time()
         self._set_fcm_status(FcmStatus.CONNECTED)
+        ignored = self._get_ignored_set()
+        now_mono = time.monotonic()
+
+        # A location report anchors only the trackers it reports; an ignored
+        # tracker is not polled and gets no anchor.
         if reset_baseline:
-            self._last_poll_mono = time.monotonic()  # optional: reset poll timer
+            reanchored = False
+            for dev_id in device_ids or ():
+                if dev_id in ignored:
+                    continue
+                self._reanchor_poll_schedule(dev_id, now_mono)
+                reanchored = True
+            if reanchored:
+                self._persist_poll_anchors()
 
         # Choose device ids for the snapshot
         name_cache = self._ensure_device_name_cache()
@@ -3352,11 +3371,9 @@ class GoogleFindMyCoordinator(
             ids = list({*name_cache.keys(), *self._device_location_data.keys()})
 
         # Apply ignore filter first to avoid touching presence for ignored devices.
-        ignored = self._get_ignored_set()
         ids = [d for d in ids if d not in ignored]
 
         # Touch presence timestamps for pushed devices (keeps presence stable)
-        now_mono = time.monotonic()
         for dev_id in ids:
             self._present_last_seen[dev_id] = now_mono
 

@@ -34,6 +34,9 @@ Precise fan-out (debounce with routing context)
 * We debounce per **(entry_id, device_id)**:
     - `_pending[(entry_id, device_id)]` holds the latest decoded payload **plus** the
       routed target entry set.
+    - `_pending_anchor[(entry_id, device_id)]` says whether any push in the
+      window carried a real location; it decides whether the coordinator
+      anchors the tracker's poll schedule (an acknowledgement does not).
     - `_schedule_flush(entry_id, device_id)` (re)starts a short timer (default 250 ms).
     - `_flush(entry_id, device_id)` fans the coalesced payload out only to coordinators
       for the routed entries (no broadcast).
@@ -423,6 +426,12 @@ class FcmReceiverHA:
         * `async_stop()` gracefully shuts down **all** supervisors/clients.
         * `request_stop()` signals a stop without awaiting.
     """
+
+    # Whether a push in the debounce window carried a real location, keyed
+    # like ``_pending``. Created by ``_pending_anchor_map``. Not in the
+    # payload: ``_pending`` keeps only the last payload, and a later
+    # acknowledgement must not drop the flag.
+    _pending_anchor: dict[tuple[str, str], bool]
 
     # -------------------- Construction & shared constants --------------------
 
@@ -3066,11 +3075,19 @@ class FcmReceiverHA:
         except Exception:
             pass
 
-    async def _notify_coordinator(self, coordinator: Any, device_id: str) -> None:
-        """Notify coordinator about updated payload."""
+    async def _notify_coordinator(
+        self, coordinator: Any, device_id: str, *, anchor: bool
+    ) -> None:
+        """Notify coordinator about updated payload.
+
+        ``anchor`` is True if the pushes behind this payload carried a real
+        location; only then does the coordinator anchor the tracker's poll
+        schedule. An acknowledgement or a semantic row still updates the
+        entities and presence.
+        """
         push = getattr(coordinator, "push_updated", None)
         if callable(push):
-            push([device_id])
+            push([device_id], reset_baseline=anchor)
             return
 
         await coordinator.async_request_refresh()
@@ -3310,7 +3327,7 @@ class FcmReceiverHA:
         enable precise fan-out in `_flush(...)`.
         """
         try:
-            location_data = await self._decode_background_location_async(
+            location_data, anchor = await self._decode_background_update_async(
                 entry_id, hex_string
             )
             if not location_data:
@@ -3331,6 +3348,10 @@ class FcmReceiverHA:
             # Store the payload and the full routing target set (may be None for broadcast fallback)
             self._pending[key] = payload
             self._pending_targets[key] = set(target_entries) if target_entries else None
+            # OR over the window: an acknowledgement after a location report
+            # replaces the payload but must keep the anchor.
+            pending_anchor = self._pending_anchor_map()
+            pending_anchor[key] = pending_anchor.get(key, False) or anchor
 
             self._schedule_flush(key)
 
@@ -3340,6 +3361,18 @@ class FcmReceiverHA:
                 canonic_id,
                 describe_exception(err),
             )
+
+    def _pending_anchor_map(self) -> dict[tuple[str, str], bool]:
+        """Return ``_pending_anchor``, created if missing.
+
+        Created lazily for receivers built via ``__new__`` in tests. A key
+        that is missing counts as False.
+        """
+        mapping = getattr(self, "_pending_anchor", None)
+        if not isinstance(mapping, dict):
+            mapping = {}
+            self._pending_anchor = mapping
+        return mapping
 
     def _schedule_flush(self, key: tuple[str, str]) -> None:
         """(Re)schedule a short debounce before fanning out updates for (entry, device)."""
@@ -3375,6 +3408,9 @@ class FcmReceiverHA:
         """
         payload = self._pending.pop(key, None)
         entries = self._pending_targets.pop(key, None)
+        # Taken before the early return, or a leftover True would join a
+        # later window by OR and anchor on an acknowledgement.
+        anchor = self._pending_anchor_map().pop(key, False)
         self._flush_tasks.pop(key, None)
         if not payload:
             return
@@ -3400,7 +3436,7 @@ class FcmReceiverHA:
                 if coordinator_payload.get("is_own_report") is False:
                     self._record_crowd_source_stat(coordinator)
 
-                await self._notify_coordinator(coordinator, key[1])
+                await self._notify_coordinator(coordinator, key[1], anchor=anchor)
 
             except Exception as err:
                 _LOGGER.debug(
@@ -3481,10 +3517,24 @@ class FcmReceiverHA:
                     describe_exception(err),
                 )
 
-    async def _decode_background_location_async(  # noqa: PLR0911, PLR0912
+    async def _decode_background_location_async(
         self, entry_id: str, hex_string: str
     ) -> JSONDict:
+        """Decode background location; the payload of ``_decode_background_update_async``."""
+        payload, _anchor = await self._decode_background_update_async(
+            entry_id, hex_string
+        )
+        return payload
+
+    async def _decode_background_update_async(  # noqa: PLR0911, PLR0912
+        self, entry_id: str, hex_string: str
+    ) -> tuple[JSONDict, bool]:
         """Decode background location using protobuf decoders.
+
+        Returns the best record of the answer and whether the answer carried
+        a real location. The flag reads the whole answer, not the best
+        record: a semantic row with a newer ``last_seen`` can win the best
+        record over a coordinate. ``({}, False)`` when nothing was decoded.
 
         P1 fixes applied:
         - Protobuf parsing offloaded to executor (non-blocking)
@@ -3501,7 +3551,7 @@ class FcmReceiverHA:
                     "No cache instance available for entry %s during background decrypt",
                     entry_id,
                 )
-                return {}
+                return {}, False
 
             # P1-2: Use scoped context manager for proper cleanup
             with self._scoped_cache_provider(lambda: cache):
@@ -3521,7 +3571,7 @@ class FcmReceiverHA:
                     self._note_decrypt_failure_for_entry(
                         entry_id, stale=False, error=gap_err
                     )
-                    return {}
+                    return {}, False
                 except StaleOwnerKeyError as stale_err:
                     _LOGGER.info(
                         "Background location update skipped (stale tracker key) for "
@@ -3531,7 +3581,7 @@ class FcmReceiverHA:
                     self._note_decrypt_failure_for_entry(
                         entry_id, stale=True, error=stale_err
                     )
-                    return {}
+                    return {}, False
                 except DecryptionError as dec_err:
                     _LOGGER.warning(
                         "Background location decryption failed for entry %s: %s. "
@@ -3542,7 +3592,7 @@ class FcmReceiverHA:
                     self._note_decrypt_failure_for_entry(
                         entry_id, stale=False, error=dec_err
                     )
-                    return {}
+                    return {}, False
                 except OwnerKeyLookupTransientError as transient_err:
                     # A transient owner-key lookup miss (partial/trailers-only
                     # server response, transport failure, otherwise unclassified
@@ -3558,7 +3608,7 @@ class FcmReceiverHA:
                         entry_id,
                         transient_err,
                     )
-                    return {}
+                    return {}, False
                 except InvalidTag:
                     _LOGGER.warning(
                         "Background location decryption auth failed (InvalidTag) "
@@ -3566,13 +3616,13 @@ class FcmReceiverHA:
                         "will retry on next update.",
                         entry_id,
                     )
-                    return {}
+                    return {}, False
 
             locations: list[JSONDict] = (
                 raw_locations if raw_locations is not None else []
             )
             if not locations:
-                return {}
+                return {}, False
 
             # Clear the shared reauth budget only on positive proof: at least one
             # *authenticated* coordinate report. Truthy-but-unauthenticated rows --
@@ -3618,13 +3668,14 @@ class FcmReceiverHA:
                     best_record = record
                     best_key = key
 
-            return dict(best_record) if best_record is not None else dict(locations[0])
+            best = dict(best_record) if best_record is not None else dict(locations[0])
+            return best, any_real_location_record(locations)
         except Exception as err:  # noqa: BLE001
             _LOGGER.error(
                 "Failed to decode background location data: %s",
                 describe_exception(err),
             )
-            return {}
+            return {}, False
 
     # -------------------- Credentials & stop --------------------
 
@@ -4114,9 +4165,11 @@ class FcmReceiverHA:
             for key in (*self._pending, *self._pending_targets)
             if key[0] == entry_id
         }
-        for key in pending_keys:
+        pending_anchor = self._pending_anchor_map()
+        for key in pending_keys | {key for key in pending_anchor if key[0] == entry_id}:
             self._pending.pop(key, None)
             self._pending_targets.pop(key, None)
+            pending_anchor.pop(key, None)
 
         # Drop this entry from the target sets of flushes keyed by other
         # entries. Keys owned by this entry were already removed above, so any
@@ -4131,6 +4184,7 @@ class FcmReceiverHA:
             # No recipients left: cancel and drop the orphaned flush.
             self._pending_targets.pop(key, None)
             self._pending.pop(key, None)
+            pending_anchor.pop(key, None)
             task = self._flush_tasks.pop(key, None)
             if task is not None:
                 task.cancel()

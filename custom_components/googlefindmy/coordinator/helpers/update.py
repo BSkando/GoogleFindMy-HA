@@ -216,30 +216,23 @@ def calculate_presence_ttl(
     return max(2 * effective_interval, min_ttl)
 
 
-def is_poll_cycle_due(  # noqa: PLR0917
+def is_poll_cycle_due(
     elapsed: float,
     effective_interval: float,
-    predictive_block: bool,
-    predictive_due: bool,
-    hard_limit_passed: bool,
     is_cold_start: bool,
 ) -> bool:
     """Determine if a poll cycle should be triggered.
 
     Poll is due when:
     1. Cold start (first poll with no location data) - always due
-    2. Elapsed time >= effective_interval AND not predictively blocked
-    3. Predictive due AND hard limit passed AND elapsed >= effective_interval
-       (min_poll_interval alone no longer triggers a poll below the chosen
-       cadence; effective_interval governs the cadence, min_poll_interval
-       stays a pure API safety floor)
+    2. Elapsed time >= effective_interval
+
+    A predicted report does not enter here: it holds back only the
+    tracker it is predicted for, as a block in that tracker's schedule.
 
     Args:
         elapsed: Time since last poll in seconds.
         effective_interval: Target poll interval in seconds.
-        predictive_block: Whether predictive polling has blocked this cycle.
-        predictive_due: Whether predictive polling indicates due.
-        hard_limit_passed: Whether minimum poll interval has passed.
         is_cold_start: Whether this is a cold start (no location data).
 
     Returns:
@@ -249,17 +242,4 @@ def is_poll_cycle_due(  # noqa: PLR0917
     if is_cold_start:
         return True
 
-    # Normal interval check (unless predictively blocked)
-    if elapsed >= effective_interval and not predictive_block:
-        return True
-
-    # Predictive due, but never below the chosen cadence. min_poll_interval
-    # stays a pure API safety floor; effective_interval governs the cadence,
-    # so predictive pre-fetch no longer pulls polling below effective_interval.
-    # hard_limit_passed is redundant while callers keep the invariant
-    # effective_interval >= min_poll_interval, but is retained so this pure
-    # function stays correct for any caller (do not "simplify" it away).
-    if predictive_due and hard_limit_passed and elapsed >= effective_interval:
-        return True
-
-    return False
+    return elapsed >= effective_interval
