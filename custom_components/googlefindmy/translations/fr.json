@@ -397,6 +397,10 @@
         "device_id": {
           "name": "Appareil",
           "description": "Sélectionnez un appareil Google Find My (ou transmettez un ID canonique via les Outils de développement)."
+        },
+        "request_uuid": {
+          "name": "UUID de requête (obsolète)",
+          "description": "Obsolète et ignoré. Chaque arrêt porte un nouvel UUID de requête, comme sur le site web Find Hub de Google."
         }
       }
     },
@@ -822,6 +826,19 @@
       "automatic_location_polling": {
         "name": "Interrogation automatique de position"
       }
+    },
+    "event": {
+      "ring": {
+        "name": "Sonnerie",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring_start_confirmed": "Début de la sonnerie confirmé",
+              "stop_reached_tracker": "Arrêt reçu par le traceur"
+            }
+          }
+        }
+      }
     }
   },
   "issues": {
@@ -929,19 +946,10 @@
       "message": "Stop Sound pour {device_id} n'a pas pu être mené à bien. L'entrée de journal de cette tentative en indique la raison; il s'agit le plus souvent d'une connexion expirée, d'un jeton manquant, d'une erreur serveur ou réseau, ou d'une limite de débit."
     },
     "stop_sound_suppressed": {
-      "message": "Stop Sound pour {device_id} n'a pas été envoyé. Home Assistant ne parvient pas à joindre l'appareil pour le moment ; réessayez dans un instant."
+      "message": "Stop Sound pour {device_id} n'a pas été envoyé. Home Assistant ne parvient pas à joindre l'appareil pour le moment, ou l'intégration est en cours d'arrêt ou Home Assistant s'arrête ; réessayez dans un instant."
     },
-    "stop_sound_uncorrelated": {
-      "message": "Stop Sound pour {device_id} a été envoyé, mais n'a pas pu être associé à la sonnerie en cours: elle a été déclenchée ailleurs, ou la clé dont dispose cette instance est trop ancienne pour en répondre. Google risque de ne pas pouvoir associer l'arrêt à la sonnerie, l'appareil peut donc continuer à sonner. Appuyez sur le bouton du traceur ou attendez la fin de la sonnerie."
-    },
-    "stop_sound_no_cancel_key": {
-      "message": "Stop Sound pour {device_id} a été envoyé, mais cette instance ne dispose d'aucune clé pour une sonnerie sur cet appareil. La sonnerie a probablement été déclenchée ailleurs, par exemple dans l'application Find Hub, Google risque donc de ne pas pouvoir associer l'arrêt et l'appareil peut continuer à sonner. Arrêtez-la là où elle a été déclenchée, appuyez sur le bouton du traceur ou attendez la fin de la sonnerie."
-    },
-    "stop_sound_cancel_key_aged": {
-      "message": "Stop Sound pour {device_id} a été envoyé avec la clé de la dernière sonnerie déclenchée par cette instance, mais cette clé date de plus de 30 minutes et ne peut pas répondre de la sonnerie actuelle, l'appareil peut donc continuer à sonner. Appuyez sur le bouton du traceur ou attendez la fin de la sonnerie."
-    },
-    "stop_sound_cancel_key_foreign": {
-      "message": "Stop Sound pour {device_id} a été envoyé avec le request UUID fourni, mais celui-ci n'appartient à aucune sonnerie déclenchée par cette instance : rien ne prouve que l'arrêt corresponde à la sonnerie en cours, l'appareil peut donc continuer à sonner. Laissez le request UUID vide pour utiliser la clé propre à cette instance, appuyez sur le bouton du traceur ou attendez la fin de la sonnerie."
+    "stop_sound_unknown_outcome": {
+      "message": "L'action « Arrêter le son » pour {device_id} s'est terminée par un résultat interne inattendu. Consultez le journal de Home Assistant pour plus de détails."
     },
     "missing_token_cache": {
       "message": "Cache de jetons manquant. Fournissez le TokenCache spécifique à l’entrée (par exemple entry.runtime_data.token_cache)."

@@ -2250,8 +2250,9 @@ class GoogleFindMyAPI:
 
             `ACCEPTED` means Nova accepted the submission (HTTP 200). This is
             NOT a confirmation that the device received or executed the command: no
-            ExecuteActionResponse schema exists and no FCM callback is
-            registered for sound, so nothing on this path can observe the ring.
+            ExecuteActionResponse schema exists, so the HTTP answer cannot
+            observe the ring. A ring start is reported separately, by the
+            ``ring_start_confirmed`` event when push 3 arrives.
             See IRR-CA-NO-RING-CONFIRMATION in
             docs/PLAY_SOUND_ARCHITECTURE.md.
 
@@ -2516,12 +2517,9 @@ class GoogleFindMyAPI:
 
         Args:
             device_id: The canonical ID of the device.
-            request_uuid: Optional UUID of the Play Sound request to cancel.
-                If omitted, the request is submitted WITHOUT a cancel key
-                (the protobuf leaves ``requestUuid`` empty). Google then has
-                nothing to correlate the stop with, so the ring may keep
-                playing. The caller is responsible for surfacing that
-                limitation; see StopSoundOutcome.UNCORRELATED.
+            request_uuid: Request UUID of THIS stop command; a fresh one is
+                generated when omitted (as Google's web client does). It is
+                not the UUID of the play: the tracker stop is device-scoped.
 
         Returns:
             A `SoundDispatchOutcome` naming who refused, on the same contract as
@@ -2533,9 +2531,12 @@ class GoogleFindMyAPI:
             `ACCEPTED` means Nova accepted the submission (HTTP 200). It is NOT a
             confirmation that the device received or executed the command, and
             in particular not that the ring stopped: no ExecuteActionResponse
-            schema exists and no FCM callback is registered for sound, so
-            nothing on this path can observe the ring. See
-            IRR-CA-NO-RING-CONFIRMATION in docs/PLAY_SOUND_ARCHITECTURE.md.
+            schema exists, so the HTTP answer cannot observe the ring, and no
+            push reports the end of a ring. See IRR-CA-NO-RING-CONFIRMATION in
+            docs/PLAY_SOUND_ARCHITECTURE.md.
+            Arrival at the tracker is reported by the ``stop_reached_tracker``
+            event when push 3 arrives; it does not prove that anything was
+            ringing.
 
         Phones listed without a canonical ID (row id ``aphone-…``): device-scoped
         stop, phone action 5 with an empty action message and a fresh request
@@ -2561,14 +2562,16 @@ class GoogleFindMyAPI:
             # PRE-dispatch: no transport was used, so neither the server nor the
             # network may be blamed for the missing local token.
             return SoundDispatchOutcome.NOT_SENT
-        # Idempotent guard, not a second normalisation policy: the coordinator
-        # funnel already maps blank to None. This entry point is public and
-        # documented "for non-HA contexts", so a blank string can still arrive
-        # here -- and a blank key is dropped from the proto3 payload entirely.
-        # Without this, the log below would claim a cancel key that never
-        # reaches the wire, which is the very class of unbacked success claim
-        # this change set removes.
+        # This entry point is public and documented "for non-HA contexts", so
+        # a blank string can arrive here -- and a blank UUID is dropped from
+        # the proto3 payload entirely. It counts as omitted, so it is replaced
+        # below instead of leaving the stop without a request UUID.
         request_uuid = (request_uuid or "").strip() or None
+        # Every tracker stop carries a request UUID of its own: the stop is
+        # device-scoped, and Google's web client sends a fresh UUID per stop
+        # as well. The coordinator generates it before the call so it can
+        # register it first (AE-6); this covers every other caller.
+        request_uuid = request_uuid or generate_random_uuid()
         try:
             if phone_target is not None:
                 _LOGGER.info(
@@ -2598,18 +2601,11 @@ class GoogleFindMyAPI:
                     device_id,
                 )
                 return SoundDispatchOutcome.ACCEPTED
-            if request_uuid:
-                _LOGGER.info(
-                    "Submitting Stop Sound (async) for %s (UUID: %s)",
-                    device_id,
-                    request_uuid[:8],
-                )
-            else:
-                _LOGGER.warning(
-                    "Submitting Stop Sound (async) for %s without a cancel key; "
-                    "the server cannot correlate it with a running ring",
-                    device_id,
-                )
+            _LOGGER.info(
+                "Submitting Stop Sound (async) for %s (UUID: %s)",
+                device_id,
+                request_uuid[:8],
+            )
             result_hex = await async_submit_stop_sound_request(
                 device_id,
                 token,
@@ -2623,19 +2619,8 @@ class GoogleFindMyAPI:
             # the body is never parsed. Deliberate architecture boundary, see
             # docs/PLAY_SOUND_ARCHITECTURE.md and IRR-CA-NO-RING-CONFIRMATION.
             submitted = result_hex is not None
-            if submitted and request_uuid:
-                _LOGGER.info(
-                    "Stop Sound (async) submitted for %s (cancel key present)",
-                    device_id,
-                )
-            elif submitted:
-                _LOGGER.warning(
-                    "Stop Sound (async) submitted for %s without a cancel key; "
-                    "the server cannot correlate it with a running ring, so the "
-                    "device may keep ringing",
-                    device_id,
-                )
             if submitted:
+                _LOGGER.info("Stop Sound (async) submitted for %s", device_id)
                 # Byte count only: the body is never parsed (see NOTE above)
                 # and raw API payloads are never logged (AGENTS.md section 5).
                 _LOGGER.debug(

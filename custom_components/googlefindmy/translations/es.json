@@ -397,6 +397,10 @@
         "device_id": {
           "name": "Dispositivo",
           "description": "Selecciona un dispositivo de Google Find My (o pasa un ID canónico desde Herramientas para desarrolladores)."
+        },
+        "request_uuid": {
+          "name": "UUID de solicitud (obsoleto)",
+          "description": "Obsoleto y se ignora. Cada detención lleva un UUID de solicitud nuevo, como en el sitio web de Find Hub de Google."
         }
       }
     },
@@ -822,6 +826,19 @@
       "automatic_location_polling": {
         "name": "Sondeo automático de ubicación"
       }
+    },
+    "event": {
+      "ring": {
+        "name": "Sonido",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring_start_confirmed": "Inicio del sonido confirmado",
+              "stop_reached_tracker": "Detención recibida por el rastreador"
+            }
+          }
+        }
+      }
     }
   },
   "issues": {
@@ -929,19 +946,10 @@
       "message": "No se pudo completar Stop Sound para {device_id}. La entrada del registro de este intento indica el motivo; suele ser una sesión caducada, un token ausente, un error del servidor o de red, o un límite de peticiones."
     },
     "stop_sound_suppressed": {
-      "message": "No se envió Stop Sound para {device_id}. Home Assistant no puede acceder al dispositivo en este momento; inténtalo de nuevo en un momento."
+      "message": "No se envió Stop Sound para {device_id}. Home Assistant no puede acceder al dispositivo en este momento, o la integración se está deteniendo o Home Assistant se está apagando; inténtalo de nuevo en un momento."
     },
-    "stop_sound_uncorrelated": {
-      "message": "Stop Sound para {device_id} se envió, pero no se pudo asociar al timbre en curso: se inició desde otro lugar, o la clave que tiene esta instancia es demasiado antigua para garantizarla. Puede que Google no consiga asociar la detención al timbre, así que el dispositivo podría seguir sonando. Pulsa el botón del rastreador o espera a que el timbre termine."
-    },
-    "stop_sound_no_cancel_key": {
-      "message": "Stop Sound para {device_id} se envió, pero esta instancia no tiene ninguna clave de un timbre en este dispositivo. Probablemente el timbre se inició desde otro lugar, por ejemplo en la app Find Hub, así que puede que Google no consiga asociar la detención y el dispositivo siga sonando. Detenlo donde se inició, pulsa el botón del rastreador o espera a que el timbre termine."
-    },
-    "stop_sound_cancel_key_aged": {
-      "message": "Stop Sound para {device_id} se envió con la clave del último timbre que inició esta instancia, pero esa clave tiene más de 30 minutos y no puede garantizar el timbre actual, así que el dispositivo podría seguir sonando. Pulsa el botón del rastreador o espera a que el timbre termine."
-    },
-    "stop_sound_cancel_key_foreign": {
-      "message": "Stop Sound para {device_id} se envió con el request UUID indicado, pero no pertenece a ningún timbre iniciado por esta instancia, así que nada garantiza que la detención corresponda al timbre en curso y el dispositivo podría seguir sonando. Deja vacío el request UUID para usar la clave propia de esta instancia, pulsa el botón del rastreador o espera a que el timbre termine."
+    "stop_sound_unknown_outcome": {
+      "message": "La acción Detener sonido para {device_id} terminó con un resultado interno inesperado. Consulta el registro de Home Assistant para ver los detalles."
     },
     "missing_token_cache": {
       "message": "Falta la caché de tokens. Proporciona la TokenCache específica de la entrada (por ejemplo, entry.runtime_data.token_cache)."

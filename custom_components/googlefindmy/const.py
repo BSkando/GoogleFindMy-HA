@@ -60,9 +60,9 @@ class SoundDispatchOutcome(StrEnum):
     See IRR-CA-SOUND-FAILURE-CLASS in ``docs/PLAY_SOUND_ARCHITECTURE.md`` for the
     per-member "may a caller arm a push cooldown" table this type carries, and
     IRR-CA-STOP-BREAKS-SELF-INFLICTED-COOLDOWN for the qualifier on the stop
-    path. There the readiness gate lets a stop through a running window when the
-    stop carries our own fresh cancel key, so a window armed by a play cannot
-    lock out a stop this integration can correlate; and when such a stop then
+    path. There the readiness gate lets a stop through a running window when an
+    own fresh play exists for the device, so a window armed by a play cannot
+    lock out the stop for that play; and when such a stop then
     fails on the transport, the cooldown is reported through
     ``_note_stop_transport_problem_without_extending()``, which puts a window
     that was already running back instead of restarting it, so a stop cannot
@@ -153,8 +153,8 @@ class PlaySoundResult:
 # Stop Sound outcome
 # --------------------------------------------------------------------------------------
 
-# Earliest point, in seconds after Nova ACCEPTED our own play, at which a stop
-# for that play is put on the wire. An earlier stop is held back until then.
+# Longest wait, in seconds after Nova ACCEPTED our own play, for the confirmed
+# ring start before a stop for that play is put on the wire anyway (V-2).
 #
 # Measured, not derived, and with a stated limit. In a live series against a
 # moto tag 2 (2026-10-17/18) a stop that reached the tracker around the moment
@@ -167,60 +167,61 @@ class PlaySoundResult:
 # in one of the failed runs the ring had still not begun 11.8 s after
 # acceptance. It is a boundary drawn from six runs on one tracker model, not a
 # protocol constant, and Nova queues commands, so a ring may start later than
-# any value here. Waiting for a confirmed start would be the stronger rule; no
-# such signal is decoded yet.
-STOP_SOUND_MIN_DELAY_AFTER_PLAY_S: Final = 12.0
+# any value here. The confirmed start (push 3, inner field #3) now ends the
+# wait; this value only bounds it when no confirmation arrives (BSkando#250).
+STOP_SOUND_RING_START_WAIT_MAX_S: Final = 12.0
+
+# Pause, in seconds after the confirmed ring start (push 3, inner field #3),
+# before a held-back stop goes out (V-1). In three runs on two models
+# (Trackcard One, moto tag 2) push 3 arrived between 0.2 s before and 1.6 s
+# after the audible start (hearing tolerance about 2 s), so 1.5 s after push 3
+# lands about 1.3 s or more after the start. A stop at the very moment a ring
+# started left a moto tag 2 silent until a button press, twice; stops into a
+# running ring went through. Measurement plus convention, not a protocol value.
+STOP_SOUND_DELAY_AFTER_RING_START_S: Final = 1.5
 
 
 class StopSoundOutcome(StrEnum):
     """Outcome of a Stop Sound attempt.
 
-    Four states, because the state space is genuinely four-valued and a bool
-    cannot carry it: a stop that was submitted without a cancel key is neither a
-    success (nothing proves it reached a ring) nor a rejection (the server did
-    accept the submission). Collapsing the middle state into ``True`` is what
-    made the integration report success for a ring that kept playing
-    (BSkando#195).
-
-    The two failure states are kept apart for the same reason the middle state
-    exists: they differ in what the user has to do about them. ``SUPPRESSED``
-    clears itself and is answered by waiting; ``FAILED`` may need credentials, a
-    network, or patience with a rate limit. One message cannot advise on both
-    without misleading half its readers.
+    Three states. ``CANCELLED`` is the one success: Nova accepted the stop.
+    The two failure states are kept apart because they differ in what the
+    user has to do about them. ``SUPPRESSED`` clears itself and is answered by
+    trying again shortly; ``FAILED`` may need credentials, a network, or
+    patience with a rate limit. One message cannot advise on both without
+    misleading half its readers.
 
     They are NOT told apart by how far the request travelled. Both contain a
     member that never left the machine -- see ``FAILED`` on
     ``SoundDispatchOutcome.NOT_SENT`` -- and reading "did it reach the wire"
     as the criterion is what makes a missing action token look suppressible.
 
-    Note that even ``CANCELLED`` means "submitted with a correlated cancel key",
-    not "the device stopped". Nova returns no parsable ExecuteActionResponse, so
-    no reply of the cloud API can prove an effect on the device; see
-    ``docs/PLAY_SOUND_ARCHITECTURE.md`` and IRR-CA-NO-RING-CONFIRMATION.
+    The stop is device-scoped: it carries a fresh request UUID of its own and
+    stops whatever ring the device is playing, whoever started it (V-4). There
+    is therefore no state for a stop "that could not be matched to the ring";
+    the play UUID is never sent with a stop. No outcome is a proof of effect:
+    Nova returns no parsable ExecuteActionResponse (IRR-CA-NO-RING-CONFIRMATION).
+    Arrival at the tracker is reported separately, by the
+    ``stop_reached_tracker`` ring event. Any value outside this set reaches the
+    user as an error, never as success (BSkando#195).
     """
 
     CANCELLED = "cancelled"
-    """Submitted WITH a cancel key whose correlation this integration can prove.
+    """Accepted device-scoped stop with a fresh request UUID.
 
-    Proof means the key is our own, still fresh, cached Play Sound handle. A key
-    supplied by the caller qualifies only when it IS that handle; an arbitrary
-    string is a claim we cannot check and yields ``UNCORRELATED`` instead.
-    """
-
-    UNCORRELATED = "uncorrelated"
-    """Submitted without a provably correlated key; the effect may be nil.
-
-    Covers both "no key at all" and "a key we cannot vouch for". Both leave the
-    server unable to match the stop to a running ring, so both are reported to
-    the user rather than silently counted as success.
+    Not a proof of effect; arrival at the tracker is reported by the
+    ``stop_reached_tracker`` event. A ``request_uuid`` supplied by the caller
+    is ignored (V-3); it changes neither the request nor this outcome.
     """
 
     SUPPRESSED = "suppressed"
     """Never sent, because this integration declined to send it.
 
-    Today the sole cause is a push transport that is not ready yet. The command
-    never reached the network, the condition is local and transient, and the
-    only useful advice is to retry shortly.
+    Two causes: a push transport that is not ready yet, and the entry being
+    unloaded or Home Assistant stopping while the stop was held back for the
+    ring start (AE-8). The command never reached the network, the condition is
+    local and transient, and the only useful advice is to retry shortly, once
+    the integration is back.
 
     "Never sent" alone does not qualify: ``SoundDispatchOutcome.NOT_SENT`` (the
     readiness gate let the command through, but no action token was to be had)
@@ -255,40 +256,6 @@ class StopSoundOutcome(StrEnum):
     """
 
 
-class StopSoundUncorrelatedReason(StrEnum):
-    """Why a stop is ``StopSoundOutcome.UNCORRELATED``; selects the user message.
-
-    The outcome stays ONE state on purpose: every member below means "submitted,
-    effect unproven", and the service layer reports each of them as an error,
-    never as success (BSkando#195). What differs is what the user can do about
-    it, so each member has its own message instead of one text that lists every
-    cause and fits none.
-
-    Decided by ``classify_stop_correlation`` on the coordinator, from the same
-    state ``async_stop_sound`` reads before anything is sent. A key that this
-    integration sent earlier is NOT a member: since IRR-CA-STOP-KEEPS-CANCEL-KEY
-    a stop does not spend the key, so a repeated stop with our own fresh key is
-    ``CANCELLED`` again.
-    """
-
-    NO_KEY = "no_key"
-    """No key was supplied and this instance holds none for the device.
-
-    The ring was started elsewhere (the Find Hub app, another installation), or
-    by this instance so long ago that a reload dropped its key.
-    """
-
-    AGED_KEY = "aged_key"
-    """The key at hand is this instance's own, but older than SOUND_UUID_MAX_AGE_S.
-
-    It is still sent (it may be the handle on the audible ring), but it cannot
-    vouch for that ring.
-    """
-
-    FOREIGN_KEY = "foreign_key"
-    """The caller supplied a key that is not this instance's cached key."""
-
-
 # --------------------------------------------------------------------------------------
 # Play Sound outcome (coordinator -> service boundary)
 # --------------------------------------------------------------------------------------
@@ -317,11 +284,11 @@ class PlaySoundOutcome(StrEnum):
     would leave those three without a truthful value. The layers keep their own
     vocabulary; the mapping between them lives in ``async_play_sound``.
 
-    There is no analogue to ``StopSoundOutcome.UNCORRELATED`` here. Nova returns
-    no parsable ExecuteActionResponse, so no reply proves the device rang -- but
+    There is no member for "accepted, effect unproven". Nova returns no
+    parsable ExecuteActionResponse, so no reply proves the device rang -- but
     that caveat holds for EVERY accepted play, not for a subset, and it is
     already stated once in IRR-CA-NO-RING-CONFIRMATION rather than encoded as a
-    fourth member.
+    fourth member. ``StopSoundOutcome`` follows the same rule.
     """
 
     ACCEPTED = "accepted"
@@ -573,6 +540,7 @@ TRACKER_SUBENTRY_TRANSLATION_KEY: str = TRACKER_SUBENTRY_KEY
 TRACKER_FEATURE_PLATFORMS: tuple[str, ...] = (
     "button",
     "device_tracker",
+    "event",
     "sensor",
     "switch",
 )

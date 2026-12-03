@@ -115,6 +115,8 @@ _NEW_BYTES_FIELDS: dict[str, tuple[str, ...]] = {
     "SemanticLocation": ("semanticLocationIdentifier",),
     # Observed on 2026-11-10, meaning unknown.
     "IdentitfierInformation": ("identifierField5",),
+    # Observed on 2026-11-30 in sound acknowledgement pushes, meaning unknown.
+    "LocationInformation": ("locationInformationField1", "locationInformationField2"),
 }
 
 # Foreign content: invalid UTF-8, then a truncated length-delimited field.

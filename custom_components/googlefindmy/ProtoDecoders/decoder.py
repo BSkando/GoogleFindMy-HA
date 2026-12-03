@@ -13,9 +13,12 @@ import math
 import os
 import subprocess
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from importlib import import_module
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from urllib.parse import urlsplit
+
+from google.protobuf.unknown_fields import UnknownFieldSet
 
 from google.protobuf.message import DecodeError, Message
 
@@ -707,6 +710,126 @@ def trackable_components_of(registration: object) -> int | None:
         return None
     count = capabilities.trackableComponents
     return count if count > 0 else None
+
+
+# Inner fields of `LocationInformation.locationInformationField1/2` (observed
+# 2026-11-30, n=2 models, 3 rings): #1 = accepted by Google, #3 = executed by
+# the tracker. Only these lengths of #3 were measured as executed; every other
+# shape stays undecided (`executed=None`). The field comments in
+# DeviceUpdate.proto cover a longer span (2026-11-30 to 2026-12-01) that also
+# includes a start that did not ring: its push carried field 2 with an inner #2
+# of length 4, one sample on one model, which is not enough for a rule.
+_SOUND_INNER_ACCEPTED = 1
+_SOUND_INNER_EXECUTED = 3
+_SOUND_EXECUTED_LENGTH: dict[str, int] = {"start": 3, "stop": 0}
+_WIRE_TYPE_LEN = 2
+
+
+@dataclass(frozen=True, slots=True)
+class SoundActionFeedback:
+    """What one sound acknowledgement push says about a Play or Stop Sound.
+
+    Attributes:
+        phase: ``"start"`` for outer field 1, ``"stop"`` for outer field 2.
+            Field 2 also follows a Play Sound that did not ring (inner field
+            2, length 4, so ``executed`` is ``None``); callers match the push
+            to their own request instead of trusting the phase alone.
+        accepted: the inner field 1 is present (accepted by Google).
+        executed: ``True`` for the measured shape of inner field 3 (start:
+            length 3, stop: length 0), ``False`` without inner field 3, and
+            ``None`` for any other shape.
+    """
+
+    phase: Literal["start", "stop"]
+    accepted: bool
+    executed: bool | None
+
+
+def _inner_shape(fields: UnknownFieldSet) -> str:
+    """Numbers, wire types and lengths of the inner fields, never a value."""
+    items: list[str] = []
+    for field in fields:
+        if field.wire_type == _WIRE_TYPE_LEN:
+            items.append(f"#{field.field_number}:len={len(field.data)}")
+        else:
+            items.append(f"#{field.field_number}:wire={field.wire_type}")
+    return ", ".join(items)
+
+
+def sound_action_feedback_of(device_update: object) -> SoundActionFeedback | None:
+    """Read the sound acknowledgement of a ``DeviceUpdate`` push, if it has one.
+
+    The outer fields ``locationInformationField1`` (start) and
+    ``locationInformationField2`` (stop) are declared ``bytes`` (type rule in
+    ``ProtoDecoders/AGENTS.md``); this guarded helper is their only reader. It
+    parses the inner bytes into the field-less form
+    ``LocationInformationActionStatus`` and reads the unknown fields by number,
+    wire type and length. If both outer fields are set, field 2 wins.
+
+    Args:
+        device_update: a parsed ``DeviceUpdate`` or any stand-in object.
+
+    Returns:
+        The feedback, or ``None`` when no outer field is set, the bytes do not
+        parse, or the object is not shaped like a ``DeviceUpdate``.
+
+    Never raises an Exception and never logs payload content: a DEBUG line
+    carries only the phase and the numbers, wire types and lengths.
+    """
+    try:
+        metadata = getattr(device_update, "deviceMetadata", None)
+        information = getattr(metadata, "information", None)
+        location = getattr(information, "locationInformation", None)
+        start_raw = getattr(location, "locationInformationField1", None)
+        stop_raw = getattr(location, "locationInformationField2", None)
+        if isinstance(stop_raw, bytes) and stop_raw:
+            phase: Literal["start", "stop"] = "stop"
+            raw = stop_raw
+            if isinstance(start_raw, bytes) and start_raw:
+                _LOGGER.debug(
+                    "Sound feedback carries both outer fields; reading field 2"
+                )
+        elif isinstance(start_raw, bytes) and start_raw:
+            phase = "start"
+            raw = start_raw
+        else:
+            return None
+        status = DeviceUpdate_pb2.LocationInformationActionStatus()
+        try:
+            status.ParseFromString(raw)
+        except DecodeError:
+            _LOGGER.debug(
+                "Sound feedback (%s): outer field len=%d does not parse",
+                phase,
+                len(raw),
+            )
+            return None
+        fields = UnknownFieldSet(status)
+        accepted = False
+        executed_lengths: list[int] = []
+        other = False
+        for field in fields:
+            number = field.field_number
+            is_len = field.wire_type == _WIRE_TYPE_LEN
+            if number == _SOUND_INNER_ACCEPTED and is_len:
+                accepted = True
+            elif number == _SOUND_INNER_EXECUTED and is_len:
+                executed_lengths.append(len(field.data))
+            else:
+                other = True
+        executed: bool | None
+        if executed_lengths == [_SOUND_EXECUTED_LENGTH[phase]] and not other:
+            executed = True
+        elif not executed_lengths and not other:
+            executed = False
+        else:
+            executed = None
+            _LOGGER.debug(
+                "Sound feedback (%s): unmeasured shape %s", phase, _inner_shape(fields)
+            )
+        return SoundActionFeedback(phase=phase, accepted=accepted, executed=executed)
+    except Exception:  # noqa: BLE001 - a foreign object must not break the push path
+        return None
 
 
 # Hosts of Google's device images. Only this one was measured (2026-11-10): https,

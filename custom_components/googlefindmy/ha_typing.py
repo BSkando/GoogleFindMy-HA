@@ -131,6 +131,20 @@ if TYPE_CHECKING:
 
         async def async_turn_off(self, **kwargs: Any) -> None: ...
 
+    class EventEntity(_EntityBase):
+        """Structural type for event platform entities."""
+
+        _attr_event_types: list[str]
+
+        @property
+        def event_types(self) -> list[str]: ...
+
+        def _trigger_event(
+            self, event_type: str, event_attributes: dict[str, Any] | None = None
+        ) -> None: ...
+
+        def async_on_remove(self, func: Callable[[], None]) -> None: ...
+
     class BinarySensorEntity(_EntityBase):
         """Structural type for binary_sensor platform entities."""
 
@@ -176,6 +190,7 @@ else:
     from homeassistant.components.binary_sensor import BinarySensorEntity  # noqa: F401
     from homeassistant.components.button import ButtonEntity  # noqa: F401
     from homeassistant.components.device_tracker import TrackerEntity  # noqa: F401
+    from homeassistant.components.event import EventEntity  # noqa: F401
     from homeassistant.components.switch import SwitchEntity  # noqa: F401
 
     try:

@@ -6,8 +6,9 @@ UUID in ``fcmMetadata.requestUuid``, key material, and no location report
 (measured 2026-10-17/18, ten rings). They still run through the decryptor,
 because the key material feeds the device cache; only the INFO line
 "No locations found" was misleading after every ring. The criterion is the
-request UUID being one of OUR Play Sound keys: locate requests set a request
-UUID as well, and an empty locate answer must keep its INFO line.
+request UUID being one of OUR sound request IDs (play keys, and since AP8 the
+fresh stop IDs while their listening window is open): locate requests set a
+request UUID as well, and an empty locate answer must keep its INFO line.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from custom_components.googlefindmy.ProtoDecoders import DeviceUpdate_pb2
 
 _LOGGER_NAME = decrypt_locations.__name__
 _OWN = "own-play-key"
+_OWN_STOP = "own-stop-key"
 
 
 def _coordinator_with_key(key: str | None, *, aged: bool = False) -> Any:
@@ -60,6 +62,18 @@ def test_coordinator_recognises_only_its_own_play_keys(
     coordinator = _coordinator_with_key(cached, aged=aged)
 
     assert coordinator.is_own_sound_request_uuid(probe) is expected
+
+
+def test_coordinator_recognises_its_own_stop_ids() -> None:
+    """A fresh stop ID counts as own while its listening window is open."""
+
+    coordinator = _coordinator_with_key(None)
+    assert coordinator.is_own_sound_request_uuid(_OWN_STOP) is False
+
+    coordinator._ring_sessions().note_stop_sent("dev-1", _OWN_STOP)
+
+    assert coordinator.is_own_sound_request_uuid(_OWN_STOP) is True
+    assert coordinator.is_own_sound_request_uuid("locate-uuid") is False
 
 
 def _receiver(*coordinators: Any) -> FcmReceiverHA:
@@ -92,6 +106,23 @@ def test_receiver_classifies_the_push(
     receiver = _receiver(_with_entry(_coordinator_with_key(_OWN), entry_of_key))
 
     assert receiver._is_sound_acknowledgement("entry-1", _update(request_uuid)) is (
+        expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("entry_of_stop", "expected"),
+    [
+        pytest.param("entry-1", True, id="own-stop-same-entry"),
+        pytest.param("entry-2", False, id="stop-of-other-entry"),
+    ],
+)
+def test_receiver_classifies_a_stop_push(entry_of_stop: str, expected: bool) -> None:
+    coordinator = _with_entry(_coordinator_with_key(None), entry_of_stop)
+    coordinator._ring_sessions().note_stop_sent("dev-1", _OWN_STOP)
+    receiver = _receiver(coordinator)
+
+    assert receiver._is_sound_acknowledgement("entry-1", _update(_OWN_STOP)) is (
         expected
     )
 

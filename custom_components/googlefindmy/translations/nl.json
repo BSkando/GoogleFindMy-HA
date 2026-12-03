@@ -397,6 +397,10 @@
         "device_id": {
           "name": "Apparaat",
           "description": "Selecteer een Google Find My-apparaat (of geef een canoniek ID door via Ontwikkelaarstools)."
+        },
+        "request_uuid": {
+          "name": "Request-UUID (verouderd)",
+          "description": "Verouderd en genegeerd. Elke stop krijgt een nieuwe request-UUID, net als op de Find Hub-website van Google."
         }
       }
     },
@@ -822,6 +826,19 @@
       "automatic_location_polling": {
         "name": "Automatische locatie-polling"
       }
+    },
+    "event": {
+      "ring": {
+        "name": "Rinkelen",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring_start_confirmed": "Start van rinkelen bevestigd",
+              "stop_reached_tracker": "Stop aangekomen bij tracker"
+            }
+          }
+        }
+      }
     }
   },
   "issues": {
@@ -929,19 +946,10 @@
       "message": "Stop Sound voor {device_id} kon niet worden voltooid. De logregel van deze poging noemt de reden; meestal is dat een verlopen aanmelding, een ontbrekend token, een server- of netwerkfout, of een snelheidslimiet."
     },
     "stop_sound_suppressed": {
-      "message": "Stop Sound voor {device_id} is niet verzonden. Home Assistant kan het apparaat op dit moment niet bereiken; probeer het zo meteen opnieuw."
+      "message": "Stop Sound voor {device_id} is niet verzonden. Home Assistant kan het apparaat op dit moment niet bereiken, of de integratie wordt afgesloten of Home Assistant stopt; probeer het zo meteen opnieuw."
     },
-    "stop_sound_uncorrelated": {
-      "message": "Stop Sound voor {device_id} is verzonden, maar kon niet aan het lopende belsignaal worden gekoppeld: het is elders gestart, of de sleutel die deze installatie heeft is te oud om voor in te staan. Google kan de stop mogelijk niet koppelen, dus het apparaat kan blijven afspelen. Druk op de knop op de tracker of wacht tot het belsignaal vanzelf stopt."
-    },
-    "stop_sound_no_cancel_key": {
-      "message": "Stop Sound voor {device_id} is verzonden, maar deze installatie heeft geen sleutel voor een belsignaal op dit apparaat. Het belsignaal is waarschijnlijk elders gestart, bijvoorbeeld in de app Find Hub, dus Google kan de stop mogelijk niet koppelen en het apparaat kan blijven afspelen. Stop het waar het gestart is, druk op de knop op de tracker of wacht tot het belsignaal vanzelf stopt."
-    },
-    "stop_sound_cancel_key_aged": {
-      "message": "Stop Sound voor {device_id} is verzonden met de sleutel van het laatste belsignaal dat deze installatie startte, maar die sleutel is ouder dan 30 minuten en kan niet instaan voor het huidige belsignaal, dus het apparaat kan blijven afspelen. Druk op de knop op de tracker of wacht tot het belsignaal vanzelf stopt."
-    },
-    "stop_sound_cancel_key_foreign": {
-      "message": "Stop Sound voor {device_id} is verzonden met de opgegeven request-UUID, maar die hoort bij geen enkel belsignaal dat deze installatie startte. Niets bewijst dat de stop bij het lopende belsignaal hoort, dus het apparaat kan blijven afspelen. Laat de request-UUID leeg om de eigen sleutel van deze installatie te gebruiken, druk op de knop op de tracker of wacht tot het belsignaal vanzelf stopt."
+    "stop_sound_unknown_outcome": {
+      "message": "De actie Geluid stoppen voor {device_id} eindigde met een onverwacht intern resultaat. Bekijk het logboek van Home Assistant voor details."
     },
     "missing_token_cache": {
       "message": "Tokencache ontbreekt. Geef de item-specifieke TokenCache op (bijvoorbeeld entry.runtime_data.token_cache)."

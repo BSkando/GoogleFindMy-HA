@@ -76,6 +76,8 @@ _FORM_BY_FIELD: Mapping[str, str] = {
     "DeviceRegistration.lostModeInformation": "DeviceRegistration.LostModeInformation",
     "DeviceMetadata.fetchTime": "Time",
     "DeviceRegistration.registrationField40": "Time",
+    "LocationInformation.locationInformationField1": "LocationInformationActionStatus",
+    "LocationInformation.locationInformationField2": "LocationInformationActionStatus",
 }
 
 # Message types that hold or wrap key material or personal data. "Closed" is

@@ -449,6 +449,24 @@ async def test_purge_device_drops_the_stamp(monkeypatch: pytest.MonkeyPatch) -> 
     assert coordinator.locate_requested_mono("dev-kept") == 6.0
 
 
+@pytest.mark.asyncio
+async def test_purge_device_forgets_its_ring_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A removed tracker keeps no ring session, so no push is fed for it."""
+    loop = asyncio.get_running_loop()
+    coordinator = _make_coordinator(monkeypatch, loop, object(), [])
+    coordinator._is_on_hass_loop = lambda: True
+    coordinator._ring_sessions().note_stop_sent("dev-gone", "stop-gone")
+    coordinator._ring_sessions().note_stop_sent("dev-kept", "stop-kept")
+    assert coordinator.expects_sound_feedback("dev-gone") is True
+
+    coordinator.purge_device("dev-gone")
+
+    assert coordinator.expects_sound_feedback("dev-gone") is False
+    assert coordinator.expects_sound_feedback("dev-kept") is True
+
+
 def test_reader_answers_none_on_a_coordinator_built_without_init() -> None:
     bare = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
     assert bare.locate_requested_mono("dev-1") is None

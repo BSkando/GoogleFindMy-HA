@@ -397,6 +397,10 @@
         "device_id": {
           "name": "Urządzenie",
           "description": "Wybierz urządzenie Google Find My (lub przekaż kanoniczny identyfikator przez Narzędzia deweloperskie)."
+        },
+        "request_uuid": {
+          "name": "Identyfikator żądania UUID (przestarzały)",
+          "description": "Przestarzały i ignorowany. Każde zatrzymanie otrzymuje nowy identyfikator żądania (UUID), tak jak w witrynie Find Hub Google."
         }
       }
     },
@@ -822,6 +826,19 @@
       "automatic_location_polling": {
         "name": "Automatyczne odpytywanie lokalizacji"
       }
+    },
+    "event": {
+      "ring": {
+        "name": "Dzwonienie",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring_start_confirmed": "Potwierdzono rozpoczęcie dzwonienia",
+              "stop_reached_tracker": "Zatrzymanie dotarło do lokalizatora"
+            }
+          }
+        }
+      }
     }
   },
   "issues": {
@@ -929,19 +946,10 @@
       "message": "Nie udało się dokończyć polecenia Stop Sound dla {device_id}. Wpis w dzienniku dla tej próby podaje przyczynę; zwykle jest to wygasłe logowanie, brakujący token, błąd serwera lub sieci albo ograniczenie liczby żądań."
     },
     "stop_sound_suppressed": {
-      "message": "Nie wysłano polecenia Stop Sound dla {device_id}. Home Assistant nie może teraz połączyć się z urządzeniem; spróbuj ponownie za chwilę."
+      "message": "Nie wysłano polecenia Stop Sound dla {device_id}. Home Assistant nie może teraz połączyć się z urządzeniem albo integracja jest zamykana lub Home Assistant się wyłącza; spróbuj ponownie za chwilę."
     },
-    "stop_sound_uncorrelated": {
-      "message": "Polecenie Stop Sound dla {device_id} zostało wysłane, ale nie udało się powiązać go z trwającym dzwonieniem: zostało uruchomione gdzie indziej albo klucz, którym dysponuje ta instancja, jest zbyt stary, by za niego ręczyć. Google może nie powiązać zatrzymania z dzwonieniem, więc urządzenie może dzwonić dalej. Naciśnij przycisk na lokalizatorze albo poczekaj, aż dzwonienie samo ustanie."
-    },
-    "stop_sound_no_cancel_key": {
-      "message": "Polecenie Stop Sound dla {device_id} zostało wysłane, ale ta instancja nie ma klucza do żadnego dzwonienia na tym urządzeniu. Dzwonienie zostało prawdopodobnie uruchomione gdzie indziej, na przykład w aplikacji Find Hub, więc Google może nie powiązać zatrzymania i urządzenie może dzwonić dalej. Zatrzymaj je tam, gdzie zostało uruchomione, naciśnij przycisk na lokalizatorze albo poczekaj, aż dzwonienie samo ustanie."
-    },
-    "stop_sound_cancel_key_aged": {
-      "message": "Polecenie Stop Sound dla {device_id} zostało wysłane z kluczem ostatniego dzwonienia uruchomionego przez tę instancję, ale klucz ma ponad 30 minut i nie może ręczyć za obecne dzwonienie, więc urządzenie może dzwonić dalej. Naciśnij przycisk na lokalizatorze albo poczekaj, aż dzwonienie samo ustanie."
-    },
-    "stop_sound_cancel_key_foreign": {
-      "message": "Polecenie Stop Sound dla {device_id} zostało wysłane z podanym request UUID, ale nie należy on do żadnego dzwonienia uruchomionego przez tę instancję, więc nic nie potwierdza, że zatrzymanie dotyczy trwającego dzwonienia, i urządzenie może dzwonić dalej. Pozostaw request UUID puste, aby użyć klucza tej instancji, naciśnij przycisk na lokalizatorze albo poczekaj, aż dzwonienie samo ustanie."
+    "stop_sound_unknown_outcome": {
+      "message": "Akcja Zatrzymaj dźwięk dla {device_id} zakończyła się nieoczekiwanym wynikiem wewnętrznym. Szczegóły znajdziesz w dzienniku Home Assistant."
     },
     "missing_token_cache": {
       "message": "Brak pamięci podręcznej tokenów. Podaj TokenCache specyficzny dla wpisu (na przykład entry.runtime_data.token_cache)."

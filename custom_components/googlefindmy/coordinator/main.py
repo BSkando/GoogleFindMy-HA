@@ -905,13 +905,15 @@ class GoogleFindMyCoordinator(
         self._sound_request_timestamps: dict[
             str, float
         ] = {}  # device_id -> creation timestamp
-        # device_id -> (cancel key, time.monotonic() at which Nova accepted that
-        # play). In memory only: it gates how soon a stop may follow the play
-        # (STOP_SOUND_MIN_DELAY_AFTER_PLAY_S). A restart or a config-entry
-        # reload starts it empty, so a stop within that delay after a reload is
-        # sent at once. Known gap: the stored key does not record whether Nova
-        # accepted the play, so the stamp cannot be rebuilt from it.
-        self._sound_play_accepted_at: dict[str, tuple[str, float]] = {}
+        # Our own ring sessions (accepted plays, their confirmed starts) live
+        # in ``self._ring_sessions()``, created on first use rather than here,
+        # because many tests build the coordinator via ``__new__`` (EE-24). In
+        # memory only: they decide how long a stop for our own play is held
+        # back until its ring has started (IRR-CA-STOP-NOT-INTO-RING-START). A
+        # restart or a config-entry reload starts them empty, so a stop right
+        # after a reload is sent at once. Known gap: the stored key does not
+        # record whether Nova accepted the play, so no session can be rebuilt
+        # from it.
 
         # Per-device poll cooldowns after owner/crowdsourced reports.
         self._device_poll_cooldown_until: dict[str, float] = {}
@@ -1255,6 +1257,9 @@ class GoogleFindMyCoordinator(
         """
         self._hass_stop_unsub = None
         await self._async_cancel_poll_cycle()
+        # A stopping core unloads no entries, so ``async_shutdown`` does not run
+        # here: stops held back for a ring start are released on this path too.
+        await self._async_close_ring_sessions()
 
     async def _async_cancel_poll_cycle(self) -> None:
         """Cancel and settle the in-flight poll cycle, if any.
@@ -1372,6 +1377,9 @@ class GoogleFindMyCoordinator(
         # a short retry) runs before the short-retry cancel below. This is the
         # unload path; the Home Assistant stop path is ``_async_on_hass_stop``.
         await self._async_cancel_poll_cycle()
+        # Release every stop still held back for a ring start (SUPPRESSED) and
+        # settle the shared stop tasks; idempotent like the steps around it.
+        await self._async_close_ring_sessions()
         # Disarm the stop listener when the entry unloads before a stop. On the
         # stop path the handler has already cleared this (spent remover).
         hass_stop_unsub = getattr(self, "_hass_stop_unsub", None)
@@ -3124,9 +3132,7 @@ class GoogleFindMyCoordinator(
             request_counts.by_device.pop(device_id, None)
         removed_uuid = self._sound_request_uuids.pop(device_id, None)
         self._sound_request_timestamps.pop(device_id, None)
-        accepted_stamps = getattr(self, "_sound_play_accepted_at", None)
-        if accepted_stamps is not None:
-            accepted_stamps.pop(device_id, None)
+        self._ring_sessions().forget_device(device_id)
         self._device_poll_cooldown_until.pop(device_id, None)
         self._present_device_ids.discard(device_id)
 

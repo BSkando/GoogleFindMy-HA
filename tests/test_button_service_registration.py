@@ -164,7 +164,8 @@ async def test_sound_buttons_surface_service_validation_errors() -> None:
     """A translated user message must not die in the log.
 
     The Stop Sound button is the primary path for BSkando#195: it is where a
-    user learns that the ring could not be correlated and may keep playing.
+    user learns that a stop was not sent, was rejected, or ended with an
+    unexpected internal result (never reported as success).
     That message exists in ten languages, and a blanket `except Exception`
     turned every one of them into a log line nobody reads. Play Sound carries
     the same class of message and is pinned alongside it.

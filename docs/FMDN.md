@@ -333,6 +333,8 @@ Fields seen on the wire that Spot does not name are declared under neutral names
 | `DeviceRegistration.registrationField40` (40) | length-delimited | `Time` form | device list | 2026-11-10 |
 | `DeviceTypeInformation.typeInformationField14` (14) | varint | 2 | device list | 2026-11-10 |
 | `IdentitfierInformation.identifierField5` (5) | length-delimited | nested message, 42 bytes; 2026-11-12 (n=1, Pixel Buds Pro, type 5): holds the canonical ID at 5.2.1.1, see S8.6 | device list | 2026-11-10 |
+| `LocationInformation.locationInformationField1` (1) | length-delimited | form `LocationInformationActionStatus`; inner #1 (length 2) in the push that accepts a Play Sound, inner #3 (length 3) in the push that reports it executed by the tracker; read only by `sound_action_feedback_of` | sound acknowledgement pushes after Play Sound, n=2 models, 3 rings | 2026-11-30 |
+| `LocationInformation.locationInformationField2` (2) | length-delimited | form `LocationInformationActionStatus`; inner #1 (length 2) in the push that accepts a Stop Sound, inner #3 (length 0) in the push that reports it reached the tracker; also after a Play Sound that did not ring: outer length 6, inner #2 (length 4), one model; read only by `sound_action_feedback_of` | sound acknowledgement pushes after Stop Sound, and after a failed Play Sound, n=2 models | 2026-12-01 |
 | `LocationsAndTimestampsWrapper.reportsField5` (5) | varint | 1 | location reports | 2026-11-10 |
 | `RecentLocationAndNetworkLocations.recentField7` (7) | varint | 4 | only on aggregated reports (2 cases) | 2026-11-11 |
 | `RecentLocationAndNetworkLocations.recentField8` (8) | repeated varint | 1, 2, 3 (one per component on earbuds) | location reports | 2026-11-10 |
