@@ -93,6 +93,7 @@ from .helpers.geo import (
     coerce_float as _coerce_float_impl,
 )
 from .helpers.locate_clock import LocateCounts, ensure_locate_counts
+from .helpers.poll_schedule import finite_or_none
 from .helpers.stats import (
     ApiStatus,
     CryptoStatus,
@@ -1137,7 +1138,13 @@ class GoogleFindMyCoordinator(
         )
 
     async def async_config_entry_first_refresh(self) -> None:
-        """Run the first refresh, tolerating coordinators without the helper."""
+        """Run the first refresh, tolerating coordinators without the helper.
+
+        The stored anchors are loaded first, so the first poll selection
+        already sees them.
+        """
+
+        await self._async_restore_poll_anchors()
 
         try:
             parent_first_refresh = super().async_config_entry_first_refresh
@@ -1153,6 +1160,38 @@ class GoogleFindMyCoordinator(
             self._entry_id() or "unknown",
         )
         await self.async_refresh()
+
+    async def _async_restore_poll_anchors(self) -> None:
+        """Load the anchor of each tracker stored before the restart.
+
+        The cache keeps each anchor as a wall-clock epoch, because the
+        monotonic clock starts again at boot. It is converted once, here:
+        ``anchor = now_mono - (now_wall - anchor_wall)``. A stored anchor ahead
+        of the wall clock (the clock jumped back) counts as ``now``. A value
+        that is not a finite number is dropped: that tracker has no anchor and
+        is due at once. An old anchor is kept as it is; the schedule asks such
+        a tracker once and then runs one interval after that request, without
+        catching up. In a freshly booted host an old anchor is negative on the
+        monotonic clock, which is valid.
+        """
+        try:
+            stored = await self._cache.async_get_cached_value("poll_anchor_at")
+        except Exception as err:  # noqa: BLE001 - a broken cache must not block setup
+            _LOGGER.debug("Failed to load poll anchors from cache: %s", err)
+            return
+        if not isinstance(stored, Mapping):
+            return
+        now_mono = time.monotonic()
+        now_wall = time.time()
+        anchors = getattr(self, "_poll_anchor_mono", None)
+        if not isinstance(anchors, dict):
+            anchors = {}
+            self._poll_anchor_mono = anchors
+        for dev_id, raw in stored.items():
+            anchor_wall = finite_or_none(raw)
+            if not isinstance(dev_id, str) or anchor_wall is None:
+                continue
+            anchors[dev_id] = now_mono - max(0.0, now_wall - anchor_wall)
 
     def mark_recent_reconfigure(self, when: float | None = None) -> None:
         """Record that a reconfigure just completed for diagnostics."""

@@ -2120,6 +2120,44 @@ class PollingOperations(_MixinBase):
         anchors[dev_id] = advance_anchor(anchors.get(dev_id), sent_at, interval, 0.0)
         last_sent[dev_id] = sent_at
 
+    def _persist_poll_anchors(self) -> None:
+        """Store the anchor of each tracker for the next start.
+
+        The monotonic clock starts again at boot, so each anchor is stored as a
+        wall-clock epoch: ``now_wall - (now_mono - anchor)``. The write runs as
+        a task of its own; this method never waits for the cache and never
+        raises, because it is called from the ``finally`` of the poll cycle.
+        """
+        try:
+            now_mono = time.monotonic()
+            now_wall = time.time()
+            record = {
+                dev_id: now_wall - (now_mono - anchor)
+                for dev_id, anchor in self._poll_schedule_map(
+                    "_poll_anchor_mono"
+                ).items()
+                if finite_or_none(anchor) is not None
+            }
+            create_task = getattr(
+                self.hass, "async_create_background_task", self.hass.async_create_task
+            )
+            create_task(
+                self._async_save_poll_anchors(record),
+                name=f"{DOMAIN}.save_poll_anchors",
+            )
+        except Exception as err:  # noqa: BLE001 - must not break the cycle end
+            _LOGGER.debug("Failed to schedule saving poll anchors: %s", err)
+
+    async def _async_save_poll_anchors(self, record: dict[str, float]) -> None:
+        """Write the anchors built by ``_persist_poll_anchors`` to the cache."""
+        cache = getattr(self, "_cache", None)
+        if cache is None:
+            return
+        try:
+            await cache.async_set_cached_value("poll_anchor_at", record)
+        except Exception as err:  # noqa: BLE001 - a failed write keeps the old record
+            _LOGGER.debug("Failed to save poll anchors to cache: %s", err)
+
     async def _async_start_poll_cycle(
         self,
         devices: list[dict[str, Any]],
@@ -3492,6 +3530,7 @@ class PollingOperations(_MixinBase):
                     )
                     self._schedule_short_retry(self.min_poll_interval)
                 self._last_poll_mono = time.monotonic()
+                self._persist_poll_anchors()
                 self._is_polling = False
                 self.safe_update_metric("last_poll_end_mono", time.monotonic())
                 if cycle_failed:

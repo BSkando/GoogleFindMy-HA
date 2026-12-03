@@ -31,12 +31,14 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 import custom_components.googlefindmy as integration
 from custom_components.googlefindmy import const, diagnostics
 from custom_components.googlefindmy.const import DOMAIN, PHONE_ID_PREFIX
 from custom_components.googlefindmy.coordinator import GoogleFindMyCoordinator
+from custom_components.googlefindmy.coordinator import main as main_module
 from custom_components.googlefindmy.NovaApi import nova_request as nova_request_module
 from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.location_request import (
     LocationRequestNotAcceptedError,
@@ -713,3 +715,283 @@ def test_one_post_stamp_source() -> None:
             f"{rel}:{node.lineno}" for node in ast.walk(tree) if _is_observer_call(node)
         )
     assert len(calls) == 1, calls
+
+
+# --- Stored anchor and restart ---
+
+# Spelled out: the stored record is a contract with existing installations.
+_ANCHOR_KEY = "poll_anchor_at"
+# Above the early uptime (100 s): a reading of 0.0 for a missing last attempt
+# would then hold the first request after a fresh boot back.
+_FLOOR_S = 300
+_EPS_S = 0.001
+_A = _TRACKER_ROW["id"]
+_B = _OTHER_ROW["id"]
+_ROWS = [_TRACKER_ROW, _OTHER_ROW]
+
+
+class _AnchorCache:
+    """Entry cache that keeps what is written and returns what is stored."""
+
+    def __init__(self, stored: Any = None) -> None:
+        self.values: dict[str, Any] = {}
+        if stored is not None:
+            self.values[_ANCHOR_KEY] = stored
+        self.writes: list[tuple[str, Any]] = []
+
+    async def async_get_cached_value(self, key: str) -> Any:
+        return self.values.get(key)
+
+    async def async_set_cached_value(self, key: str, value: Any) -> None:
+        self.writes.append((key, value))
+        self.values[key] = value
+
+
+def _restart_setup(
+    monkeypatch: pytest.MonkeyPatch,
+    uptime_clock: UptimeClock,
+    stored: Any = None,
+    *,
+    location: bool = False,
+) -> tuple[GoogleFindMyCoordinator, _FakeClock, _AnchorCache, float]:
+    """Two trackers at 300 s on a fake clock; ``location`` stores a location."""
+    coord, clock, _api, start = _setup(
+        monkeypatch, uptime_clock, devices=_ROWS, own={_A: 300, _B: 300}
+    )
+    coord.min_poll_interval = _FLOOR_S
+    cache = _AnchorCache(stored)
+    coord._cache = cache
+    if location:
+        for row in _ROWS:
+            coord._device_location_data[row["id"]] = {"last_seen": clock.wall - 60.0}
+    return coord, clock, cache, start
+
+
+async def _first_refresh(
+    coord: GoogleFindMyCoordinator, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, float]:
+    """Run the first refresh and return the anchors the core refresh saw."""
+    seen: dict[str, float] = {}
+
+    async def core_first_refresh(_self: Any) -> None:
+        seen.update(_anchors(coord))
+
+    monkeypatch.setattr(
+        DataUpdateCoordinator, "async_config_entry_first_refresh", core_first_refresh
+    )
+    await coord.async_config_entry_first_refresh()
+    return seen
+
+
+def _due_ids(coord: GoogleFindMyCoordinator, at: float) -> list[str]:
+    """Trackers the selection would ask at ``at``, without asking them."""
+    return [row["id"] for row in coord._order_due_poll_devices(list(_ROWS), at)]
+
+
+def _ask_due(coord: GoogleFindMyCoordinator, clock: _FakeClock, at: float) -> list[str]:
+    """Ask the trackers that are due at ``at`` and move their schedules.
+
+    The selection, not the 60 s tick, decides here: until the wake-up time
+    replaces the account gate of the tick, a full refresh in the early run
+    would not start a cycle at all.
+    """
+    clock.advance_to(at)
+    due = _due_ids(coord, clock.mono)
+    for dev_id in due:
+        coord._advance_poll_schedule(dev_id, None)
+    return due
+
+
+def _forget_schedule(coord: GoogleFindMyCoordinator) -> None:
+    """What a restart loses: the schedule in memory and the cycle baseline."""
+    _anchors(coord).clear()
+    _last_sent(coord).clear()
+    coord._last_poll_mono = 0.0
+
+
+@pytest.mark.asyncio
+async def test_restart_polls_only_due_trackers(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """Stored anchors decide which tracker the restart asks first."""
+    coord, clock, cache, start = _restart_setup(monkeypatch, uptime_clock)
+    wall = clock.wall
+    # Due 30 s after the start, and due 10 s before it.
+    cache.values[_ANCHOR_KEY] = {_A: wall - 300 + 30, _B: wall - 300 - 10}
+
+    seen = await _first_refresh(coord, monkeypatch)
+
+    assert seen.get(_A) == pytest.approx(start - 270, abs=_EPS_S)
+    assert seen.get(_B) == pytest.approx(start - 310, abs=_EPS_S)
+    assert _ask_due(coord, clock, start) == [_B]
+    assert _due_ids(coord, start + 30 - _EPS_S) == []
+    assert _ask_due(coord, clock, start + 30) == [_A]
+
+
+@pytest.mark.parametrize("jump_s", [3600.0, -3600.0], ids=["forward", "backward"])
+@pytest.mark.asyncio
+async def test_restart_after_a_wall_clock_jump(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock, jump_s: float
+) -> None:
+    """The wall clock jumps between saving and loading the anchors."""
+    coord, clock, cache, start = _restart_setup(monkeypatch, uptime_clock)
+    assert _ask_due(coord, clock, start) == [_A, _B]
+    coord._persist_poll_anchors()
+    await asyncio.gather(*coord.hass.background)
+    assert cache.values.get(_ANCHOR_KEY) == {
+        _A: pytest.approx(clock.wall, abs=_EPS_S),
+        _B: pytest.approx(clock.wall, abs=_EPS_S),
+    }
+
+    clock.advance(100.0)
+    clock.wall += jump_s
+    _forget_schedule(coord)
+    await _first_refresh(coord, monkeypatch)
+    now = clock.mono
+
+    if jump_s > 0:
+        # The anchors look 3700 s old: asked once at once, then 300 s again.
+        assert _anchors(coord).get(_A) == pytest.approx(now - 100 - jump_s, abs=_EPS_S)
+        assert _ask_due(coord, clock, now) == [_A, _B]
+    else:
+        # Stored anchors ahead of the wall clock count as now.
+        assert _anchors(coord).get(_A) == pytest.approx(now, abs=_EPS_S)
+        assert _due_ids(coord, now) == []
+    assert _due_ids(coord, now + 300 - _EPS_S) == []
+    assert _ask_due(coord, clock, now + 300) == [_A, _B]
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        None,
+        "broken",
+        [1.0, 2.0],
+        {_A: "soon", _B: float("nan")},
+        {_A: True, _B: float("inf")},
+        {1: 5.0},
+    ],
+    ids=["missing", "text", "list", "text-and-nan", "bool-and-inf", "bad-key"],
+)
+@pytest.mark.asyncio
+async def test_restart_with_empty_or_broken_store_polls_all_at_once(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock, stored: Any
+) -> None:
+    """No usable stored anchor: every tracker is due at once, location or not."""
+    coord, clock, _cache, start = _restart_setup(
+        monkeypatch, uptime_clock, stored, location=True
+    )
+
+    await _first_refresh(coord, monkeypatch)
+
+    assert _anchors(coord) == {}
+    assert _ask_due(coord, clock, start) == [_A, _B]
+
+
+@pytest.mark.asyncio
+async def test_restart_without_anchor_with_stored_location_polls_at_once(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """First start after the update: no anchor yet, but stored locations.
+
+    The cycle baseline starts at 0.0. Before per-tracker schedules, a stored
+    location kept the cold-start path from firing, so after a fresh boot the
+    first request waited for the baseline plus the interval.
+    """
+    coord, clock, _cache, start = _restart_setup(
+        monkeypatch, uptime_clock, location=True
+    )
+    assert coord._last_poll_mono == 0.0
+
+    await _first_refresh(coord, monkeypatch)
+
+    assert _ask_due(coord, clock, start) == [_A, _B]
+    assert _due_ids(coord, start + 300 - _EPS_S) == []
+    assert _ask_due(coord, clock, start + 300) == [_A, _B]
+
+
+@pytest.mark.asyncio
+async def test_restart_after_two_hours_asks_each_tracker_once(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """An old anchor is kept: one request, then the interval, nothing caught up."""
+    coord, clock, cache, start = _restart_setup(
+        monkeypatch, uptime_clock, location=True
+    )
+    cache.values[_ANCHOR_KEY] = {_A: clock.wall - 7200, _B: clock.wall - 7200}
+
+    seen = await _first_refresh(coord, monkeypatch)
+
+    assert seen.get(_A) == pytest.approx(start - 7200, abs=_EPS_S)
+    if uptime_clock.run == "early_uptime":
+        # Negative after a fresh boot, and valid: not clamped to 0.
+        assert (seen.get(_A) or 0.0) < 0
+    assert _ask_due(coord, clock, start) == [_A, _B]
+    assert _due_ids(coord, start + 300 - _EPS_S) == []
+    assert _ask_due(coord, clock, start + 300) == [_A, _B]
+
+
+@pytest.mark.asyncio
+async def test_cycle_end_stores_the_anchors_as_wall_clock(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """The cycle end writes each anchor once, as a wall-clock epoch."""
+    coord, clock, _api, start = _setup(
+        monkeypatch, uptime_clock, devices=[_TRACKER_ROW], own={_A: 300}
+    )
+    cache = _AnchorCache()
+    coord._cache = cache
+
+    await _refresh_at(coord, clock, start)
+    await asyncio.gather(*coord.hass.background)
+
+    writes = [value for key, value in cache.writes if key == _ANCHOR_KEY]
+    anchor = _anchors(coord)[_A]
+    assert writes == [
+        {_A: pytest.approx(clock.wall - (clock.mono - anchor), abs=_EPS_S)}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_failed_anchor_write_is_swallowed(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """A cache that fails to write or to read never breaks the cycle or setup."""
+    coord, clock, cache, start = _restart_setup(monkeypatch, uptime_clock)
+
+    async def fail(*_args: Any) -> Any:
+        raise OSError("cache unavailable")
+
+    cache.async_set_cached_value = fail  # type: ignore[method-assign]
+    cache.async_get_cached_value = fail  # type: ignore[method-assign]
+    _ask_due(coord, clock, start)
+    coord._persist_poll_anchors()
+    await asyncio.gather(*coord.hass.background)
+    _forget_schedule(coord)
+    await _first_refresh(coord, monkeypatch)
+    assert _anchors(coord) == {}
+
+    coord.hass = None
+    coord._persist_poll_anchors()
+    coord._cache = None
+    await coord._async_save_poll_anchors({_A: 1.0})
+
+
+@pytest.mark.asyncio
+async def test_restore_creates_the_anchor_map_when_missing(
+    uptime_clock: UptimeClock,
+) -> None:
+    """A coordinator built without its constructor still gets its anchors."""
+    coord: Any = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
+    wall = 1_780_000_000.0
+    cache = _AnchorCache({_A: wall - 100.0})
+    coord._cache = cache
+    stamp = uptime_clock.monotonic()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(main_module.time, "time", lambda: wall, raising=False)
+        await coord._async_restore_poll_anchors()
+
+    anchor = coord._poll_anchor_mono.get(_A)
+    assert anchor is not None
+    assert stamp - 100.0 - _EPS_S <= anchor <= uptime_clock.monotonic() - 100.0
