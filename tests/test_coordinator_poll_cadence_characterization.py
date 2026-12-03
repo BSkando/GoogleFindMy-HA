@@ -531,3 +531,86 @@ async def test_cadence_today_phone_row_account_intervals(
     assert _offsets(api, "trk-a", start) == [
         float(t) for t in range(0, window, _PHONE_TRACKER_SPACING_S[interval])
     ]
+
+
+async def _run_past_busy_ticks(
+    coord: GoogleFindMyCoordinator, clock: _FakeClock, ticks: Iterable[float]
+) -> None:
+    """Run the refreshes of ``ticks``, leaving out those inside a running cycle.
+
+    A cycle over many rows lasts longer than one tick. A refresh during a
+    running cycle starts no new one (``not self._is_polling`` in
+    ``_async_update_data``), so a tick the clock has already passed is left
+    out instead of being run late.
+    """
+    for tick in ticks:
+        if tick < clock.mono:
+            continue
+        await _refresh_at(coord, clock, tick)
+
+
+def _late_phone_rows(before: int, after: int) -> list[dict[str, Any]]:
+    """``before`` idle trackers, the phone row, then ``after`` idle trackers."""
+    rows: list[dict[str, Any]] = [
+        {"id": f"trk-{i:02d}", "name": f"Tag {i}"} for i in range(before)
+    ]
+    rows.append({"id": _PHONE_ID, "name": "Phone", "locate_route": "phone"})
+    rows += [{"id": f"trk-z{i:02d}", "name": f"Tag Z{i}"} for i in range(after)]
+    return rows
+
+
+_LATE_PHONE_WINDOW_S = 7200.0
+# (trackers before the phone, trackers after it, account interval) -> (set of
+# cycle spacings seen by the first tracker, set of phone spacings). A cycle
+# longer than about 60 s stretches the spacing beyond x + 60 s, and when the
+# cycles with and without the phone fall on different ticks the spacing
+# alternates. The phone spacing then follows neither the smallest multiple of
+# x + 60 s above 900 s nor that of the shorter cycle spacing.
+_LATE_PHONE_CASES: dict[tuple[int, int, int], tuple[set[float], set[float]]] = {
+    (48, 0, 300): ({420.0, 480.0}, {1320.0}),
+    (48, 0, 600): ({720.0, 780.0}, {1500.0}),
+    (48, 0, 840): ({1020.0}, {1020.0}),
+    (48, 0, 900): ({1080.0}, {1080.0}),
+    (1, 24, 300): ({420.0}, {1260.0}),
+    (1, 24, 600): ({720.0}, {1440.0}),
+    (1, 24, 840): ({960.0}, {960.0}),
+    (1, 24, 900): ({1020.0}, {1020.0}),
+}
+
+
+@pytest.mark.parametrize(("before", "after", "interval"), sorted(_LATE_PHONE_CASES))
+async def test_cadence_today_phone_row_late_in_a_long_cycle(
+    monkeypatch: pytest.MonkeyPatch,
+    uptime_clock: UptimeClock,
+    before: int,
+    after: int,
+    interval: int,
+) -> None:
+    """Today the phone spacing depends on how long the cycles last."""
+    start = uptime_clock.start + _TICK_FRACTION_S
+    clock = _FakeClock(start)
+    api = _CadenceAPI(clock)
+    coord = _make_coordinator(
+        monkeypatch,
+        uptime_clock,
+        clock,
+        api,
+        interval=interval,
+        devices=_late_phone_rows(before, after),
+    )
+
+    await _run_past_busy_ticks(coord, clock, _grid(start, start + _LATE_PHONE_WINDOW_S))
+
+    phone = _offsets(api, _PHONE_ID, start)
+    tracker = _offsets(api, "trk-00", start)
+    phone_gaps = {b - a for a, b in zip(phone, phone[1:], strict=False)}
+    tracker_gaps = {b - a for a, b in zip(tracker, tracker[1:], strict=False)}
+    print(
+        f"PHONE_LATE before={before} after={after} account={interval} "
+        f"stamp={phone[0] + _REQUEST_DURATION_S:g} cycle={sorted(tracker_gaps)} "
+        f"phone={sorted(phone_gaps)}"
+    )
+    assert len(phone) >= 3
+    expected_cycle, expected_phone = _LATE_PHONE_CASES[(before, after, interval)]
+    assert tracker_gaps == expected_cycle
+    assert phone_gaps == expected_phone
