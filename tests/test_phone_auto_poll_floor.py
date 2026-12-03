@@ -98,7 +98,7 @@ async def test_constant_is_the_single_source_and_others_are_unchanged() -> None:
     assert _floor() == 900
     assert "PHONE_MIN_AUTO_POLL_INTERVAL_S" in const.__all__
     # Regression check: the general lower bound stays as it is. The account
-    # default was raised to 7200 s on purpose (per-device intervals, V-16).
+    # default was raised to 7200 s on purpose (per-device intervals).
     assert const.DEFAULT_MIN_POLL_INTERVAL == 60
     assert const.DEFAULT_LOCATION_POLL_INTERVAL == 7200
     assert const.PHONE_DEFAULT_POLL_INTERVAL_S == 900

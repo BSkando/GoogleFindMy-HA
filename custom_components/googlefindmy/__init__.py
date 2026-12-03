@@ -6250,7 +6250,7 @@ def _phone_interval_after_conversion(account: int) -> int:
 
     The smallest multiple of ``account`` that exceeds 900 s: a phone row was
     asked at the first cycle at least 900 s after its last request, so with
-    cycles shorter than about 60 s its spacing was that multiple (EE-126).
+    cycles shorter than about 60 s its spacing was that multiple.
     """
     return (_LEGACY_PHONE_FLOOR_S // account + 1) * account
 

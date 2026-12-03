@@ -74,7 +74,7 @@ def _coordinator(
 
 
 def test_constants_pin_the_decided_values() -> None:
-    """V-16, V-17 and the floor of the plan, as numbers, not as names."""
+    """Default, floor and ceiling of the interval, as numbers, not as names."""
     assert const.DEFAULT_LOCATION_POLL_INTERVAL == 7200
     assert const.TRACKER_POLL_INTERVAL_MIN_S == _MIN
     assert const.TRACKER_POLL_INTERVAL_MAX_S == _MAX
@@ -131,7 +131,7 @@ async def test_unusable_values_fall_back(
     coord = _coordinator(monkeypatch, account=900, options={_OPT_INTERVALS: {"d": bad}})
     expected_own = 900
     if isinstance(bad, int) and not isinstance(bad, bool):
-        # A finite int is clamped, not dropped (RV-13).
+        # A finite int is clamped, not dropped.
         expected_own = _MIN
     assert coord.get_tracker_poll_interval("d") == expected_own
 

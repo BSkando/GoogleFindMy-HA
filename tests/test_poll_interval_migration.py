@@ -1,5 +1,5 @@
 # tests/test_poll_interval_migration.py
-"""One-time conversion of the stored account interval at setup (A15).
+"""One-time conversion of the stored account interval at setup.
 
 Before the marker ``poll_interval_exact`` existed, a stored account interval
 ``x`` produced cycles every ``60 * (x // 60 + 1)`` seconds. The setup converts
@@ -183,7 +183,7 @@ def test_setup_runs_the_conversion_before_building_the_coordinator() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Phones without a canonical ID keep their previous spacing (point 7, (B1))
+# Phones without a canonical ID keep their previous spacing
 # ---------------------------------------------------------------------------
 
 _OPT_ENABLED = "automatic_polling_enabled"
@@ -297,7 +297,7 @@ async def test_phone_migration_keeps_an_existing_own_value(hass: Any) -> None:
 async def test_phone_migration_without_account_value_uses_legacy_default(
     hass: Any, stored: Any
 ) -> None:
-    """F1 (a): no usable account value -> the phone gets 1080 (from 300 s).
+    """No usable account value -> the phone gets 1080 (from 300 s).
 
     ``DEFAULT_LOCATION_POLL_INTERVAL`` (7200 s) would give 7260 s here.
     """
