@@ -23,6 +23,7 @@ calling the stub alone would pass without polling anything.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 import inspect
@@ -771,21 +772,50 @@ def test_collapsing_keys_keep_the_later_change_time(namespaced_first: bool) -> N
 # ---------------------------------------------------------------------------
 
 
-def test_location_requests_leave_only_through_two_send_sites() -> None:
-    """(l) Every call of ``async_get_device_location`` outside ``api.py``.
+_SEND_METHOD = "async_get_device_location"
 
-    The switch filters at the poll cycle; a third call site would bypass it.
-    Same reading as the plan's grep: definitions are not calls.
+
+def _is_send_name(node: ast.AST) -> bool:
+    """True for ``x.async_get_device_location`` and a bare ``async_get_device_location``."""
+    return (isinstance(node, ast.Attribute) and node.attr == _SEND_METHOD) or (
+        isinstance(node, ast.Name) and node.id == _SEND_METHOD
+    )
+
+
+def test_location_requests_leave_only_through_two_send_sites() -> None:
+    """(l) Count every call of ``async_get_device_location`` outside ``api.py``.
+
+    The switch filters at the poll cycle; a third call would bypass it. The
+    modules are read with ``ast``, so the test counts calls, not files: a second
+    call inside ``polling.py`` fails it just like a call in a new module.
+
+    Any other use of the name is a finding of its own, reported with file and
+    line: an attribute or name that is not the function of a call (an alias, an
+    argument of ``functools.partial``) and a string that is exactly the method
+    name (``getattr``). Docstrings and comments that merely mention the name do
+    not count; a definition of a method with that name is not a use either.
     """
-    found: set[str] = set()
-    for path in _INTEGRATION_ROOT.rglob("*.py"):
+    calls: dict[str, int] = {}
+    findings: list[str] = []
+    for path in sorted(_INTEGRATION_ROOT.rglob("*.py")):
         relative = path.relative_to(_INTEGRATION_ROOT).as_posix()
         if relative == "api.py":
             continue
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if "async_get_device_location(" in line and "def " not in line:
-                found.add(relative)
-    assert found == {"coordinator/polling.py", "coordinator/locate.py"}
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        call_funcs: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _is_send_name(node.func):
+                calls[relative] = calls.get(relative, 0) + 1
+                call_funcs.add(id(node.func))
+        for node in ast.walk(tree):
+            if id(node) in call_funcs:
+                continue
+            if _is_send_name(node):
+                findings.append(f"{relative}:{node.lineno} reference without a call")
+            elif isinstance(node, ast.Constant) and node.value == _SEND_METHOD:
+                findings.append(f"{relative}:{node.lineno} string naming the method")
+    assert not findings, findings
+    assert calls == {"coordinator/polling.py": 1, "coordinator/locate.py": 1}
 
 
 # ---------------------------------------------------------------------------
@@ -796,7 +826,7 @@ def test_location_requests_leave_only_through_two_send_sites() -> None:
 def _switch_coordinator(
     monkeypatch: pytest.MonkeyPatch, hass: Any, entry: MockConfigEntry
 ) -> GoogleFindMyCoordinator:
-    """Coordinator on the real core manager, so its ``!=`` decides (RV-6)."""
+    """Coordinator on the real core manager, so the core's own ``!=`` decides."""
     monkeypatch.setattr(
         "custom_components.googlefindmy.coordinator.GoogleFindMyCoordinator._async_load_stats",
         AsyncMock(return_value=None),
@@ -967,7 +997,7 @@ def test_rows_link_to_uwt_events_and_request_age() -> None:
 
 
 class _ResolverStub:
-    """Counts snapshot reads; one read must feed both blocks (A16)."""
+    """Counts snapshot reads; one read must feed both blocks."""
 
     def __init__(self, canonical_ids: list[str]) -> None:
         self.reads = 0

@@ -762,10 +762,10 @@ logs the value at once, so a stamp for an attempt that later stops in its push o
 Inside Home Assistant, location requests leave through exactly two send sites, the poll cycle
 (`coordinator/polling.py`) and the manual locate (`coordinator/locate.py`); the synchronous `api.py` wrappers and the
 CLI serve callers outside Home Assistant and are not send sites of the integration.
-`test_location_requests_leave_only_through_two_send_sites` pins the set of integration modules outside
-`api.py` that call `async_get_device_location`, not the number of calls in them: a third send site inside `polling.py` or `locate.py` keeps it
-green, so review the call sites when adding one. Each site
-passes `counts=self._locate_request_counts` and its `kind` (`"auto"` for the poll cycle, `"manual"` for the manual
+`test_location_requests_leave_only_through_two_send_sites` reads every integration module outside `api.py` with
+`ast` and pins the number of calls of `async_get_device_location` per module: one in `polling.py`, one in `locate.py`.
+A third call fails it, wherever it stands, and so does an alias of the method or a string that names it (`getattr`).
+Each site passes `counts=self._locate_request_counts` and its `kind` (`"auto"` for the poll cycle, `"manual"` for the manual
 locate) to `stamp_on_dispatch`, so the per-tracker request counters see every POST. An automatic send site checks
 `is_automatic_polling_enabled(dev_id)` at the device's turn, not only when the cycle is planned, and skips a
 switched-off tracker without sending; the manual locate does NOT check the switch, because the switch stops only

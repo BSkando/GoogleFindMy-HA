@@ -1200,6 +1200,18 @@ def test_two_refreshes_between_two_polls_do_not_clear_the_counter(
     assert coordinator._last_transient_auth_error == "rejected"
 
 
+def _make_poll_due(coordinator: GoogleFindMyCoordinator) -> None:
+    """Make every tracker due for the next cycle, back to back.
+
+    ``force_poll_due`` clears the anchors, but the floor after a tracker's last
+    attempt still holds it back, and these cycles run without time passing.
+    The tests below count the streak, not the cadence, so the attempt times are
+    cleared as well, as if the floor had passed.
+    """
+    coordinator.force_poll_due()
+    coordinator._poll_last_sent_mono.clear()
+
+
 def test_the_production_order_still_reaches_the_reauth_threshold(
     coordinator: GoogleFindMyCoordinator, dummy_api: _DummyAPI
 ) -> None:
@@ -1254,7 +1266,7 @@ def test_the_production_order_still_reaches_the_reauth_threshold(
         # Zeroing the baselines instead would tie the test to the host's
         # uptime.
         coordinator._force_device_list_refresh = True
-        coordinator.force_poll_due()
+        _make_poll_due(coordinator)
         loop.run_until_complete(coordinator._async_update_data())
         if tasks:
             # gather() re-raises, so a cycle that died on the way to the
@@ -1357,7 +1369,7 @@ def test_a_clean_cycle_between_rejections_breaks_the_streak(
         # The coordinator's own helper rather than a zeroed baseline: an
         # absolute monotonic value measures the host's uptime along with the
         # behaviour.
-        coordinator.force_poll_due()
+        _make_poll_due(coordinator)
         loop.run_until_complete(coordinator._async_update_data())
         if tasks:
             # gather() re-raises, so a cycle that died before reaching the
@@ -1489,7 +1501,7 @@ def test_two_rejecting_devices_count_as_one_failing_cycle(
     loop = coordinator.hass.loop
     counts: list[int] = []
     for _ in range(2):
-        coordinator.force_poll_due()
+        _make_poll_due(coordinator)
         loop.run_until_complete(coordinator._async_update_data())
         if tasks:
             loop.run_until_complete(asyncio.gather(*tasks))

@@ -1,16 +1,16 @@
 # tests/test_phone_auto_poll_floor.py
-"""Floor for automatic requests to phones without a canonical ID.
+"""Schedule of automatic requests to phones without a canonical ID.
 
-A phone row (``locate_route == "phone"``) is asked automatically at most every
-``max(max(location_poll_interval, min_poll_interval),
-PHONE_MIN_AUTO_POLL_INTERVAL_S)`` seconds, measured from its POST stamp in
-``_locate_requested_mono``. Trackers in the same account keep the account
-interval. The switch "automatic location requests" is on without a choice and
-skips the phone when it is off.
+A phone row (``locate_route == "phone"``) without an own interval runs on the
+class default ``PHONE_DEFAULT_POLL_INTERVAL_S`` (900 s), not on the account
+interval: each automatic request shows a notification on the phone. Like every
+row it is due one interval after its anchor, the moment of its last attempt.
+Trackers in the same account keep the account interval. The switch "automatic
+location requests" is off without a choice and skips the phone when it is off.
 
-The clock is steered, never slept (C-12): ``polling.time`` is replaced by a
-shifted ``time`` module while the POST stamps keep the real monotonic clock, so
-each cycle sees the phone's stamp exactly ``shift`` seconds old.
+The clock is steered, never slept (C-12): ``polling.time`` and the clock of the
+POST stamps (``helpers/locate_clock.py``) are both replaced by a shifted
+``time`` module, so the schedule and the stamps read the same clock.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import pytest
 from custom_components.googlefindmy import api as api_module
 from custom_components.googlefindmy import const
 from custom_components.googlefindmy.api import GoogleFindMyAPI
+from custom_components.googlefindmy.coordinator.helpers import locate_clock
 from tests.test_coordinator_automatic_polling import (
     _DispatchingAPI,
     _make_coordinator,
@@ -51,9 +52,9 @@ _OPT_ENABLED = "automatic_polling_enabled"
 
 
 def _floor() -> int:
-    value = getattr(const, "PHONE_MIN_AUTO_POLL_INTERVAL_S", None)
+    value = getattr(const, "PHONE_DEFAULT_POLL_INTERVAL_S", None)
     if value is None:
-        pytest.fail("const.PHONE_MIN_AUTO_POLL_INTERVAL_S is missing")
+        pytest.fail("const.PHONE_DEFAULT_POLL_INTERVAL_S is missing")
     return cast(int, value)
 
 
@@ -78,7 +79,11 @@ def _coordinator(
 
 async def _cycle(coord: Any, shift: float) -> None:
     """One cycle ``shift`` seconds after the first; always due for the account."""
-    with patch.object(polling_module, "time", _ShiftedTime(shift)):
+    shifted = _ShiftedTime(shift)
+    with (
+        patch.object(polling_module, "time", shifted),
+        patch.object(locate_clock, "time", shifted),
+    ):
         coord._last_poll_mono = (
             time.monotonic() + shift - float(coord.location_poll_interval) - 1.0
         )
@@ -94,9 +99,12 @@ def _calls_of(api: Any, dev_id: str) -> int:
     return sum(1 for call in api.calls if call == dev_id)
 
 
-async def test_constant_is_the_single_source_and_others_are_unchanged() -> None:
+async def test_class_default_is_the_single_source_and_others_are_unchanged() -> None:
+    """The phone floor is gone; the class default carries the 900 s alone."""
     assert _floor() == 900
-    assert "PHONE_MIN_AUTO_POLL_INTERVAL_S" in const.__all__
+    assert "PHONE_DEFAULT_POLL_INTERVAL_S" in const.__all__
+    assert not hasattr(const, "PHONE_MIN_AUTO_POLL_INTERVAL_S")
+    assert "PHONE_MIN_AUTO_POLL_INTERVAL_S" not in const.__all__
     # Regression check: the general lower bound stays as it is. The account
     # default was raised to 7200 s on purpose (per-device intervals).
     assert const.DEFAULT_MIN_POLL_INTERVAL == 60
@@ -138,10 +146,14 @@ async def test_phone_switched_off_is_not_polled(
 
 
 @pytest.mark.parametrize("interval", [60, 300])
-async def test_short_account_interval_phone_waits_for_the_floor(
+async def test_short_account_interval_phone_waits_for_its_default(
     monkeypatch: pytest.MonkeyPatch, interval: int
 ) -> None:
-    """Account 60 s or 300 s: tracker every cycle, phone only after 900 s."""
+    """Account 60 s or 300 s: the tracker on its interval, the phone after 900 s.
+
+    Each row runs on its own anchor: the tracker asked at ``floor - 1`` is not
+    due again at ``floor``, the phone asked at 0 is.
+    """
     floor = _floor()
     coord, api = _coordinator(monkeypatch, interval=interval)
 
@@ -155,34 +167,22 @@ async def test_short_account_interval_phone_waits_for_the_floor(
     assert (_calls_of(api, _PHONE_A1), _calls_of(api, _TRACKER["id"])) == (1, 3)
 
     await _cycle(coord, float(floor))
-    assert (_calls_of(api, _PHONE_A1), _calls_of(api, _TRACKER["id"])) == (2, 4)
+    assert (_calls_of(api, _PHONE_A1), _calls_of(api, _TRACKER["id"])) == (2, 3)
 
 
-async def test_long_account_interval_is_not_stretched(
+async def test_long_account_interval_does_not_reach_the_phone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Account 1800 s: the phone follows the account interval (max wins)."""
+    """Account 1800 s: the phone keeps its class default of 900 s."""
     coord, api = _coordinator(monkeypatch, interval=1800)
 
     await _cycle(coord, 0.0)
-    await _cycle(coord, 1799.0)
-    assert _calls_of(api, _PHONE_A1) == 1
-    await _cycle(coord, 1800.0)
-    assert _calls_of(api, _PHONE_A1) == 2
-    assert _calls_of(api, _TRACKER["id"]) == 3
-
-
-async def test_manual_locate_stamp_moves_the_next_automatic_request(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A "Locate now" writes the same POST stamp and moves the next one."""
-    coord, api = _coordinator(monkeypatch, interval=300, devices=[_PHONE])
-    coord._locate_requested_mono = {_PHONE_A1: time.monotonic()}
-
-    await _cycle(coord, 600.0)
-    assert _calls_of(api, _PHONE_A1) == 0
+    await _cycle(coord, float(_floor() - 1))
+    assert (_calls_of(api, _PHONE_A1), _calls_of(api, _TRACKER["id"])) == (1, 1)
     await _cycle(coord, float(_floor()))
-    assert _calls_of(api, _PHONE_A1) == 1
+    assert (_calls_of(api, _PHONE_A1), _calls_of(api, _TRACKER["id"])) == (2, 1)
+    await _cycle(coord, 1800.0)
+    assert (_calls_of(api, _PHONE_A1), _calls_of(api, _TRACKER["id"])) == (3, 2)
 
 
 async def test_without_a_stamp_the_phone_is_due_after_a_restart(
@@ -203,22 +203,6 @@ async def test_tracker_with_a_fresh_stamp_is_not_held_back(
     coord._locate_requested_mono = {_TRACKER["id"]: time.monotonic()}
     await _cycle(coord, 60.0)
     assert _calls_of(api, _TRACKER["id"]) == 1
-
-
-async def test_skip_line_names_id_and_floor_but_never_the_name(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    coord, _api = _coordinator(monkeypatch, interval=300, devices=[_PHONE])
-    coord._locate_requested_mono = {_PHONE_A1: time.monotonic()}
-    caplog.set_level("DEBUG", logger=polling_module.__name__)
-    await _cycle(coord, 300.0)
-    lines = [
-        r.getMessage() for r in caplog.records if "skipping phone" in r.getMessage()
-    ]
-    assert len(lines) == 1
-    assert _PHONE_A1 in lines[0]
-    assert "floor 900s" in lines[0]
-    assert "Phone A1" not in lines[0]
 
 
 async def test_av_cycle_sends_a_phone_row_only_over_the_phone_path(

@@ -921,6 +921,15 @@ class GoogleFindMyCoordinator(
 
         # Per-device poll cooldowns after owner/crowdsourced reports.
         self._device_poll_cooldown_until: dict[str, float] = {}
+        # Schedule of automatic location requests, per tracker, on the
+        # monotonic clock (``coordinator/helpers/poll_schedule.py``). The anchor
+        # moves to each attempt; the next request is due one interval later.
+        # ``_poll_last_sent_mono`` is the time of the last ATTEMPT, not a POST
+        # stamp: the only POST stamp is ``_locate_requested_mono``, written by
+        # the transport. In memory only. Read through ``getattr`` with a
+        # default, because many tests build the coordinator via ``__new__``.
+        self._poll_anchor_mono: dict[str, float] = {}
+        self._poll_last_sent_mono: dict[str, float] = {}
         # Per-device interval history for predictive polling
         self._device_interval_history: dict[str, list[float]] = {}
 
@@ -1983,6 +1992,20 @@ class GoogleFindMyCoordinator(
         if is_phone_id(device_id):
             return PHONE_DEFAULT_POLL_INTERVAL_S
         return self._account_poll_interval()
+
+    def effective_tracker_poll_interval(self, device_id: str) -> int:
+        """Return the interval the schedule of ``device_id`` runs on.
+
+        ``get_tracker_poll_interval``, raised to ``min_poll_interval`` if it is
+        below. The schedule and the number entity compute with this value only,
+        so what they show is what the cycle does.
+
+        ``min_poll_interval`` is read with a fallback to its default: the poll
+        cycle calls this after every attempt, and a coordinator built without
+        ``__init__`` (test doubles) does not carry the attribute.
+        """
+        floor = getattr(self, "min_poll_interval", DEFAULT_MIN_POLL_INTERVAL)
+        return max(self.get_tracker_poll_interval(device_id), floor)
 
     @callback
     def async_set_tracker_poll_interval(self, device_id: str, seconds: int) -> bool:
@@ -3220,6 +3243,10 @@ class GoogleFindMyCoordinator(
         self._sound_request_timestamps.pop(device_id, None)
         self._ring_sessions().forget_device(device_id)
         self._device_poll_cooldown_until.pop(device_id, None)
+        for schedule_attr in ("_poll_anchor_mono", "_poll_last_sent_mono"):
+            schedule = getattr(self, schedule_attr, None)
+            if isinstance(schedule, dict):
+                schedule.pop(device_id, None)
         self._present_device_ids.discard(device_id)
 
         if removed_uuid is not None:

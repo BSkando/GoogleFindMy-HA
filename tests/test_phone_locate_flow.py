@@ -784,8 +784,8 @@ async def test_next_automatic_request_only_after_the_interval(
     await _drain_background(coord)
     assert api.calls == [_PHONE_A1]
 
-    # After the account interval (200 s here) a phone still waits: the floor puts
-    # the floor PHONE_MIN_AUTO_POLL_INTERVAL_S (900 s) in front of it.
+    # After the account interval (200 s here) a phone still waits: without an
+    # own value it runs on the class default PHONE_DEFAULT_POLL_INTERVAL_S (900 s).
     with patch.object(polling_module, "time", _ShiftedTime(250.0)):
         await coord._async_update_data()
         await _drain_background(coord)

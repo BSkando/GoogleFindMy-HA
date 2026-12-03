@@ -482,8 +482,11 @@ async def test_cadence_today_manual_locate_resets_the_account_baseline(
 
 
 # A phone listed without a canonical ID: its automatic request is the phone
-# locate action, gated by its own floor (``PHONE_MIN_AUTO_POLL_INTERVAL_S``)
-# measured from the POST stamp of its previous request.
+# locate action. Without an own value it runs on the class default
+# ``PHONE_DEFAULT_POLL_INTERVAL_S`` (900 s), anchored at the POST stamp of its
+# previous request. Before the per-tracker schedule it was gated by a floor of
+# the same 900 s, checked at its turn inside the cycle; the schedule checks it
+# when the cycle starts and orders the rows by due time.
 _PHONE_ID = f"{PHONE_ID_PREFIX}cadence"
 _PHONE_ROWS: list[dict[str, Any]] = [
     {"id": "trk-a", "name": "Tag A"},
@@ -493,18 +496,30 @@ _PHONE_WINDOW_S = 5400.0
 # Spacing of the tracker next to the phone, ceil((x + d) / 60) * 60 s as in
 # ``_TODAY_SPACING_S``.
 _PHONE_TRACKER_SPACING_S = {300: 360, 600: 660, 840: 900, 900: 960}
-# Spacing of the phone today: the first cycle at or after its POST stamp plus
-# the floor of 900 s. The stamp lies inside the cycle, after its start, so a
-# cycle spacing of exactly 900 s misses the floor by that offset and the phone
-# waits a second spacing (account interval 840 s).
+# Spacing of the phone: the first cycle at or after its POST stamp plus 900 s.
+# The first stamp lies inside the cycle, after its start, so a cycle spacing of
+# exactly 900 s misses it by that offset and the phone waits a second spacing
+# (account interval 840 s). Unchanged by the per-tracker schedule.
 _PHONE_SPACING_S = {300: 1080, 600: 1320, 840: 1800, 900: 960}
+# Whether the phone is due before the tracker in the cycles that ask it. With an
+# account interval of 900 s the tracker is due at its anchor + 900 s, one
+# request before the phone, and keeps its place.
+_PHONE_ASKED_FIRST = {300: True, 600: True, 840: True, 900: False}
 
 
 @pytest.mark.parametrize("interval", sorted(_PHONE_SPACING_S))
 async def test_cadence_today_phone_row_account_intervals(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock, interval: int
 ) -> None:
-    """Today a phone row is asked at the first cycle after its floor has passed."""
+    """A phone row is asked at the first cycle after its 900 s have passed.
+
+    From its second request on, the phone is due earlier than the tracker
+    (its anchor is older) and is asked first in that cycle: the phone moves
+    forward by one request, the tracker back by one in the same cycle. Not so
+    with an account interval of 900 s (``_PHONE_ASKED_FIRST``).
+    Before the per-tracker schedule both kept the order of the rows, so each
+    phone request lay ``_SECOND_TRACKER_LAG_S`` after its cycle start.
+    """
     assert is_phone_id(_PHONE_ID)
     start = uptime_clock.start + _TICK_FRACTION_S
     clock = _FakeClock(start)
@@ -523,13 +538,20 @@ async def test_cadence_today_phone_row_account_intervals(
     )
     assert len(gaps) >= 2
     window = int(_PHONE_WINDOW_S) + 1
+    phone_cycles = list(range(0, window, _PHONE_SPACING_S[interval]))
+    first = _PHONE_ASKED_FIRST[interval]
     assert phone == [
-        float(t) + _SECOND_TRACKER_LAG_S
-        for t in range(0, window, _PHONE_SPACING_S[interval])
+        _SECOND_TRACKER_LAG_S,
+        *(
+            float(t) + (0.0 if first else _SECOND_TRACKER_LAG_S)
+            for t in phone_cycles[1:]
+        ),
     ]
-    # Control: the tracker keeps the spacing of today's cadence.
+    # Control: the tracker keeps the spacing of its cycles; it is asked second
+    # in the cycles that ask the phone first.
     assert _offsets(api, "trk-a", start) == [
-        float(t) for t in range(0, window, _PHONE_TRACKER_SPACING_S[interval])
+        float(t) + (_SECOND_TRACKER_LAG_S if first and t in phone_cycles[1:] else 0.0)
+        for t in range(0, window, _PHONE_TRACKER_SPACING_S[interval])
     ]
 
 
@@ -564,16 +586,22 @@ _LATE_PHONE_WINDOW_S = 7200.0
 # cycle spacings seen by the first tracker, set of phone spacings). A cycle
 # longer than about 60 s stretches the spacing beyond x + 60 s, and when the
 # cycles with and without the phone fall on different ticks the spacing
-# alternates. The phone spacing then follows neither the smallest multiple of
-# x + 60 s above 900 s nor that of the shorter cycle spacing.
+# alternates. The rows are asked in due order, so the phone and the first
+# tracker change places from cycle to cycle and their spacings vary by one
+# request (2.5 s). Every phone spacing stays at or above 900 s. Before the
+# per-tracker schedule the rows kept their list order and the sets were:
+# (48, 0, 300) {420, 480} {1320}; (48, 0, 600) {720, 780} {1500};
+# (48, 0, 840) {1020} {1020}; (1, 24, 300) {420} {1260};
+# (1, 24, 600) {720} {1440}; (1, 24, 840) {960} {960}; the two cases with
+# 900 s are unchanged.
 _LATE_PHONE_CASES: dict[tuple[int, int, int], tuple[set[float], set[float]]] = {
-    (48, 0, 300): ({420.0, 480.0}, {1320.0}),
-    (48, 0, 600): ({720.0, 780.0}, {1500.0}),
-    (48, 0, 840): ({1020.0}, {1020.0}),
+    (48, 0, 300): ({420.0, 422.5, 477.5, 480.0}, {1200.0, 1320.0}),
+    (48, 0, 600): ({722.5, 777.5, 780.0}, {1380.0, 1500.0}),
+    (48, 0, 840): ({962.5, 1017.5, 1020.0}, {1080.0, 1860.0}),
     (48, 0, 900): ({1080.0}, {1080.0}),
-    (1, 24, 300): ({420.0}, {1260.0}),
-    (1, 24, 600): ({720.0}, {1440.0}),
-    (1, 24, 840): ({960.0}, {960.0}),
+    (1, 24, 300): ({417.5, 420.0, 422.5}, {1257.5, 1260.0}),
+    (1, 24, 600): ({717.5, 720.0, 722.5}, {1437.5, 1440.0}),
+    (1, 24, 840): ({957.5, 960.0, 962.5}, {965.0, 1017.5, 1857.5, 1860.0}),
     (1, 24, 900): ({1020.0}, {1020.0}),
 }
 
@@ -586,7 +614,7 @@ async def test_cadence_today_phone_row_late_in_a_long_cycle(
     after: int,
     interval: int,
 ) -> None:
-    """Today the phone spacing depends on how long the cycles last."""
+    """The phone spacing depends on how long the cycles last."""
     start = uptime_clock.start + _TICK_FRACTION_S
     clock = _FakeClock(start)
     api = _CadenceAPI(clock)
@@ -614,3 +642,4 @@ async def test_cadence_today_phone_row_late_in_a_long_cycle(
     expected_cycle, expected_phone = _LATE_PHONE_CASES[(before, after, interval)]
     assert tracker_gaps == expected_cycle
     assert phone_gaps == expected_phone
+    assert min(phone_gaps) >= 900.0

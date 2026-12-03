@@ -55,7 +55,6 @@ from ..const import (
     DOMAIN,
     ISSUE_OWNER_KEY_VERSION_LOGIN_KEY,
     ISSUE_OWNER_KEY_VERSION_VAULT_KEY,
-    PHONE_MIN_AUTO_POLL_INTERVAL_S,
     POLL_DEVICE_OUTER_TIMEOUT_S,
     owner_key_version_issue_id,
 )
@@ -97,6 +96,12 @@ from .helpers.locate_clock import (
     ensure_locate_counts,
     ensure_locate_stamps,
     stamp_on_dispatch,
+)
+from .helpers.poll_schedule import (
+    PollCandidate,
+    advance_anchor,
+    finite_or_none,
+    order_due_devices,
 )
 from .helpers.stats import ApiStatus, CryptoStatus, FcmStatus, StatusSnapshot
 from .helpers.subentry import normalize_epoch_seconds as _normalize_epoch_seconds
@@ -1321,6 +1326,10 @@ class PollingOperations(_MixinBase):
         effective_interval = max(self.location_poll_interval, self.min_poll_interval)
         # Move the baseline back so that (now - _last_poll_mono) >= effective_interval
         self._last_poll_mono = time.monotonic() - float(effective_interval)
+        # Every tracker runs on its own schedule: without an anchor it is due at
+        # once and is anchored again at its next attempt. The floor after the
+        # last attempt still applies.
+        self._poll_schedule_map("_poll_anchor_mono").clear()
 
     # ---------------------------- HA Coordinator ----------------------------
     async def _async_update_data(self) -> list[dict[str, Any]]:
@@ -1844,13 +1853,14 @@ class PollingOperations(_MixinBase):
                 self._consecutive_transient_auth_failures = 0
                 self._last_transient_auth_error = None
 
-            # Apply per-device poll cooldowns
-            if self._device_poll_cooldown_until and devices_to_poll:
-                devices_to_poll = [
-                    d
-                    for d in devices_to_poll
-                    if now_mono >= self._device_poll_cooldown_until.get(d["id"], 0.0)
-                ]
+            # Keep the trackers that are due by their own schedule, in due
+            # order (``_order_due_poll_devices``). The per-device poll cooldown
+            # after a throttled report enters as a block: it still holds a
+            # tracker back, and it never moves the schedule.
+            if devices_to_poll:
+                devices_to_poll = self._order_due_poll_devices(
+                    devices_to_poll, now_mono
+                )
 
             # Cold start detection: force immediate poll on first install when devices have no location data
             is_cold_start = bool(
@@ -2046,45 +2056,69 @@ class PollingOperations(_MixinBase):
             _LOGGER.debug("Failed to start reauth flow from poll cycle: %s", reauth_err)
 
     # ---------------------------- Polling Cycle -----------------------------
-    def _phone_auto_poll_wait_s(self, dev: Mapping[str, Any]) -> float | None:
-        """Seconds a phone row still has to wait for its next automatic request.
+    def _poll_schedule_map(self, name: str) -> dict[str, float]:
+        """Return the schedule mapping ``name``, created if missing.
 
-        Applies only to rows whose automatic request is the phone locate action
-        (``locate_route == "phone"``), that is a phone listed without a
-        canonical ID. A phone listed with one is asked like a tracker and,
-        like every other row, returns ``None`` and follows the cycle
-        unchanged. Such a phone is asked at most every
-        ``max(max(location_poll_interval, min_poll_interval),
-        PHONE_MIN_AUTO_POLL_INTERVAL_S)`` seconds, measured from the POST stamp
-        in ``_locate_requested_mono``. A manual "Locate now" writes the same
-        stamp and therefore moves the next automatic request too. Without a
-        stamp (first cycle after a restart, the stamp lives in memory only) the
-        phone is due; one request per restart is accepted.
-
-        The baseline of the cycle (``_last_poll_mono``) is set at the END of a
-        cycle, so the stamp of the previous request is always at least one
-        account interval old when the next cycle starts: an account interval at
-        or above the floor is never stretched by this check.
-
-        Returns:
-            ``None`` when the row is due (or not a phone row), else the seconds
-            left until it is.
+        Created lazily for coordinators built via ``__new__`` in tests.
         """
-        if dev.get("locate_route") != "phone":
-            return None
-        stamps = getattr(self, "_locate_requested_mono", None)
-        if not isinstance(stamps, Mapping):
-            return None
-        last = stamps.get(dev.get("id"))
-        if not isinstance(last, (int, float)):
-            return None
-        interval = max(
-            int(self.location_poll_interval),
-            int(self.min_poll_interval),
-            PHONE_MIN_AUTO_POLL_INTERVAL_S,
-        )
-        remaining = float(interval) - (time.monotonic() - float(last))
-        return remaining if remaining > 0 else None
+        mapping = getattr(self, name, None)
+        if not isinstance(mapping, dict):
+            mapping = {}
+            setattr(self, name, mapping)
+        return mapping
+
+    def _order_due_poll_devices(
+        self, devices: list[dict[str, Any]], now: float
+    ) -> list[dict[str, Any]]:
+        """Return the devices that are due at ``now``, in due order.
+
+        Each device runs on its own schedule
+        (``coordinator/helpers/poll_schedule.py``): due one interval
+        (``effective_tracker_poll_interval``) after its anchor, never sooner
+        than ``min_poll_interval`` after its last attempt, and not before its
+        poll cooldown ends. A device without an anchor is due at once. Equal
+        due times keep the order of ``devices``.
+        """
+        anchors = self._poll_schedule_map("_poll_anchor_mono")
+        last_sent = self._poll_schedule_map("_poll_last_sent_mono")
+        cooldowns = getattr(self, "_device_poll_cooldown_until", None) or {}
+        by_id: dict[str, dict[str, Any]] = {}
+        candidates: list[PollCandidate] = []
+        for dev in devices:
+            dev_id = dev["id"]
+            if dev_id in by_id:
+                continue
+            by_id[dev_id] = dev
+            candidates.append(
+                PollCandidate(
+                    device_id=dev_id,
+                    anchor=anchors.get(dev_id),
+                    interval=float(self.effective_tracker_poll_interval(dev_id)),
+                    last_sent=last_sent.get(dev_id),
+                    floor=float(self.min_poll_interval),
+                    blocked_until=cooldowns.get(dev_id),
+                )
+            )
+        return [by_id[dev_id] for dev_id in order_due_devices(candidates, now)]
+
+    def _advance_poll_schedule(self, dev_id: str, prev: float | None) -> None:
+        """Move the schedule of ``dev_id`` to the attempt that just ended.
+
+        ``prev`` is the POST stamp read before the attempt. A new stamp means
+        the request left the host, and its moment is the attempt time; without
+        one (the attempt stopped before its POST, or was refused before it) the
+        attempt time is now. Either way the schedule moves: a tracker that
+        keeps failing is retried once per interval, not at every cycle.
+        ``_poll_last_sent_mono`` holds the attempt time, not a POST stamp.
+        """
+        stamps = getattr(self, "_locate_requested_mono", None) or {}
+        sent = finite_or_none(stamps.get(dev_id))
+        sent_at = sent if sent is not None and sent != prev else time.monotonic()
+        interval = float(self.effective_tracker_poll_interval(dev_id))
+        anchors = self._poll_schedule_map("_poll_anchor_mono")
+        last_sent = self._poll_schedule_map("_poll_last_sent_mono")
+        anchors[dev_id] = advance_anchor(anchors.get(dev_id), sent_at, interval, 0.0)
+        last_sent[dev_id] = sent_at
 
     async def _async_start_poll_cycle(
         self,
@@ -2293,22 +2327,6 @@ class PollingOperations(_MixinBase):
                         )
                         cycle_skipped_devices += 1
                         continue
-                    # Phones listed without a canonical ID have their own floor.
-                    # The id is class (b) and may be logged; the name stays out
-                    # of this line like in the AUTOMATIC_POLLING_CHANGE line.
-                    phone_wait_s = self._phone_auto_poll_wait_s(dev)
-                    if phone_wait_s is not None:
-                        _LOGGER.debug(
-                            "Sequential poll: skipping phone %s (%d/%d), next "
-                            "automatic request in %.0fs (floor %ds)",
-                            dev_id,
-                            idx + 1,
-                            len(devices),
-                            phone_wait_s,
-                            PHONE_MIN_AUTO_POLL_INTERVAL_S,
-                        )
-                        cycle_skipped_devices += 1
-                        continue
                     _LOGGER.debug(
                         "Sequential poll: requesting location for %s (%d/%d)",
                         dev_name,
@@ -2316,6 +2334,13 @@ class PollingOperations(_MixinBase):
                         len(devices),
                     )
 
+                    # POST stamp before the attempt; the ``finally`` below moves
+                    # the schedule from it, whatever the outcome.
+                    prev_post_stamp = finite_or_none(
+                        (getattr(self, "_locate_requested_mono", None) or {}).get(
+                            dev_id
+                        )
+                    )
                     try:
                         # Protect API awaitable with an outer guard that is
                         # strictly larger than the inner FCM wait
@@ -3151,6 +3176,11 @@ class PollingOperations(_MixinBase):
                             and independent_error is None
                         ):
                             independent_error = err
+                    finally:
+                        # Every tracker that got its turn moves its schedule,
+                        # also after a failure or a refusal before the POST.
+                        # A tracker skipped before its turn keeps it.
+                        self._advance_poll_schedule(dev_id, prev_post_stamp)
 
                     # Inter-device delay (except after the last one)
                     if idx < len(devices) - 1 and self.device_poll_delay > 0:

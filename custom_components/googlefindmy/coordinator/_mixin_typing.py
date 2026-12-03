@@ -100,6 +100,8 @@ class _MixinBase:
     _ring_sessions_store: RingSessions
     _pending_tracker_stops: dict[str, asyncio.Task[StopSoundOutcome]]
     _device_poll_cooldown_until: dict[str, float]
+    _poll_anchor_mono: dict[str, float]
+    _poll_last_sent_mono: dict[str, float]
     _enabled_poll_device_ids: set[str]
     _devices_with_entry: set[str]
     _identity_key_to_devices: dict[bytes, set[str]]
@@ -225,6 +227,9 @@ class _MixinBase:
         raise NotImplementedError
 
     def is_automatic_polling_enabled(self, device_id: str) -> bool:
+        raise NotImplementedError
+
+    def effective_tracker_poll_interval(self, device_id: str) -> int:
         raise NotImplementedError
 
     def locate_request_counts(self, device_id: str) -> tuple[int, int]:

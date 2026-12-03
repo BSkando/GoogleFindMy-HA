@@ -6224,9 +6224,9 @@ async def _async_soft_migrate_data_to_options(
 # for the phones it gives an own value; after the marker it is never read
 # again, so it is no second default. It must not be the current constant.
 _LEGACY_ACCOUNT_POLL_INTERVAL_S = 300
-# Floor of the automatic phone request before this change (the value of
-# ``PHONE_MIN_AUTO_POLL_INTERVAL_S``, which a later change removes). Read only by
-# the one-time conversion below.
+# Floor of the automatic phone request before the per-tracker schedule (the
+# value of the former ``PHONE_MIN_AUTO_POLL_INTERVAL_S``). Read only by the
+# one-time conversion below.
 _LEGACY_PHONE_FLOOR_S = 900
 
 

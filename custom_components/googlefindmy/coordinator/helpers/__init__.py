@@ -65,6 +65,17 @@ from .locate_clock import (
     stamp_on_dispatch,
 )
 
+# poll_schedule.py - 6 functions + 1 class
+from .poll_schedule import (
+    PollCandidate,
+    advance_anchor,
+    due_at,
+    eligible_at,
+    finite_or_none,
+    next_wake_at,
+    order_due_devices,
+)
+
 # polling.py - 3 functions
 from .polling import (
     calculate_location_age_hours,
@@ -220,4 +231,12 @@ __all__ = [
     "ensure_locate_counts",
     "ensure_locate_stamps",
     "stamp_on_dispatch",
+    # poll_schedule.py
+    "PollCandidate",
+    "advance_anchor",
+    "due_at",
+    "eligible_at",
+    "finite_or_none",
+    "next_wake_at",
+    "order_due_devices",
 ]

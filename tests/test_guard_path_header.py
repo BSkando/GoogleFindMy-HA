@@ -41,6 +41,7 @@ NEW_PRODUCTION_MODULES: set[str] = {
     "custom_components/googlefindmy/NovaApi/ExecuteAction/LocatePhone/phone_sound.py",
     "custom_components/googlefindmy/NovaApi/ExecuteAction/LocatePhone/phone_status.py",
     "custom_components/googlefindmy/coordinator/helpers/locate_clock.py",
+    "custom_components/googlefindmy/coordinator/helpers/poll_schedule.py",
     "custom_components/googlefindmy/entry_self_write.py",
     "custom_components/googlefindmy/location_row_markers.py",
     "custom_components/googlefindmy/phone_identity.py",
