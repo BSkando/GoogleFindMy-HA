@@ -145,33 +145,44 @@ class TestCanRequestLocation:
         coord.is_ignored.return_value = True
         assert coord.can_request_location("dev-1") is False
 
-    def test_polling_in_progress_blocked(self, coord: LocateStub) -> None:
+    def test_polling_in_progress_does_not_block_other_tracker(
+        self, coord: LocateStub
+    ) -> None:
+        # A poll cycle asking another tracker no longer blocks this one.
         coord._is_polling = True
+        assert coord.can_request_location("dev-1") is True
+
+    def test_device_lock_held_blocked(self, coord: LocateStub) -> None:
+        # A request running for this tracker (manual or automatic) blocks it.
+        lock = coord._get_device_lock("dev-1")
+        lock._locked = True  # held without an event loop
         assert coord.can_request_location("dev-1") is False
+        assert coord.can_request_location("dev-2") is True
 
     def test_inflight_blocked(self, coord: LocateStub) -> None:
         coord._locate_inflight.add("dev-1")
         assert coord.can_request_location("dev-1") is False
 
-    def test_manual_cooldown_active_blocked(
+    def test_floor_after_post_blocked(
         self, coord: LocateStub, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
             "custom_components.googlefindmy.coordinator.locate.time.monotonic",
-            lambda: 100.0,
+            lambda: 1299.9,
         )
-        coord._locate_cooldown_until["dev-1"] = 200.0
+        coord._locate_requested_mono = {"dev-1": 1000.0}
         assert coord.can_request_location("dev-1") is False
 
-    def test_poll_cooldown_active_blocked(
+    def test_old_cooldown_fields_no_longer_block(
         self, coord: LocateStub, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # The poll cooldown is still written by dead code only; nothing reads it.
         monkeypatch.setattr(
             "custom_components.googlefindmy.coordinator.locate.time.monotonic",
             lambda: 100.0,
         )
         coord._device_poll_cooldown_until["dev-1"] = 200.0
-        assert coord.can_request_location("dev-1") is False
+        assert coord.can_request_location("dev-1") is True
 
     def test_all_clear_allows(
         self, coord: LocateStub, monkeypatch: pytest.MonkeyPatch
@@ -182,15 +193,14 @@ class TestCanRequestLocation:
         )
         assert coord.can_request_location("dev-1") is True
 
-    def test_expired_cooldown_allows(
+    def test_floor_released_allows(
         self, coord: LocateStub, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
             "custom_components.googlefindmy.coordinator.locate.time.monotonic",
-            lambda: 300.0,
+            lambda: 1300.0,
         )
-        coord._locate_cooldown_until["dev-1"] = 200.0
-        coord._device_poll_cooldown_until["dev-1"] = 250.0
+        coord._locate_requested_mono = {"dev-1": 1000.0}
         assert coord.can_request_location("dev-1") is True
 
 
@@ -296,9 +306,9 @@ class TestAsyncLocateDeviceGating:
         unrelated poll arrives.
 
         Nothing on the refusal path does that explicitly - the notification
-        comes from the ``finally`` block that closes ``async_locate_device``
-        for every exit, refused or not, via
-        ``async_set_updated_data(self.data)``. That is a load-bearing
+        comes from the outer ``finally`` block that closes ``async_locate_device``
+        for every exit, refused or not, via ``async_update_listeners()``
+        (which does not move the refresh tick). That is a load-bearing
         property of an unconditional cleanup block roughly 350 lines below
         the refusal, i.e. exactly the kind of thing a later edit removes
         without noticing. Measured before this test existed: dropping that
@@ -327,7 +337,7 @@ class TestAsyncLocateDeviceGating:
 
         order = MagicMock()
         order.attach_mock(coord._apply_weighted_location_fusion, "refuse")
-        order.attach_mock(coord.async_set_updated_data, "notify")
+        order.attach_mock(coord.async_update_listeners, "notify")
 
         result = await coord.async_locate_device("dev-1")
 

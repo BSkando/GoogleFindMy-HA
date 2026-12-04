@@ -30,9 +30,9 @@ Why this is needed:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -43,8 +43,11 @@ if TYPE_CHECKING:
     from ..api import GoogleFindMyAPI
     from ..const import StopSoundOutcome
     from .helpers.locate_clock import LocateCounts
+    from .helpers.poll_schedule import RequestSkipped
     from .ring_sessions import RingSessions
     from .subentry import SubentryMetadata
+
+_T = TypeVar("_T")
 
 
 class _MixinBase:
@@ -89,10 +92,10 @@ class _MixinBase:
     _poll_lock: asyncio.Lock
     _push_cooldown_until: float
     _locate_inflight: set[str]
-    _locate_cooldown_until: dict[str, float]
     _locate_requested_mono: dict[str, float]
     _locate_request_counts: LocateCounts
     _device_action_locks: dict[str, asyncio.Lock]
+    _button_release_cancel: dict[str, Callable[[], None]]
     _sound_request_uuids: dict[str, str]
     # Created lazily by LocateOperations._ring_sessions() and
     # LocateOperations._tracker_stops(), because tests build the coordinator
@@ -245,6 +248,37 @@ class _MixinBase:
         raise NotImplementedError
 
     def _async_rearm_poll_wake(self) -> None:
+        raise NotImplementedError
+
+    def _get_device_lock(self, device_id: str) -> asyncio.Lock:
+        raise NotImplementedError
+
+    def tracker_request_floor_s(self) -> int:
+        raise NotImplementedError
+
+    def _floor_blocks(self, device_id: str) -> bool:
+        raise NotImplementedError
+
+    def _press_blocks(self, device_id: str) -> bool:
+        raise NotImplementedError
+
+    def _locate_release_at(self, device_id: str) -> float | None:
+        raise NotImplementedError
+
+    def _can_send_locate(self, device_id: str, *, press: bool = False) -> bool:
+        raise NotImplementedError
+
+    def is_on_phone_route(self, device_id: str) -> bool:
+        raise NotImplementedError
+
+    async def _async_guarded_request(
+        self,
+        device_id: str,
+        call: Callable[[], Awaitable[_T]],
+        *,
+        outer_timeout: float | None,
+        press: bool = False,
+    ) -> _T | RequestSkipped:
         raise NotImplementedError
 
     def locate_request_counts(self, device_id: str) -> tuple[int, int]:

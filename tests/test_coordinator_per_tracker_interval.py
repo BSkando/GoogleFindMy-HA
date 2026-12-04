@@ -50,7 +50,6 @@ from tests.test_coordinator_automatic_polling import (
     _Hass,
 )
 from tests.test_coordinator_poll_cadence_characterization import (
-    _DEVICE_POLL_DELAY_S,
     _REQUEST_DURATION_S,
     _TICK_FRACTION_S,
     _CadenceAPI,
@@ -589,7 +588,11 @@ async def test_no_due_tracker_keeps_the_auth_streak(
 async def test_manual_locate_stays_allowed(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
 ) -> None:
-    """(m) The schedule writes no poll cooldown; a manual locate stays allowed."""
+    """(m) The schedule writes no poll cooldown; the floor alone blocks.
+
+    Right after the cycle's POST the manual locate is blocked by the floor
+    (300 s after that POST), not by a cooldown, and free again when it ends.
+    """
     coord, clock, api, start = _setup(
         monkeypatch, uptime_clock, devices=[_TRACKER_ROW], own={"trk-a": 3600}
     )
@@ -599,6 +602,8 @@ async def test_manual_locate_stays_allowed(
     assert api.calls == [("trk-a", start)]
     assert "trk-a" in _anchors(coord)
     assert coord._device_poll_cooldown_until == {}
+    assert coord.can_request_location("trk-a") is False
+    clock.advance_to(coord._locate_requested_mono["trk-a"] + 300.0)
     assert coord.can_request_location("trk-a") is True
 
 
@@ -1156,15 +1161,21 @@ async def test_cycle_own_push_keeps_raster(
     api.duration = 31.0
     coord.location_poll_interval = 1
     coord.min_poll_interval = 1
+    # No pause between trackers or cycles: the next tracker is due as the
+    # previous answer arrives, and a pause after the end of a cycle would
+    # shift it. The pause has its own tests (tracker guard).
+    coord.device_poll_delay = 0
     reanchors = _record_reanchors(monkeypatch, coord)
 
     await _refresh_at(coord, clock, start)
-    # One cycle asked all three: POSTs at 0, 36 and 72 (r + 5 s delay).
-    posts = [0.0, 31.0 + _DEVICE_POLL_DELAY_S, 2 * (31.0 + _DEVICE_POLL_DELAY_S)]
+    # One cycle asked all three: POSTs at 0, 31 and 62, one answer apart.
+    posts = [0.0, 31.0, 62.0]
     assert [_offsets(api, row["id"], start) for row in rows] == [[t] for t in posts]
     for k in range(1, 6):
         for t in posts:
-            await _refresh_at(coord, clock, start + 300.0 * k + t)
+            # The next tracker is due as the previous answer arrives, so the
+            # wake-ups may already have run its turn.
+            await _refresh_at(coord, clock, max(clock.mono, start + 300.0 * k + t))
 
     assert reanchors == []
     for row in rows:
@@ -1202,14 +1213,14 @@ async def test_manual_locate_anchors_only_its_tracker_on_its_post_stamp(
     coord._cache = cache
     reanchors = _record_reanchors(monkeypatch, coord)
 
-    clock.advance_to(start + 100.0)
+    clock.advance_to(start + 300.0)
     result = await coord.async_locate_device(_A)
     await _drain(coord)
 
     post = coord._locate_requested_mono[_A]
     assert result
-    assert post == pytest.approx(start + 100.0)
-    assert clock.mono == pytest.approx(start + 100.0 + _REQUEST_DURATION_S)
+    assert post == pytest.approx(start + 300.0)
+    assert clock.mono == pytest.approx(start + 300.0 + _REQUEST_DURATION_S)
     assert reanchors == [(_A, post)]
     assert _anchors(coord)[_A] == post
     assert _anchors(coord)[_B] == before[_B]
@@ -1239,7 +1250,7 @@ async def test_manual_locate_due_again_one_tracker_interval_after_its_post(
     )
     await _refresh_at(coord, clock, start)
 
-    clock.advance_to(start + 100.0)
+    clock.advance_to(start + 300.0)
     assert await coord.async_locate_device(_A)
     await _drain(coord)
     post = coord._locate_requested_mono[_A]
@@ -1274,7 +1285,7 @@ async def test_presence_ttl_ignores_tracker_interval(
 async def test_force_poll_due_makes_every_tracker_due(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
 ) -> None:
-    """``force_poll_due`` drops every anchor; the floor still holds."""
+    """``force_poll_due`` drops every anchor; the floor (300 s) still holds."""
     coord, clock, _api, start = _setup(
         monkeypatch, uptime_clock, devices=_ROWS, own={_A: 3600, _B: 3600}
     )
@@ -1285,7 +1296,9 @@ async def test_force_poll_due_makes_every_tracker_due(
     coord.force_poll_due()
 
     assert _anchors(coord) == {}
-    assert _due_ids(coord, later) == [_A, _B]
+    assert _due_ids(coord, later) == []
+    floor_end = max(_last_sent(coord).values()) + coord.tracker_request_floor_s()
+    assert _due_ids(coord, floor_end) == [_A, _B]
 
 
 @pytest.mark.asyncio
@@ -1361,7 +1374,7 @@ async def test_filtered_manual_locate_still_anchors_on_its_post_stamp(
     monkeypatch.setattr(coord, "_get_google_home_filter", _SpamFilter)
     reanchors = _record_reanchors(monkeypatch, coord)
 
-    clock.advance_to(start + 100.0)
+    clock.advance_to(start + 300.0)
     result = await coord.async_locate_device(_A)
     await _drain(coord)
 

@@ -282,8 +282,8 @@ async def test_predictive_overdue_polls_at_cadence_floor(
     )
     _prime_cached_devices(coordinator, wall_now)
     interval = coordinator.effective_tracker_poll_interval("dev-id")
-    # Last asked one interval ago: due now.
-    anchor = time.monotonic() - interval
+    # Last asked one interval ago, and at least the floor ago: due now.
+    anchor = time.monotonic() - max(interval, coordinator.tracker_request_floor_s())
     coordinator._poll_anchor_mono["dev-id"] = anchor
     coordinator._poll_last_sent_mono["dev-id"] = anchor
     # The last cycle of the account ran then, too.

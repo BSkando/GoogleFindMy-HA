@@ -21,6 +21,8 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from enum import Enum
+from typing import Final
 
 __all__ = [
     "PollCandidate",
@@ -31,6 +33,16 @@ __all__ = [
     "next_wake_at",
     "order_due_devices",
 ]
+
+
+class RequestSkipped(Enum):
+    """Why a guarded location request sent nothing."""
+
+    FLOOR = "floor"
+
+
+# The tracker was requested within its floor since the caller checked.
+REQUEST_SKIPPED_FLOOR: Final = RequestSkipped.FLOOR
 
 
 def finite_or_none(value: object) -> float | None:

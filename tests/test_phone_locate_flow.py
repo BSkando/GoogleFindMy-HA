@@ -39,6 +39,7 @@ from custom_components.googlefindmy.const import (
     PHONE_ID_PREFIX,
     PHONE_MAX_AUTH_RESENDS,
 )
+from custom_components.googlefindmy.coordinator import locate as locate_module
 from custom_components.googlefindmy.coordinator.cache import CacheOperations
 from custom_components.googlefindmy.coordinator.helpers import locate_clock
 from custom_components.googlefindmy.coordinator.helpers.geo import (
@@ -790,7 +791,11 @@ async def test_next_automatic_request_only_after_the_interval(
 
     # After the account interval (200 s here) a phone still waits: without an
     # own value it runs on the class default PHONE_DEFAULT_POLL_INTERVAL_S (900 s).
-    with patch.object(polling_module, "time", _ShiftedTime(250.0)):
+    # The request floor reads the clock of ``coordinator/locate.py``.
+    with (
+        patch.object(polling_module, "time", _ShiftedTime(250.0)),
+        patch.object(locate_module, "time", _ShiftedTime(250.0)),
+    ):
         await coord._async_update_data()
         # The refresh only arms the wake-up time; the cycle starts there.
         coord._poll_call_later.fire_due()
@@ -799,7 +804,10 @@ async def test_next_automatic_request_only_after_the_interval(
 
     # After the effective interval (900 s for a phone) the next request goes out.
     coord._last_list_poll_mono += 950.0
-    with patch.object(polling_module, "time", _ShiftedTime(950.0)):
+    with (
+        patch.object(polling_module, "time", _ShiftedTime(950.0)),
+        patch.object(locate_module, "time", _ShiftedTime(950.0)),
+    ):
         await coord._async_update_data()
         # The refresh only arms the wake-up time; the cycle starts there.
         coord._poll_call_later.fire_due()

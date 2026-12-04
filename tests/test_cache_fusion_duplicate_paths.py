@@ -156,7 +156,14 @@ def _position(coordinator: GoogleFindMyCoordinator, device_id: str) -> tuple[Any
     return cached["latitude"], cached["longitude"]
 
 
+def _clear_floor(coordinator: GoogleFindMyCoordinator) -> None:
+    # The request floor after the last POST is cleared through its stamp;
+    # waiting it out would make the test slow and clock-bound.
+    coordinator._locate_requested_mono.pop(_DEVICE, None)
+
+
 async def _poll(coordinator: GoogleFindMyCoordinator) -> None:
+    _clear_floor(coordinator)
     await coordinator._async_start_poll_cycle(
         [{"id": _DEVICE, "name": "Tag"}], force=True
     )
@@ -164,10 +171,7 @@ async def _poll(coordinator: GoogleFindMyCoordinator) -> None:
 
 
 async def _locate(coordinator: GoogleFindMyCoordinator) -> None:
-    # The cooldowns a successful locate sets are cleared through the fields
-    # themselves; waiting them out would make the test slow and clock-bound.
-    coordinator._locate_cooldown_until.pop(_DEVICE, None)
-    coordinator._device_poll_cooldown_until.pop(_DEVICE, None)
+    _clear_floor(coordinator)
     await coordinator.async_locate_device(_DEVICE)
     await _settle(coordinator)
 

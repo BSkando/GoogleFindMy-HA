@@ -1307,3 +1307,73 @@ def test_dump_reports_no_counter_start_when_the_reader_fails(
     assert error is None
     assert payload is not None
     assert payload["coordinator"].get("locate_requests_counted_since", "absent") is None
+
+
+@pytest.mark.asyncio
+async def test_locate_button_stays_available_while_cycle_polls_other_tracker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cycle asking one tracker leaves the locate button of another one on.
+
+    The button belongs to the tracker that is switched off for the cycle; the
+    cycle asks only the other tracker, which answers with a location, so the
+    cycle notifies the listeners while its request runs. Every notification
+    must see the button of the quiet tracker available.
+    """
+    from custom_components.googlefindmy.button import GoogleFindMyLocateButton
+    from custom_components.googlefindmy.const import TRACKER_SUBENTRY_KEY
+
+    class _AnsweringAPI(_DispatchingAPI):
+        async def async_get_device_location(self, dev_id: str, _dev_name: str) -> Any:
+            await super().async_get_device_location(dev_id, _dev_name)
+            now = time.time()
+            return {
+                "latitude": 49.8663,
+                "longitude": 10.839,
+                "accuracy": 50.0,
+                "last_seen": now - 30.0,
+                "status": "coordinate",
+            }
+
+    api = _AnsweringAPI()
+    coord = _make_coordinator(
+        monkeypatch, options={_OPT_DISABLED: [_DEV_OFF["id"]]}, api=api
+    )
+    coord.increment_stat = lambda _name: None
+
+    def _set_updated_data(data: Any) -> None:
+        # What core does, without moving the tick.
+        coord.data = data
+        coord.async_update_listeners()
+
+    coord.async_set_updated_data = _set_updated_data
+    coord.is_device_present = lambda _dev_id: True
+    coord.is_device_visible_in_subentry = lambda *_args: True
+    button_a = GoogleFindMyLocateButton(
+        coord,
+        dict(_DEV_OFF),
+        None,
+        subentry_key=TRACKER_SUBENTRY_KEY,
+        subentry_identifier=f"{TRACKER_SUBENTRY_KEY}-identifier",
+    )
+    seen: list[tuple[bool, bool]] = []
+    real = getattr(coord, "async_update_listeners", None)
+
+    def _record() -> None:
+        seen.append((bool(coord._is_polling), bool(button_a.available)))
+        if real is not None:
+            real()
+
+    coord.async_update_listeners = _record
+
+    assert button_a.available is True, "button unavailable before the cycle"
+    await asyncio.wait_for(coord._async_start_poll_cycle([dict(_DEV_ON)]), 5.0)
+    await _drain(coord)
+
+    assert any(polling for polling, _ in seen), (
+        "no notification while the cycle ran, so the button was never looked at"
+    )
+    assert all(available for _, available in seen), (
+        "locate button of a tracker outside the cycle went unavailable during the cycle"
+    )
+    assert api.calls == [_DEV_ON["id"]]

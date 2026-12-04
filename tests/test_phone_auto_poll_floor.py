@@ -24,6 +24,7 @@ import pytest
 from custom_components.googlefindmy import api as api_module
 from custom_components.googlefindmy import const
 from custom_components.googlefindmy.api import GoogleFindMyAPI
+from custom_components.googlefindmy.coordinator import locate as locate_module
 from custom_components.googlefindmy.coordinator.helpers import locate_clock
 from tests.test_coordinator_automatic_polling import (
     _DispatchingAPI,
@@ -82,6 +83,7 @@ async def _cycle(coord: Any, shift: float) -> None:
     shifted = _ShiftedTime(shift)
     with (
         patch.object(polling_module, "time", shifted),
+        patch.object(locate_module, "time", shifted),
         patch.object(locate_clock, "time", shifted),
     ):
         coord._last_poll_mono = (
@@ -151,18 +153,21 @@ async def test_phone_switched_off_is_not_polled(
 async def test_short_account_interval_phone_waits_for_its_default(
     monkeypatch: pytest.MonkeyPatch, interval: int
 ) -> None:
-    """Account 60 s or 300 s: the tracker on its interval, the phone after 900 s.
+    """Account 60 s or 300 s: the tracker after 300 s, the phone after 900 s.
 
-    Each row runs on its own anchor: the tracker asked at ``floor - 1`` is not
-    due again at ``floor``, the phone asked at 0 is.
+    The tracker runs on its interval, but never inside the request floor of
+    300 s (``tracker_request_floor_s()``), so 60 s acts as 300 s. Each row
+    runs on its own anchor: the tracker asked at ``floor - 1`` is not due
+    again at ``floor``, the phone asked at 0 is.
     """
     floor = _floor()
     coord, api = _coordinator(monkeypatch, interval=interval)
+    tracker_every = max(interval, coord.tracker_request_floor_s())
 
     await _cycle(coord, 0.0)
     assert (_calls_of(api, _PHONE_A1), _calls_of(api, _TRACKER["id"])) == (1, 1)
 
-    await _cycle(coord, float(interval))
+    await _cycle(coord, float(tracker_every))
     assert (_calls_of(api, _PHONE_A1), _calls_of(api, _TRACKER["id"])) == (1, 2)
 
     await _cycle(coord, float(floor - 1))
@@ -197,13 +202,19 @@ async def test_without_a_stamp_the_phone_is_due_after_a_restart(
     assert _calls_of(api, _PHONE_A1) == 1
 
 
-async def test_tracker_with_a_fresh_stamp_is_not_held_back(
+async def test_tracker_with_a_fresh_stamp_waits_for_the_request_floor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Only the phone route is gated; a tracker row ignores the floor."""
+    """A tracker row with a fresh POST stamp waits for the request floor.
+
+    Before the floor per tracker only the phone route was gated and the
+    tracker was asked again after its account interval of 60 s.
+    """
     coord, api = _coordinator(monkeypatch, interval=60, devices=[_TRACKER])
     coord._locate_requested_mono = {_TRACKER["id"]: time.monotonic()}
     await _cycle(coord, 60.0)
+    assert _calls_of(api, _TRACKER["id"]) == 0
+    await _cycle(coord, float(coord.tracker_request_floor_s()))
     assert _calls_of(api, _TRACKER["id"]) == 1
 
 

@@ -885,7 +885,6 @@ class GoogleFindMyCoordinator(
 
         # Manual locate gating (UX + server protection)
         self._locate_inflight: set[str] = set()  # device_id -> in-flight flag
-        self._locate_cooldown_until: dict[str, float] = {}  # device_id -> mono deadline
         # When the integration last sent a location request for a device, on
         # the ``time.monotonic`` clock. Written by the transport immediately
         # before the POST, for both send sites (poll cycle and manual locate),
@@ -937,6 +936,8 @@ class GoogleFindMyCoordinator(
         # the last tick found pollable and the remover of the pending timer.
         self._poll_candidates: list[dict[str, Any]] = []
         self._poll_wake_cancel: Callable[[], None] | None = None
+        # Release timer of the locate button per tracker (``polling.py``).
+        self._button_release_cancel: dict[str, Callable[[], None]] = {}
         # Per-device interval history for predictive polling
         self._device_interval_history: dict[str, list[float]] = {}
 
@@ -1346,6 +1347,13 @@ class GoogleFindMyCoordinator(
                 await poll_task
             except (asyncio.CancelledError, Exception):
                 pass
+        release_handles = getattr(self, "_button_release_cancel", None) or {}
+        for remove_release in list(release_handles.values()):
+            try:
+                remove_release()
+            except Exception:  # noqa: BLE001 - a stale remover must not raise here
+                pass
+        release_handles.clear()
         for attr in (
             "_short_retry_cancel",
             "_poll_wake_cancel",
@@ -3285,7 +3293,6 @@ class GoogleFindMyCoordinator(
         self._ensure_device_name_cache().pop(device_id, None)
         self._device_caps.pop(device_id, None)
         self._locate_inflight.discard(device_id)
-        self._locate_cooldown_until.pop(device_id, None)
         request_stamps = getattr(self, "_locate_requested_mono", None)
         if request_stamps is not None:
             request_stamps.pop(device_id, None)

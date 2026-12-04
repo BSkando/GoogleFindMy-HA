@@ -593,16 +593,19 @@ async def test_cycle_end_notifies_only_on_change(
     await _tick(coord, clock)
     await _fire_wakes(coord, clock, start, inclusive=True)
     first = len(notified)
-    # Same cache, same snapshot: no notification from the second cycle.
+    # Same cache, same snapshot: the second cycle notifies only for the
+    # tracker it asks, when it takes and when it releases its device lock,
+    # and not from its end.
     await _fire_wakes(coord, clock, start + 310.0, inclusive=True)
     assert len(api.calls) == 2
-    assert len(notified) == first
+    assert len(notified) == first + 2
+    second = len(notified)
 
-    # A fix changes the snapshot: one notification.
+    # A fix changes the snapshot: the two for the tracker plus the cycle end.
     api.answer = {"latitude": 49.89, "longitude": 10.89, "accuracy": 20.0}
     await _fire_wakes(coord, clock, start + 620.0, inclusive=True)
     assert len(api.calls) == 3
-    assert len(notified) >= first + 1
+    assert len(notified) >= second + 3
 
 
 @pytest.mark.asyncio

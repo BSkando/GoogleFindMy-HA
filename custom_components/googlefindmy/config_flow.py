@@ -6995,6 +6995,9 @@ class ConfigFlow(
         except OperationNotAllowed:
             _schedule_reload_via_manager("operation_not_allowed")
 
+            # ``@callback``: Home Assistant runs a timer action without it in
+            # its executor, off the event loop.
+            @_typed_callback
             def _schedule_reload(_: Any) -> None:
                 try:
                     reload_result_inner = self.hass.config_entries.async_reload(

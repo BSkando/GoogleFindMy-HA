@@ -120,7 +120,7 @@ async def test_manual_locate_answer_stays_out_of_the_history(
     await _refresh_at(coord, clock, start)
     background_before = coord.stats["background_updates"]
 
-    clock.advance_to(start + 100.0)
+    clock.advance_to(start + 300.0)
     result = await coord.async_locate_device(_A)
     await _drain(coord)
 

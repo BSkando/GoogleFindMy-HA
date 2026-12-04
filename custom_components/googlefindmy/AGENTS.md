@@ -347,8 +347,9 @@ pinned by `tests/test_cache_accuracy_gate.py::test_gate_stops_rejecting_once_the
 the next observation, and the `_last_location` tracker carries none. So every one of the three callers has to notify the listeners
 even when nothing was committed - and all three already
 do, from a place far enough from the rejection that a reader looking only at the branch will miss it. The poll cycle publishes
-`end_snapshot` from the `finally` of `_async_start_poll_cycle`; `async_locate_device` calls `async_set_updated_data(self.data)`
-from the `finally` that closes its whole body, roughly 350 lines below the `return {}`; and the push fan-out reaches
+`end_snapshot` from the `finally` of `_async_start_poll_cycle`; `async_locate_device` calls `async_update_listeners()`
+from the outer `finally` that closes its whole body after the device lock is released, roughly 350 lines below the `return {}`
+(it does not use `async_set_updated_data`, which would move the refresh tick); and the push fan-out reaches
 `_notify_coordinator` because `_write_coordinator_payload` reports success whenever `update_device_cache` was callable, which it
 was, refusal or not. In Home Assistant `async_set_updated_data` ends in `async_update_listeners`; every branch of the
 tracker's `_handle_coordinator_update` ends in one `async_write_ha_state`, and the coarse-fix sensor writes on every update after

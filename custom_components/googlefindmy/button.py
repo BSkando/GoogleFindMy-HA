@@ -1375,7 +1375,7 @@ class GoogleFindMyLocateButton(GoogleFindMyButtonEntity):
             ) and not self.coordinator.is_device_present(dev_id):
                 return False
             # Locate gating
-            return bool(self.coordinator.can_request_location(dev_id))
+            return bool(self.coordinator.can_press_locate(dev_id))
         except Exception as err:
             _LOGGER.debug(
                 "Locate availability check for %s (%s) failed: %s; defaulting to False",
@@ -1408,7 +1408,9 @@ class GoogleFindMyLocateButton(GoogleFindMyButtonEntity):
             await self.hass.services.async_call(
                 DOMAIN,
                 SERVICE_LOCATE_DEVICE,
-                {"device_id": self._service_target_id()},
+                # ``origin`` marks the press; the service honours it only
+                # when the context of the press carries a user.
+                {"device_id": self._service_target_id(), "origin": "button"},
                 blocking=False,  # non-blocking: avoid UI stall
                 context=self._context,
             )
