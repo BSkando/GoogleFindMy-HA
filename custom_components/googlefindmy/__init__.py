@@ -1185,6 +1185,7 @@ PLATFORMS: list[Platform] = [
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
     Platform.SWITCH,
+    Platform.NUMBER,
     Platform.EVENT,
 ]
 
@@ -4425,6 +4426,26 @@ class EntityRecoveryManager:
 
         self._register_platform(
             Platform.SWITCH,
+            _RecoveryRegistration(
+                expected_unique_ids=expected_unique_ids,
+                entity_factory=entity_factory,
+                add_entities=add_entities,
+                update_before_add=update_before_add,
+            ),
+        )
+
+    def register_number_platform(
+        self,
+        *,
+        expected_unique_ids: Callable[[], set[str]],
+        entity_factory: Callable[[set[str]], Sequence[Entity]],
+        add_entities: AddEntitiesCallback,
+        update_before_add: bool = True,
+    ) -> None:
+        """Register recovery handlers for the number platform."""
+
+        self._register_platform(
+            Platform.NUMBER,
             _RecoveryRegistration(
                 expected_unique_ids=expected_unique_ids,
                 entity_factory=entity_factory,

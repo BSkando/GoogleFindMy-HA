@@ -44,8 +44,10 @@ NEW_PRODUCTION_MODULES: set[str] = {
     "custom_components/googlefindmy/coordinator/helpers/poll_schedule.py",
     "custom_components/googlefindmy/entry_self_write.py",
     "custom_components/googlefindmy/location_row_markers.py",
+    "custom_components/googlefindmy/number.py",
     "custom_components/googlefindmy/phone_identity.py",
     "custom_components/googlefindmy/proto3_defaults.py",
+    "custom_components/googlefindmy/tracker_config_entities.py",
 }
 
 # Pre-existing test files that predate this guard and still lack the path header.

@@ -1009,6 +1009,7 @@ def _stub_homeassistant() -> None:
         SENSOR = "sensor"
         BINARY_SENSOR = "binary_sensor"
         SWITCH = "switch"
+        NUMBER = "number"
         EVENT = "event"
 
     const_module.EVENT_HOMEASSISTANT_STARTED = "start"
@@ -1023,6 +1024,11 @@ def _stub_homeassistant() -> None:
         "state_changed"  # For FMDN Finder event listening
     )
     const_module.Platform = Platform
+
+    class UnitOfTime:  # enum-like stub, only the unit the number entity uses
+        MINUTES = "min"
+
+    const_module.UnitOfTime = UnitOfTime
     const_module.PERCENTAGE = "%"
     sys.modules["homeassistant.const"] = const_module
 
@@ -2212,6 +2218,58 @@ def _stub_homeassistant() -> None:
     switch_module.SwitchEntityDescription = SwitchEntityDescription
     sys.modules["homeassistant.components.switch"] = switch_module
     setattr(components_pkg, "switch", switch_module)
+
+    number_module = ModuleType("homeassistant.components.number")
+
+    class NumberMode:  # enum-like stub
+        AUTO = "auto"
+        BOX = "box"
+        SLIDER = "slider"
+
+    class NumberEntity(_entity_base()):  # pragma: no cover - stub
+        """Number entity stub: ``min_value``/``max_value`` read the native bounds.
+
+        As in Home Assistant, the bounds come from the entity description unless
+        a subclass overrides the ``native_*`` properties.
+        """
+
+        @property
+        def native_min_value(self) -> float:
+            return float(getattr(self.entity_description, "native_min_value", 0))
+
+        @property
+        def native_max_value(self) -> float:
+            return float(getattr(self.entity_description, "native_max_value", 100))
+
+        @property
+        def min_value(self) -> float:
+            return self.native_min_value
+
+        @property
+        def max_value(self) -> float:
+            return self.native_max_value
+
+    class NumberEntityDescription:  # pragma: no cover - stub
+        def __init__(self, **kwargs) -> None:
+            for key, value in kwargs.items():
+                setattr(self, key, value)
+
+    async def async_set_value(entity: Any, value: float) -> None:
+        """Mirror of the core service handler: reject a value out of range.
+
+        Home Assistant raises ``ServiceValidationError`` before
+        ``async_set_native_value`` runs; ``ValueError`` stands in for it here.
+        """
+        if value < entity.min_value or value > entity.max_value:
+            raise ValueError(f"{value} out of range")
+        await entity.async_set_native_value(value)
+
+    number_module.NumberEntity = NumberEntity
+    number_module.NumberEntityDescription = NumberEntityDescription
+    number_module.NumberMode = NumberMode
+    number_module.async_set_value = async_set_value
+    sys.modules["homeassistant.components.number"] = number_module
+    setattr(components_pkg, "number", number_module)
 
     event_platform_module = ModuleType("homeassistant.components.event")
 

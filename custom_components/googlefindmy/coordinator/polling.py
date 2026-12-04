@@ -38,7 +38,7 @@ import logging
 import math
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from statistics import mean, stdev
 from typing import Any, TypeVar
 
@@ -2235,6 +2235,31 @@ class PollingOperations(_MixinBase):
                 for candidate in candidates
             ],
         }
+
+    def next_automatic_poll_utc(self, device_id: str) -> datetime | None:
+        """Return when ``device_id`` may next be asked automatically, in UTC.
+
+        The time comes from the schedule the wake-up uses
+        (``_poll_candidate_schedules``), moved from the monotonic clock onto
+        the wall clock; a tracker without a schedule is due now. ``None`` while
+        automatic polling is off for the tracker or it is ignored.
+        """
+        if device_id in self._get_ignored_set():
+            return None
+        if not self.is_automatic_polling_enabled(device_id):
+            return None
+        now_mono = time.monotonic()
+        _by_id, candidates = self._poll_candidate_schedules(
+            [{"id": device_id}], now_mono
+        )
+        wait_s = max(0.0, candidates[0].eligible_at() - now_mono)
+        return datetime.fromtimestamp(time.time() + wait_s, tz=UTC)
+
+    def last_automatic_poll_gap_s(self, device_id: str) -> float | None:
+        """Return the last measured distance between two attempts of ``device_id``."""
+        return finite_or_none(
+            self._poll_schedule_map("_poll_last_gap_s").get(device_id)
+        )
 
     def _order_due_poll_devices(
         self, devices: list[dict[str, Any]], now: float

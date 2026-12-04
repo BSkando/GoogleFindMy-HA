@@ -541,6 +541,7 @@ TRACKER_FEATURE_PLATFORMS: tuple[str, ...] = (
     "button",
     "device_tracker",
     "event",
+    "number",
     "sensor",
     "switch",
 )

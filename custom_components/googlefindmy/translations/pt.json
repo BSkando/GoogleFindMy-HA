@@ -822,6 +822,11 @@
         "name": "Atualizações de localização combinadas"
       }
     },
+    "number": {
+      "location_poll_interval": {
+        "name": "Location poll interval"
+      }
+    },
     "switch": {
       "automatic_location_polling": {
         "name": "Pesquisa automática de localização"

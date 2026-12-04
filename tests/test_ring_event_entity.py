@@ -622,6 +622,7 @@ def test_event_is_a_tracker_feature_platform() -> None:
         "button",
         "device_tracker",
         "event",
+        "number",
         "sensor",
         "switch",
     )

@@ -131,6 +131,17 @@ if TYPE_CHECKING:
 
         async def async_turn_off(self, **kwargs: Any) -> None: ...
 
+    class NumberEntity(_EntityBase):
+        """Structural type for number platform entities."""
+
+        @property
+        def native_min_value(self) -> float: ...
+
+        @property
+        def native_value(self) -> float | None: ...
+
+        async def async_set_native_value(self, value: float) -> None: ...
+
     class EventEntity(_EntityBase):
         """Structural type for event platform entities."""
 
@@ -191,6 +202,7 @@ else:
     from homeassistant.components.button import ButtonEntity  # noqa: F401
     from homeassistant.components.device_tracker import TrackerEntity  # noqa: F401
     from homeassistant.components.event import EventEntity  # noqa: F401
+    from homeassistant.components.number import NumberEntity  # noqa: F401
     from homeassistant.components.switch import SwitchEntity  # noqa: F401
 
     try:

@@ -120,6 +120,11 @@
         "default": "mdi:map-marker-path"
       }
     },
+    "number": {
+      "location_poll_interval": {
+        "default": "mdi:timer-cog-outline"
+      }
+    },
     "switch": {
       "automatic_location_polling": {
         "default": "mdi:radar",

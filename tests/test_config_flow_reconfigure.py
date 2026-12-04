@@ -171,6 +171,7 @@ async def test_reconfigure_reload_recreates_subentries_and_platforms() -> None:
         "button",
         "device_tracker",
         "event",
+        "number",
         "sensor",
         "switch",
     )

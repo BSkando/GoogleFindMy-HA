@@ -822,6 +822,11 @@
         "name": "Połączone aktualizacje lokalizacji"
       }
     },
+    "number": {
+      "location_poll_interval": {
+        "name": "Location poll interval"
+      }
+    },
     "switch": {
       "automatic_location_polling": {
         "name": "Automatyczne odpytywanie lokalizacji"

@@ -822,6 +822,11 @@
         "name": "Aggiornamenti di posizione fusi"
       }
     },
+    "number": {
+      "location_poll_interval": {
+        "name": "Location poll interval"
+      }
+    },
     "switch": {
       "automatic_location_polling": {
         "name": "Polling automatico della posizione"
