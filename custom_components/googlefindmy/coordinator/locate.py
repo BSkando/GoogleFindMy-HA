@@ -647,7 +647,7 @@ class LocateOperations(_MixinBase):
                     self.increment_stat("crowd_sourced_updates")
 
                 # Commit to cache (update_device_cache ensures last_updated and stats)
-                self.update_device_cache(device_id, slot)
+                self.update_device_cache(device_id, slot, source="locate")
 
                 # Successful manual locate:
                 # - anchor the automatic schedule of this tracker on the request,

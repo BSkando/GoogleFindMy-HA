@@ -459,7 +459,7 @@ class _MixinBase:
         device_id: str,
         payload: dict[str, Any],
         *,
-        source: str = "poll",
+        source: str | None = None,
     ) -> None:
         raise NotImplementedError
 

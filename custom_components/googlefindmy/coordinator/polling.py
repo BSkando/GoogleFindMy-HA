@@ -24,7 +24,7 @@ Methods moved here:
 - _is_fcm_ready_soft: Check if push transport appears ready
 - _note_fcm_deferral: Escalation timeline for FCM not ready
 - _clear_fcm_deferral: Clear escalation on FCM ready
-- _get_predicted_poll_times: Predict the next update time of each tracker
+- _get_predicted_poll_times: Predict the next unrequested report of each tracker
 - _note_push_transport_problem: Enter cooldown after push failure
 - force_poll_due: Force next poll immediately
 """
@@ -1276,6 +1276,8 @@ class PollingOperations(_MixinBase):
     def _get_predicted_poll_times(self) -> dict[str, float]:
         """Predict the next update time of each tracker from its history.
 
+        The history holds only reports that came without our own request;
+        the answers of the poll cycle and the manual locate stay out of it.
         Returns a wall-clock time per tracker id. A tracker with fewer than
         two updates, or with intervals that scatter by more than 300 s, has
         no prediction.
@@ -1317,7 +1319,8 @@ class PollingOperations(_MixinBase):
 
         A tracker whose next report is predicted within its own interval
         is not asked before ``_PREDICTION_BUFFER_S`` after the prediction:
-        the report is likely to answer what the request would ask. The
+        the block waits for a report that comes by itself, which is likely
+        to answer what the request would ask. The
         block holds back only that tracker. ``now`` is a reading of the
         monotonic clock; the wall-clock prediction is moved onto it by its
         distance from the present. A prediction in the past or beyond the

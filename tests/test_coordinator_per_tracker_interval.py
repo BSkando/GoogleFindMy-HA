@@ -1142,10 +1142,8 @@ async def test_cycle_own_push_keeps_raster(
     overwritten before any gap could show it. So the test also asserts that
     the answer sets no anchor at all.
 
-    The prediction from the report history is switched off: each answer here
-    is a report, and a prediction from reports that only the polls caused
-    holds back the next poll of the same tracker. That effect is older than
-    the per-tracker schedule and has its own tests.
+    The prediction stays on: the cycle's own answers do not enter the report
+    history behind it, so it predicts nothing here and holds back no request.
     """
     rows = [_TRACKER_ROW, _OTHER_ROW, {"id": "trk-c", "name": "Tag C"}]
     coord, clock, api, start = _setup(
@@ -1158,7 +1156,6 @@ async def test_cycle_own_push_keeps_raster(
     api.duration = 31.0
     coord.location_poll_interval = 1
     coord.min_poll_interval = 1
-    monkeypatch.setattr(coord, "_get_predicted_poll_times", dict)
     reanchors = _record_reanchors(monkeypatch, coord)
 
     await _refresh_at(coord, clock, start)
