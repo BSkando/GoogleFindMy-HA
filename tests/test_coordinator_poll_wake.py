@@ -803,6 +803,9 @@ async def test_poll_schedule_diagnostics_follow_the_wake(
     assert coord.poll_schedule_diagnostics() == {
         "next_wake_in_s": 0.0,
         "wake_armed": True,
+        # The cadence harness runs without a start offset; no cycle ran yet.
+        "start_offset_s": 0.0,
+        "last_cycle_s": None,
         "trackers": [{"due_in_s": 0.0, "last_gap_s": None}],
     }
 
@@ -819,6 +822,9 @@ async def test_poll_schedule_diagnostics_follow_the_wake(
     assert overdue == {
         "next_wake_in_s": 0.0,
         "wake_armed": True,
+        "start_offset_s": 0.0,
+        # One request of 2.5 s per cycle.
+        "last_cycle_s": 2.5,
         # Attempts started at 0 and at the anchor 302.5 (POST at the end).
         "trackers": [{"due_in_s": 0.0, "last_gap_s": 302.5}],
     }

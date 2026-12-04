@@ -679,6 +679,11 @@ DEVICE_LIST_POLL_INTERVAL: int = 300
 DEFAULT_LOCATION_POLL_INTERVAL: int = 7200  # seconds; start a new polling cycle
 DEFAULT_DEVICE_POLL_DELAY: int = 5  # seconds; inter-device delay within one cycle
 DEFAULT_MIN_POLL_INTERVAL: int = 60  # seconds; hard lower bound between cycles
+# Upper bound of the start offset of an account (seconds). Each coordinator
+# draws one value in [0, POLL_START_OFFSET_MAX_S] at start and adds it to the
+# due time of each tracker, so two accounts started together do not ask in
+# lockstep. Two device delays at the default of 5 s.
+POLL_START_OFFSET_MAX_S: float = 10.0
 
 # Bounds of an automatic location request interval, for the account interval
 # and for the own interval of a single device alike (seconds). Stored values

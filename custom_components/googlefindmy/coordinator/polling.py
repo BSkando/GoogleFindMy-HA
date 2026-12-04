@@ -2029,9 +2029,17 @@ class PollingOperations(_MixinBase):
                     # within it is never due and no empty cycle is woken.
                     floor=float(self.tracker_request_floor_s()),
                     blocked_until=blocks.get(dev_id),
+                    offset=self._poll_start_offset(),
+                    started=finite_or_none(
+                        getattr(self, "_poll_schedule_started_mono", None)
+                    ),
                 )
             )
         return by_id, candidates
+
+    def _poll_start_offset(self) -> float:
+        """Return the start offset of this account in seconds, 0.0 without one."""
+        return finite_or_none(getattr(self, "_poll_start_offset_s", 0.0)) or 0.0
 
     def _live_poll_candidates(self) -> list[dict[str, Any]]:
         """Return the stored candidates still enabled and not ignored now.
@@ -2119,8 +2127,16 @@ class PollingOperations(_MixinBase):
         if entry is not None and getattr(entry, "pref_disable_polling", False) is True:
             return
         now_mono = time.monotonic()
+        # The schedule starts with the first wake-up that has a candidate, not
+        # in the constructor: the setup may take longer than the start offset,
+        # and a start already past would leave the offset without effect.
+        stamp_start = getattr(self, "_poll_schedule_started_mono", None) is None
+        if stamp_start:
+            self._poll_schedule_started_mono = now_mono
         wake_at = self._poll_wake_target(now_mono)
         if wake_at is None:
+            if stamp_start:
+                self._poll_schedule_started_mono = None
             return
         self._arm_poll_wake(wake_at - now_mono)
 
@@ -2205,9 +2221,12 @@ class PollingOperations(_MixinBase):
                 return 0.0 if value is not None and value < 0 else None
             return round(max(0.0, value), 1)
 
+        last_cycle = finite_or_none(self.get_last_poll_duration_seconds())
         return {
             "next_wake_in_s": None if wake_at is None else _seconds(wake_at - now_mono),
             "wake_armed": getattr(self, "_poll_wake_cancel", None) is not None,
+            "start_offset_s": round(self._poll_start_offset(), 1),
+            "last_cycle_s": None if last_cycle is None else round(last_cycle, 1),
             "trackers": [
                 {
                     "due_in_s": _seconds(candidate.eligible_at() - now_mono),
@@ -2342,7 +2361,9 @@ class PollingOperations(_MixinBase):
         interval = float(self.effective_tracker_poll_interval(dev_id))
         anchors = self._poll_schedule_map("_poll_anchor_mono")
         last_sent = self._poll_schedule_map("_poll_last_sent_mono")
-        anchors[dev_id] = advance_anchor(anchors.get(dev_id), sent_at, interval, 0.0)
+        anchors[dev_id] = advance_anchor(
+            anchors.get(dev_id), sent_at, interval, self._poll_start_offset()
+        )
         previous = finite_or_none(last_sent.get(dev_id))
         if previous is not None:
             self._poll_schedule_map("_poll_last_gap_s")[dev_id] = sent_at - previous
@@ -2362,7 +2383,9 @@ class PollingOperations(_MixinBase):
         """
         interval = float(self.effective_tracker_poll_interval(dev_id))
         anchors = self._poll_schedule_map("_poll_anchor_mono")
-        anchors[dev_id] = advance_anchor(anchors.get(dev_id), at, interval, 0.0)
+        anchors[dev_id] = advance_anchor(
+            anchors.get(dev_id), at, interval, self._poll_start_offset()
+        )
 
     def _persist_poll_anchors(self) -> None:
         """Store the anchor of each tracker for the next start.

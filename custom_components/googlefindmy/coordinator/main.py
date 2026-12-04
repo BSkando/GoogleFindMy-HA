@@ -59,6 +59,7 @@ import asyncio
 import inspect
 import logging
 import math
+import random
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
@@ -167,6 +168,7 @@ from ..const import (
     OPT_SEMANTIC_LOCATIONS,
     OPT_TRACKER_POLL_INTERVALS,
     PHONE_DEFAULT_POLL_INTERVAL_S,
+    POLL_START_OFFSET_MAX_S,
     UPDATE_INTERVAL,
     coerce_changed_at_map,
     coerce_device_id_list,
@@ -709,6 +711,7 @@ class GoogleFindMyCoordinator(
         allow_history_fallback: bool = False,
         contributor_mode: str = DEFAULT_CONTRIBUTOR_MODE,
         contributor_mode_switch_epoch: int | None = None,
+        rng: random.Random | None = None,
     ) -> None:
         """Initialize the coordinator.
 
@@ -728,6 +731,8 @@ class GoogleFindMyCoordinator(
             allow_history_fallback: Whether to fall back to Recorder history for location.
             contributor_mode: Preferred Nova contributor mode ("high_traffic" or "in_all_areas").
             contributor_mode_switch_epoch: Epoch timestamp when the contributor mode last changed.
+            rng: Source of the start offset; tests pass a seeded ``random.Random``.
+                Without it the offset comes from ``random.SystemRandom``.
         """
         self.hass = hass
         self._cache = cache
@@ -930,6 +935,19 @@ class GoogleFindMyCoordinator(
         # default, because many tests build the coordinator via ``__new__``.
         self._poll_anchor_mono: dict[str, float] = {}
         self._poll_last_sent_mono: dict[str, float] = {}
+        # Start offset of this account, drawn once per coordinator start and
+        # added to the due time of each tracker (``eligible_at``) only. It
+        # cancels out of every distance, because each anchor moves to the
+        # attempt time minus the offset. Read through ``getattr`` with 0.0, so
+        # coordinators built via ``__new__`` in tests have none.
+        self._poll_start_offset_s: float = (rng or random.SystemRandom()).uniform(
+            0.0, POLL_START_OFFSET_MAX_S
+        )
+        # Start of the schedule on the monotonic clock, set by the first
+        # wake-up that has a candidate (``_async_rearm_poll_wake``). Together
+        # with the offset it holds back the first request of a tracker without
+        # an anchor or overdue, so two accounts started together part.
+        self._poll_schedule_started_mono: float | None = None
         # Last measured distance between two attempts, for diagnostics only.
         self._poll_last_gap_s: dict[str, float] = {}
         # Wake-up time of this account (``_async_rearm_poll_wake``): the rows

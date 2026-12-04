@@ -187,6 +187,9 @@ def _make_coordinator(
         min_poll_interval=60,
         device_poll_delay=0,
     )
+    # The schedule is measured without the random start offset of the
+    # account; ``tests/test_poll_start_offset.py`` covers the offset.
+    coord._poll_start_offset_s = 0.0
     entry = make_config_entry(entry_id=_ENTRY_ID, options=options, data={})
     # Not part of the canonical factory (tests/AGENTS.md): the refresh hands
     # its poll cycle to the entry, which hands it to hass.

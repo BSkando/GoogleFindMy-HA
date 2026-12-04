@@ -182,6 +182,9 @@ def coordinator(
         AsyncMock(return_value=None),
     )
     coord = GoogleFindMyCoordinator(hass, cache=_DummyCache())
+    # The schedule is measured without the random start offset of the
+    # account; ``tests/test_poll_start_offset.py`` covers the offset.
+    coord._poll_start_offset_s = 0.0
     coord.config_entry = _DummyEntry()
     coord.async_set_updated_data = Mock()
     coord._async_build_device_snapshot_with_fallbacks = AsyncMock(return_value=[])

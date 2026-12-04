@@ -97,6 +97,9 @@ async def coordinator(monkeypatch: pytest.MonkeyPatch):
         location_poll_interval=200,
         min_poll_interval=60,
     )
+    # The schedule is measured without the random start offset of the
+    # account; ``tests/test_poll_start_offset.py`` covers the offset.
+    coord._poll_start_offset_s = 0.0
     coord.async_set_updated_data = lambda _data: None
     # The refresh arms the wake-up of the account; the tests run it.
     install_wake_recorder(coord)

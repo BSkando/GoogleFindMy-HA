@@ -105,6 +105,8 @@ class _MixinBase:
     _device_poll_cooldown_until: dict[str, float]
     _poll_anchor_mono: dict[str, float]
     _poll_last_sent_mono: dict[str, float]
+    _poll_start_offset_s: float
+    _poll_schedule_started_mono: float | None
     _enabled_poll_device_ids: set[str]
     _devices_with_entry: set[str]
     _identity_key_to_devices: dict[bytes, set[str]]

@@ -82,13 +82,20 @@ def eligible_at(
     floor: float,
     blocked_until: float | None,
     offset: float,
+    started: float | None = None,
 ) -> float:
     """Return the earliest moment the next automatic request may leave.
 
-    That is the latest of three times: the due time plus the start offset, the
-    last attempt plus the floor, and the end of a block. The offset is added
-    here and nowhere else, so the wake-up time computed from this value carries
-    it exactly once.
+    That is the latest of four times: the due time plus the start offset, the
+    start of the schedule plus the start offset, the last attempt plus the
+    floor, and the end of a block. The offset is added here and nowhere else,
+    so the wake-up time computed from this value carries it exactly once.
+
+    The start term covers the trackers the due term misses: one without an
+    anchor (a new install, the first start after an update) and one overdue
+    after a long pause. Without it two accounts started together would ask
+    such trackers in lockstep for good. After the first attempt the term lies
+    in the past and no longer counts.
 
     Without a schedule (see ``due_at``) the due term is ``-inf``: the tracker is
     due at once. The other two terms still count, so a tracker without an
@@ -100,6 +107,9 @@ def eligible_at(
     due = due_at(anchor, interval)
     if due is not None:
         terms.append(due + (finite_or_none(offset) or 0.0))
+    begin = finite_or_none(started)
+    if begin is not None:
+        terms.append(begin + (finite_or_none(offset) or 0.0))
     sent = finite_or_none(last_sent)
     minimum = finite_or_none(floor)
     if sent is not None and minimum is not None:
@@ -140,6 +150,7 @@ class PollCandidate:
     floor: float = 0.0
     blocked_until: float | None = None
     offset: float = 0.0
+    started: float | None = None
 
     def eligible_at(self) -> float:
         """Return ``eligible_at`` for this candidate."""
@@ -150,6 +161,7 @@ class PollCandidate:
             floor=self.floor,
             blocked_until=self.blocked_until,
             offset=self.offset,
+            started=self.started,
         )
 
 

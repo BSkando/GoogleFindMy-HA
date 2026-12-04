@@ -281,3 +281,51 @@ def test_direction_b_300_under_3600() -> None:
     sent = _simulate(schedule, [300.0, 3600.0], lambda _i, _k: 31.0)
     _assert_every_gap(sent[0], 300.0)
     _assert_every_gap(sent[1], 3600.0)
+
+
+def test_eligible_at_start_term_holds_back_a_tracker_without_anchor() -> None:
+    """The start plus the offset bounds a tracker the due term does not."""
+    schedule = _schedule()
+    eligible_at = schedule.eligible_at
+    assert (
+        eligible_at(
+            None, 300.0, None, floor=0.0, blocked_until=None, offset=5.0, started=100.0
+        )
+        == 105.0
+    )
+    # Overdue: the start term is the later one.
+    assert (
+        eligible_at(
+            -900.0,
+            300.0,
+            None,
+            floor=0.0,
+            blocked_until=None,
+            offset=5.0,
+            started=100.0,
+        )
+        == 105.0
+    )
+    # Due after the start: the due term wins, the offset counts once.
+    assert (
+        eligible_at(
+            0.0, 300.0, None, floor=0.0, blocked_until=None, offset=5.0, started=100.0
+        )
+        == 305.0
+    )
+    # A start that is not a finite number is left out.
+    assert eligible_at(
+        None,
+        300.0,
+        None,
+        floor=0.0,
+        blocked_until=None,
+        offset=5.0,
+        started=float("nan"),
+    ) == float("-inf")
+    assert (
+        schedule.PollCandidate(
+            "d", None, 300.0, offset=5.0, started=100.0
+        ).eligible_at()
+        == 105.0
+    )

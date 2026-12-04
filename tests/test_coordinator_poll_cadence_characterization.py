@@ -241,6 +241,9 @@ def _make_coordinator(
     )
     coord.config_entry = entry
     coord.api = api
+    # The cadence is measured without the random start offset of the
+    # account; ``tests/test_poll_start_offset.py`` covers the offset.
+    coord._poll_start_offset_s = 0.0
     install_wake_recorder(coord)
     coord.async_set_updated_data = lambda _data: None
     coord.async_set_update_error = lambda _exc: None
