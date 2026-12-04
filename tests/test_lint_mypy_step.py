@@ -1,10 +1,11 @@
 # tests/test_lint_mypy_step.py
 """Behavioural tests for the ``Run mypy (strict)`` step of ``ci.yml``.
 
-The step type-checks two targets in sequence: the integration package
-(``-p custom_components.googlefindmy``) and the test suite (``-p tests``).
-Both runs must always execute, both outputs must land in ``mypy_output.txt``,
-and the step must fail as soon as either run fails. An earlier form wrapped
+The step type-checks three targets in sequence: the integration package
+(``-p custom_components.googlefindmy``), the test suite (``-p tests``) and
+the helper scripts (``-p script``). Every run must always execute, every
+output must land in ``mypy_output.txt``, and the step must fail as soon as
+any run fails. An earlier form wrapped
 both runs in one ``{ ...; ...; } | tee`` group; ``${PIPESTATUS[0]}`` then held
 the status of the group, which is the status of its LAST command, so a failing
 package run behind a clean test run left the step green.
@@ -36,8 +37,10 @@ _STEP_IF = "matrix.check == 'mypy'"
 _MYPY = "run mypy --install-types --non-interactive --strict"
 _PACKAGE_CALL = f"{_MYPY} -p custom_components.googlefindmy"
 _TESTS_CALL = f"{_MYPY} -p tests"
+_SCRIPT_CALL = f"{_MYPY} -p script"
 _PACKAGE_MARKER = "STUB-MYPY package"
 _TESTS_MARKER = "STUB-MYPY tests"
+_SCRIPT_MARKER = "STUB-MYPY script"
 
 _POETRY_STUB = f"""#!/usr/bin/env bash
 case "$*" in
@@ -49,6 +52,10 @@ case "$*" in
     echo "$*" >> "$STUB_POETRY_LOG"
     echo "{_TESTS_MARKER}"
     exit "$STUB_TESTS_RC" ;;
+  "{_SCRIPT_CALL}")
+    echo "$*" >> "$STUB_POETRY_LOG"
+    echo "{_SCRIPT_MARKER}"
+    exit "$STUB_SCRIPT_RC" ;;
   *)
     printf 'poetry %s\\n' "$*" >> "$STUB_UNEXPECTED_LOG"
     exit 99 ;;
@@ -108,7 +115,9 @@ class _StepRun:
     mypy_output: str
 
 
-def _run_step(tmp_path: Path, *, package_rc: int, tests_rc: int) -> _StepRun:
+def _run_step(
+    tmp_path: Path, *, package_rc: int, tests_rc: int, script_rc: int = 0
+) -> _StepRun:
     """Execute the real mypy step under ``bash -e`` against the stub."""
 
     bash = shutil.which("bash")
@@ -136,6 +145,7 @@ def _run_step(tmp_path: Path, *, package_rc: int, tests_rc: int) -> _StepRun:
         "GITHUB_OUTPUT": str(github_output),
         "STUB_PACKAGE_RC": str(package_rc),
         "STUB_TESTS_RC": str(tests_rc),
+        "STUB_SCRIPT_RC": str(script_rc),
         "STUB_POETRY_LOG": str(poetry_log),
         "STUB_UNEXPECTED_LOG": str(unexpected_log),
     }
@@ -162,33 +172,48 @@ def _run_step(tmp_path: Path, *, package_rc: int, tests_rc: int) -> _StepRun:
 
 
 @pytest.mark.parametrize(
-    ("package_rc", "tests_rc"),
-    [(0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (1, 2)],
+    ("package_rc", "tests_rc", "script_rc"),
+    [
+        (0, 0, 0),
+        (1, 0, 0),
+        (0, 1, 0),
+        (1, 1, 0),
+        (2, 0, 0),
+        (1, 2, 0),
+        (0, 0, 1),
+        (2, 0, 1),
+        (0, 1, 2),
+    ],
 )
-def test_mypy_step_fails_when_either_run_fails(
-    tmp_path: Path, package_rc: int, tests_rc: int
+def test_mypy_step_fails_when_any_run_fails(
+    tmp_path: Path, package_rc: int, tests_rc: int, script_rc: int
 ) -> None:
-    """Both runs execute in order; the step reports the worse exit code."""
+    """Every run executes in order; the step reports the worst exit code."""
 
-    run = _run_step(tmp_path, package_rc=package_rc, tests_rc=tests_rc)
-    expected = max(package_rc, tests_rc)
+    run = _run_step(
+        tmp_path, package_rc=package_rc, tests_rc=tests_rc, script_rc=script_rc
+    )
+    expected = max(package_rc, tests_rc, script_rc)
 
     assert not run.unexpected_calls, run.output
-    assert run.poetry_calls == [_PACKAGE_CALL, _TESTS_CALL], run.output
+    assert run.poetry_calls == [_PACKAGE_CALL, _TESTS_CALL, _SCRIPT_CALL], run.output
     assert run.returncode == expected, run.output
     assert run.github_output == [f"exit_code={expected}"], run.output
 
 
-@pytest.mark.parametrize(("package_rc", "tests_rc"), [(1, 0), (0, 1)])
-def test_mypy_output_keeps_both_runs(
-    tmp_path: Path, package_rc: int, tests_rc: int
+@pytest.mark.parametrize(
+    ("package_rc", "tests_rc", "script_rc"), [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+)
+def test_mypy_output_keeps_every_run(
+    tmp_path: Path, package_rc: int, tests_rc: int, script_rc: int
 ) -> None:
-    """``mypy_output.txt`` and the log carry the output of both runs."""
+    """``mypy_output.txt`` and the log carry the output of every run."""
 
-    run = _run_step(tmp_path, package_rc=package_rc, tests_rc=tests_rc)
-
-    assert run.mypy_output.splitlines() == [_PACKAGE_MARKER, _TESTS_MARKER], (
-        run.mypy_output
+    run = _run_step(
+        tmp_path, package_rc=package_rc, tests_rc=tests_rc, script_rc=script_rc
     )
-    assert _PACKAGE_MARKER in run.output.splitlines(), run.output
-    assert _TESTS_MARKER in run.output.splitlines(), run.output
+    markers = [_PACKAGE_MARKER, _TESTS_MARKER, _SCRIPT_MARKER]
+
+    assert run.mypy_output.splitlines() == markers, run.mypy_output
+    for marker in markers:
+        assert marker in run.output.splitlines(), run.output

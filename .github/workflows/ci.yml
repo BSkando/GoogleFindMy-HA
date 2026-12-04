@@ -430,7 +430,10 @@ jobs:
           PACKAGE_EXIT=${PIPESTATUS[0]}
           poetry run mypy --install-types --non-interactive --strict -p tests 2>&1 | tee -a mypy_output.txt
           TESTS_EXIT=${PIPESTATUS[0]}
+          poetry run mypy --install-types --non-interactive --strict -p script 2>&1 | tee -a mypy_output.txt
+          SCRIPT_EXIT=${PIPESTATUS[0]}
           EXIT_CODE=$(( PACKAGE_EXIT > TESTS_EXIT ? PACKAGE_EXIT : TESTS_EXIT ))
+          EXIT_CODE=$(( EXIT_CODE > SCRIPT_EXIT ? EXIT_CODE : SCRIPT_EXIT ))
           echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
           exit $EXIT_CODE
 
