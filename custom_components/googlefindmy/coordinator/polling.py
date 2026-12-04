@@ -35,6 +35,7 @@ import asyncio
 import functools
 import inspect
 import logging
+import math
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime
@@ -58,6 +59,7 @@ from ..const import (
     POLL_DEVICE_OUTER_TIMEOUT_S,
     owner_key_version_issue_id,
 )
+from ..ha_typing import callback
 from ..NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
     DecryptionError,
     OwnerKeyLookupTransientError,
@@ -101,6 +103,7 @@ from .helpers.poll_schedule import (
     PollCandidate,
     advance_anchor,
     finite_or_none,
+    next_wake_at,
     order_due_devices,
 )
 from .helpers.stats import ApiStatus, CryptoStatus, FcmStatus, StatusSnapshot
@@ -113,9 +116,6 @@ from .helpers.update import (
 )
 from .helpers.update import (
     is_fatal_fcm_auth_error as _is_fatal_fcm_auth_error_impl,
-)
-from .helpers.update import (
-    is_poll_cycle_due as _is_poll_cycle_due_impl,
 )
 from .helpers.update import (
     normalize_device_list_payload as _normalize_device_list_impl,
@@ -1048,13 +1048,20 @@ class PollingOperations(_MixinBase):
                 finally:
                     self._short_retry_cancel = None
 
+            # ``@callback``: Home Assistant runs a timer action without it in
+            # its executor, off the event loop.
+            @callback
             def _cb(_now: datetime) -> None:
-                # Clear handle and request a refresh (non-blocking)
+                # Clear handle and request a refresh (non-blocking). A refresh
+                # no longer starts a poll cycle, so the retry also arms the
+                # wake-up time; a cycle held back only by push readiness
+                # starts there.
                 self._short_retry_cancel = None
                 self._dispatch_async_request_refresh(
                     task_name=f"{DOMAIN}.short_retry_refresh",
                     log_context="short retry",
                 )
+                self._async_rearm_poll_wake()
 
             self._short_retry_cancel = async_call_later(
                 self.hass, max(0.0, float(delay_s)), _cb
@@ -1354,6 +1361,7 @@ class PollingOperations(_MixinBase):
         # once and is anchored again at its next attempt. The floor after the
         # last attempt still applies.
         self._poll_schedule_map("_poll_anchor_mono").clear()
+        self._async_rearm_poll_wake()
 
     # ---------------------------- HA Coordinator ----------------------------
     async def _async_update_data(self) -> list[dict[str, Any]]:
@@ -1660,9 +1668,6 @@ class PollingOperations(_MixinBase):
                     self._last_list_poll_mono = list_check_mono
                     fresh_list_ids = {dev["id"] for dev in filtered_devices}
 
-            effective_interval = max(
-                self.location_poll_interval, self.min_poll_interval
-            )
             # Presence is fed by the device list, pushes and manual locates,
             # not by the poll cadence, so its lifetime follows the device
             # list, which refreshes every DEVICE_LIST_POLL_INTERVAL seconds in
@@ -1859,100 +1864,14 @@ class PollingOperations(_MixinBase):
                 self._consecutive_transient_auth_failures = 0
                 self._last_transient_auth_error = None
 
-            # Keep the trackers that are due by their own schedule, in due
-            # order (``_order_due_poll_devices``). A report predicted within a
-            # tracker's interval enters as a block of that tracker only: it
-            # holds the tracker back and never moves its schedule.
-            if devices_to_poll:
-                devices_to_poll = self._order_due_poll_devices(
-                    devices_to_poll, now_mono
-                )
-
-            # Cold start detection: force immediate poll on first install when devices have no location data
-            is_cold_start = bool(
-                self._last_poll_mono == 0.0
-                and filtered_devices
-                and not any(
-                    self._device_location_data.get(dev["id"])
-                    for dev in filtered_devices
-                )
-            )
-
-            elapsed_since_poll = now_mono - self._last_poll_mono
-
-            # Use helper to determine if poll cycle is due
-            due = _is_poll_cycle_due_impl(
-                elapsed=elapsed_since_poll,
-                effective_interval=effective_interval,
-                is_cold_start=is_cold_start,
-            )
-            if self._poll_cycle_teardown:
-                # Unload or stop is under way. The cancel helper can only cancel a
-                # task that exists; a refresh that was already past the cancel
-                # when it ran would otherwise create a fresh cycle here, against
-                # a cache about to close or a core about to stop.
-                _LOGGER.debug("Teardown in progress; not scheduling a poll cycle")
-            elif due and not self._is_polling and devices_to_poll:
-                force_poll = False
-                fcm_ready = self._is_fcm_ready_soft()
-                if not fcm_ready:
-                    # No baseline jump; schedule a short retry and escalate politely.
-                    self._note_fcm_deferral(now_mono)
-                    defer_started = self._fcm_defer_started_mono or 0.0
-                    if defer_started:
-                        elapsed = now_mono - defer_started
-                        if elapsed >= _PUSH_NOT_READY_TIMEOUT_S:
-                            force_poll = True
-                        else:
-                            self._schedule_short_retry(
-                                min(5.0, effective_interval / 2.0)
-                            )
-                    else:
-                        self._schedule_short_retry(min(5.0, effective_interval / 2.0))
-                elif self._fcm_defer_started_mono:
-                    self._clear_fcm_deferral()
-
-                if fcm_ready or force_poll:
-                    if force_poll:
-                        if not self._degraded_mode_warned:
-                            _LOGGER.warning(
-                                "Push transport unavailable for %ds; forcing poll cycle.",
-                                _PUSH_NOT_READY_TIMEOUT_S,
-                            )
-                        else:
-                            _LOGGER.debug(
-                                "Push transport still unavailable; forcing poll cycle.",
-                            )
-                        # Nudge FCM supervisor to retry connection sooner
-                        self._nudge_fcm_supervisor()
-                    _LOGGER.debug(
-                        "Scheduling background polling cycle (devices=%d, interval=%ds)",
-                        len(devices_to_poll),
-                        effective_interval,
-                    )
-                    # Sequential requests and inter-device delays must not hold
-                    # up HA startup. Keep the handle for our teardown cleanup;
-                    # entry-managed background tasks also cancel on unload.
-                    poll_cycle = self._async_start_poll_cycle(
-                        devices_to_poll, force=force_poll
-                    )
-                    if self.config_entry is not None:
-                        self._poll_cycle_task = (
-                            self.config_entry.async_create_background_task(
-                                self.hass, poll_cycle, name=f"{DOMAIN}.poll_cycle"
-                            )
-                        )
-                    else:
-                        self._poll_cycle_task = self.hass.async_create_background_task(
-                            poll_cycle, name=f"{DOMAIN}.poll_cycle"
-                        )
-            else:
-                _LOGGER.debug(
-                    "Poll not due (elapsed=%.1fs/%ss) or already running=%s",
-                    now_mono - self._last_poll_mono,
-                    effective_interval,
-                    self._is_polling,
-                )
+            # Automatic requests start only at the wake-up time of this
+            # account (``_async_on_poll_wake``), never in this tick: the tick
+            # keeps the device list, the presence and the snapshot. The
+            # candidates are kept here; the wake-up filters them again by the
+            # switch and the ignore list and picks the trackers due by their
+            # own schedule.
+            self._poll_candidates = devices_to_poll
+            self._async_rearm_poll_wake()
 
             # 4) Build data snapshot for devices visible to the user (ignore-filter applied)
             visible_devices = [
@@ -1971,14 +1890,9 @@ class PollingOperations(_MixinBase):
             self._store_subentry_snapshots(snapshot)
 
             _LOGGER.debug(
-                "Returning %d device entries; next poll in ~%ds",
+                "Returning %d device entries; wake-up armed=%s",
                 len(snapshot),
-                int(
-                    max(
-                        0,
-                        effective_interval - (time.monotonic() - self._last_poll_mono),
-                    )
-                ),
+                getattr(self, "_poll_wake_cancel", None) is not None,
             )
             return snapshot
 
@@ -2069,22 +1983,12 @@ class PollingOperations(_MixinBase):
             setattr(self, name, mapping)
         return mapping
 
-    def _order_due_poll_devices(
+    def _poll_candidate_schedules(
         self, devices: list[dict[str, Any]], now: float
-    ) -> list[dict[str, Any]]:
-        """Return the devices that are due at ``now``, in due order.
+    ) -> tuple[dict[str, dict[str, Any]], list[PollCandidate]]:
+        """Return the rows by id and the schedule of each device, in order.
 
-        Each device runs on its own schedule
-        (``coordinator/helpers/poll_schedule.py``): due one interval
-        (``effective_tracker_poll_interval``) after its anchor, never sooner
-        than ``min_poll_interval`` after its last attempt, and not before the
-        block from its predicted report ends (``_predicted_poll_blocks``). A
-        device without an anchor is due at once. Equal due times keep the
-        order of ``devices``.
-
-        The cooldown a manual locate writes to ``_device_poll_cooldown_until``
-        is not read here: after a manual locate the new anchor and the floor
-        keep the distance.
+        A device listed twice is kept once, at its first position.
         """
         anchors = self._poll_schedule_map("_poll_anchor_mono")
         last_sent = self._poll_schedule_map("_poll_last_sent_mono")
@@ -2106,6 +2010,203 @@ class PollingOperations(_MixinBase):
                     blocked_until=blocks.get(dev_id),
                 )
             )
+        return by_id, candidates
+
+    def _live_poll_candidates(self) -> list[dict[str, Any]]:
+        """Return the stored candidates still enabled and not ignored now.
+
+        The tick stores the candidates; a switch turned off or a device added
+        to the ignore list since then takes effect at once, not at the next
+        tick.
+        """
+        stored = getattr(self, "_poll_candidates", None) or []
+        if not stored:
+            return []
+        ignored = self._get_ignored_set()
+        return [
+            dev
+            for dev in stored
+            if dev.get("id") not in ignored
+            and self.is_automatic_polling_enabled(dev["id"])
+        ]
+
+    def _poll_wake_target(self, now: float) -> float | None:
+        """Return the next wake-up time on the monotonic clock, or ``None``.
+
+        The earliest moment any candidate may be asked, never before ``now``
+        and never sooner than ``device_poll_delay`` after the end of the last
+        cycle.
+        """
+        _by_id, candidates = self._poll_candidate_schedules(
+            self._live_poll_candidates(), now
+        )
+        # ``None`` without any candidate; the schedules skip only duplicates.
+        earliest = next_wake_at(candidates)
+        if earliest is None:
+            return None
+        wake_at = max(now, earliest)
+        last_end = finite_or_none(getattr(self, "_last_poll_mono", None))
+        if last_end:
+            wake_at = max(wake_at, last_end + float(self.device_poll_delay))
+        return wake_at
+
+    def _cancel_poll_wake(self) -> None:
+        """Remove a pending wake-up timer, if any."""
+        cancel = getattr(self, "_poll_wake_cancel", None)
+        self._poll_wake_cancel = None
+        if cancel is not None:
+            try:
+                cancel()
+            except Exception:  # noqa: BLE001 - a stale remover must not raise here
+                pass
+
+    def _arm_poll_wake(self, delay: float) -> None:
+        """Arm the wake-up ``delay`` seconds from now, replacing a pending one.
+
+        The schedule runs on ``time.monotonic``; the timer takes the distance,
+        not a time of the event loop. ``_poll_call_later`` replaces
+        ``async_call_later`` in tests.
+        """
+        self._cancel_poll_wake()
+        call_later = getattr(self, "_poll_call_later", None) or async_call_later
+        self._poll_wake_cancel = call_later(
+            self.hass, max(0.0, float(delay)), self._async_on_poll_wake
+        )
+
+    def _async_rearm_poll_wake(self) -> None:
+        """Arm the wake-up time of this account after any change of state.
+
+        Runs on the event loop, like every caller.
+
+        Called after the tick, at the end of a cycle, after a push or manual
+        locate moved an anchor, after a change of a tracker's interval or
+        switch, after ``purge_device`` and ``force_poll_due``. Arms nothing
+        while the entry is torn down, while polling is disabled in the entry's
+        system options, or when no candidate is left.
+        """
+        self._cancel_poll_wake()
+        if getattr(self, "_poll_cycle_teardown", False):
+            return
+        entry = getattr(self, "config_entry", None)
+        if entry is not None and getattr(entry, "pref_disable_polling", False) is True:
+            return
+        now_mono = time.monotonic()
+        wake_at = self._poll_wake_target(now_mono)
+        if wake_at is None:
+            return
+        self._arm_poll_wake(wake_at - now_mono)
+
+    # ``@callback``: Home Assistant runs a timer action without it in its
+    # executor, off the event loop (``get_hassjob_callable_job_type``).
+    @callback
+    def _async_on_poll_wake(self, _now: Any = None) -> None:
+        """Start the poll cycle for the trackers due now; the only start.
+
+        A wake-up during a cycle does nothing: the end of the cycle arms the
+        next one. While push transport is not ready the wake-up comes back
+        after ``min(5, interval / 2)`` seconds and forces the cycle after
+        ``_PUSH_NOT_READY_TIMEOUT_S``.
+        """
+        self._poll_wake_cancel = None
+        if getattr(self, "_poll_cycle_teardown", False) or self._is_polling:
+            return
+        running = getattr(self, "_poll_cycle_task", None)
+        if running is not None and not running.done():
+            return
+        now_mono = time.monotonic()
+        live = self._live_poll_candidates()
+        due = self._order_due_poll_devices(live, now_mono) if live else []
+        if not due:
+            self._async_rearm_poll_wake()
+            return
+        effective_interval = max(self.location_poll_interval, self.min_poll_interval)
+        force_poll = False
+        if not self._is_fcm_ready_soft():
+            # No anchor moves; come back shortly and escalate politely.
+            self._note_fcm_deferral(now_mono)
+            defer_started = self._fcm_defer_started_mono or 0.0
+            if defer_started and now_mono - defer_started >= _PUSH_NOT_READY_TIMEOUT_S:
+                force_poll = True
+            else:
+                self._arm_poll_wake(min(5.0, effective_interval / 2.0))
+                return
+        elif self._fcm_defer_started_mono:
+            self._clear_fcm_deferral()
+
+        if force_poll:
+            if not self._degraded_mode_warned:
+                _LOGGER.warning(
+                    "Push transport unavailable for %ds; forcing poll cycle.",
+                    _PUSH_NOT_READY_TIMEOUT_S,
+                )
+            else:
+                _LOGGER.debug(
+                    "Push transport still unavailable; forcing poll cycle.",
+                )
+            # Nudge FCM supervisor to retry connection sooner
+            self._nudge_fcm_supervisor()
+        _LOGGER.debug("Scheduling background polling cycle (devices=%d)", len(due))
+        # Sequential requests and inter-device delays must not hold up HA
+        # startup. Keep the handle for our teardown cleanup; entry-managed
+        # background tasks also cancel on unload.
+        poll_cycle = self._async_start_poll_cycle(due, force=force_poll)
+        if self.config_entry is not None:
+            self._poll_cycle_task = self.config_entry.async_create_background_task(
+                self.hass, poll_cycle, name=f"{DOMAIN}.poll_cycle"
+            )
+        else:
+            self._poll_cycle_task = self.hass.async_create_background_task(
+                poll_cycle, name=f"{DOMAIN}.poll_cycle"
+            )
+
+    def poll_schedule_diagnostics(self) -> dict[str, Any]:
+        """Return the wake-up and the schedule of each candidate, without ids.
+
+        ``trackers`` follows the order of the candidates: seconds until each
+        may be asked and the last measured distance between two attempts.
+        """
+        now_mono = time.monotonic()
+        wake_at = self._poll_wake_target(now_mono)
+        _by_id, candidates = self._poll_candidate_schedules(
+            self._live_poll_candidates(), now_mono
+        )
+        gaps = self._poll_schedule_map("_poll_last_gap_s")
+
+        def _seconds(value: float | None) -> float | None:
+            if value is None or not math.isfinite(value):
+                return 0.0 if value is not None and value < 0 else None
+            return round(max(0.0, value), 1)
+
+        return {
+            "next_wake_in_s": None if wake_at is None else _seconds(wake_at - now_mono),
+            "wake_armed": getattr(self, "_poll_wake_cancel", None) is not None,
+            "trackers": [
+                {
+                    "due_in_s": _seconds(candidate.eligible_at() - now_mono),
+                    "last_gap_s": _seconds(gaps.get(candidate.device_id)),
+                }
+                for candidate in candidates
+            ],
+        }
+
+    def _order_due_poll_devices(
+        self, devices: list[dict[str, Any]], now: float
+    ) -> list[dict[str, Any]]:
+        """Return the devices that are due at ``now``, in due order.
+
+        Each device runs on its own schedule
+        (``coordinator/helpers/poll_schedule.py``): due one interval
+        (``effective_tracker_poll_interval``) after its anchor, never sooner
+        than ``min_poll_interval`` after its last attempt, and not before the
+        block from its predicted report ends (``_predicted_poll_blocks``). A
+        device without an anchor is due at once. Equal due times keep the
+        order of ``devices``.
+
+        The cooldown a manual locate writes to ``_device_poll_cooldown_until``
+        is not read here: after a manual locate the new anchor and the floor
+        keep the distance.
+        """
+        by_id, candidates = self._poll_candidate_schedules(devices, now)
         return [by_id[dev_id] for dev_id in order_due_devices(candidates, now)]
 
     def _advance_poll_schedule(self, dev_id: str, prev: float | None) -> None:
@@ -2125,6 +2226,9 @@ class PollingOperations(_MixinBase):
         anchors = self._poll_schedule_map("_poll_anchor_mono")
         last_sent = self._poll_schedule_map("_poll_last_sent_mono")
         anchors[dev_id] = advance_anchor(anchors.get(dev_id), sent_at, interval, 0.0)
+        previous = finite_or_none(last_sent.get(dev_id))
+        if previous is not None:
+            self._poll_schedule_map("_poll_last_gap_s")[dev_id] = sent_at - previous
         last_sent[dev_id] = sent_at
 
     def _reanchor_poll_schedule(self, dev_id: str, at: float) -> None:
@@ -3559,6 +3663,7 @@ class PollingOperations(_MixinBase):
                 self._last_poll_mono = time.monotonic()
                 self._persist_poll_anchors()
                 self._is_polling = False
+                self._async_rearm_poll_wake()
                 self.safe_update_metric("last_poll_end_mono", time.monotonic())
                 if cycle_failed:
                     self._last_poll_result = "failed"
@@ -3575,7 +3680,14 @@ class PollingOperations(_MixinBase):
                 end_snapshot = self._build_snapshot_from_cache(
                     visible_devices, wall_now=time.time()
                 )
-                self.async_set_updated_data(end_snapshot)
+                # Not ``async_set_updated_data``: it cancels the 60 s tick and
+                # schedules it from now. Cycles that end less than a tick apart
+                # would then hold the tick off for good, and with it the device
+                # list, the presence and the button release.
+                # ``getattr``: coordinators built in tests may have no data yet.
+                if end_snapshot != getattr(self, "data", None):
+                    self.data = end_snapshot
+                    self.async_update_listeners()
                 self._schedule_eid_resolver_refresh()
                 if last_exception:
                     self.async_set_update_error(last_exception)

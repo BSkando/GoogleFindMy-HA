@@ -117,6 +117,8 @@ class LocateStub(LocateOperations):
         # Owned by the polling mixin; a manual locate anchors its tracker.
         self._reanchor_poll_schedule = MagicMock(return_value=None)
         self._persist_poll_anchors = MagicMock(return_value=None)
+        # The new anchor moves the wake-up time of the account.
+        self._async_rearm_poll_wake = MagicMock(return_value=None)
         self._short_error_message = MagicMock(return_value="short-err")
         self._async_save_sound_uuids = AsyncMock(return_value=None)
         self.async_set_updated_data = MagicMock(return_value=None)

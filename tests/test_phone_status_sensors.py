@@ -779,6 +779,7 @@ async def test_phone_sensors_come_back_from_the_registry(
 
 async def test_setup_without_the_coordinator_hook_creates_nothing(
     stub_coordinator_factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tests.test_ble_battery_sensor_setup import TRACKER_KEY, _Harness  # noqa: PLC0415
 
@@ -787,8 +788,10 @@ async def test_setup_without_the_coordinator_hook_creates_nothing(
         devices_by_key={TRACKER_KEY: [{"id": _PHONE, "name": "Phone"}]},
         resolver=None,
     )
+    # The conftest stub carries the reader on its class, as the real
+    # coordinator does; take it away there for this test.
     if hasattr(harness.coordinator, "get_phone_status"):
-        del harness.coordinator.get_phone_status
+        monkeypatch.delattr(type(harness.coordinator), "get_phone_status")
     await harness.setup()
     assert not any(
         isinstance(e, (GoogleFindMyPhoneBatterySensor, GoogleFindMyPhoneWifiSensor))

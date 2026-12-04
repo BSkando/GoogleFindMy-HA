@@ -9,7 +9,6 @@ Test categories:
 3. filter_and_dedupe_devices - Filter valid devices and remove duplicates
 4. should_defer_empty_list - Empty list quorum logic
 5. calculate_presence_ttl - Calculate presence time-to-live
-6. is_poll_cycle_due - Determine if poll cycle should trigger
 
 REQUIREMENT: 100% test coverage for all extracted functions.
 
@@ -18,19 +17,16 @@ KEY RISKS COVERED:
 - Malformed API payloads (None, Mapping, Sequence, invalid types)
 - Device deduplication and ID validation
 - Empty list protection with quorum logic
-- Poll timing edge cases (cold start, interval boundary)
 """
 
 from __future__ import annotations
 
-import inspect
 from typing import Any
 
 from custom_components.googlefindmy.coordinator.helpers.update import (
     calculate_presence_ttl,
     filter_and_dedupe_devices,
     is_fatal_fcm_auth_error,
-    is_poll_cycle_due,
     normalize_device_list_payload,
     should_defer_empty_list,
 )
@@ -391,62 +387,3 @@ class TestCalculatePresenceTtl:
         """Large intervals should return double."""
         result = calculate_presence_ttl(effective_interval=3600.0, min_ttl=120.0)
         assert result == 7200.0
-
-
-# ---------------------------------------------------------------------------
-# is_poll_cycle_due Tests
-# ---------------------------------------------------------------------------
-
-
-class TestIsPollCycleDue:
-    """Tests for is_poll_cycle_due function.
-
-    Decides whether the account cycle starts. A predicted report no longer
-    enters this decision: it holds back only the tracker it is predicted for,
-    as a block in that tracker's schedule.
-    """
-
-    def test_signature_has_no_account_wide_prediction(self) -> None:
-        """The account-wide prediction inputs are gone from the decision."""
-        params = list(inspect.signature(is_poll_cycle_due).parameters)
-        assert params == ["elapsed", "effective_interval", "is_cold_start"]
-
-    def test_due_when_elapsed_exceeds_interval(self) -> None:
-        """Should be due when elapsed time exceeds interval."""
-        assert is_poll_cycle_due(
-            elapsed=120.0, effective_interval=60.0, is_cold_start=False
-        )
-
-    def test_not_due_when_elapsed_below_interval(self) -> None:
-        """Should not be due when elapsed is below interval."""
-        assert not is_poll_cycle_due(
-            elapsed=30.0, effective_interval=60.0, is_cold_start=False
-        )
-
-    def test_due_on_cold_start(self) -> None:
-        """Should always be due on cold start."""
-        assert is_poll_cycle_due(
-            elapsed=0.0, effective_interval=60.0, is_cold_start=True
-        )
-
-    def test_exact_interval_boundary(self) -> None:
-        """Should be due at exactly the interval boundary."""
-        assert is_poll_cycle_due(
-            elapsed=60.0, effective_interval=60.0, is_cold_start=False
-        )
-
-    def test_just_below_interval(self) -> None:
-        """Should not be due just below interval."""
-        assert not is_poll_cycle_due(
-            elapsed=59.9, effective_interval=60.0, is_cold_start=False
-        )
-
-    def test_below_real_cadence_not_due(self) -> None:
-        """Below the chosen cadence the cycle does not start.
-
-        Uses the reported real-world cadence (241 s): 100 s is past the
-        60 s floor but below the cadence, so the cycle must not start.
-        """
-        assert not is_poll_cycle_due(
-            elapsed=100.0, effective_interval=241.0, is_cold_start=False
-        )

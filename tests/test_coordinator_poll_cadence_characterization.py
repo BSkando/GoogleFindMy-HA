@@ -9,11 +9,12 @@ as a reviewed diff of the expected sequences instead of arriving silently.
 The harness drives the real ``_async_update_data`` the way Home Assistant's
 ``DataUpdateCoordinator`` does: one refresh per tick of a 60 s grid with a
 fixed sub-second fraction (``int(loop.time()) + microsecond + interval`` in
-``homeassistant/helpers/update_coordinator.py``). A refresh outside the grid
-(short retry, button, push fallback) re-anchors the grid, because the core
-cancels the pending tick and schedules the next one from the end of that
-refresh; ``test_cadence_today_off_grid_refresh_re_anchors_the_grid`` models
-exactly that.
+``homeassistant/helpers/update_coordinator.py``). A refresh no longer starts a
+poll cycle. It stores the pollable rows and arms the wake-up of the account
+(``_async_rearm_poll_wake``); only that wake-up starts a cycle. The harness
+replaces the timer with ``tests/helpers/poll_wake.py`` and runs ticks and
+wake-ups in time order (``_run``); a wake-up at the moment of a tick runs
+after it.
 
 Time is a fake clock. It starts at the value of the ``uptime_clock`` fixture
 (``tests/helpers/uptime_clock.py``), so every case runs once with an early and
@@ -22,10 +23,15 @@ once with a long host uptime. ``time`` in every module of
 ``time`` read the fake clock, and ``asyncio.sleep`` in
 ``coordinator/polling.py`` advances it instead of waiting. Each location request
 takes ``_REQUEST_DURATION_S``, so a cycle has a duration *d* > 0.
-``device_poll_delay`` is 5 s, but today it is skipped after a request that
-returns no location (see ``_SECOND_TRACKER_LAG_S``). The cycle's baseline
-(``_last_poll_mono``) is stamped at the END of a cycle, so today an account
-interval *x* yields a spacing of ``ceil((x + d) / 60) * 60`` seconds.
+``device_poll_delay`` is 5 s, but inside a cycle it is skipped after a
+request that returns no location (see ``_SECOND_TRACKER_LAG_S``); between two
+cycles the wake-up keeps it (``_last_poll_mono`` + ``device_poll_delay``). Each
+tracker is due one interval *x* after its anchor, the POST stamp of its last
+request. The request here POSTs at its end, ``_REQUEST_DURATION_S`` after it
+starts, and the start offset that would make up for that is still 0, so a
+tracker is asked every *x* + ``_REQUEST_DURATION_S`` seconds. Before the
+wake-up per account the spacing was ``ceil((x + d) / 60) * 60`` seconds,
+because only a tick could start a cycle.
 
 The device list keeps its own 300 s clock (``DEVICE_LIST_POLL_INTERVAL``); it
 does not gate the location poll, so the harness keeps the cached list fresh and
@@ -51,6 +57,7 @@ from custom_components.googlefindmy.coordinator import polling as polling_module
 from custom_components.googlefindmy.NovaApi import nova_request as nova_request_module
 from custom_components.googlefindmy.phone_identity import is_phone_id
 from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.poll_wake import WakeRecorder, install_wake_recorder
 
 if TYPE_CHECKING:
     from tests.helpers.uptime_clock import UptimeClock
@@ -75,9 +82,15 @@ _TRACKERS = [
     {"id": "trk-b", "name": "Tag B"},
 ]
 
-# Spacing of today's cadence per account interval, ceil((x + d) / 60) * 60 s: the measurement
-# this file pins.
-_TODAY_SPACING_S = {60: 120, 241: 300, 300: 360}
+# Spacing of the cadence per account interval x: x plus the time from the
+# start of a request to its POST stamp (``_REQUEST_DURATION_S``), the
+# measurement this file pins. The test builds the coordinator with the raw
+# account values, without the setup correction of stored values. Before the
+# wake-up per account it was ceil((x + d) / 60) * 60 s: {60: 120, 241: 300,
+# 300: 360}.
+_TODAY_SPACING_S = {60: 62.5, 241: 243.5, 300: 302.5}
+# Guard against a wake-up loop that never settles in the harness.
+_MAX_WAKES_PER_STEP = 1000
 
 
 class _FakeClock:
@@ -225,6 +238,7 @@ def _make_coordinator(
     )
     coord.config_entry = entry
     coord.api = api
+    install_wake_recorder(coord)
     coord.async_set_updated_data = lambda _data: None
     coord.async_set_update_error = lambda _exc: None
     coord._get_google_home_filter = lambda: None
@@ -263,15 +277,54 @@ async def _drain(coord: GoogleFindMyCoordinator) -> None:
             await writer
 
 
+async def _fire_wakes(
+    coord: GoogleFindMyCoordinator,
+    clock: _FakeClock,
+    until: float,
+    *,
+    inclusive: bool,
+) -> None:
+    """Run the wake-ups of the account up to ``until`` in time order.
+
+    A wake-up whose time the clock has already passed (a cycle ran over it)
+    runs at once, as the Home Assistant timer would run it late. Each
+    wake-up's cycle finishes before the next wake-up is looked at.
+    """
+    recorder: WakeRecorder = coord._poll_call_later
+    for _ in range(_MAX_WAKES_PER_STEP):
+        at = recorder.pending_at
+        if at is None or at > until or (at == until and not inclusive):
+            return
+        clock.advance_to(max(at, clock.mono))
+        # Keep the cached device list: its 300 s clock is out of scope here.
+        coord._last_list_poll_mono = clock.mono
+        recorder.fire_due()
+        await _drain(coord)
+    raise AssertionError(f"wake-ups did not settle before {until}")
+
+
 async def _refresh_at(
     coord: GoogleFindMyCoordinator, clock: _FakeClock, mono: float
 ) -> None:
-    """Run one core refresh at ``mono`` and let the cycle it starts finish."""
+    """Run one core refresh at ``mono``, then the wake-ups due by then.
+
+    The refresh itself starts no cycle; it arms the wake-up of the account,
+    which is ``mono`` itself when a tracker is due. Cycles finish here.
+    """
     clock.advance_to(mono)
     # Keep the cached device list: its 300 s clock is out of scope here.
     coord._last_list_poll_mono = clock.mono
     coord.data = await coord._async_update_data()
     await _drain(coord)
+    await _fire_wakes(coord, clock, mono, inclusive=True)
+
+
+async def _advance(
+    coord: GoogleFindMyCoordinator, clock: _FakeClock, mono: float
+) -> None:
+    """Move the clock to ``mono``, running the wake-ups due before it."""
+    await _fire_wakes(coord, clock, mono, inclusive=False)
+    clock.advance_to(mono)
 
 
 def _grid(start: float, until: float) -> list[float]:
@@ -287,8 +340,15 @@ def _grid(start: float, until: float) -> list[float]:
 async def _run(
     coord: GoogleFindMyCoordinator, clock: _FakeClock, ticks: Iterable[float]
 ) -> None:
+    """Run ``ticks`` and the wake-ups between them in time order.
+
+    A wake-up at the same moment as a tick runs after it. A tick that a cycle
+    has run past runs late, at the end of that cycle: the refresh starts no
+    cycle, so its exact moment does not move any request.
+    """
     for tick in ticks:
-        await _refresh_at(coord, clock, tick)
+        await _fire_wakes(coord, clock, tick, inclusive=False)
+        await _refresh_at(coord, clock, max(tick, clock.mono))
 
 
 def _offsets(api: _CadenceAPI, dev_id: str, start: float) -> list[float]:
@@ -296,9 +356,10 @@ def _offsets(api: _CadenceAPI, dev_id: str, start: float) -> list[float]:
     return [round(mono - start, 3) for dev, mono in api.calls if dev == dev_id]
 
 
-def _cycle_offsets(spacing: int) -> list[float]:
-    """Expected request moments of the first tracker over the window."""
-    return [float(t) for t in range(0, int(_WINDOW_S) + 1, spacing)]
+def _cycle_offsets(spacing: float, until: float = _WINDOW_S) -> list[float]:
+    """Expected request moments of the first tracker up to ``until``."""
+    count = int(until // spacing)
+    return [round(n * spacing, 3) for n in range(count + 1)]
 
 
 # Today a request that returns no location leaves the device loop through the
@@ -309,13 +370,21 @@ def _cycle_offsets(spacing: int) -> list[float]:
 _SECOND_TRACKER_LAG_S = _REQUEST_DURATION_S
 # Duration d of one cycle over both trackers.
 _CYCLE_DURATION_S = 2 * _REQUEST_DURATION_S
+# From the second cycle on the trackers fall due apart: trk-b one request after
+# trk-a, while trk-a's cycle is still running. The wake-up for trk-b then waits
+# for the end of that cycle plus ``device_poll_delay``.
+_LATER_TRACKER_LAG_S = _REQUEST_DURATION_S + _DEVICE_POLL_DELAY_S
 
 
 @pytest.mark.parametrize("interval", sorted(_TODAY_SPACING_S))
 async def test_cadence_today_account_intervals(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock, interval: int
 ) -> None:
-    """Today an account interval x is polled every ceil((x + d) / 60) * 60 s."""
+    """An account interval x is polled every x + ``_REQUEST_DURATION_S`` s.
+
+    Both trackers are asked in the first cycle; from then on each has its own
+    cycle, trk-b ``_LATER_TRACKER_LAG_S`` after trk-a.
+    """
     start = uptime_clock.start + _TICK_FRACTION_S
     clock = _FakeClock(start)
     api = _CadenceAPI(clock)
@@ -325,11 +394,14 @@ async def test_cadence_today_account_intervals(
 
     spacing = _TODAY_SPACING_S[interval]
     expected_a = _cycle_offsets(spacing)
-    expected_b = [t + _SECOND_TRACKER_LAG_S for t in expected_a]
+    expected_b = [
+        _SECOND_TRACKER_LAG_S,
+        *(t + _LATER_TRACKER_LAG_S for t in expected_a[1:]),
+    ]
     assert _offsets(api, "trk-a", start) == expected_a
     assert _offsets(api, "trk-b", start) == expected_b
     assert coord._last_poll_mono == pytest.approx(
-        start + expected_a[-1] + _CYCLE_DURATION_S
+        start + expected_b[-1] + _REQUEST_DURATION_S
     )
 
 
@@ -349,46 +421,50 @@ async def test_cadence_push_without_device_ids_moves_no_poll(
     coord = _make_coordinator(monkeypatch, uptime_clock, clock, api, interval=300)
 
     await _run(coord, clock, _grid(start, start + 180))
-    clock.advance_to(start + 200)
+    await _advance(coord, clock, start + 200)
     coord.push_updated(reset_baseline=True)
     await _run(coord, clock, _grid(start + 240, start + 720))
 
-    # As without the push: 0, 360, 720.
-    assert _offsets(api, "trk-a", start) == [0.0, 360.0, 720.0]
-    assert _offsets(api, "trk-b", start) == [
-        t + _SECOND_TRACKER_LAG_S for t in [0.0, 360.0, 720.0]
-    ]
+    # As without the push (before the wake-up per account: 0, 360, 720, and
+    # trk-b 2.5 s after trk-a).
+    assert _offsets(api, "trk-a", start) == [0.0, 302.5, 605.0]
+    assert _offsets(api, "trk-b", start) == [2.5, 310.0, 612.5]
 
 
-async def test_cadence_today_force_poll_due_polls_on_the_next_tick(
+async def test_cadence_force_poll_due_polls_at_once(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
 ) -> None:
-    """``force_poll_due`` makes the next tick poll, whatever the interval."""
+    """``force_poll_due`` polls at once, whatever the interval.
+
+    It makes every tracker due and arms the wake-up for that moment. Before
+    the wake-up per account the poll waited for the next tick.
+    """
     start = uptime_clock.start + _TICK_FRACTION_S
     clock = _FakeClock(start)
     api = _CadenceAPI(clock)
     coord = _make_coordinator(monkeypatch, uptime_clock, clock, api, interval=300)
 
     await _run(coord, clock, _grid(start, start + 180))
-    clock.advance_to(start + 200)
+    await _advance(coord, clock, start + 200)
     coord.force_poll_due()
     await _run(coord, clock, _grid(start + 240, start + 720))
 
-    # Next tick after the call is 240; from its end (245) the next due
-    # moment is 545, the first tick at or after it 600.
-    assert _offsets(api, "trk-a", start) == [0.0, 240.0, 600.0]
+    # At once at 200; trk-a POSTs at 202.5 and is due again at 502.5.
+    # Before the wake-up per account: 0, 240 (next tick), 600.
+    assert _offsets(api, "trk-a", start) == [0.0, 200.0, 502.5]
+    assert _offsets(api, "trk-b", start) == [2.5, 202.5, 510.0]
 
 
 async def test_cadence_today_restart_with_a_restored_location(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
 ) -> None:
-    """After a restart the first poll waits for monotonic time >= interval.
+    """After a restart without stored anchors the first poll runs at once.
 
-    A fresh coordinator starts with ``_last_poll_mono == 0.0``. With a restored
-    location the cold-start shortcut does not apply, so the first cycle is due
-    only once the monotonic clock itself has passed the interval: at once on a
-    host that has been up for long, but after the remaining interval on a host
-    whose clock is still early (for example right after a boot).
+    A tracker without an anchor is due at once, with or without a restored
+    location, and the uptime of the host no longer matters. Before the
+    wake-up per account the first cycle waited until the monotonic clock
+    itself had passed the interval: 0 and 360 on a host up for long, 240 and
+    600 on a host whose clock was still early.
     """
     start = uptime_clock.start + _TICK_FRACTION_S
     clock = _FakeClock(start)
@@ -398,14 +474,18 @@ async def test_cadence_today_restart_with_a_restored_location(
 
     await _run(coord, clock, _grid(start, start + 600))
 
-    expected = {"long_uptime": [0.0, 360.0], "early_uptime": [240.0, 600.0]}
-    assert _offsets(api, "trk-a", start) == expected[uptime_clock.run]
+    assert _offsets(api, "trk-a", start) == [0.0, 302.5]
+    assert _offsets(api, "trk-b", start) == [2.5, 310.0]
 
 
-async def test_cadence_today_off_grid_refresh_re_anchors_the_grid(
+async def test_cadence_off_grid_refresh_moves_no_request(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
 ) -> None:
-    """A refresh between two ticks re-anchors the grid of all later ticks."""
+    """A refresh between two ticks moves no request.
+
+    It still re-anchors the grid of later ticks, but a tick no longer starts
+    a cycle.
+    """
     start = uptime_clock.start + _TICK_FRACTION_S
     clock = _FakeClock(start)
     api = _CadenceAPI(clock)
@@ -416,9 +496,10 @@ async def test_cadence_today_off_grid_refresh_re_anchors_the_grid(
     # schedules every later tick from it.
     await _run(coord, clock, _grid(start + 90, start + 690))
 
-    # Due at 5 + 300 = 305; the re-anchored grid reaches it at 330, not at
-    # 360 as the original grid would. Then due at 335 + 300 = 635, tick 690.
-    assert _offsets(api, "trk-a", start) == [0.0, 330.0, 690.0]
+    # As without the refresh. Before the wake-up per account the re-anchored
+    # grid decided: 0, 330, 690.
+    assert _offsets(api, "trk-a", start) == [0.0, 302.5, 605.0]
+    assert _offsets(api, "trk-b", start) == [2.5, 310.0, 612.5]
 
 
 # A plausible fix for the manual locate; ``last_seen`` is added per request.
@@ -428,25 +509,33 @@ _MANUAL_AT_S = 200.0
 # [_COOLDOWN_OWNER_MIN_S, _COOLDOWN_OWNER_MAX_S] of coordinator/locate.py.
 _MANUAL_COOLDOWN_MAX_S = 600.0
 # Requests of both trackers over the window, the manual locate of trk-a at
-# 200 included. The account cycle keeps its own grid: the manual locate no
-# longer moves its baseline. trk-a is due one interval after the POST stamp
-# of the manual locate (202.5) and is asked by the first cycle at or after
-# that; trk-b keeps its schedule and is asked alone, and so first, in a
-# cycle that finds trk-a not yet due. With 900 s the next cycle after trk-a
-# is due (1102.5) starts only at 1860, after the window: until the wake-up
-# per account, a tracker waits for the account cycle.
+# 200 included. The manual locate moves only trk-a: it is due one interval
+# after the POST stamp of the manual locate (202.5) and asked then; trk-b
+# keeps its schedule. Before the wake-up per account a tracker waited for the
+# next cycle of the account on the tick grid:
+#   60:  a [0, 120, 200, 360, 480, ..., 1800], b [2.5, 122.5, 240, 362.5, ...]
+#   300: a [0, 200, 720, 1080, 1440, 1800], b [2.5, 360, 722.5, 1082.5, ...]
+#   900: a [0, 200], b [2.5, 960]
 _MANUAL_OFFSETS_A = {
-    60: [0.0, 120.0, 200.0, *[float(t) for t in range(360, 1801, 120)]],
-    300: [0.0, 200.0, 720.0, 1080.0, 1440.0, 1800.0],
-    900: [0.0, 200.0],
+    60: [
+        0.0,
+        62.5,
+        125.0,
+        187.5,
+        200.0,
+        *(t + 265.0 for t in _cycle_offsets(62.5, 1800.0 - 265.0)),
+    ],
+    300: [0.0, 200.0, *(t + 502.5 for t in _cycle_offsets(302.5, 1800.0 - 502.5))],
+    900: [0.0, 200.0, 1102.5],
 }
 _MANUAL_OFFSETS_B = {
-    60: [2.5, 122.5, 240.0, *[float(t) + 2.5 for t in range(360, 1801, 120)]],
-    300: [2.5, 360.0, 722.5, 1082.5, 1442.5, 1802.5],
-    900: [2.5, 960.0],
+    60: [2.5, *(t + 70.0 for t in _cycle_offsets(62.5, 1800.0 - 70.0))],
+    300: [t + 2.5 for t in _cycle_offsets(302.5, 1800.0 - 2.5)],
+    900: [2.5, 905.0],
 }
 # End of the last cycle before the manual locate; the locate leaves it.
-_MANUAL_BASELINE_S = {60: 125.0, 300: 5.0, 900: 5.0}
+# Before the wake-up per account: {60: 125.0, 300: 5.0, 900: 5.0}.
+_MANUAL_BASELINE_S = {60: 197.5, 300: 5.0, 900: 5.0}
 
 
 @pytest.mark.parametrize("interval", sorted(_MANUAL_OFFSETS_A))
@@ -468,7 +557,7 @@ async def test_cadence_manual_locate_anchors_only_its_tracker(
     coord = _make_coordinator(monkeypatch, uptime_clock, clock, api, interval=interval)
 
     await _run(coord, clock, _grid(start, start + 180))
-    clock.advance_to(start + _MANUAL_AT_S)
+    await _advance(coord, clock, start + _MANUAL_AT_S)
     api.answer = _MANUAL_FIX
     result = await coord.async_locate_device("trk-a")
     api.answer = None
@@ -504,32 +593,37 @@ _PHONE_ROWS: list[dict[str, Any]] = [
     {"id": _PHONE_ID, "name": "Phone", "locate_route": "phone"},
 ]
 _PHONE_WINDOW_S = 5400.0
-# Spacing of the tracker next to the phone, ceil((x + d) / 60) * 60 s as in
-# ``_TODAY_SPACING_S``.
-_PHONE_TRACKER_SPACING_S = {300: 360, 600: 660, 840: 900, 900: 960}
-# Spacing of the phone: the first cycle at or after its POST stamp plus 900 s.
-# The first stamp lies inside the cycle, after its start, so a cycle spacing of
-# exactly 900 s misses it by that offset and the phone waits a second spacing
-# (account interval 840 s). Unchanged by the per-tracker schedule.
-_PHONE_SPACING_S = {300: 1080, 600: 1320, 840: 1800, 900: 960}
-# Whether the phone is due before the tracker in the cycles that ask it. With an
-# account interval of 900 s the tracker is due at its anchor + 900 s, one
-# request before the phone, and keeps its place.
-_PHONE_ASKED_FIRST = {300: True, 600: True, 840: True, 900: False}
+# Request moments of the phone. It is due 900 s after its POST stamp and asked
+# then, 902.5 s apart; when the tracker's cycle is running at that moment, the
+# phone waits for its end plus ``device_poll_delay``. Before the wake-up per
+# account the phone waited for the first cycle on the tick grid at or after
+# its due time, spacing {300: 1080, 600: 1320, 840: 1800, 900: 960}.
+_PHONE_OFFSETS = {
+    300: [2.5, 905.0, 1807.5, 2710.0, 3612.5, 4515.0],
+    600: [2.5, 905.0, 1810.0, 2712.5, 3617.5, 4520.0],
+    840: [2.5, 905.0, 1807.5, 2710.0, 3612.5, 4515.0],
+    900: [2.5, 910.0, 1812.5, 2715.0, 3617.5, 4520.0],
+}
+# Spacings of the tracker next to the phone: x + ``_REQUEST_DURATION_S``, and
+# with 300 s also one request plus ``device_poll_delay`` more when the phone's
+# cycle holds it up. Before the wake-up per account ceil((x + d) / 60) * 60 s:
+# {300: 360, 600: 660, 840: 900, 900: 960}.
+_PHONE_TRACKER_GAPS_S = {
+    300: {302.5, 307.5},
+    600: {602.5},
+    840: {842.5},
+    900: {902.5},
+}
 
 
-@pytest.mark.parametrize("interval", sorted(_PHONE_SPACING_S))
+@pytest.mark.parametrize("interval", sorted(_PHONE_OFFSETS))
 async def test_cadence_today_phone_row_account_intervals(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock, interval: int
 ) -> None:
-    """A phone row is asked at the first cycle after its 900 s have passed.
+    """A phone row is asked once its 900 s have passed, not on a tick.
 
-    From its second request on, the phone is due earlier than the tracker
-    (its anchor is older) and is asked first in that cycle: the phone moves
-    forward by one request, the tracker back by one in the same cycle. Not so
-    with an account interval of 900 s (``_PHONE_ASKED_FIRST``).
-    Before the per-tracker schedule both kept the order of the rows, so each
-    phone request lay ``_SECOND_TRACKER_LAG_S`` after its cycle start.
+    The phone and the tracker each have their own wake-up; neither waits for
+    the cycle of the other beyond its end plus ``device_poll_delay``.
     """
     assert is_phone_id(_PHONE_ID)
     start = uptime_clock.start + _TICK_FRACTION_S
@@ -548,35 +642,27 @@ async def test_cadence_today_phone_row_account_intervals(
         f"mittel={statistics.fmean(gaps):g} max={max(gaps):g}"
     )
     assert len(gaps) >= 2
-    window = int(_PHONE_WINDOW_S) + 1
-    phone_cycles = list(range(0, window, _PHONE_SPACING_S[interval]))
-    first = _PHONE_ASKED_FIRST[interval]
-    assert phone == [
-        _SECOND_TRACKER_LAG_S,
-        *(
-            float(t) + (0.0 if first else _SECOND_TRACKER_LAG_S)
-            for t in phone_cycles[1:]
-        ),
-    ]
-    # Control: the tracker keeps the spacing of its cycles; it is asked second
-    # in the cycles that ask the phone first.
-    assert _offsets(api, "trk-a", start) == [
-        float(t) + (_SECOND_TRACKER_LAG_S if first and t in phone_cycles[1:] else 0.0)
-        for t in range(0, window, _PHONE_TRACKER_SPACING_S[interval])
-    ]
+    assert phone == _PHONE_OFFSETS[interval]
+    assert min(gaps) >= 900.0
+    # Control: the tracker keeps its own spacing next to the phone.
+    tracker = _offsets(api, "trk-a", start)
+    assert tracker[0] == 0.0
+    assert {b - a for a, b in zip(tracker, tracker[1:], strict=False)} == (
+        _PHONE_TRACKER_GAPS_S[interval]
+    )
 
 
 async def _run_past_busy_ticks(
     coord: GoogleFindMyCoordinator, clock: _FakeClock, ticks: Iterable[float]
 ) -> None:
-    """Run the refreshes of ``ticks``, leaving out those inside a running cycle.
+    """Run ``ticks`` and the wake-ups between them, leaving out busy ticks.
 
-    A cycle over many rows lasts longer than one tick. A refresh during a
-    running cycle starts no new one (``not self._is_polling`` in
-    ``_async_update_data``), so a tick the clock has already passed is left
-    out instead of being run late.
+    A cycle over many rows lasts longer than one tick. A refresh starts no
+    cycle, so a tick the clock has already passed is left out instead of
+    being run late.
     """
     for tick in ticks:
+        await _fire_wakes(coord, clock, tick, inclusive=False)
         if tick < clock.mono:
             continue
         await _refresh_at(coord, clock, tick)
@@ -594,26 +680,27 @@ def _late_phone_rows(before: int, after: int) -> list[dict[str, Any]]:
 
 _LATE_PHONE_WINDOW_S = 7200.0
 # (trackers before the phone, trackers after it, account interval) -> (set of
-# cycle spacings seen by the first tracker, set of phone spacings). A cycle
-# longer than about 60 s stretches the spacing beyond x + 60 s, and when the
-# cycles with and without the phone fall on different ticks the spacing
-# alternates. The rows are asked in due order, so the phone and the first
-# tracker change places from cycle to cycle and their spacings vary by one
-# request (2.5 s). Every phone spacing stays at or above 900 s. Before the
-# per-tracker schedule the rows kept their list order and the sets were:
-# (48, 0, 300) {420, 480} {1320}; (48, 0, 600) {720, 780} {1500};
-# (48, 0, 840) {1020} {1020}; (1, 24, 300) {420} {1260};
-# (1, 24, 600) {720} {1440}; (1, 24, 840) {960} {960}; the two cases with
-# 900 s are unchanged.
+# spacings seen by the first tracker, set of phone spacings). Each row is
+# asked once it is due; a long cycle only delays the rows that fall due while
+# it runs, to its end plus ``device_poll_delay``. Every phone spacing stays at
+# or above 900 s. Before the wake-up per account a cycle started only on a
+# tick and the sets were:
+# (48, 0, 300) {420, 422.5, 477.5, 480} {1200, 1320};
+# (48, 0, 600) {722.5, 777.5, 780} {1380, 1500};
+# (48, 0, 840) {962.5, 1017.5, 1020} {1080, 1860}; (48, 0, 900) {1080} {1080};
+# (1, 24, 300) {417.5, 420, 422.5} {1257.5, 1260};
+# (1, 24, 600) {717.5, 720, 722.5} {1437.5, 1440};
+# (1, 24, 840) {957.5, 960, 962.5} {965, 1017.5, 1857.5, 1860};
+# (1, 24, 900) {1020} {1020}.
 _LATE_PHONE_CASES: dict[tuple[int, int, int], tuple[set[float], set[float]]] = {
-    (48, 0, 300): ({420.0, 422.5, 477.5, 480.0}, {1200.0, 1320.0}),
-    (48, 0, 600): ({722.5, 777.5, 780.0}, {1380.0, 1500.0}),
-    (48, 0, 840): ({962.5, 1017.5, 1020.0}, {1080.0, 1860.0}),
-    (48, 0, 900): ({1080.0}, {1080.0}),
-    (1, 24, 300): ({417.5, 420.0, 422.5}, {1257.5, 1260.0}),
-    (1, 24, 600): ({717.5, 720.0, 722.5}, {1437.5, 1440.0}),
-    (1, 24, 840): ({957.5, 960.0, 962.5}, {965.0, 1017.5, 1857.5, 1860.0}),
-    (1, 24, 900): ({1020.0}, {1020.0}),
+    (48, 0, 300): ({302.5, 305.0, 307.5}, {905.0, 910.0, 920.0}),
+    (48, 0, 600): ({602.5}, {902.5, 910.0, 912.5, 920.0}),
+    (48, 0, 840): ({842.5}, {902.5}),
+    (48, 0, 900): ({902.5}, {912.5, 917.5, 927.5, 932.5}),
+    (1, 24, 300): ({302.5, 307.5}, {902.5}),
+    (1, 24, 600): ({602.5}, {902.5, 905.0}),
+    (1, 24, 840): ({842.5}, {902.5, 925.0}),
+    (1, 24, 900): ({902.5}, {902.5, 907.5}),
 }
 
 

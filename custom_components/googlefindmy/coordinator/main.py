@@ -931,6 +931,12 @@ class GoogleFindMyCoordinator(
         # default, because many tests build the coordinator via ``__new__``.
         self._poll_anchor_mono: dict[str, float] = {}
         self._poll_last_sent_mono: dict[str, float] = {}
+        # Last measured distance between two attempts, for diagnostics only.
+        self._poll_last_gap_s: dict[str, float] = {}
+        # Wake-up time of this account (``_async_rearm_poll_wake``): the rows
+        # the last tick found pollable and the remover of the pending timer.
+        self._poll_candidates: list[dict[str, Any]] = []
+        self._poll_wake_cancel: Callable[[], None] | None = None
         # Per-device interval history for predictive polling
         self._device_interval_history: dict[str, list[float]] = {}
 
@@ -1342,6 +1348,7 @@ class GoogleFindMyCoordinator(
                 pass
         for attr in (
             "_short_retry_cancel",
+            "_poll_wake_cancel",
             "_eid_refresh_debounce_handle",
             "_eid_inline_refresh_debounce_handle",
         ):
@@ -1349,8 +1356,9 @@ class GoogleFindMyCoordinator(
             if handle is None:
                 continue
             try:
-                # ``_short_retry_cancel`` is a remover, the others are timer handles.
-                if attr == "_short_retry_cancel":
+                # The two ``_cancel`` attributes are removers, the others are
+                # timer handles.
+                if attr in ("_short_retry_cancel", "_poll_wake_cancel"):
                     handle()
                 else:
                     handle.cancel()
@@ -1974,6 +1982,7 @@ class GoogleFindMyCoordinator(
                 self._schedule_automatic_polling_notice(device_id)
             else:
                 self._dismiss_automatic_polling_notice(device_id)
+            self._async_rearm_poll_wake()
 
     def _get_tracker_poll_intervals(self) -> dict[str, int]:
         """Return the own poll intervals by device id, read live and clamped.
@@ -2067,9 +2076,12 @@ class GoogleFindMyCoordinator(
         new_intervals = {**self._get_tracker_poll_intervals(), **coerced}
         new_options = dict(entry.options)
         new_options[OPT_TRACKER_POLL_INTERVALS] = new_intervals
-        return bool(
+        updated = bool(
             self.hass.config_entries.async_update_entry(entry, options=new_options)
         )
+        if updated:
+            self._async_rearm_poll_wake()
+        return updated
 
     def _schedule_automatic_polling_notice(self, device_id: str) -> None:
         """Plan the notification task for ``device_id`` as a background task.
@@ -3284,10 +3296,19 @@ class GoogleFindMyCoordinator(
         self._sound_request_timestamps.pop(device_id, None)
         self._ring_sessions().forget_device(device_id)
         self._device_poll_cooldown_until.pop(device_id, None)
-        for schedule_attr in ("_poll_anchor_mono", "_poll_last_sent_mono"):
+        for schedule_attr in (
+            "_poll_anchor_mono",
+            "_poll_last_sent_mono",
+            "_poll_last_gap_s",
+        ):
             schedule = getattr(self, schedule_attr, None)
             if isinstance(schedule, dict):
                 schedule.pop(device_id, None)
+        candidates = getattr(self, "_poll_candidates", None)
+        if isinstance(candidates, list):
+            self._poll_candidates = [
+                row for row in candidates if row.get("id") != device_id
+            ]
         self._present_device_ids.discard(device_id)
 
         if removed_uuid is not None:
@@ -3310,6 +3331,7 @@ class GoogleFindMyCoordinator(
         self._refresh_subentry_index(devices_stub)
         self._store_subentry_snapshots(current_snapshot)
         self.async_set_updated_data(current_snapshot)
+        self._async_rearm_poll_wake()
 
     # ---------------------------- Push updates ------------------------------
     def push_updated(
@@ -3324,7 +3346,8 @@ class GoogleFindMyCoordinator(
         publishing happens on the HA event loop.
 
         This **does not** trigger a poll. It:
-        - Immediately pushes cache state to entities via `async_set_updated_data()`.
+        - Immediately pushes cache state to entities via `async_update_listeners()`,
+          without moving the 60 s tick.
         - With `reset_baseline=True` (default) anchors the schedule of each
           reported tracker on now, so its next automatic request is due one
           interval after this report; other trackers keep their schedule, and
@@ -3360,6 +3383,7 @@ class GoogleFindMyCoordinator(
                 reanchored = True
             if reanchored:
                 self._persist_poll_anchors()
+                self._async_rearm_poll_wake()
 
         # Choose device ids for the snapshot
         name_cache = self._ensure_device_name_cache()
@@ -3420,7 +3444,13 @@ class GoogleFindMyCoordinator(
         # to avoid the index reading stale self.data).
         self._refresh_subentry_index(merged_snapshot)
         self._store_subentry_snapshots(merged_snapshot)
-        self.async_set_updated_data(merged_snapshot)
+        # Not ``async_set_updated_data``: it cancels the 60 s tick and
+        # schedules it from now, so pushes less than a tick apart would hold
+        # the tick off for good. Like that method, a push marks the data as
+        # current again after a failed tick.
+        self.data = merged_snapshot
+        self.last_update_success = True
+        self.async_update_listeners()
         _LOGGER.debug(
             "Pushed snapshot for %d device(s) via push_updated() (merged total: %d)",
             len(snapshot),

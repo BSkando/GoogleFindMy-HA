@@ -52,6 +52,7 @@ from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.location
 from custom_components.googlefindmy.NovaApi.nova_request import NovaAuthError
 from tests.helpers.config_entries_stub import make_config_entry
 from tests.helpers.locate_mixin_stub import LocateStub
+from tests.helpers.poll_wake import install_wake_recorder
 from tests.test_diagnostics_p1_per_device import (
     _EXPECTED_DEVICE_KEYS,
     _make_entry_and_hass,
@@ -209,11 +210,13 @@ def _make_coordinator(
         AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(coord, "_store_subentry_snapshots", lambda _snap: None)
+    # A refresh arms the wake-up time; the recorder fires it when due.
+    install_wake_recorder(coord)
     return coord
 
 
 async def _drain(coord: GoogleFindMyCoordinator) -> None:
-    """Await the poll cycles a refresh started, then the stats save task."""
+    """Await the poll cycles a wake-up started, then the stats save task."""
     tasks = list(coord.hass.background)
     if tasks:
         await asyncio.gather(*tasks)
@@ -284,6 +287,9 @@ async def _refresh(
             await _core_request_refresh(coord)
         else:
             await coord._async_update_data()
+        # The refresh only arms the wake-up time; the cycle starts there, on
+        # the clock of this trigger.
+        coord._poll_call_later.fire_due()
     await _drain(coord)
 
 

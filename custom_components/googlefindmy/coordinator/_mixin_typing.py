@@ -138,6 +138,9 @@ class _MixinBase:
     _last_decrypt_reauth_monotonic: float | None
     _last_decrypt_error: str | None
     _monotonic: Callable[[], float]
+    # Wake-up time of the account (coordinator/polling.py)
+    _poll_candidates: list[dict[str, Any]]
+    _poll_wake_cancel: Callable[[], None] | None
 
     # Diagnostics / statistics
     stats: dict[str, int]
@@ -160,8 +163,9 @@ class _MixinBase:
     # ------------------------------------------------------------------
     # Methods from DataUpdateCoordinator
     # ------------------------------------------------------------------
-    # NOTE: async_set_updated_data, async_request_refresh, and
-    # async_set_update_error must NOT be defined here at runtime.
+    # NOTE: async_set_updated_data, async_request_refresh,
+    # async_set_update_error and async_update_listeners must NOT be defined
+    # here at runtime.
     # _MixinBase precedes DataUpdateCoordinator in the MRO, so any
     # concrete stub here would shadow the real implementations and
     # raise NotImplementedError at runtime.  We guard them with
@@ -169,6 +173,8 @@ class _MixinBase:
     if TYPE_CHECKING:
 
         def async_set_updated_data(self, data: list[dict[str, Any]]) -> None: ...
+
+        def async_update_listeners(self) -> None: ...
 
         async def async_request_refresh(self) -> None: ...
 
@@ -236,6 +242,9 @@ class _MixinBase:
         raise NotImplementedError
 
     def _persist_poll_anchors(self) -> None:
+        raise NotImplementedError
+
+    def _async_rearm_poll_wake(self) -> None:
         raise NotImplementedError
 
     def locate_request_counts(self, device_id: str) -> tuple[int, int]:

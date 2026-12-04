@@ -1916,6 +1916,15 @@ def _stub_homeassistant() -> None:
         ) -> None:  # pragma: no cover - stubbed behaviour
             return None
 
+        def async_update_listeners(self) -> None:
+            """Notify the listeners; the stub has none.
+
+            Same signature as the core. The core calls the listeners that
+            ``async_add_listener`` registered; the stub ``CoordinatorEntity``
+            never registers one, so there is nobody to call.
+            """
+            return None
+
     update_coordinator_module.DataUpdateCoordinator = DataUpdateCoordinator
 
     class CoordinatorEntity:
@@ -2574,6 +2583,13 @@ def fixture_stub_coordinator_factory() -> Callable[..., type[Any]]:
 
             def purge_device(self, device_id: str) -> None:
                 self._purged.append(device_id)
+
+            def is_on_phone_route(self, _device_id: str) -> bool:
+                """Readers of the phone route, as the real coordinator has them."""
+                return False
+
+            def get_phone_status(self, _device_id: str) -> Any | None:
+                return None
 
             def is_automatic_polling_enabled(self, device_id: str) -> bool:
                 return device_id not in self._automatic_polling_off

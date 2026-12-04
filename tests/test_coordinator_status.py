@@ -43,6 +43,7 @@ from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.decrypt_
 )
 from custom_components.googlefindmy.NovaApi.nova_request import NovaAuthError
 from tests.helpers import drain_loop
+from tests.helpers.poll_wake import install_wake_recorder
 
 # These tests examine what an automatic location request does, so every
 # tracker in them is turned on; without a stored choice none would be polled.
@@ -190,6 +191,7 @@ def coordinator(
     coord._get_ignored_set = set
     coord._is_fcm_ready_soft = lambda: True
     coord._set_fcm_status(FcmStatus.CONNECTED)
+    install_wake_recorder(coord)
     yield coord
     drain_loop(loop)
 
@@ -501,12 +503,9 @@ def test_push_updated_keeps_known_name_for_blank_snapshots(
     }
 
     captured: list[list[dict[str, Any]]] = []
-
-    def _capture(snapshot: list[dict[str, Any]]) -> None:
-        captured.append(snapshot)
-        coordinator.data = snapshot
-
-    coordinator.async_set_updated_data = _capture
+    # push_updated sets ``data`` and notifies the listeners; it no longer
+    # calls ``async_set_updated_data``, which would move the 60 s tick.
+    coordinator.async_update_listeners = lambda: captured.append(coordinator.data)
     coordinator._is_on_hass_loop = lambda: True
 
     # Push a snapshot while the latest API payload still lacks a display name.
@@ -627,7 +626,11 @@ def test_poll_cycle_forces_after_fcm_timeout(
     coordinator: GoogleFindMyCoordinator,
     dummy_api: _DummyAPI,
 ) -> None:
-    """After the FCM grace window expires, polling should proceed in degraded mode."""
+    """After the FCM grace window expires, polling should proceed in degraded mode.
+
+    The refresh only arms the wake-up; the FCM gate and the start of the cycle
+    sit in the wake-up.
+    """
 
     loop = coordinator.hass.loop
     coordinator._async_build_device_snapshot_with_fallbacks.return_value = []
@@ -643,7 +646,19 @@ def test_poll_cycle_forces_after_fcm_timeout(
     )
     coordinator._async_start_poll_cycle.reset_mock()
 
-    result = loop.run_until_complete(coordinator._async_update_data())
+    async def _refresh_then_wake() -> list[dict[str, Any]]:
+        # One pass over the loop, so the guard against private loops counts
+        # no extra site: the refresh only arms the wake-up, the wake-up then
+        # starts the cycle task, which is awaited here.
+        refreshed = await coordinator._async_update_data()
+        coordinator._async_start_poll_cycle.assert_not_called()
+        assert coordinator._poll_call_later.fire_due()
+        task = coordinator._poll_cycle_task
+        assert task is not None
+        await task
+        return refreshed
+
+    result = loop.run_until_complete(_refresh_then_wake())
 
     assert result == []
     coordinator._async_start_poll_cycle.assert_awaited()
@@ -700,15 +715,14 @@ def test_update_skips_devices_without_valid_id(
 def _prime_push_updated(
     coordinator: GoogleFindMyCoordinator,
 ) -> list[list[dict[str, Any]]]:
-    """Patch coordinator to capture snapshots published by push_updated()."""
+    """Patch coordinator to capture snapshots published by push_updated().
+
+    push_updated sets ``data`` and notifies the listeners; it no longer calls
+    ``async_set_updated_data``, which would move the 60 s tick.
+    """
 
     captured: list[list[dict[str, Any]]] = []
-
-    def _capture(snapshot: list[dict[str, Any]]) -> None:
-        captured.append(snapshot)
-        coordinator.data = snapshot
-
-    coordinator.async_set_updated_data = _capture
+    coordinator.async_update_listeners = lambda: captured.append(coordinator.data)
     coordinator._is_on_hass_loop = lambda: True
     coordinator._async_build_device_snapshot_with_fallbacks = AsyncMock(
         side_effect=lambda devices: devices
@@ -1200,6 +1214,16 @@ def test_two_refreshes_between_two_polls_do_not_clear_the_counter(
     assert coordinator._last_transient_auth_error == "rejected"
 
 
+def _start_due_cycle(coordinator: GoogleFindMyCoordinator) -> None:
+    """Run the wake-up of the account now, as its timer would.
+
+    A refresh only arms the wake-up. These tests count the streak, not the
+    cadence, so the wake-up runs at once instead of at its armed time, which
+    lies ``device_poll_delay`` after the previous cycle.
+    """
+    coordinator._async_on_poll_wake()
+
+
 def _make_poll_due(coordinator: GoogleFindMyCoordinator) -> None:
     """Make every tracker due for the next cycle, back to back.
 
@@ -1219,7 +1243,7 @@ def test_the_production_order_still_reaches_the_reauth_threshold(
 
     The other tests in this block set the marker by hand and therefore prove
     the reset rule, not the ordering it exists for. This one drives the real
-    `_async_update_data` -> `_async_start_poll_cycle` sequence with the real
+    `_async_update_data` -> wake-up -> `_async_start_poll_cycle` sequence with the real
     booking site, which is exactly what the previous revision's tests missed:
     they called `_async_start_poll_cycle()` directly and so never saw the list
     refresh that ran before it in production.
@@ -1268,6 +1292,7 @@ def test_the_production_order_still_reaches_the_reauth_threshold(
         coordinator._force_device_list_refresh = True
         _make_poll_due(coordinator)
         loop.run_until_complete(coordinator._async_update_data())
+        _start_due_cycle(coordinator)
         if tasks:
             # gather() re-raises, so a cycle that died on the way to the
             # booking site fails this test instead of being reported as a
@@ -1371,6 +1396,7 @@ def test_a_clean_cycle_between_rejections_breaks_the_streak(
         # behaviour.
         _make_poll_due(coordinator)
         loop.run_until_complete(coordinator._async_update_data())
+        _start_due_cycle(coordinator)
         if tasks:
             # gather() re-raises, so a cycle that died before reaching the
             # booking site fails this test instead of passing quietly.
@@ -1503,6 +1529,7 @@ def test_two_rejecting_devices_count_as_one_failing_cycle(
     for _ in range(2):
         _make_poll_due(coordinator)
         loop.run_until_complete(coordinator._async_update_data())
+        _start_due_cycle(coordinator)
         if tasks:
             loop.run_until_complete(asyncio.gather(*tasks))
             tasks.clear()

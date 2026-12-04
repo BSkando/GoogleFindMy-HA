@@ -128,12 +128,11 @@ from .subentry import (
     sanitize_subentry_identifier,
 )
 
-# update.py - 6 functions
+# update.py - 5 functions
 from .update import (
     calculate_presence_ttl,
     filter_and_dedupe_devices,
     is_fatal_fcm_auth_error,
-    is_poll_cycle_due,
     normalize_device_list_payload,
     should_defer_empty_list,
 )
@@ -206,7 +205,6 @@ __all__ = [
     "calculate_presence_ttl",
     "filter_and_dedupe_devices",
     "is_fatal_fcm_auth_error",
-    "is_poll_cycle_due",
     "normalize_device_list_payload",
     "should_defer_empty_list",
     # stats.py

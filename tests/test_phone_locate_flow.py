@@ -775,12 +775,16 @@ async def test_next_automatic_request_only_after_the_interval(
     coord._last_poll_mono = time.monotonic() - 1000.0
 
     await coord._async_update_data()
+    # The refresh only arms the wake-up time; the cycle starts there.
+    coord._poll_call_later.fire_due()
     await _drain_background(coord)
     assert api.calls == [_PHONE_A1]
     assert coord._device_location_data[_PHONE_A1] == stored
 
     # Immediately again: not due, nothing is sent.
     await coord._async_update_data()
+    # The refresh only arms the wake-up time; the cycle starts there.
+    coord._poll_call_later.fire_due()
     await _drain_background(coord)
     assert api.calls == [_PHONE_A1]
 
@@ -788,6 +792,8 @@ async def test_next_automatic_request_only_after_the_interval(
     # own value it runs on the class default PHONE_DEFAULT_POLL_INTERVAL_S (900 s).
     with patch.object(polling_module, "time", _ShiftedTime(250.0)):
         await coord._async_update_data()
+        # The refresh only arms the wake-up time; the cycle starts there.
+        coord._poll_call_later.fire_due()
         await _drain_background(coord)
     assert api.calls == [_PHONE_A1]
 
@@ -795,6 +801,8 @@ async def test_next_automatic_request_only_after_the_interval(
     coord._last_list_poll_mono += 950.0
     with patch.object(polling_module, "time", _ShiftedTime(950.0)):
         await coord._async_update_data()
+        # The refresh only arms the wake-up time; the cycle starts there.
+        coord._poll_call_later.fire_due()
         await _drain_background(coord)
     assert api.calls == [_PHONE_A1, _PHONE_A1]
     assert coord._device_location_data[_PHONE_A1] == stored

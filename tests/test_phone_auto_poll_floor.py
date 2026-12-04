@@ -92,6 +92,8 @@ async def _cycle(coord: Any, shift: float) -> None:
         for dev in coord._last_device_list:
             coord._device_location_data[dev["id"]] = {"last_seen": time.time()}
         await coord._async_update_data()
+        # The refresh only arms the wake-up time; the cycle starts there.
+        coord._poll_call_later.fire_due()
         await _drain_background(coord)
 
 

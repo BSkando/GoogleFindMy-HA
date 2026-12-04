@@ -357,6 +357,7 @@ class LocateOperations(_MixinBase):
             device_id, stamp if stamp is not None else time.monotonic()
         )
         self._persist_poll_anchors()
+        self._async_rearm_poll_wake()
 
     # ---------------------------- Passthrough API ---------------------------
     async def async_locate_device(self, device_id: str) -> dict[str, Any]:

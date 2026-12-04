@@ -16,6 +16,7 @@ from custom_components.googlefindmy.coordinator import (
 # These tests examine what an automatic location request does, so every
 # tracker in them is turned on; without a stored choice none would be polled.
 pytestmark = pytest.mark.usefixtures("automatic_polling_on")
+from tests.helpers.poll_wake import install_wake_recorder
 
 
 class _DummyCache:
@@ -97,6 +98,8 @@ async def coordinator(monkeypatch: pytest.MonkeyPatch):
         min_poll_interval=60,
     )
     coord.async_set_updated_data = lambda _data: None
+    # The refresh arms the wake-up of the account; the tests run it.
+    install_wake_recorder(coord)
 
     yield coord
     await asyncio.sleep(0)
@@ -159,6 +162,8 @@ async def test_prediction_holds_back_only_its_tracker(
     monkeypatch.setattr(coordinator, "_store_subentry_snapshots", lambda _snap: None)
 
     await coordinator._async_update_data()
+    # The refresh arms the wake-up for now; the wake-up starts the cycle.
+    assert coordinator._poll_call_later.fire_due()
     poll_tasks = [
         task
         for task, name in coordinator.hass.created
@@ -195,11 +200,11 @@ async def test_predictive_overdue_does_not_poll_below_cadence_floor(
 ) -> None:
     """An overdue prediction must not pull polling below the cadence floor.
 
-    ``effective_interval`` governs the cadence: predictive
-    pre-fetch no longer fires while ``elapsed < effective_interval``. Here
-    ``elapsed == min_poll_interval`` (the API safety floor) but stays below
-    ``effective_interval``, so no poll is scheduled even though the device's
-    prediction is overdue.
+    The tracker's own interval governs its cadence: it is not asked before
+    its anchor plus that interval. Here its anchor lies ``min_poll_interval``
+    (the API safety floor) back, below its interval, so the wake-up starts no
+    poll even though the device's prediction is overdue. Before the wake-up
+    per account the same floor was the account baseline ``_last_poll_mono``.
     """
 
     wall_now = time.time()
@@ -208,8 +213,15 @@ async def test_predictive_overdue_does_not_poll_below_cadence_floor(
         maxlen=4,
     )
     _prime_cached_devices(coordinator, wall_now)
-    # elapsed == min_poll_interval < effective_interval → below the cadence floor.
-    coordinator._last_poll_mono = time.monotonic() - coordinator.min_poll_interval
+    # The tracker's interval, as the schedule computes it (no magic value).
+    interval = coordinator.effective_tracker_poll_interval("dev-id")
+    assert coordinator.min_poll_interval < interval
+    # Last asked min_poll_interval ago, below its interval: not yet due.
+    anchor = time.monotonic() - coordinator.min_poll_interval
+    coordinator._poll_anchor_mono["dev-id"] = anchor
+    coordinator._poll_last_sent_mono["dev-id"] = anchor
+    # The last cycle of the account ran then, too.
+    coordinator._last_poll_mono = anchor
     baseline_polls = sum(
         1 for _, name in coordinator.hass.created if name == f"{DOMAIN}.poll_cycle"
     )
@@ -235,12 +247,15 @@ async def test_predictive_overdue_does_not_poll_below_cadence_floor(
     coordinator._schedule_short_retry = short_retries.append
 
     await coordinator._async_update_data()
+    # A refresh starts no cycle anyway; the wake-up is what must hold back.
+    # Run it now, whatever time it was armed for.
+    coordinator._async_on_poll_wake()
     poll_tasks = [
         task
         for task, name in coordinator.hass.created
         if name == f"{DOMAIN}.poll_cycle"
     ]
-    # Below the cadence floor the overdue prediction is suppressed: no poll,
+    # Below the tracker's interval the overdue prediction is suppressed: no poll,
     # and no short retry is scheduled.
     assert len(poll_tasks) == baseline_polls
     assert not short_retries
@@ -253,12 +268,11 @@ async def test_predictive_overdue_polls_at_cadence_floor(
 ) -> None:
     """An overdue prediction does not suppress the poll at the cadence floor.
 
-    Guard companion to the below-floor case: with ``elapsed >= effective_interval``
-    the regular cadence branch admits the poll, and this test proves the overdue
-    prediction neither blocks it nor triggers a short retry: a prediction in the
-    past blocks nothing (``_predicted_poll_blocks``).
-    Uses the same ``max(location_poll_interval, min_poll_interval)`` the
-    coordinator computes (no magic value).
+    Guard companion to the below-floor case: with the tracker's anchor one
+    interval back the schedule admits the poll, and this test proves the
+    overdue prediction neither blocks it nor triggers a short retry: a
+    prediction in the past blocks nothing (``_predicted_poll_blocks``).
+    Uses the interval the schedule computes (no magic value).
     """
 
     wall_now = time.time()
@@ -267,11 +281,13 @@ async def test_predictive_overdue_polls_at_cadence_floor(
         maxlen=4,
     )
     _prime_cached_devices(coordinator, wall_now)
-    effective_interval = max(
-        coordinator.location_poll_interval, coordinator.min_poll_interval
-    )
-    # elapsed == effective_interval → the cadence floor is satisfied.
-    coordinator._last_poll_mono = time.monotonic() - effective_interval
+    interval = coordinator.effective_tracker_poll_interval("dev-id")
+    # Last asked one interval ago: due now.
+    anchor = time.monotonic() - interval
+    coordinator._poll_anchor_mono["dev-id"] = anchor
+    coordinator._poll_last_sent_mono["dev-id"] = anchor
+    # The last cycle of the account ran then, too.
+    coordinator._last_poll_mono = anchor
     baseline_polls = sum(
         1 for _, name in coordinator.hass.created if name == f"{DOMAIN}.poll_cycle"
     )
@@ -297,6 +313,8 @@ async def test_predictive_overdue_polls_at_cadence_floor(
     coordinator._schedule_short_retry = short_retries.append
 
     await coordinator._async_update_data()
+    # The refresh arms the wake-up for now; the wake-up starts the cycle.
+    assert coordinator._poll_call_later.fire_due()
     poll_tasks = [
         task
         for task, name in coordinator.hass.created
@@ -358,6 +376,9 @@ async def test_no_poll_cycle_is_scheduled_once_teardown_started(
     assert coordinator._poll_cycle_teardown is True
 
     await coordinator._async_update_data()
+    # No wake-up is armed during teardown, and a stray one starts nothing.
+    assert coordinator._poll_call_later.pending_at is None
+    coordinator._async_on_poll_wake()
     poll_tasks = [
         task
         for task, name in coordinator.hass.created

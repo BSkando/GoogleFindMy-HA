@@ -1020,6 +1020,16 @@ async def async_get_config_entry_diagnostics(
         except Exception:
             coordinator_block["devices"] = []
 
+        # Wake-up time of this account and the schedule of each candidate, as a
+        # positional list without ids. Resilient: None on any failure.
+        try:
+            schedule_reader = getattr(coordinator, "poll_schedule_diagnostics", None)
+            coordinator_block["poll_schedule"] = (
+                schedule_reader() if callable(schedule_reader) else None
+            )
+        except Exception:
+            coordinator_block["poll_schedule"] = None
+
         # Start of the in-memory request counters behind ``locate_requests_*``.
         try:
             since_reader = getattr(coordinator, "locate_requests_counted_since", None)

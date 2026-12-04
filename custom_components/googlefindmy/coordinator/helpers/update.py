@@ -7,7 +7,7 @@ These functions handle:
 - API payload normalization
 - Device filtering and deduplication
 - Empty list protection
-- Poll timing decisions
+- Presence lifetime
 
 All functions are pure (no side effects) for easy testing and reuse.
 """
@@ -30,7 +30,6 @@ __all__ = [
     "calculate_presence_ttl",
     "filter_and_dedupe_devices",
     "is_fatal_fcm_auth_error",
-    "is_poll_cycle_due",
     "normalize_device_list_payload",
     "should_defer_empty_list",
 ]
@@ -214,32 +213,3 @@ def calculate_presence_ttl(
         Calculated TTL in seconds.
     """
     return max(2 * effective_interval, min_ttl)
-
-
-def is_poll_cycle_due(
-    elapsed: float,
-    effective_interval: float,
-    is_cold_start: bool,
-) -> bool:
-    """Determine if a poll cycle should be triggered.
-
-    Poll is due when:
-    1. Cold start (first poll with no location data) - always due
-    2. Elapsed time >= effective_interval
-
-    A predicted report does not enter here: it holds back only the
-    tracker it is predicted for, as a block in that tracker's schedule.
-
-    Args:
-        elapsed: Time since last poll in seconds.
-        effective_interval: Target poll interval in seconds.
-        is_cold_start: Whether this is a cold start (no location data).
-
-    Returns:
-        True if poll cycle should be triggered.
-    """
-    # Cold start always triggers poll
-    if is_cold_start:
-        return True
-
-    return elapsed >= effective_interval
