@@ -1214,3 +1214,36 @@ async def test_the_guide_quotes_the_sigterm_stop_message(
     assert status in prose, (
         f"the lead-in of the SIGTERM block must name the exit status {status}"
     )
+
+
+@pytest.mark.asyncio
+async def test_the_cli_coordinator_stub_takes_the_receiver_s_push_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The receiver passes ``reset_baseline``; the CLI stub must accept it.
+
+    Without the keyword the call raised ``TypeError`` for every background
+    push in CLI use, which the receiver only logged at DEBUG level.
+    """
+    from custom_components.googlefindmy import main as cli_main
+
+    cache, _path, _writes = _bootstrap_world(
+        monkeypatch,
+        tmp_path,
+        {"username": "user@example.com", "oauth_token": "oauth2_4/X"},
+    )
+    _real_receiver_with_fake_push_client(monkeypatch)
+
+    fcm = await cli_main._setup_fcm_receiver(cache)
+    try:
+        # The supervisor is only scheduled; let it start so the stop finds it.
+        for _ in range(20):
+            if fcm.supervisors:
+                break
+            await asyncio.sleep(0)
+        assert len(fcm.coordinators) == 1
+        stub = fcm.coordinators[0]
+        for anchor in (True, False):
+            await fcm._notify_coordinator(stub, "tracker-1", anchor=anchor)
+    finally:
+        await fcm.async_stop()

@@ -1178,7 +1178,7 @@ async def _setup_fcm_receiver(cache: object) -> Any:
             _standalone_loc_data.__setitem__(device_id, payload)
         ),
         increment_stat=lambda _name: None,
-        push_updated=lambda _ids: None,
+        push_updated=lambda _ids, **_kw: None,
     )
     fcm.register_coordinator(coordinator_stub)
 
