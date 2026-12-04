@@ -567,7 +567,7 @@ Prefer the executable name when it is available; fall back to the module form wh
 > – pre-commit run --all-files *(mandatory; run it from the project environment, e.g. `poetry run pre-commit run --all-files`, because the mypy and pytest hooks use the installed tools)*
 > – ruff format --check *(mandatory; capture the outcome in the "Testing" section)*
 > – ruff check . *(mandatory; you may run `ruff check --fix` beforehand, but finish with a non-fixing run and document the result)*
-> – mypy --strict --explicit-package-bases custom_components/googlefindmy tests *(mandatory for Python changes; capture the outcome)*
+> – mypy --strict --explicit-package-bases custom_components/googlefindmy tests script *(mandatory for Python changes; capture the outcome)*
 > – pytest -q *(mandatory; investigate and resolve every `DeprecationWarning`; capture the outcome)*
 > – If Home Assistant stubs are missing, run `make install-dev` before rerunning pytest (see [README — Installing Home Assistant test dependencies on demand](README.md#installing-home-assistant-test-dependencies-on-demand)).
 >
@@ -578,7 +578,7 @@ Prefer the executable name when it is available; fall back to the module form wh
 > – ruff format --check *(reconfirm that formatting is correct)*
 > – ruff check . *(reconfirm that linting passes without autofixes; run `ruff check --fix` beforehand if needed and rerun without `--fix` before recording results)*
 > – pytest -q *(reconfirm that the tests pass)*
-> – mypy --strict --explicit-package-bases custom_components/googlefindmy tests *(full run across the entire codebase and tests)*
+> – mypy --strict --explicit-package-bases custom_components/googlefindmy tests script *(full run across the entire codebase and tests)*
 > – ruff check --fix --exit-non-zero-on-fix && ruff check *(optional helper when additional linting fixes are necessary; still conclude with the standalone `ruff check .` command above)*
 > – pip-compile custom_components/googlefindmy/requirements-dev.in && pip-compile custom_components/googlefindmy/requirements.in *(when the corresponding `*.in` inputs exist; otherwise, record that no compile targets are present and skip without creating ad-hoc `requirements.txt` files)*
 > – pip-audit -r custom_components/googlefindmy/requirements-dev.txt -r custom_components/googlefindmy/requirements.txt *(security scan; exit code 1 is acceptable but must be noted)* — prefer `python -m pip_audit` so the tool resolves even when the entry point directory is absent from `$PATH`
@@ -918,7 +918,7 @@ repair issue and the guard.
 * `pre-commit run --all-files`
 * `ruff check`
 * `pytest -q`
-* `mypy --strict --install-types --non-interactive custom_components/googlefindmy tests`
+* `mypy --strict --install-types --non-interactive custom_components/googlefindmy tests script`
 
   > **Non-interactive flag REQUIRED.** Running mypy with
   > `--install-types --non-interactive` pre-approves the stub installations strict
@@ -957,7 +957,7 @@ artifacts remain exempt when explicitly flagged by repo configuration).
    *Practical note:* invoking `mypy --strict` at the repository root can trip over
    namespace-package collisions between the integration and the `tests/`
    package. Prefer the package-targeted invocation
-   `mypy --strict --install-types --non-interactive custom_components/googlefindmy tests`
+   `mypy --strict --install-types --non-interactive custom_components/googlefindmy tests script`
    so the strict run completes reliably in CI and local shells.
 4. **Resolve every diagnostic.** Add precise type annotations, tighten `Optional`
    handling, and avoid blanket `Any`. Use `# type: ignore[...]` only when the
@@ -1260,7 +1260,7 @@ artifacts remain exempt when explicitly flagged by repo configuration).
 * [ ] I/O optimized (batch/atomic); caches with clear TTL/invalidations.
 * [ ] HA-specific: Coordinator, injected session, `get_url`, config-flow test, Repairs/Diagnostics, HA Store.
 * [ ] Tests: cover happy/edge/error paths; regressions for fixes; deterministic/time-safe.
-* [ ] Local verify commands passed (`pre-commit run --all-files`, `ruff check`, `pytest -q`, `mypy --strict --install-types --non-interactive custom_components/googlefindmy tests`); hassfest continues to run in CI.
+* [ ] Local verify commands passed (`pre-commit run --all-files`, `ruff check`, `pytest -q`, `mypy --strict --install-types --non-interactive custom_components/googlefindmy tests script`); hassfest continues to run in CI.
 
 ---
 
