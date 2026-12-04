@@ -16,6 +16,7 @@ import asyncio
 import logging
 import math
 import time
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -38,7 +39,16 @@ from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.decrypt_
     SharedKeyMismatchError,
     StaleOwnerKeyError,
 )
-from custom_components.googlefindmy.NovaApi.nova_request import NovaAuthError
+from custom_components.googlefindmy.NovaApi.nova_request import (
+    NovaAuthError,
+    NovaHTTPError,
+    NovaLogicError,
+    NovaProtobufDecodeError,
+    NovaRateLimitError,
+)
+from custom_components.googlefindmy.SpotApi.spot_request import (
+    SpotAuthPermanentError,
+)
 from tests.helpers.config_entries_stub import make_config_entry
 from tests.helpers.locate_mixin_stub import LocateStub
 
@@ -1423,6 +1433,327 @@ class TestCorrelationPredicateIsShared:
         assert outcome is StopSoundOutcome.CANCELLED
         hold.assert_awaited_once_with("dev-1")
         assert coord._sound_request_uuids["dev-1"] == "uuid-old"
+
+
+class TestAsyncLocateDeviceResultBranches:
+    """Result and error branches of ``async_locate_device`` behind the Nova call.
+
+    The guarded request wrapped this whole block one level deeper, so every line
+    in it counts as changed; these cases pin what each branch does with the
+    answer, not only that it runs.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _pass_cooldown(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "custom_components.googlefindmy.coordinator.locate.time.monotonic",
+            lambda: 1000.0,
+        )
+
+    async def test_push_not_ready_without_cooldown_still_sends(
+        self, coord: LocateStub
+    ) -> None:
+        coord._api_push_ready.return_value = False
+        coord._push_cooldown_until = 0.0
+        coord.api.async_get_device_location.return_value = None
+
+        result = await coord.async_locate_device("dev-1")
+
+        assert result == {}
+        coord.api.async_get_device_location.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("error", "text"),
+        [
+            (NovaRateLimitError("slow down"), "rate-limited by Google"),
+            (NovaHTTPError(503, "unavailable"), "failed (server error)"),
+            (NovaLogicError(5, "bad device"), "failed (API logic error)"),
+            (NovaProtobufDecodeError("garbled"), "failed (decode error)"),
+        ],
+    )
+    async def test_nova_errors_return_empty_and_record_the_error(
+        self,
+        coord: LocateStub,
+        caplog: pytest.LogCaptureFixture,
+        error: Exception,
+        text: str,
+    ) -> None:
+        coord.api.async_get_device_location.side_effect = error
+
+        with caplog.at_level(logging.WARNING):
+            result = await coord.async_locate_device("dev-1")
+
+        assert result == {}
+        coord.note_error.assert_called_once()
+        assert coord.note_error.call_args.args[0] is error
+        coord._set_auth_state.assert_not_called()
+        coord.update_device_cache.assert_not_called()
+        assert any(text in record.getMessage() for record in caplog.records)
+
+    @pytest.mark.parametrize("refresh_fails", [False, True])
+    async def test_config_entry_auth_failed_flags_auth_and_requests_refresh(
+        self, coord: LocateStub, refresh_fails: bool
+    ) -> None:
+        coord.api.async_get_device_location.side_effect = ConfigEntryAuthFailed(
+            "expired"
+        )
+        coord.async_request_refresh = AsyncMock(
+            side_effect=RuntimeError("refresh failed") if refresh_fails else None
+        )
+
+        result = await coord.async_locate_device("dev-1")
+
+        assert result == {}
+        coord.async_request_refresh.assert_awaited_once()
+        assert coord._set_auth_state.call_args.kwargs["failed"] is True
+
+    def _home_filter(self, coord: LocateStub, answer: Any) -> MagicMock:
+        home = MagicMock()
+        if isinstance(answer, Exception):
+            home.should_filter_detection.side_effect = answer
+        else:
+            home.should_filter_detection.return_value = answer
+        coord._get_google_home_filter.return_value = home
+        return home
+
+    async def test_home_filter_spam_anchors_and_publishes_without_commit(
+        self, coord: LocateStub
+    ) -> None:
+        self._home_filter(coord, (True, None))
+        coord.api.async_get_device_location.return_value = {
+            "semantic_name": "Kitchen display",
+            "last_seen": 1234567890,
+        }
+
+        result = await coord.async_locate_device("dev-1")
+
+        assert result == {}
+        coord.update_device_cache.assert_not_called()
+        coord._reanchor_poll_schedule.assert_called_once()
+        coord.push_updated.assert_called_once_with(["dev-1"], reset_baseline=False)
+
+    async def test_home_filter_error_keeps_the_report(self, coord: LocateStub) -> None:
+        home = self._home_filter(coord, RuntimeError("filter broke"))
+        coord.api.async_get_device_location.return_value = {
+            "latitude": 50.0,
+            "longitude": 12.0,
+            "semantic_name": "Office",
+            "last_seen": 1234567890,
+        }
+
+        result = await coord.async_locate_device("dev-1")
+
+        home.should_filter_detection.assert_called_once()
+        assert result["latitude"] == pytest.approx(50.0)
+        coord.update_device_cache.assert_called_once()
+
+    async def test_home_filter_keeps_previous_precise_coordinates(
+        self, coord: LocateStub
+    ) -> None:
+        self._home_filter(coord, (False, {"latitude": 1.0, "longitude": 2.0}))
+        coord._should_preserve_precise_home_coordinates.return_value = True
+        coord._device_location_data["dev-1"] = {
+            "latitude": 48.1,
+            "longitude": 11.5,
+            "accuracy": 8.0,
+            "last_seen": 1000,
+        }
+        coord.api.async_get_device_location.return_value = {
+            "latitude": 1.0,
+            "longitude": 2.0,
+            "semantic_name": "Living room speaker",
+            "last_seen": 2000,
+        }
+
+        result = await coord.async_locate_device("dev-1")
+
+        assert result["latitude"] == pytest.approx(48.1)
+        assert result["longitude"] == pytest.approx(11.5)
+        assert result["semantic_name"] is None
+
+    async def test_home_filter_substitutes_home_coordinates_and_radius(
+        self, coord: LocateStub
+    ) -> None:
+        self._home_filter(
+            coord, (False, {"latitude": 3.0, "longitude": 4.0, "radius": 40.0})
+        )
+        coord.api.async_get_device_location.return_value = {
+            "latitude": 9.0,
+            "longitude": 9.0,
+            "accuracy": 500.0,
+            "semantic_name": "Living room speaker",
+            "last_seen": 2000,
+        }
+
+        result = await coord.async_locate_device("dev-1")
+
+        assert result["latitude"] == pytest.approx(3.0)
+        assert result["longitude"] == pytest.approx(4.0)
+        assert result["accuracy"] == pytest.approx(40.0)
+        assert result["semantic_name"] is None
+
+    async def test_semantic_only_report_reuses_previous_coordinates(
+        self, coord: LocateStub
+    ) -> None:
+        coord._device_location_data["dev-1"] = {
+            "latitude": 48.1,
+            "longitude": 11.5,
+            "last_seen": 1000,
+        }
+        coord.api.async_get_device_location.return_value = {
+            "semantic_name": "Garage",
+            "last_seen": 2000,
+        }
+
+        result = await coord.async_locate_device("dev-1")
+
+        assert result["latitude"] == pytest.approx(48.1)
+        assert result["longitude"] == pytest.approx(11.5)
+        assert result["status"] == "Semantic location; preserving previous coordinates"
+
+    async def test_report_without_coordinates_or_label_is_dropped(
+        self, coord: LocateStub
+    ) -> None:
+        coord.api.async_get_device_location.return_value = {
+            "latitude": None,
+            "longitude": None,
+            "last_seen": 2000,
+        }
+
+        result = await coord.async_locate_device("dev-1")
+
+        assert result == {}
+        coord.update_device_cache.assert_not_called()
+
+    async def test_crowd_hint_counts_a_crowd_sourced_update(
+        self, coord: LocateStub
+    ) -> None:
+        coord.increment_stat = MagicMock()
+        coord.api.async_get_device_location.return_value = {
+            "latitude": 50.0,
+            "longitude": 12.0,
+            "last_seen": 2000,
+            "_report_hint": "crowd",
+        }
+
+        result = await coord.async_locate_device("dev-1")
+
+        assert result["latitude"] == pytest.approx(50.0)
+        coord.increment_stat.assert_any_call("crowd_sourced_updates")
+        committed = coord.update_device_cache.call_args.args[1]
+        assert "_report_hint" not in committed
+
+    async def test_home_filter_without_replacement_keeps_the_label(
+        self, coord: LocateStub
+    ) -> None:
+        self._home_filter(coord, (False, None))
+        coord.api.async_get_device_location.return_value = {
+            "latitude": 50.0,
+            "longitude": 12.0,
+            "semantic_name": "Office",
+            "last_seen": 2000,
+        }
+
+        result = await coord.async_locate_device("dev-1")
+
+        assert result["semantic_name"] == "Office"
+        assert result["latitude"] == pytest.approx(50.0)
+
+    @pytest.mark.parametrize(
+        ("replacement", "expected"),
+        [
+            ({"radius": 40.0}, (9.0, 8.0, 40.0)),
+            ({"latitude": 3.0, "longitude": 4.0, "radius": None}, (3.0, 4.0, 500.0)),
+        ],
+        ids=["radius-only", "coordinates-only"],
+    )
+    async def test_home_filter_partial_replacement(
+        self,
+        coord: LocateStub,
+        replacement: dict[str, float | None],
+        expected: tuple[float, float, float],
+    ) -> None:
+        self._home_filter(coord, (False, replacement))
+        coord.api.async_get_device_location.return_value = {
+            "latitude": 9.0,
+            "longitude": 8.0,
+            "accuracy": 500.0,
+            "semantic_name": "Living room speaker",
+            "last_seen": 2000,
+        }
+
+        result = await coord.async_locate_device("dev-1")
+
+        lat, lon, acc = expected
+        assert result["latitude"] == pytest.approx(lat)
+        assert result["longitude"] == pytest.approx(lon)
+        assert result["accuracy"] == pytest.approx(acc)
+        assert result["semantic_name"] is None
+
+    async def test_semantic_only_report_without_previous_fix_is_dropped(
+        self, coord: LocateStub, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        coord.api.async_get_device_location.return_value = {
+            "semantic_name": "Garage",
+            "last_seen": 2000,
+        }
+
+        with caplog.at_level(logging.DEBUG):
+            result = await coord.async_locate_device("dev-1")
+
+        assert result == {}
+        coord.update_device_cache.assert_not_called()
+        assert not any(
+            "No location data (coordinates or semantic name)" in r.getMessage()
+            for r in caplog.records
+        )
+
+    async def test_crowdsourced_status_counts_a_crowd_sourced_update(
+        self, coord: LocateStub
+    ) -> None:
+        coord.increment_stat = MagicMock()
+        coord.api.async_get_device_location.return_value = {
+            "latitude": 50.0,
+            "longitude": 12.0,
+            "last_seen": 2000,
+            "status": "CROWDSOURCED",
+        }
+
+        await coord.async_locate_device("dev-1")
+
+        assert coord.update_device_cache.call_args.args[1]["source_label"] == (
+            "crowdsourced"
+        )
+        coord.increment_stat.assert_any_call("crowd_sourced_updates")
+
+    async def test_spot_auth_failure_without_entry_asks_for_reauth(
+        self, coord: LocateStub
+    ) -> None:
+        coord.api.async_get_device_location.side_effect = SpotAuthPermanentError(
+            "AAS token invalid after refresh"
+        )
+        coord.config_entry = None
+
+        with pytest.raises(HomeAssistantError) as excinfo:
+            await coord.async_locate_device("dev-1")
+
+        assert "please re-authenticate" in str(excinfo.value)
+        assert coord._set_auth_state.call_args.kwargs["failed"] is True
+
+    async def test_decrypt_escalation_without_entry_does_not_claim_a_started_flow(
+        self, coord: LocateStub
+    ) -> None:
+        coord.note_decrypt_failure = MagicMock(return_value=True)
+        coord.api.async_get_device_location.side_effect = DecryptionError(
+            "shared key gone"
+        )
+        coord.config_entry = None
+
+        with pytest.raises(HomeAssistantError) as excinfo:
+            await coord.async_locate_device("dev-1")
+
+        assert "has been started" not in str(excinfo.value)
+        assert coord._set_auth_state.call_args.kwargs["failed"] is True
 
 
 _ = DEFAULT_MIN_POLL_INTERVAL  # silence unused-import lint when production no-ops
