@@ -93,7 +93,8 @@ Within `tests/`, **never** call `asyncio.run()` to drive coroutines. Home Assist
 test harness already provides a managed event loop via `pytest-asyncio`; starting a
 new loop inside a test causes fixture clashes and resource leaks. Mark coroutine tests
 with `@pytest.mark.asyncio` (or set `pytestmark = pytest.mark.asyncio` in the module)
-and `await` the coroutine directly.
+and `await` the coroutine directly. Conversely, no synchronous test may sit under such a
+marker; `tests/AGENTS.md` (Async tests) names the guard.
 
 ### Watched bundles and discovery cards
 

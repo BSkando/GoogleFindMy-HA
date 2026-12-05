@@ -318,6 +318,10 @@ filterwarnings = [
     # that may be GC'd immediately. Cannot be fixed in this project.
     # Remove when trio addresses this (see trio issue tracker).
     "ignore:It looks like `register_random` was passed an object:hypothesis.errors.HypothesisWarning:trio",
+    # A synchronous test under an asyncio marker: pytest-asyncio only warns,
+    # and the warning went unread in a CI summary (PR #1515). An error instead;
+    # tests/test_guard_async_test_marker.py finds the same statically.
+    "error:The test <.*> is marked with '@pytest\\.mark\\.asyncio' but it is not an async function:pytest.PytestWarning",
 ]
 markers = [
     "hypothesis: Property-based tests using Hypothesis (can be run in isolation with -m hypothesis)",

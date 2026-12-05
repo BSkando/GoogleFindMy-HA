@@ -485,6 +485,14 @@ Always author coroutine tests as `async def` with `@pytest.mark.asyncio`
 `await` the coroutine directly. This keeps event-loop handling centralized
 and avoids duplicated scaffolding in each test module.
 
+The converse holds as well: a marker must only reach coroutine tests. A plain
+`def test_*` under `@pytest.mark.asyncio`, a class marker or a module
+`pytestmark` is either made `async def` or moved out of the marker's reach.
+pytest-asyncio only warns about it, and that warning sat unread in a CI summary
+(PR #1515). `tests/test_guard_async_test_marker.py` finds such tests statically
+(no allowlist), and `filterwarnings` in `pyproject.toml` turns the warning into
+an error for any marker the scan cannot see.
+
 ### Async setup entry harness expectations
 
 The shared ``AsyncSetupEntryHarness`` in
