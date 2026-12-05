@@ -599,8 +599,8 @@ async def test_button_free_right_after_unsent_cycle_attempt(
     seen = _listener_log(monkeypatch, h.coord, _A)
     h.api.fail[_A] = LocationRequestNotAcceptedError(stage="no_fcm_token")
 
-    # The first cycle changes the snapshot, and its end notifies anyway; the
-    # second one ends on an unchanged snapshot and notifies only on change.
+    # The first cycle changes the snapshot; the second one ends on an
+    # unchanged snapshot, and its end still notifies.
     await _bounded(_cycle(h, _A), "the first cycle ends")
     seen.clear()
     await _bounded(_cycle(h, _A), "the second cycle ends")

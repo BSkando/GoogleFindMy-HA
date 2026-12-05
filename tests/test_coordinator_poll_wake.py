@@ -529,9 +529,8 @@ async def test_tick_survives_dense_cycles(
         own={row["id"]: 300 for row in rows},
         duration=31.0,
     )
-    # Every cycle brings a new fix, so every cycle end has a new snapshot to
-    # publish; without it the cycle end would publish nothing and the test
-    # would not reach the call it guards.
+    # Every cycle brings a new fix, so every cycle end publishes a new
+    # snapshot, the case in which the call it guards also stores the data.
     api.answer = {"latitude": 49.89, "longitude": 10.89, "accuracy": 20.0}
     published: list[float] = []
     coord.async_update_listeners = lambda: published.append(clock.mono)
@@ -580,32 +579,38 @@ async def test_push_keeps_tick_raster(
 
 
 @pytest.mark.asyncio
-async def test_cycle_end_notifies_only_on_change(
+async def test_cycle_end_notifies_after_the_polling_flag_clears(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
 ) -> None:
-    """(m) The cycle end notifies the listeners only when the snapshot changed."""
+    """(m) Every cycle end notifies the listeners once the cycle is over.
+
+    The notifications for the asked tracker run while the cycle still polls.
+    Without one from the end, the polling sensor would read as running until
+    the next refresh, also when the snapshot did not change.
+    """
     coord, clock, api, start = _setup(
         monkeypatch, uptime_clock, devices=[_A], own={"trk-a": 300}
     )
-    notified: list[float] = []
-    coord.async_update_listeners = lambda: notified.append(clock.mono)
+    notified: list[bool] = []
+    coord.async_update_listeners = lambda: notified.append(coord._is_polling)
 
     await _tick(coord, clock)
     await _fire_wakes(coord, clock, start, inclusive=True)
     first = len(notified)
-    # Same cache, same snapshot: the second cycle notifies only for the
-    # tracker it asks, when it takes and when it releases its device lock,
-    # and not from its end.
+    assert notified and notified[-1] is False, notified
+    # Same cache, same snapshot: two for the tracker's device lock while the
+    # cycle polls, and one from the end after the flag cleared.
     await _fire_wakes(coord, clock, start + 310.0, inclusive=True)
     assert len(api.calls) == 2
-    assert len(notified) == first + 2
+    assert notified[first:] == [True, True, False], notified[first:]
     second = len(notified)
 
-    # A fix changes the snapshot: the two for the tracker plus the cycle end.
+    # A fix changes the snapshot: the end still notifies exactly once.
     api.answer = {"latitude": 49.89, "longitude": 10.89, "accuracy": 20.0}
     await _fire_wakes(coord, clock, start + 620.0, inclusive=True)
     assert len(api.calls) == 3
-    assert len(notified) >= second + 3
+    assert notified[second:].count(False) == 1, notified[second:]
+    assert notified[-1] is False, notified[second:]
 
 
 @pytest.mark.asyncio

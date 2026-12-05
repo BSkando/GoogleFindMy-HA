@@ -4244,16 +4244,16 @@ class PollingOperations(_MixinBase):
                 # Like that method (and ``push_updated``), a cycle without an
                 # error marks the data as current again after a failed tick;
                 # a cycle with one leaves that to ``async_set_update_error``.
-                snapshot_changed = end_snapshot != getattr(self, "data", None)
-                success_restored = not last_exception and not getattr(
-                    self, "last_update_success", True
-                )
-                if snapshot_changed:
+                # The end notifies even with an unchanged snapshot: the
+                # notifications inside the cycle ran while ``_is_polling`` was
+                # still set, and the polling sensor reads that flag.
+                if end_snapshot != getattr(self, "data", None):
                     self.data = end_snapshot
-                if success_restored:
+                if not last_exception and not getattr(
+                    self, "last_update_success", True
+                ):
                     self.last_update_success = True
-                if snapshot_changed or success_restored:
-                    self.async_update_listeners()
+                self.async_update_listeners()
                 self._schedule_eid_resolver_refresh()
                 if last_exception:
                     self.async_set_update_error(last_exception)
