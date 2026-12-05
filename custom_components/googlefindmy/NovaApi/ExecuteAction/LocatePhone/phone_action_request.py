@@ -1,5 +1,10 @@
 # custom_components/googlefindmy/NovaApi/ExecuteAction/LocatePhone/phone_action_request.py
-"""Build the action request for a phone that Google lists without a canonical ID.
+"""Build the action request for a phone addressed by its Android ID.
+
+Two classes of phone take this path: a phone that Google lists without a
+canonical ID, for every request, and, for a manual locate only, a phone listed
+with a canonical ID that offers action 4 and whose Android ID comes from the
+entry's own device list (``owned_phone_target``).
 
 The request addresses the phone by its Android ID in scope field 1
 (``ExecuteActionScope.phone.phoneInformationField1``) with type ``ANDROID_DEVICE``;

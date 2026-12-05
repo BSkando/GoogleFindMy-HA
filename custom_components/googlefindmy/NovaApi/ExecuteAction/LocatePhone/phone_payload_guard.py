@@ -1,8 +1,10 @@
 # custom_components/googlefindmy/NovaApi/ExecuteAction/LocatePhone/phone_payload_guard.py
 """Wire-level lock on the send path for actions addressed to a phone.
 
-A phone that Google lists without a canonical ID is addressed through scope field
-1 of ``ExecuteActionRequest``. Of the phone actions only 1 (ring), 4 (locate) and 5
+A phone addressed by its Android ID (one that Google lists without a canonical
+ID, and for a manual locate also one listed with a canonical ID, see
+``phone_action_request``) is addressed through scope field 1 of
+``ExecuteActionRequest``. Of the phone actions only 1 (ring), 4 (locate) and 5
 (stop ringing) are ever sent; the others have no observed meaning and may lock or
 wipe the phone. The builder refuses them before serialization and an AST guard keeps
 their field names out of the package, but both are checks on code. This module is
