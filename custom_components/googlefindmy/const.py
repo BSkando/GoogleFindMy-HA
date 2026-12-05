@@ -1019,6 +1019,22 @@ def coerce_device_id_list(raw: object) -> list[str]:
     return sorted({item for item in raw if isinstance(item, str) and item})
 
 
+def automatic_polling_enabled_ids(options: Mapping[str, object]) -> list[str]:
+    """Return the ids whose automatic location requests are on in ``options``.
+
+    The rule of ``is_automatic_polling_enabled`` for code that runs before the
+    coordinator exists (the setup migration): a tracker without a stored
+    choice is off, and an id in both lists is off. Sorted like
+    ``coerce_device_id_list``. A parity test holds both to the same answer.
+    """
+    disabled = set(coerce_device_id_list(options.get(OPT_AUTOMATIC_POLLING_DISABLED)))
+    return [
+        dev
+        for dev in coerce_device_id_list(options.get(OPT_AUTOMATIC_POLLING_ENABLED))
+        if dev not in disabled
+    ]
+
+
 _UTC_STAMP_LENGTH = len("YYYY-MM-DDTHH:MM:SSZ")
 
 

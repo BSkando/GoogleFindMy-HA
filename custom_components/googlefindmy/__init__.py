@@ -221,6 +221,7 @@ from .const import (
     TRANSLATION_KEY_DUPLICATE_ACCOUNT,
     TRANSLATION_KEY_RESTART_REQUIRED,
     TRANSLATION_KEY_UNIQUE_ID_COLLISION,
+    automatic_polling_enabled_ids,
     automatic_polling_notice_issue_id,
     coerce_changed_at_map,
     coerce_device_id_list,
@@ -6322,20 +6323,14 @@ async def _async_soft_migrate_poll_interval(
     # Phones without a canonical ID now get a class default of 900 s instead
     # of following the account. Every such phone whose automatic requests are
     # on keeps its previous spacing as an own value, so the update does not ask
-    # it more often (for cycles up to about 60 s). The switch state is read as
-    # ``is_automatic_polling_enabled`` reads it: an id in both lists is off.
+    # it more often (for cycles up to about 60 s). The coordinator does not
+    # exist yet, so the switch state comes from ``automatic_polling_enabled_ids``,
+    # the rule of ``is_automatic_polling_enabled``: an id in both lists is off.
     account = new
     if account is None:
         account = _poll_interval_after_conversion(_LEGACY_ACCOUNT_POLL_INTERVAL_S)
-    disabled = set(
-        coerce_device_id_list(entry.options.get(OPT_AUTOMATIC_POLLING_DISABLED))
-    )
     phones = [
-        dev
-        for dev in coerce_device_id_list(
-            entry.options.get(OPT_AUTOMATIC_POLLING_ENABLED)
-        )
-        if dev not in disabled and is_phone_id(dev)
+        dev for dev in automatic_polling_enabled_ids(entry.options) if is_phone_id(dev)
     ]
     own = coerce_tracker_poll_interval_mapping(
         entry.options.get(OPT_TRACKER_POLL_INTERVALS)

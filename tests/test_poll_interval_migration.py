@@ -343,3 +343,45 @@ async def test_new_entry_keeps_entered_interval(
 
     assert updates == []
     assert entry.options[_OPT_ACCOUNT] == 300
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"automatic_polling_enabled": ["a", "b"]},
+        {"automatic_polling_enabled": ["a", "b"], "automatic_polling_disabled": ["b"]},
+        {"automatic_polling_disabled": ["a"]},
+        {"automatic_polling_enabled": "a", "automatic_polling_disabled": None},
+        {
+            "automatic_polling_enabled": ["a", "", 3, "c"],
+            "automatic_polling_disabled": [],
+        },
+    ],
+)
+def test_enabled_ids_match_the_coordinator_switch(options: dict[str, Any]) -> None:
+    """The setup reads the switch with the rule the coordinator uses afterwards.
+
+    The poll interval migration runs before the coordinator exists, so it reads
+    the switch through ``automatic_polling_enabled_ids``. Both must name the
+    same trackers for every stored shape, or the migration keeps the spacing
+    of a phone the coordinator then treats as off, or the other way round.
+    """
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from custom_components.googlefindmy.const import (  # noqa: PLC0415
+        automatic_polling_enabled_ids,
+    )
+    from custom_components.googlefindmy.coordinator import (  # noqa: PLC0415
+        GoogleFindMyCoordinator,
+    )
+
+    coordinator: Any = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
+    coordinator.config_entry = SimpleNamespace(options=options)
+    ids = {"a", "b", "c", "", "3"}
+
+    enabled = set(automatic_polling_enabled_ids(options))
+
+    assert enabled == {
+        dev for dev in ids if coordinator.is_automatic_polling_enabled(dev)
+    }
