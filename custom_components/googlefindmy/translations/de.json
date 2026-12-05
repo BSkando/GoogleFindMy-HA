@@ -1030,6 +1030,9 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Eine andere Beacon-Diagnose läuft bereits. Bitte nach ihrem Ende erneut versuchen."
+    },
+    "poll_interval_not_whole_minutes": {
+      "message": "Das Standort-Abfrageintervall muss eine ganze Zahl von Minuten sein; {value} ist es nicht."
     }
   },
   "system_health": {

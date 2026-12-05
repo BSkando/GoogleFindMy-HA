@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock
 import pytest
 from homeassistant.components.number import async_set_value
 from homeassistant.config_entries import ConfigSubentry
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity import EntityCategory
 
 from custom_components.googlefindmy import EntityRecoveryManager, number
@@ -207,6 +208,40 @@ async def test_set_value_is_what_scheduler_uses(
     assert coord.effective_tracker_poll_interval(_TRACKER) == 360
     assert coord.config_entry.options[_OPT_INTERVALS] == {_TRACKER: 360}
     assert coord._test_rearms, "a new interval moves the wake-up time"
+
+
+@pytest.mark.parametrize("value", [7.9, 6.5, float("nan")])
+@pytest.mark.asyncio
+async def test_fractional_minutes_are_rejected_not_cut(
+    monkeypatch: pytest.MonkeyPatch, value: float
+) -> None:
+    """A service call may skip the step; a part minute is refused, not cut.
+
+    The core service handler checks only the bounds, so 7.9 reaches the entity
+    (``nan`` passes the bounds too). Cutting it to 7 would store an interval
+    nobody asked for; the entity raises and stores nothing instead.
+    """
+    coord = _coordinator(monkeypatch, account=7200, floor=60)
+    entity = _number(coord)
+
+    with pytest.raises(ServiceValidationError) as err:
+        await async_set_value(entity, value)
+
+    assert err.value.translation_key == "poll_interval_not_whole_minutes"
+    assert err.value.translation_placeholders == {"value": str(value)}
+    assert _OPT_INTERVALS not in coord.config_entry.options
+
+
+@pytest.mark.asyncio
+async def test_whole_minutes_as_float_are_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The service sends floats; 7.0 is a whole number of minutes."""
+    coord = _coordinator(monkeypatch, account=7200, floor=60)
+
+    await async_set_value(_number(coord), 7.0)
+
+    assert coord.config_entry.options[_OPT_INTERVALS] == {_TRACKER: 420}
 
 
 @pytest.mark.asyncio

@@ -1030,6 +1030,9 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "poll_interval_not_whole_minutes": {
+      "message": "The location poll interval must be a whole number of minutes; {value} is not."
     }
   },
   "system_health": {

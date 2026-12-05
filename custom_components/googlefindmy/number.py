@@ -25,12 +25,14 @@ Design notes
 from __future__ import annotations
 
 import logging
+import math
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.number import NumberEntityDescription, NumberMode
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTime
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -161,7 +163,20 @@ class GoogleFindMyPollIntervalNumber(GoogleFindMyDeviceEntity, NumberEntity):
         }
 
     async def async_set_native_value(self, value: float) -> None:
-        """Store ``value`` minutes as the tracker's own poll interval."""
+        """Store ``value`` minutes as the tracker's own poll interval.
+
+        Home Assistant checks only the bounds, not ``native_step``: a service
+        call may send 7.9 or ``nan``. Such a value is rejected instead of cut
+        to whole minutes, so the stored interval is always the one asked for.
+        """
+        if not math.isfinite(value) or not float(value).is_integer():
+            raise ServiceValidationError(
+                f"The location poll interval must be a whole number of minutes; "
+                f"{value} is not.",
+                translation_domain=DOMAIN,
+                translation_key="poll_interval_not_whole_minutes",
+                translation_placeholders={"value": str(value)},
+            )
         self.coordinator.async_set_tracker_poll_interval(
             self.device_id, poll_interval_min_to_s(int(value))
         )

@@ -1030,6 +1030,9 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "poll_interval_not_whole_minutes": {
+      "message": "El intervalo de sondeo de ubicación debe ser un número entero de minutos; {value} no lo es."
     }
   },
   "system_health": {
