@@ -3,6 +3,7 @@ import asyncio
 import time
 from collections import deque
 from collections.abc import Coroutine
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,6 +18,11 @@ from custom_components.googlefindmy.coordinator import (
 # tracker in them is turned on; without a stored choice none would be polled.
 pytestmark = pytest.mark.usefixtures("automatic_polling_on")
 from tests.helpers.poll_wake import install_wake_recorder
+
+if TYPE_CHECKING:
+    from tests.helpers.uptime_clock import UptimeClock
+
+pytest_plugins = ("tests.helpers.uptime_clock",)
 
 
 class _DummyCache:
@@ -119,7 +125,9 @@ def _prime_cached_devices(
 
 @pytest.mark.asyncio
 async def test_prediction_holds_back_only_its_tracker(
-    coordinator: GoogleFindMyCoordinator, monkeypatch: pytest.MonkeyPatch
+    coordinator: GoogleFindMyCoordinator,
+    monkeypatch: pytest.MonkeyPatch,
+    uptime_clock: UptimeClock,
 ) -> None:
     """An imminent report holds back its own tracker, not the account cycle.
 
@@ -139,7 +147,7 @@ async def test_prediction_holds_back_only_its_tracker(
     effective_interval = max(
         coordinator.location_poll_interval, coordinator.min_poll_interval
     )
-    coordinator._last_poll_mono = time.monotonic() - effective_interval
+    coordinator._last_poll_mono = uptime_clock.monotonic() - effective_interval
     baseline_polls = sum(
         1 for _, name in coordinator.hass.created if name == f"{DOMAIN}.poll_cycle"
     )
@@ -181,7 +189,7 @@ async def test_prediction_holds_back_only_its_tracker(
     assert asked == ["dev-2"]
 
     # The block ends at the predicted report plus the buffer.
-    now = time.monotonic()
+    now = uptime_clock.monotonic()
     blocks = coordinator._predicted_poll_blocks(now)
     predicted = coordinator._get_predicted_poll_times()["dev-id"]
     assert set(blocks) == {"dev-id"}
@@ -199,7 +207,9 @@ async def test_prediction_holds_back_only_its_tracker(
 
 @pytest.mark.asyncio
 async def test_predictive_overdue_does_not_poll_below_cadence_floor(
-    coordinator: GoogleFindMyCoordinator, monkeypatch: pytest.MonkeyPatch
+    coordinator: GoogleFindMyCoordinator,
+    monkeypatch: pytest.MonkeyPatch,
+    uptime_clock: UptimeClock,
 ) -> None:
     """An overdue prediction must not pull polling below the cadence floor.
 
@@ -220,7 +230,7 @@ async def test_predictive_overdue_does_not_poll_below_cadence_floor(
     interval = coordinator.effective_tracker_poll_interval("dev-id")
     assert coordinator.min_poll_interval < interval
     # Last asked min_poll_interval ago, below its interval: not yet due.
-    anchor = time.monotonic() - coordinator.min_poll_interval
+    anchor = uptime_clock.monotonic() - coordinator.min_poll_interval
     coordinator._poll_anchor_mono["dev-id"] = anchor
     coordinator._poll_last_sent_mono["dev-id"] = anchor
     # The last cycle of the account ran then, too.
@@ -267,7 +277,9 @@ async def test_predictive_overdue_does_not_poll_below_cadence_floor(
 
 @pytest.mark.asyncio
 async def test_predictive_overdue_polls_at_cadence_floor(
-    coordinator: GoogleFindMyCoordinator, monkeypatch: pytest.MonkeyPatch
+    coordinator: GoogleFindMyCoordinator,
+    monkeypatch: pytest.MonkeyPatch,
+    uptime_clock: UptimeClock,
 ) -> None:
     """An overdue prediction does not suppress the poll at the cadence floor.
 
@@ -286,7 +298,9 @@ async def test_predictive_overdue_polls_at_cadence_floor(
     _prime_cached_devices(coordinator, wall_now)
     interval = coordinator.effective_tracker_poll_interval("dev-id")
     # Last asked one interval ago, and at least the floor ago: due now.
-    anchor = time.monotonic() - max(interval, coordinator.tracker_request_floor_s())
+    anchor = uptime_clock.monotonic() - max(
+        interval, coordinator.tracker_request_floor_s()
+    )
     coordinator._poll_anchor_mono["dev-id"] = anchor
     coordinator._poll_last_sent_mono["dev-id"] = anchor
     # The last cycle of the account ran then, too.
