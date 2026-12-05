@@ -2010,11 +2010,12 @@ class PollingOperations(_MixinBase):
         return mapping
 
     def _poll_candidate_schedules(
-        self, devices: list[dict[str, Any]], now: float
+        self, devices: list[dict[str, Any]], now: float, *, with_floor: bool = True
     ) -> tuple[dict[str, dict[str, Any]], list[PollCandidate]]:
         """Return the rows by id and the schedule of each device, in order.
 
-        A device listed twice is kept once, at its first position.
+        A device listed twice is kept once, at its first position. With
+        ``with_floor=False`` the floor after the last attempt is left out.
         """
         anchors = self._poll_schedule_map("_poll_anchor_mono")
         last_sent = self._poll_schedule_map("_poll_last_sent_mono")
@@ -2036,10 +2037,14 @@ class PollingOperations(_MixinBase):
                     device_id=dev_id,
                     anchor=anchors.get(dev_id),
                     interval=float(self.effective_tracker_poll_interval(dev_id)),
-                    last_sent=_latest(last_sent.get(dev_id), post_stamps.get(dev_id)),
+                    last_sent=(
+                        _latest(last_sent.get(dev_id), post_stamps.get(dev_id))
+                        if with_floor
+                        else None
+                    ),
                     # The same floor the guarded request checks, so a tracker
                     # within it is never due and no empty cycle is woken.
-                    floor=float(self.tracker_request_floor_s()),
+                    floor=float(self.tracker_request_floor_s()) if with_floor else 0.0,
                     blocked_until=blocks.get(dev_id),
                     offset=self._poll_start_offset(),
                     started=finite_or_none(
@@ -2048,6 +2053,24 @@ class PollingOperations(_MixinBase):
                 )
             )
         return by_id, candidates
+
+    def _poll_schedule_holds(
+        self, devices: list[dict[str, Any]], now: float
+    ) -> dict[str, float]:
+        """Return when each device's schedule lets it be asked, floor left out.
+
+        The same terms as ``_poll_candidate_schedules`` (due time, start term,
+        predicted block) without the floor after the last attempt: the poll
+        cycle compares this value at a tracker's turn with its value at the
+        start of the cycle, and the floor has its own check in the guarded
+        request.
+        """
+        _by_id, candidates = self._poll_candidate_schedules(
+            devices, now, with_floor=False
+        )
+        return {
+            candidate.device_id: candidate.eligible_at() for candidate in candidates
+        }
 
     def _poll_start_offset(self) -> float:
         """Return the start offset of this account in seconds, 0.0 without one."""
@@ -2725,6 +2748,9 @@ class PollingOperations(_MixinBase):
                 # Trackers whose request was accepted without content. Such an
                 # answer breaks the streak only for a tracker of the open round.
                 cycle_weak_accept_ids: set[str] = set()
+                # Each tracker's schedule hold when the cycle starts; at its
+                # turn a hold that moved later is a reason to skip it.
+                planned_holds = self._poll_schedule_holds(devices, time.monotonic())
                 for idx, dev in enumerate(devices):
                     dev_id = dev["id"]
                     dev_name = dev.get("name", dev_id)
@@ -2752,9 +2778,42 @@ class PollingOperations(_MixinBase):
                         )
                         if pause_s > 0:
                             await asyncio.sleep(pause_s)
+                    # The list was chosen at the wake-up; every await since
+                    # (the pause, earlier trackers' requests) may have changed
+                    # this tracker's switch or schedule: a longer interval, a
+                    # push that moved its anchor, a predicted report. Read
+                    # both live at its turn and skip it without touching its
+                    # anchor when it may no longer be asked. The floor is not
+                    # part of this check: the guarded request below checks it.
+                    # No await between this check and taking the lock below.
+                    if not self.is_automatic_polling_enabled(dev_id):
+                        _LOGGER.debug(
+                            "Sequential poll: skipping %s (%d/%d), automatic "
+                            "location requests were switched off during the cycle",
+                            dev_name,
+                            idx + 1,
+                            len(devices),
+                        )
+                        cycle_skipped_devices += 1
+                        continue
+                    turn_mono = time.monotonic()
+                    hold_now = self._poll_schedule_holds([dev], turn_mono).get(
+                        dev_id, -math.inf
+                    )
+                    if hold_now > turn_mono and hold_now > planned_holds.get(
+                        dev_id, -math.inf
+                    ):
+                        _LOGGER.debug(
+                            "Sequential poll: skipping %s (%d/%d), no longer "
+                            "due under its current schedule",
+                            dev_name,
+                            idx + 1,
+                            len(devices),
+                        )
+                        cycle_skipped_devices += 1
+                        continue
                     # A manual locate of this tracker holds its device lock:
-                    # skip the tracker instead of waiting behind it. No await
-                    # between this check and taking the lock below.
+                    # skip the tracker instead of waiting behind it.
                     lock = self._get_device_lock(dev_id)
                     if lock.locked():
                         _LOGGER.debug(

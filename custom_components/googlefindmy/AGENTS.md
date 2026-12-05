@@ -777,8 +777,9 @@ CLI serve callers outside Home Assistant and are not send sites of the integrati
 A third call fails it, wherever it stands, and so does an alias of the method or a string that names it (`getattr`).
 Each site passes `counts=self._locate_request_counts` and its `kind` (`"auto"` for the poll cycle, `"manual"` for the manual
 locate) to `stamp_on_dispatch`, so the per-tracker request counters see every POST. An automatic send site checks
-`is_automatic_polling_enabled(dev_id)` at the device's turn, not only when the cycle is planned, and skips a
-switched-off tracker without sending; the manual locate does NOT check the switch, because the switch stops only
+`is_automatic_polling_enabled(dev_id)` at the device's turn, not only when the cycle is planned, and again after the
+pause between two devices, with no await between that check and the request; it skips a switched-off tracker without
+sending (pinned by `tests/test_coordinator_automatic_polling.py::test_switch_off_during_the_pause_skips_the_next_tracker`); the manual locate does NOT check the switch, because the switch stops only
 automatic requests. A new send site therefore needs the switch check (if it is automatic), both arguments, and an
 update of that test; one that skips them bypasses the switch or drops out of the counters.
 
