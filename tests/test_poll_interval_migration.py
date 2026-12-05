@@ -237,7 +237,7 @@ async def test_phone_update_does_not_jump_to_300(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("stored", "expected"), [(900, 960), (840, 1800)])
-async def test_phone_migration_threshold_after_a15(
+async def test_phone_migration_threshold_uses_the_converted_account_value(
     hass: Any, stored: int, expected: int
 ) -> None:
     """The formula uses the converted account value, and 900 must be exceeded."""

@@ -12,8 +12,8 @@ state (anchor, time of the last attempt) itself.
 
 A tracker without an anchor (never asked since start, or its stored anchor was
 not a usable number) is due at once, so a new tracker is not starved behind
-trackers that already have a schedule. A floor and a block (for example the
-poll cooldown after a throttled report) still apply to it.
+trackers that already have a schedule. The floor after its last attempt and
+the start offset still apply to it.
 """
 
 from __future__ import annotations
@@ -98,8 +98,8 @@ def eligible_at(
     in the past and no longer counts.
 
     Without a schedule (see ``due_at``) the due term is ``-inf``: the tracker is
-    due at once. The other two terms still count, so a tracker without an
-    anchor that sits in a poll cooldown stays held back until the cooldown ends.
+    due at once. The other terms still count, so a tracker without an anchor
+    stays held back until its floor and the start offset have passed.
     A term that is not a finite number is left out; with none left the result
     is ``-inf``.
     """

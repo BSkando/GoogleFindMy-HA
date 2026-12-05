@@ -412,6 +412,11 @@ to the spacing it really produced (the poll timer started a cycle at the first
 | 300 s | 360 s | unchanged |
 | 3600 s | 3660 s | unchanged |
 
+The table assumes short poll cycles. Before the update the next tick was also
+counted from the end of a cycle, so with cycles of a minute or longer the old
+spacing was longer by about the duration of the cycle, and a tracker can now be
+asked slightly more often than before.
+
 Values below 300 s can no longer be set. An account without a stored value,
 and every new account, uses the new default of 120 minutes; for such an
 existing account the requests per tracker drop from one every 360 s to one

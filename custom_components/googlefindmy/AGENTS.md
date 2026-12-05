@@ -638,10 +638,11 @@ state, but it deliberately does NOT clear the counter; the paragraph after next 
 WITH content clears the counter at its own site as well, so the end-of-cycle rule is the everyday source, not the only
 one. An empty result clears nothing at all any
 more AT THE DEVICE SITE: not the idle BLE tag, not the four pre-accept failures named above. Read that as the narrow
-statement it is. A cycle in which nothing was rejected AND at least one request was not refused clears the count itself, cycle-wide,
+statement it is. A cycle in which nothing was rejected AND at least one request was not refused clears the count itself, cycle-wide
+(an empty answer counts only for a tracker of the open round, because a cycle asks only the trackers due at its wake-up),
 so an idle tag can no longer wipe the rejection a sibling booked in the same pass. The price was measured and accepted with the change, and it is bounded:
 an auth error already on screen is now cleared by the next device-list refresh instead of by the next poll of any
-kind. `DEVICE_LIST_POLL_INTERVAL` is a fixed 300 seconds and no tracker is asked more often than every
+kind. `DEVICE_LIST_POLL_INTERVAL` is a fixed 300 seconds and no tracker is asked automatically more often than every
 `TRACKER_POLL_INTERVAL_MIN_S` (300 s), so the wait is at most one list interval, 300 s, whatever the poll intervals.
 Why the counter is NOT reset from the device-list refresh, written down because two earlier revisions did reset it
 there and each produced its own failure. Revision one cleared it unconditionally: the refresh runs inside the same
@@ -771,7 +772,9 @@ Citations of a FILE (`tests/foo.py`) stay unchecked by design, so renaming a tes
   `tests/test_poll_interval_contract_claims.py` and
   `tests/test_number_poll_interval.py::test_number_bounds_match_floor`.
 * Never derive a protection time or the presence TTL from a tracker's interval. A manual locate is blocked only by a
-  request for the same tracker in flight and by the floor `tracker_request_floor_s()` after its last POST; presence
+  request for the same tracker in flight, by the floor `tracker_request_floor_s()` after its last POST (the button may
+  send earlier once a newer location has arrived, `LOCATE_BUTTON_MIN_AFTER_SEND_S`), by the ignore list and by the
+  push recovery cooldown; presence
   follows the device list. Pinned by `tests/test_coordinator_tracker_guard.py::test_floor_blocks_manual_after_auto_send`,
   `::test_manual_locate_not_blocked_by_other_tracker_cycle` and
   `tests/test_coordinator_per_tracker_interval.py::test_presence_ttl_ignores_tracker_interval`.

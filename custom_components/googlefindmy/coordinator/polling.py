@@ -3985,9 +3985,9 @@ class PollingOperations(_MixinBase):
             finally:
                 # Update scheduling baseline and clear flag, then push end snapshot.
                 # Always advance the poll baseline to prevent high-frequency
-                # forced-poll loops that bypass min_poll_interval.  When push
-                # transport reconnects, push_updated() resets the baseline so
-                # there is no "dead zone" risk.
+                # forced-poll loops that bypass min_poll_interval. The baseline
+                # is the end of the last cycle; the wake-up keeps
+                # device_poll_delay after it.
                 if force and not _any_device_got_data:
                     _LOGGER.debug(
                         "Forced poll returned no data; scheduling retry "
