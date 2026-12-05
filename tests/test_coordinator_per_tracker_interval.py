@@ -584,6 +584,85 @@ async def test_no_due_tracker_keeps_the_auth_streak(
     assert coord._consecutive_transient_auth_failures == 2
 
 
+class _RejectingAPI(_CadenceAPI):
+    """Every request reaches Google and is refused with HTTP 401."""
+
+    async def async_get_device_location(self, dev_id: str, _dev_name: str) -> Any:
+        await super().async_get_device_location(dev_id, _dev_name)
+        raise nova_request_module.NovaAuthError(401, "expired")
+
+
+def _staggered_rejections(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock, count: int
+) -> tuple[GoogleFindMyCoordinator, _FakeClock, Any, float, list[float]]:
+    """``count`` trackers at 300 s, due 100 s apart, every request refused."""
+    rows = [{"id": f"trk-{i}", "name": f"Tag {i}"} for i in range(count)]
+    coord, clock, api, start = _setup(
+        monkeypatch,
+        uptime_clock,
+        _RejectingAPI,
+        devices=rows,
+        own={row["id"]: 300 for row in rows},
+        interval=300,
+    )
+    for i, row in enumerate(rows):
+        coord._poll_anchor_mono[row["id"]] = start - 300.0 + 100.0 * i
+        coord._poll_last_sent_mono[row["id"]] = start - 300.0 + 100.0 * i
+    coord._request_poll_reauth = lambda _exc: None
+    escalated: list[float] = []
+    set_auth_state = coord._set_auth_state
+
+    def _record(**kwargs: Any) -> None:
+        if kwargs.get("failed"):
+            escalated.append(clock.mono - start)
+        set_auth_state(**kwargs)
+
+    coord._set_auth_state = _record
+    return coord, clock, api, start, escalated
+
+
+@pytest.mark.asyncio
+async def test_staggered_rejections_escalate_after_three_rounds(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """(n) Three trackers refused one after the other are one round, not three.
+
+    Each wake-up asks only the tracker due then, so every refusal is a cycle
+    of its own. The streak still counts rounds: the login escalates at the
+    third request of the first tracker (600 s), as it did when one cycle asked
+    all three, and not after the third refusal of any tracker (200 s).
+    """
+    coord, clock, api, start, escalated = _staggered_rejections(
+        monkeypatch, uptime_clock, 3
+    )
+
+    await _run_ticks(coord, clock, _grid(start, start + 550.0))
+    assert [dev for dev, _ in api.calls] == ["trk-0", "trk-1", "trk-2"] * 2
+    assert coord._consecutive_transient_auth_failures == 2
+    assert escalated == []
+
+    await _run_ticks(coord, clock, _grid(start + 560.0, start + 700.0))
+    assert len(escalated) == 1
+    assert 600.0 <= escalated[0] < 700.0
+    assert coord._consecutive_transient_auth_failures == 3
+
+
+@pytest.mark.asyncio
+async def test_one_tracker_still_counts_each_cycle(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """(o) With one tracker a round is a cycle: refusals 1, 2, 3 escalate."""
+    coord, clock, api, start, escalated = _staggered_rejections(
+        monkeypatch, uptime_clock, 1
+    )
+
+    await _run_ticks(coord, clock, _grid(start, start + 700.0))
+
+    assert [dev for dev, _ in api.calls] == ["trk-0"] * 3
+    assert len(escalated) == 1
+    assert 600.0 <= escalated[0] < 700.0
+
+
 @pytest.mark.asyncio
 async def test_manual_locate_stays_allowed(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock

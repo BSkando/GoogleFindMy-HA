@@ -136,6 +136,7 @@ class _MixinBase:
     _force_device_list_refresh: bool
     _fcm_defer_started_mono: float
     _consecutive_transient_auth_failures: int
+    _transient_auth_round: set[str]
     _last_transient_auth_error: str | None
     # Structured, redaction-safe record of the most recent reauth trigger (FIX 3).
     _reauth_reason: ReauthReason | None

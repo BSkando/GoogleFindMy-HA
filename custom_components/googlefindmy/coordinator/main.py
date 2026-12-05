@@ -244,8 +244,10 @@ _COOLDOWN_MIN_HIGH_TRAFFIC_S = 5 * 60  # 5 minutes
 
 # Maximum consecutive transient auth failures before triggering reauth.
 # Transient failures (401 after token refresh) may self-heal as Google's
-# backend propagates the refreshed token. We give it 3 poll cycles before
-# asking the user to re-authenticate.
+# backend propagates the refreshed token. We give it 3 rounds before asking
+# the user to re-authenticate; a round ends when a tracker that already
+# rejected in it rejects again (``_extend_transient_auth_round``), so staggered
+# per-tracker wake-ups count like one account-wide poll cycle did.
 _MAX_TRANSIENT_AUTH_FAILURES = 3
 
 # Guardrails for owner-driven locate cooldown
@@ -838,7 +840,7 @@ class GoogleFindMyCoordinator(
         # Presence smoothing (TTL):
         # - Per-device "last seen in full list" timestamp (monotonic)
         # - Cold-start marker: timestamp of last non-empty list (monotonic)
-        # - Presence TTL in seconds (derived from poll interval, min 120s)
+        # - Presence TTL in seconds (twice the device list refresh, min 120s)
         self._present_last_seen: dict[str, float] = {}
         self._last_nonempty_wall: float = 0.0
         self._presence_ttl_s: int = 120
@@ -1117,6 +1119,9 @@ class GoogleFindMyCoordinator(
         # Google's backend is temporarily slow to propagate refreshed tokens.
         self._consecutive_transient_auth_failures: int = 0
         self._last_transient_auth_error: str | None = None
+        # Trackers rejected since the streak was last raised; one round of
+        # requests counts once (``_extend_transient_auth_round``).
+        self._transient_auth_round: set[str] = set()
 
         # FIX 3: structured, redaction-safe record of the most recent reauth
         # trigger, mirrored into diagnostics so the reason is visible without a

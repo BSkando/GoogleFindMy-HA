@@ -1617,8 +1617,8 @@ class PollingOperations(_MixinBase):
                 # This branch proves the ACCOUNT token; the counter counts the
                 # action RPC accepting that same token, and the two are not the
                 # same claim. Worse, they run on different clocks:
-                # `DEVICE_LIST_POLL_INTERVAL` is a fixed 300 s while the poll
-                # interval is an option between 60 s and 3600 s. Zeroing a
+                # `DEVICE_LIST_POLL_INTERVAL` is a fixed 300 s while each
+                # tracker's interval runs from 300 s to 86400 s. Zeroing a
                 # per-cycle counter from this cadence produced one of two errors
                 # at every ratio, both found in review and both pinned as tests
                 # now: at a long poll interval the refresh cleared the count
@@ -2236,6 +2236,35 @@ class PollingOperations(_MixinBase):
             ],
         }
 
+    def _extend_transient_auth_round(self, rejecting_ids: set[str]) -> bool:
+        """Add ``rejecting_ids`` to the open round; False if a new round starts.
+
+        A cycle asks only the trackers due at its wake-up, often one. Raising
+        the streak per cycle would make three trackers rejected one after the
+        other worth three cycles, and an expired login would escalate within
+        minutes instead of after three requests of the same tracker. A round
+        therefore ends when a tracker that was already rejected in it is
+        rejected again; a cycle whose trackers are all new to the round only
+        joins it. With no streak (it was cleared) or no open round, every
+        rejection starts one. For one tracker, or for trackers asked in the
+        same cycle, a round is a cycle as before.
+        """
+        current = getattr(self, "_transient_auth_round", None)
+        if (
+            not isinstance(current, set)
+            or not current
+            or self._consecutive_transient_auth_failures <= 0
+            or current & rejecting_ids
+        ):
+            return False
+        current |= rejecting_ids
+        _LOGGER.debug(
+            "Poll cycle booked a credential rejection into the open round "
+            "(%d tracker(s) so far).",
+            len(current),
+        )
+        return True
+
     def next_automatic_poll_utc(self, device_id: str) -> datetime | None:
         """Return when ``device_id`` may next be asked automatically, in UTC.
 
@@ -2645,6 +2674,9 @@ class PollingOperations(_MixinBase):
                 # See the timeout branch below for why a rejection cannot simply
                 # be overwritten.
                 independent_error: Exception | None = None
+                # Trackers that booked a rejection in this cycle; the verdict
+                # after the loop compares them with the current round.
+                cycle_rejecting_ids: set[str] = set()
                 for idx, dev in enumerate(devices):
                     dev_id = dev["id"]
                     dev_name = dev.get("name", dev_id)
@@ -3411,6 +3443,7 @@ class PollingOperations(_MixinBase):
                                 # only fires when NO device rejected, so an idle sibling
                                 # cannot clear what this device just booked.
                                 cycle_booked_transient_auth = True
+                                cycle_rejecting_ids.add(dev_id)
 
                                 # No count in this message on purpose: the streak is
                                 # raised after the loop, so any number printed here would
@@ -3633,10 +3666,15 @@ class PollingOperations(_MixinBase):
                     cycle_polled_devices,
                     cycle_skipped_devices,
                 )
-                if cycle_booked_transient_auth and not cycle_content_proofs:
-                    # The cycle rejected and held no proof to the contrary, so the
-                    # streak grows by exactly one and the threshold is judged once,
-                    # with every sibling already asked.
+                if (
+                    cycle_booked_transient_auth
+                    and not cycle_content_proofs
+                    and not self._extend_transient_auth_round(cycle_rejecting_ids)
+                ):
+                    # The cycle rejected and held no proof to the contrary, and
+                    # it starts a new round (``_extend_transient_auth_round``), so
+                    # the streak grows by exactly one and the threshold is judged
+                    # once, with every sibling already asked.
                     #
                     # `not cycle_content_proofs` is the part that makes the verdict
                     # independent of device order. A location WITH content clears
@@ -3645,6 +3683,7 @@ class PollingOperations(_MixinBase):
                     # cycle actually holds, and whether it did would depend on
                     # which device answered first.
                     self._consecutive_transient_auth_failures += 1
+                    self._transient_auth_round = set(cycle_rejecting_ids)
                     if (
                         self._consecutive_transient_auth_failures
                         >= _MAX_TRANSIENT_AUTH_FAILURES
@@ -3777,11 +3816,10 @@ class PollingOperations(_MixinBase):
                 #
                 # Do NOT lean on the device list to catch this one layer up -- it
                 # is a different RPC (`nbe_list_devices`) on its own clock:
-                # DEVICE_LIST_POLL_INTERVAL is a fixed 300 s while the poll
-                # interval is configurable between 60 and 3600 s. Below 300 s most
-                # cycles reuse the cached list without calling it at all; at the
-                # default of 300 s it is refreshed in nearly every cycle. The
-                # first reason stands on its own either way.
+                # DEVICE_LIST_POLL_INTERVAL is a fixed 300 s, checked on the
+                # coordinator tick, while a cycle starts at the wake-up of a due
+                # tracker (300 s to 86400 s per tracker), so most cycles reuse
+                # the cached list. The first reason stands on its own either way.
                 #
                 # Read the check for exactly what it tests. The equality is over
                 # the SUM, so a cycle in which one tracker was rejected and every
