@@ -421,7 +421,8 @@ Values below 300 s can no longer be set. An account without a stored value,
 and every new account, uses the new default of 120 minutes; for such an
 existing account the requests per tracker drop from one every 360 s to one
 every 7200 s. Every Android phone listed without a canonical ID whose automatic
-polling is on gets its previous spacing as its own value: the smallest multiple
+polling is on gets its previous spacing, counted without the duration of a
+poll cycle, as its own value: the smallest multiple
 of the converted account interval above 15 minutes (a stored account interval
 of 5 min gives 18 min, 10 min gives 22 min, 14 min gives 30 min, 15 min gives
 16 min, 60 min gives 61 min). Phones whose automatic polling is off follow the

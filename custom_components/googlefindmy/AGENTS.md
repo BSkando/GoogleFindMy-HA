@@ -773,7 +773,7 @@ Citations of a FILE (`tests/foo.py`) stay unchecked by design, so renaming a tes
   `tests/test_number_poll_interval.py::test_number_bounds_match_floor`.
 * Never derive a protection time or the presence TTL from a tracker's interval. A manual locate is blocked only by a
   request for the same tracker in flight, by the floor `tracker_request_floor_s()` after its last POST (the button may
-  send earlier once a newer location has arrived, `LOCATE_BUTTON_MIN_AFTER_SEND_S`), by the ignore list and by the
+  send earlier when the last report is older than that POST, `LOCATE_BUTTON_MIN_AFTER_SEND_S`), by the ignore list and by the
   push recovery cooldown; presence
   follows the device list. Pinned by `tests/test_coordinator_tracker_guard.py::test_floor_blocks_manual_after_auto_send`,
   `::test_manual_locate_not_blocked_by_other_tracker_cycle` and
