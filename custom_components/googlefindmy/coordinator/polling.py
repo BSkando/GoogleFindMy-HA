@@ -77,6 +77,7 @@ from ..NovaApi.nova_request import (
     NovaAuthPermanentError,
     is_credential_rejection,
 )
+from ..phone_identity import is_phone_id
 from ..ProtoDecoders import decoder
 from ..SpotApi.GetEidInfoForE2eeDevices.get_eid_info_request import (
     SpotApiEmptyResponseError,
@@ -1367,14 +1368,18 @@ class PollingOperations(_MixinBase):
         )
 
     def force_poll_due(self) -> None:
-        """Force the next poll to be due immediately (no private access required externally)."""
-        effective_interval = max(self.location_poll_interval, self.min_poll_interval)
-        # Move the baseline back so that (now - _last_poll_mono) >= effective_interval
-        self._last_poll_mono = time.monotonic() - float(effective_interval)
-        # Every tracker runs on its own schedule: without an anchor it is due at
-        # once and is anchored again at its next attempt. The floor after the
-        # last attempt still applies.
-        self._poll_schedule_map("_poll_anchor_mono").clear()
+        """Make every tracker due at once (no private access required externally).
+
+        Every tracker runs on its own schedule: without an anchor it is due at
+        once and is anchored again at its next attempt. Three limits stay: the
+        floor after the last attempt, ``device_poll_delay`` after the end of
+        the last cycle (``_last_poll_mono`` is left as it is), and a phone row
+        without a canonical ID keeps its anchor, so it is not asked before its
+        class interval, as before the schedule per tracker.
+        """
+        anchors = self._poll_schedule_map("_poll_anchor_mono")
+        for dev_id in [d for d in anchors if not is_phone_id(d)]:
+            del anchors[dev_id]
         self._async_rearm_poll_wake()
 
     # ---------------------------- HA Coordinator ----------------------------

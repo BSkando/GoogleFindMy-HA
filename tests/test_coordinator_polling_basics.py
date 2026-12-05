@@ -31,7 +31,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from custom_components.googlefindmy.const import DOMAIN
+from custom_components.googlefindmy.const import DOMAIN, PHONE_ID_PREFIX
 from custom_components.googlefindmy.coordinator.helpers.stats import (
     ApiStatus,
     FcmStatus,
@@ -489,19 +489,19 @@ class TestNotePushTransportProblem:
 
 
 class TestForcePollDue:
-    """B1: backshift baseline by effective interval."""
+    """Every tracker due at once; cycle end and phone anchors are kept."""
 
-    def test_backshifts_last_poll_mono(self, coord: PollingStub) -> None:
-        coord.location_poll_interval = 90
-        coord.min_poll_interval = 60
+    def test_keeps_the_end_of_the_last_cycle(self, coord: PollingStub) -> None:
+        coord._last_poll_mono = 1234.5
         coord.force_poll_due()
-        # _last_poll_mono = now - max(90, 60) = now - 90.
-        elapsed_since_baseline = time.monotonic() - coord._last_poll_mono
-        assert elapsed_since_baseline >= 90 - 0.5  # tolerate skew
+        # The gap of ``device_poll_delay`` after the last cycle still holds.
+        assert coord._last_poll_mono == 1234.5
 
-    def test_uses_min_when_location_smaller(self, coord: PollingStub) -> None:
-        coord.location_poll_interval = 10
-        coord.min_poll_interval = 60
+    def test_clears_tracker_anchors_and_keeps_phone_anchors(
+        self, coord: PollingStub
+    ) -> None:
+        phone = f"{PHONE_ID_PREFIX}basics"
+        anchors = coord._poll_schedule_map("_poll_anchor_mono")
+        anchors.update({"trk-a": 10.0, phone: 20.0})
         coord.force_poll_due()
-        elapsed_since_baseline = time.monotonic() - coord._last_poll_mono
-        assert elapsed_since_baseline >= 60 - 0.5
+        assert coord._poll_schedule_map("_poll_anchor_mono") == {phone: 20.0}

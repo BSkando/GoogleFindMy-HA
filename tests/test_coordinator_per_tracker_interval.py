@@ -741,6 +741,37 @@ async def test_manual_locate_stays_allowed(
 
 
 @pytest.mark.asyncio
+async def test_force_poll_due_keeps_the_phone_interval_and_the_cycle_gap(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """``force_poll_due`` right after a cycle: the tracker is asked again only
+    ``device_poll_delay`` after that cycle ended, the phone row without a
+    canonical ID not before its class interval of 900 s.
+    """
+    coord, clock, api, start = _setup(
+        monkeypatch,
+        uptime_clock,
+        _PostFirstAPI,
+        devices=[_TRACKER_ROW, _PHONE_ROW],
+        own={"trk-a": 3600},
+    )
+
+    await _refresh_at(coord, clock, start)
+    assert [dev for dev, _ in api.calls] == ["trk-a", _PHONE_ID]
+    cycle_end = coord._last_poll_mono
+    phone_first = coord._locate_requested_mono[_PHONE_ID]
+
+    coord.force_poll_due()
+    await _run_ticks(coord, clock, _grid(cycle_end, start + 700.0))
+
+    tracker_times = [t for dev, t in api.calls if dev == "trk-a"]
+    assert len(tracker_times) >= 2
+    assert tracker_times[1] >= cycle_end + coord.device_poll_delay - _TOLERANCE_S
+    phone_times = [t for dev, t in api.calls if dev == _PHONE_ID]
+    assert phone_times == [phone_first]
+
+
+@pytest.mark.asyncio
 async def test_duplicate_row_is_asked_once(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
 ) -> None:

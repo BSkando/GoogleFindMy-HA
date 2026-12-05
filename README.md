@@ -354,6 +354,10 @@ up. Setting the number does not reload the integration. Examples: 5 min is
   Google's answer (about 30 s when no finder is nearby) plus the device poll
   delay.
 - A location update in between (push or manual locate) restarts the interval.
+- One exception: when the push channel comes back after an outage, every
+  tracker is asked once at once, as before, still not within 5 minutes of
+  its last request; an Android phone listed without a canonical ID keeps
+  its interval.
 - The lowest value is 5 minutes. Away from your own phone, new locations come
   only from finder devices, and after an hour of continuous requests Google
   hands out a new finder report for a tracker at most every 5 minutes (`high_traffic`)
