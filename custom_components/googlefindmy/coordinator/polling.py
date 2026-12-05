@@ -4047,8 +4047,18 @@ class PollingOperations(_MixinBase):
                 # would then hold the tick off for good, and with it the device
                 # list, the presence and the button release.
                 # ``getattr``: coordinators built in tests may have no data yet.
-                if end_snapshot != getattr(self, "data", None):
+                # Like that method (and ``push_updated``), a cycle without an
+                # error marks the data as current again after a failed tick;
+                # a cycle with one leaves that to ``async_set_update_error``.
+                snapshot_changed = end_snapshot != getattr(self, "data", None)
+                success_restored = not last_exception and not getattr(
+                    self, "last_update_success", True
+                )
+                if snapshot_changed:
                     self.data = end_snapshot
+                if success_restored:
+                    self.last_update_success = True
+                if snapshot_changed or success_restored:
                     self.async_update_listeners()
                 self._schedule_eid_resolver_refresh()
                 if last_exception:

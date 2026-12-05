@@ -609,6 +609,33 @@ async def test_cycle_end_notifies_only_on_change(
 
 
 @pytest.mark.asyncio
+async def test_cycle_end_marks_data_current_after_failed_tick(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """(m2) After a failed tick a clean cycle makes the entities available again.
+
+    Before, the cycle end called ``async_set_updated_data``, which also set
+    ``last_update_success``. With an unchanged snapshot the end still notifies
+    once, because availability follows that flag.
+    """
+    coord, clock, api, start = _setup(
+        monkeypatch, uptime_clock, devices=[_A], own={"trk-a": 300}
+    )
+    await _tick(coord, clock)
+    await _fire_wakes(coord, clock, start, inclusive=True)
+    notified: list[float] = []
+    coord.async_update_listeners = lambda: notified.append(clock.mono)
+
+    coord.last_update_success = False
+    await _fire_wakes(coord, clock, start + 310.0, inclusive=True)
+
+    assert len(api.calls) == 2
+    assert coord.last_update_success is True
+    # Two for the tracker's device lock, one from the cycle end.
+    assert len(notified) == 3
+
+
+@pytest.mark.asyncio
 async def test_core_tick_model_matches_the_core(
     hass: Any, use_real_homeassistant_modules: None
 ) -> None:
