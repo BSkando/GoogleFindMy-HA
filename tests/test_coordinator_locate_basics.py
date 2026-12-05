@@ -16,7 +16,7 @@ import asyncio
 import logging
 import math
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -51,6 +51,11 @@ from custom_components.googlefindmy.SpotApi.spot_request import (
 )
 from tests.helpers.config_entries_stub import make_config_entry
 from tests.helpers.locate_mixin_stub import LocateStub
+
+if TYPE_CHECKING:
+    from tests.helpers.uptime_clock import UptimeClock
+
+pytest_plugins = ("tests.helpers.uptime_clock",)
 
 # Every tracker stop carries a fresh request UUID (R-8); pinned to one value so
 # the tests can name it. The cached play UUID is never sent with a stop (R-9).
@@ -148,6 +153,14 @@ class TestGetDeviceLock:
         assert first is second
 
 
+def _install_fixed_clock(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock, value: float
+) -> None:
+    """Install a fixed clock on the modules the uptime clock fixture moves."""
+    for module in uptime_clock.modules:
+        monkeypatch.setattr(module, "time", _FixedMonotonic(value))
+
+
 class TestCanRequestLocation:
     """Exercise ``can_request_location`` branches."""
 
@@ -174,24 +187,26 @@ class TestCanRequestLocation:
         assert coord.can_request_location("dev-1") is False
 
     def test_floor_after_post_blocked(
-        self, coord: LocateStub, monkeypatch: pytest.MonkeyPatch
+        self,
+        coord: LocateStub,
+        monkeypatch: pytest.MonkeyPatch,
+        uptime_clock: UptimeClock,
     ) -> None:
-        monkeypatch.setattr(
-            "custom_components.googlefindmy.coordinator.locate.time.monotonic",
-            lambda: 1299.9,
-        )
-        coord._locate_requested_mono = {"dev-1": 1000.0}
+        start = uptime_clock.start
+        _install_fixed_clock(monkeypatch, uptime_clock, start + 299.9)
+        coord._locate_requested_mono = {"dev-1": start}
         assert coord.can_request_location("dev-1") is False
 
     def test_old_cooldown_fields_no_longer_block(
-        self, coord: LocateStub, monkeypatch: pytest.MonkeyPatch
+        self,
+        coord: LocateStub,
+        monkeypatch: pytest.MonkeyPatch,
+        uptime_clock: UptimeClock,
     ) -> None:
         # The poll cooldown is still written by dead code only; nothing reads it.
-        monkeypatch.setattr(
-            "custom_components.googlefindmy.coordinator.locate.time.monotonic",
-            lambda: 100.0,
-        )
-        coord._device_poll_cooldown_until["dev-1"] = 200.0
+        start = uptime_clock.start
+        _install_fixed_clock(monkeypatch, uptime_clock, start)
+        coord._device_poll_cooldown_until["dev-1"] = start + 100.0
         assert coord.can_request_location("dev-1") is True
 
     def test_all_clear_allows(
@@ -204,13 +219,14 @@ class TestCanRequestLocation:
         assert coord.can_request_location("dev-1") is True
 
     def test_floor_released_allows(
-        self, coord: LocateStub, monkeypatch: pytest.MonkeyPatch
+        self,
+        coord: LocateStub,
+        monkeypatch: pytest.MonkeyPatch,
+        uptime_clock: UptimeClock,
     ) -> None:
-        monkeypatch.setattr(
-            "custom_components.googlefindmy.coordinator.locate.time.monotonic",
-            lambda: 1300.0,
-        )
-        coord._locate_requested_mono = {"dev-1": 1000.0}
+        start = uptime_clock.start
+        _install_fixed_clock(monkeypatch, uptime_clock, start + 300.0)
+        coord._locate_requested_mono = {"dev-1": start}
         assert coord.can_request_location("dev-1") is True
 
 
