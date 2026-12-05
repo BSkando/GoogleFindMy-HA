@@ -2277,6 +2277,20 @@ class PollingOperations(_MixinBase):
         )
         return True
 
+    def _weak_accept_breaks_round(self, weak_accept_ids: set[str]) -> bool:
+        """Return True if empty answers of ``weak_accept_ids`` break the streak.
+
+        With no open round every accepted request breaks it, as before the
+        rounds; with an open round only an answer of a tracker in it does
+        (``_extend_transient_auth_round``). Read through ``getattr`` like the
+        other round sites, so a coordinator without the field counts as one
+        without an open round.
+        """
+        current = getattr(self, "_transient_auth_round", None)
+        if not isinstance(current, set) or not current:
+            return True
+        return bool(current & weak_accept_ids)
+
     def next_automatic_poll_utc(self, device_id: str) -> datetime | None:
         """Return when ``device_id`` may next be asked automatically, in UTC.
 
@@ -3739,9 +3753,15 @@ class PollingOperations(_MixinBase):
                 elif cycle_accepted_requests and (
                     cycle_content_proofs
                     or self._consecutive_transient_auth_failures <= 0
-                    or not self._transient_auth_round
-                    or self._transient_auth_round & cycle_weak_accept_ids
+                    or self._weak_accept_breaks_round(cycle_weak_accept_ids)
                 ):
+                    # `cycle_content_proofs` is behaviour-neutral today and kept
+                    # as an invariant: the content site zeroes the counter inside
+                    # the loop and a rejection raises it only after the loop, so
+                    # `<= 0` already holds whenever a location with content came
+                    # in, and a mutation that drops the term kills no test. It
+                    # states the rule for the day that site-local reset moves.
+                    #
                     # A cycle asks only the trackers due at its wake-up. An empty
                     # answer of a tracker outside the open round says nothing
                     # about the rejected ones: when one cycle asked them all, the
