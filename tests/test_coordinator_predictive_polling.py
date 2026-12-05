@@ -1,4 +1,6 @@
 # tests/test_coordinator_predictive_polling.py
+from __future__ import annotations
+
 import asyncio
 import time
 from collections import deque
