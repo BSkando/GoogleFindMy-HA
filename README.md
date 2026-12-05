@@ -251,9 +251,9 @@ Accessible via the ⚙️ cogwheel button on the main Google Find My Device Inte
 | **Option** | **Default** | **Units** | **Description** |
 | :---: | :---: | :---: | --- |
 | `ignored_devices` | none | - | Devices removed from tracking. Ignoring a device deletes it and its entities from the registries, so restoring it through **Manage ignored devices** reloads the integration to rebuild them. |
-| `location_poll_interval` | 300 | seconds | How often the integration runs a poll cycle for all devices. |
+| `location_poll_interval` | 7200 | seconds | Default interval of automatic location requests for every tracker without its own *Location poll interval*; the form takes it in minutes (5 to 1440). See [Location poll interval per tracker](#location-poll-interval-per-tracker-tracker_poll_intervals) below. |
 | `device_poll_delay` | 5 | seconds | How much time to wait between polling devices during a poll cycle. |
-| `min_poll_interval` | 60 | seconds | Hard lower bound between poll cycles and the manual locate cooldown. |
+| `min_poll_interval` | 60 | seconds | Least time between two requests for the same tracker, manual or automatic; in effect at least 5 minutes. |
 | `allow_history_fallback` | false | toggle | Falls back to Recorder history when no live device tracker state is available. |
 | `enable_stats_entities` | true | toggle | Exposes the "Google Find My Integration" statistics entity (polling status, counters, etc.). |
 | `google_home_filter_enabled` | true | toggle | Enables or disables Google Home device location filtering. |
@@ -272,6 +272,7 @@ Accessible via the ⚙️ cogwheel button on the main Google Find My Device Inte
 | `automatic_polling_disabled` | none | - | Trackers whose *Automatic location polling* switch is off. Written by that per-tracker switch, not edited here; see [Automatic location polling per tracker](#automatic-location-polling-per-tracker-automatic_polling_disabled) below. |
 | `automatic_polling_enabled` | none | - | Trackers whose *Automatic location polling* switch was turned on. Written by that per-tracker switch, not edited here; a tracker in neither list is off. |
 | `automatic_polling_changed_at` | none | - | UTC time of the last change of the *Automatic location polling* switch, per tracker. Written by the switch together with `automatic_polling_disabled` and `automatic_polling_enabled`, not by the user; it dates the periods of a comparison and survives a restart. |
+| `tracker_poll_intervals` | none | seconds | Own location poll interval per tracker. Written by the per-tracker number *Location poll interval*, not edited here; see [Location poll interval per tracker](#location-poll-interval-per-tracker-tracker_poll_intervals) below. |
 
 ### Automatic location polling per tracker (`automatic_polling_disabled`)
 
@@ -334,6 +335,90 @@ the last change, in the integration's options. Removing a tracker from Home
 Assistant does not remove its id from them: if the same tracker comes back, its
 switch keeps its last setting. The ids are deleted together with the integration
 entry.
+
+### Location poll interval per tracker (`tracker_poll_intervals`)
+
+Each tracker has a configuration number **Location poll interval**, in minutes,
+on its device page. It sets how often the integration asks Google for the
+location of that tracker while its *Automatic location polling* switch is on.
+A tracker without its own value uses the account option
+`location_poll_interval` (default 120 minutes); an Android phone that Google
+lists without a canonical ID uses 15 minutes instead. The number shows the
+interval the tracker actually runs on: a value below `min_poll_interval` is
+raised to it, and an older value that is no whole number of minutes is rounded
+up. Setting the number does not reload the integration. Examples: 5 min is
+300 s, 6 min is 360 s, 60 min is 3600 s.
+
+- No interval is shorter than set; each request can be late by the time this
+  account needs for the trackers due before it: up to 65 s per tracker for
+  Google's answer (about 30 s when no finder is nearby) plus the device poll
+  delay.
+- A location update in between (push or manual locate) restarts the interval.
+- The lowest value is 5 minutes. Away from your own phone, new locations come
+  only from finder devices, and after an hour of continuous requests Google
+  hands out a new finder report for a tracker at most every 5 minutes (`high_traffic`)
+  or 10 minutes (`in_all_areas`) (Böttger et al., ["Okay Google, Where's My
+  Tracker?"](https://petsymposium.org/popets/2025/popets-2025-0147.pdf),
+  PoPETs 2025(4), section 4.3.4). A shorter interval would only send more
+  requests.
+- Reports from other people's phones (the finder network) arrive almost only
+  as the answer to a request (same paper, section 4.4.2), so a long interval
+  delays them until the next request.
+- With empty answers (about 30 s each) and a device poll delay of 5 s, one
+  account can keep eight trackers at 300 s. If an account cannot fit all its
+  trackers, the intervals grow.
+- The number has two attributes: `next_automatic_poll`, the UTC time from which
+  the tracker may be asked automatically again (empty while its automatic
+  polling is off), and `last_automatic_interval_s`, the measured time between
+  its last two automatic attempts, in seconds. Both are kept out of the
+  recorder history.
+
+**Locate now.** The button is greyed out only while a location request for
+this tracker is running, for 5 minutes after the last request for this tracker
+reached Google, and while the tracker is considered absent. The 5 minutes apply
+after an automatic request too, and also if it returned no new location: Google
+hands out new finder reports for a tracker at most every 5 to 10 minutes. If
+the configured minimum poll interval is higher, it replaces the 5 minutes. For
+the button of a tracker, the age of the last report shortens the wait: if the
+last request brought a report that was older than 4 minutes, the button is free
+again one minute after the request; otherwise 5 minutes after the time of the
+report, and at most 5 minutes after the request. Phones, the `locate_device`
+action and automatic requests keep the 5 minutes from the request. A press
+without a signed-in user (for example from an automation) also keeps the
+5 minutes; a press through the API with the token of a user (for example from
+Node-RED) counts as a press of that user. Requests for other trackers never
+grey it out, and several trackers can be located at the same time. The
+`locate_device` action follows the same rules without the absence check: while
+a request for this tracker is running or within the 5-minute floor, it sends no
+request, logs a warning and returns at once. Previously, while a manual locate
+for this tracker was running, it waited for it and was then rejected. Before
+this change the button was greyed out during every polling cycle of the
+account, for 60 seconds after a manual locate started and, after a successful
+one, for up to 10 minutes depending on the account interval.
+
+**After updating.** The first start converts the stored account interval once
+to the spacing it really produced (the poll timer started a cycle at the first
+60-second tick after the interval), so the load of an account does not rise:
+
+| Stored before | Interval after | Requests |
+| ---: | ---: | :--- |
+| 60 s | 300 s | −60 % |
+| 120 s | 300 s | −40 % |
+| 241 s | 300 s | unchanged |
+| 300 s | 360 s | unchanged |
+| 3600 s | 3660 s | unchanged |
+
+Values below 300 s can no longer be set. An account without a stored value,
+and every new account, uses the new default of 120 minutes; for such an
+existing account the requests per tracker drop from one every 360 s to one
+every 7200 s. Every Android phone listed without a canonical ID whose automatic
+polling is on gets its previous spacing as its own value: the smallest multiple
+of the converted account interval above 15 minutes (a stored account interval
+of 5 min gives 18 min, 10 min gives 22 min, 14 min gives 30 min, 15 min gives
+16 min, 60 min gives 61 min). Phones whose automatic polling is off follow the
+default of 15 minutes. If a poll cycle of the account took longer than about a
+minute (from about 11 polled devices), such a phone can be asked more often
+than before; with shorter cycles, less often.
 
 ### Map View link expiry (`map_view_token_expiration`)
 
@@ -485,7 +570,7 @@ What that means in practice:
 
 ## Supported devices and functions
 
-- **Device coverage:** Phones, tablets, and compatible Bluetooth trackers in Google's Find Hub network are confirmed to work; a tablet appeared once the Find Hub app was installed on it ([BSkando#224](https://github.com/BSkando/GoogleFindMy-HA/issues/224)). Earbuds and headphones: the integration computes the EIDs of Pixel Buds Pro 2 per component (measured on one pair with firmware 6.144, see `docs/FMDN.md` S3.4.1). On that pair, a live Home Assistant installation matched all five series across different placements of the earbuds, and Bermuda placed the earbuds in a room. With the earbuds in the closed case, the only FMDN frames received from the pair (series 255) were 50-byte extended advertisements, so room tracking in that state needs a Bluetooth proxy that receives extended advertising. Other models have not been confirmed either way. The integration shows the devices that Google's device list returns; Wear OS watches have not shown up in the integration so far ([BSkando#148](https://github.com/BSkando/GoogleFindMy-HA/issues/148), [BSkando#224](https://github.com/BSkando/GoogleFindMy-HA/issues/224)). An Android phone that Google lists without a canonical ID (observed for a phone that appears in a second Google account; measured on one phone, so tablets, watches and other Android devices without a canonical ID are untested) is shown as a device of its own and is reached through its Android ID. The Android ID never appears in an entity, an attribute, a diagnostics download or a log record: the device id is a keyed hash of it (`aphone-…`), so renaming the phone keeps its entities and history, and a phone that reports a new Android ID becomes a new device. Each time such a phone is located, it may show a notification on the phone. The integration therefore asks it automatically, while its *Automatic location polling* switch is on, at most every 900 s (or at the account's polling interval if that is longer), and once after each restart of Home Assistant or reload of the integration; "Locate now" is not held back by that floor. The "Play Sound" and "Stop Sound" buttons appear when Google lists these actions for the phone. The answer to a locate request also carries the phone's battery level and the name of the Wi-Fi network it is connected to; they are shown as the sensors "Battery" and "Wi-Fi network". A phone that Google lists with a canonical ID and that offers the locate action gets the same two sensors in its owner's account. Automatic requests ask it like a tracker, at the account's polling interval: they return the last location the phone reported by itself, not a freshly requested one (5.7 and 21.5 minutes old in a test on one phone), and showed no notification on the phone (two requests). "Locate now" and the services `locate_device` and `locate_external` ask the phone directly with the locate action, and only such a direct request returns the battery level and the Wi-Fi name. If the phone cannot be asked or does not answer in time (for example while the push channel is not ready), the direct request returns no new location and does not fall back to the tracker path; the shown location stays until the next request. Every direct request showed a notification from Google Play services on the phone (a short notice that the device was found, in the language of the phone; only a phone set to German was tested), from the owner's own account as from an account the phone is shared into (three requests on one phone), and so did locating the phone on Google's Find Hub website (once). The two sensors are created with the first direct request, change only with a direct request, and show `unknown` after 7 days without one; to get regular values, call one of the services from an automation of your own and accept the notification. Automatic requests reach the phone only while its *Automatic location polling* switch is on, which is off by default; "Locate now" keeps working. The floor for phones listed without a canonical ID does not apply to this phone. "Play Sound" and "Stop Sound" take the tracker path. A phone with a canonical ID that does not offer the locate action is located like a tracker and does not get these two sensors. After a restart, the two sensors come back once the device list offers the locate action again; while it does not, Home Assistant shows them as no longer provided. A battery level of 0 % is not transmitted, so after such an answer the battery sensor shows `unknown`. The Wi-Fi name is personal data: it is never logged and is redacted from diagnostics, but like the state of any sensor it is stored in the recorder history and the logbook. To keep it out of the history, exclude the entity in your configuration (`recorder:` → `exclude:` → `entities:`). Other devices that Google returns without a canonical ID are skipped. A warning in the Home Assistant log reports how many of them look like trackers or were shown in the previous poll (once per change of that number and again after each reload or restart of the integration); Android devices and listings without device details are logged at debug level instead, so a missing device without that warning needs a debug log to tell why.
+- **Device coverage:** Phones, tablets, and compatible Bluetooth trackers in Google's Find Hub network are confirmed to work; a tablet appeared once the Find Hub app was installed on it ([BSkando#224](https://github.com/BSkando/GoogleFindMy-HA/issues/224)). Earbuds and headphones: the integration computes the EIDs of Pixel Buds Pro 2 per component (measured on one pair with firmware 6.144, see `docs/FMDN.md` S3.4.1). On that pair, a live Home Assistant installation matched all five series across different placements of the earbuds, and Bermuda placed the earbuds in a room. With the earbuds in the closed case, the only FMDN frames received from the pair (series 255) were 50-byte extended advertisements, so room tracking in that state needs a Bluetooth proxy that receives extended advertising. Other models have not been confirmed either way. The integration shows the devices that Google's device list returns; Wear OS watches have not shown up in the integration so far ([BSkando#148](https://github.com/BSkando/GoogleFindMy-HA/issues/148), [BSkando#224](https://github.com/BSkando/GoogleFindMy-HA/issues/224)). An Android phone that Google lists without a canonical ID (observed for a phone that appears in a second Google account; measured on one phone, so tablets, watches and other Android devices without a canonical ID are untested) is shown as a device of its own and is reached through its Android ID. The Android ID never appears in an entity, an attribute, a diagnostics download or a log record: the device id is a keyed hash of it (`aphone-…`), so renaming the phone keeps its entities and history, and a phone that reports a new Android ID becomes a new device. Each time such a phone is located, it may show a notification on the phone. The integration therefore asks it automatically, while its *Automatic location polling* switch is on, by default every 900 s, independent of the account's polling interval, and its schedule is kept across a restart of Home Assistant or a reload of the integration; its own *Location poll interval* can set any value from 5 minutes (see [Location poll interval per tracker](#location-poll-interval-per-tracker-tracker_poll_intervals)). "Locate now" follows the 5-minute floor of every tracker, not this interval. The "Play Sound" and "Stop Sound" buttons appear when Google lists these actions for the phone. The answer to a locate request also carries the phone's battery level and the name of the Wi-Fi network it is connected to; they are shown as the sensors "Battery" and "Wi-Fi network". A phone that Google lists with a canonical ID and that offers the locate action gets the same two sensors in its owner's account. Automatic requests ask it like a tracker, at its location poll interval: they return the last location the phone reported by itself, not a freshly requested one (5.7 and 21.5 minutes old in a test on one phone), and showed no notification on the phone (two requests). "Locate now" and the services `locate_device` and `locate_external` ask the phone directly with the locate action, and only such a direct request returns the battery level and the Wi-Fi name. If the phone cannot be asked or does not answer in time (for example while the push channel is not ready), the direct request returns no new location and does not fall back to the tracker path; the shown location stays until the next request. Every direct request showed a notification from Google Play services on the phone (a short notice that the device was found, in the language of the phone; only a phone set to German was tested), from the owner's own account as from an account the phone is shared into (three requests on one phone), and so did locating the phone on Google's Find Hub website (once). The two sensors are created with the first direct request, change only with a direct request, and show `unknown` after 7 days without one; to get regular values, call one of the services from an automation of your own and accept the notification. Automatic requests reach the phone only while its *Automatic location polling* switch is on, which is off by default; "Locate now" keeps working. The 15-minute default for phones listed without a canonical ID does not apply to this phone. "Play Sound" and "Stop Sound" take the tracker path. A phone with a canonical ID that does not offer the locate action is located like a tracker and does not get these two sensors. After a restart, the two sensors come back once the device list offers the locate action again; while it does not, Home Assistant shows them as no longer provided. A battery level of 0 % is not transmitted, so after such an answer the battery sensor shows `unknown`. The Wi-Fi name is personal data: it is never logged and is redacted from diagnostics, but like the state of any sensor it is stored in the recorder history and the logbook. To keep it out of the history, exclude the entity in your configuration (`recorder:` → `exclude:` → `entities:`). Other devices that Google returns without a canonical ID are skipped. A warning in the Home Assistant log reports how many of them look like trackers or were shown in the previous poll (once per change of that number and again after each reload or restart of the integration); Android devices and listings without device details are logged at debug level instead, so a missing device without that warning needs a debug log to tell why.
 - **Entities created:** Each tracked device exposes a `device_tracker` entity for live location, a binary sensor for connection state, a "Last Seen" timestamp sensor, a "Location status" sensor (`current`, `aging` or `stale` against the stale threshold; right after a Home Assistant restart it can show `unknown` until the restored location is loaded, so an automation on `stale` should also name the previous state), a "Discarded coarse fix" diagnostic sensor (the time of a newer, imprecise fix the accuracy gate discarded), a "Hold state" diagnostic sensor (`none` most of the time, `held` while a single crowd-sourced report that would take the tracker out of its zone is held back, `unconfirmed` while the position shown is a held report that was published after 30 minutes without a further report; see `outlier_hold_enabled`), a Plus Code (Open Location Code) sensor, and a "Ring" event entity (see [Ring event entity](#ring-event-entity)). The "Discarded coarse fix" sensor shows `unknown` most of the time, and that is normal: it has a value only while a discarded fix is newer than the position the tracker shows. The value disappears when a fix that is as new or newer is accepted, when the discarded fix becomes older than `stale_threshold` (default 3900 seconds; the sensor follows at its next update, within about a minute), and when the integration is reloaded, as on a Home Assistant restart, because the discarded fix is kept in memory only. Being a diagnostic entity, it is listed under "Diagnostic" on the device page and is not shown on the auto-generated dashboard. In an automation, a state later than the "Last Seen" sensor means that a newer, but imprecise sighting exists. Entity IDs are derived from the entity name when an entity is created: in the system language for most Latin-script languages, otherwise from the English name. An existing entity keeps its entity ID when the name changes; an entity created for the first time (a new installation or a device that was never added before) gets one from the current name, in English `sensor.*_discarded_coarse_fix`, so one installation can hold both forms. A German installation has neither of them. Look the sensors up by name on the device page. Optional helper entities (statistics, sound trigger button) are added depending on options and device capabilities, and a BLE battery sensor is added when the device is matched to a local Bermuda BLE tracker that reports battery. After a Home Assistant restart, a BLE battery sensor that existed before is created again at setup and shows its last value for up to 7 days after the last BLE sighting; after that it shows `unknown` while the tracker is present and `unavailable` while it is absent.
 - **Device picture:** The main `device_tracker` entity shows Google's product image of the device model as its picture (the Last Location tracker shows none). Home Assistant passes only the image address on; your browser loads the image directly from Google at `lh3.googleusercontent.com`, without signing in. The address belongs to the model, not to your device or account: devices of the same model share it, and it carries no device identifier. Google therefore sees that a browser requested a product image, as with any image hosted by a third party. Only `https` addresses on that host are used; a device without such an address keeps the default icon. The picture appears after the first device list refresh following a restart.
 - **Action support:** Sound playback is available on hardware that exposes the native "Play sound" action within Google's ecosystem.  The integration hides the button on devices that do not advertise support, aligning with [Home Assistant action documentation](https://developers.home-assistant.io/docs/core/integration-quality-scale/rules/docs-supported-functions/).
@@ -494,7 +579,7 @@ What that means in practice:
 
 - **Startup:** The initial device-list refresh runs during setup, while sequential location polling runs in the background so Home Assistant can finish startup before the first location cycle completes. See [Location polling and Home Assistant startup](docs/STARTUP_POLLING.md) when diagnosing "Wrapping up startup" delays.
 - **Snapshot merge semantics:** Push updates from the FCM listener are merged into the coordinator snapshot rather than replacing it. Devices that were not part of a push event keep their previous metadata, which prevents transient gaps in the device tracker registry between full poll cycles. The subentry-device index is rebuilt from the merged snapshot.
-- **Coordinator-driven updates:** Location and metadata are refreshed through Home Assistant's [`DataUpdateCoordinator`](https://developers.home-assistant.io/docs/integration_fetching_data/) with a default 300-second polling interval.  Staggered per-device delays keep API calls within Google's rate limits.
+- **Coordinator-driven updates:** Location and metadata are refreshed through Home Assistant's [`DataUpdateCoordinator`](https://developers.home-assistant.io/docs/integration_fetching_data/): the device list every 300 seconds, and the location of each tracker at its own location poll interval (default 120 minutes, see [Location poll interval per tracker](#location-poll-interval-per-tracker-tracker_poll_intervals)).  Staggered per-device delays keep API calls within Google's rate limits.
 - **Manual refresh:** Call the `googlefindmy.locate_device` action to request fresh data outside the scheduled polling cycle.  The integration debounces requests to avoid repeated queries that would exceed the appropriate polling guidance.
 - **Repair flows:** When authentication expires or Google invalidates API tokens, the integration raises a [Home Assistant repair issue](https://developers.home-assistant.io/docs/core/platform/repairs/) that guides you through reauthentication without removing the config entry.
 
@@ -946,7 +1031,10 @@ same conditions:
    `automatic_polling_changed_at` date each swap. `locate_requests_auto` and
    `locate_requests_manual` count the requests that were actually sent since
    `locate_requests_counted_since`; a restart or reload resets them, and a retry
-   after a server error counts again. `uwt_device_index` tells which events
+   after a server error counts again.
+   Removing a tracker from the integration sets its counters to zero while
+   `locate_requests_counted_since` keeps its value; removing a tracker ends the comparison for it.
+   `uwt_device_index` tells which events
    belong to which row.
 7. Limits: changes of the mode are only seen while Home Assistant receives the
    tracker over Bluetooth; requests from the Find Hub app or other tools are

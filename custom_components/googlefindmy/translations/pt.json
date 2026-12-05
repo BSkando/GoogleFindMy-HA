@@ -47,15 +47,18 @@
       },
       "device_selection": {
         "title": "Configurações de consulta",
-        "description": "Os dispositivos recém-descobertos aparecem desativados e podem ser ativados nas configurações do dispositivo. ",
+        "description": "Os dispositivos recém-descobertos aparecem desativados e podem ser ativados nas configurações do dispositivo. O intervalo de pesquisa predefinido aplica-se a cada rastreador sem intervalo próprio (5–1440 minutos).",
         "data": {
-          "location_poll_interval": "Intervalo(s) de pesquisa de localização",
+          "location_poll_interval": "Intervalo de pesquisa predefinido para rastreadores (min)",
           "device_poll_delay": "Intervalo entre pesquisas do dispositivo",
           "google_home_filter_enabled": "Filtrar dispositivos Google Home",
           "google_home_filter_keywords": "Filtrar palavras-chave (separadas por vírgula)",
           "enable_stats_entities": "Criar entidades estatísticas",
           "map_view_token_expiration": "Ativar a expiração do token de visualização do mapa",
           "map_view_enabled": "Ativar a visualização do mapa"
+        },
+        "data_description": {
+          "location_poll_interval": "Aplica-se a cada rastreador sem intervalo próprio; na página do dispositivo, pode definir um valor próprio para cada rastreador com «Intervalo de pesquisa de localização». O valor mínimo é de 5 minutos: longe do seu próprio telemóvel, um pedido mais frequente raramente traz algo novo, porque a Google limita os relatórios de dispositivos localizadores de um rastreador a um a cada 5 ou 10 minutos. Os relatórios de telemóveis de outras pessoas (a rede de localização) chegam quase só como resposta a um pedido; um intervalo longo atrasa-os até ao pedido seguinte. Nenhum intervalo é mais curto do que o definido; cada pedido pode atrasar-se pelo tempo de que esta conta precisa para os rastreadores que vencem antes dele: até 65 s por rastreador para a resposta da Google (cerca de 30 s quando não há nenhum dispositivo localizador por perto) mais o intervalo entre dispositivos. Uma atualização de localização entretanto (push ou localização manual) reinicia o intervalo. O botão «Localize agora» só fica desativado enquanto decorre um pedido de localização para este rastreador, até 5 minutos depois de o seu último pedido ter chegado à Google, e enquanto o rastreador for considerado ausente. Se a conta não conseguir atender todos os seus rastreadores, os intervalos aumentam; o atributo «Último intervalo automático» mostra o valor medido."
         }
       },
       "select_hub_for_visibility": {
@@ -272,9 +275,9 @@
       },
       "settings": {
         "title": "Opções",
-        "description": "Ajustar definições de localização:\n• Intervalo de sondagem de localização: Frequência de consulta das localizações (60–3600 segundos)\n• Atraso entre sondagens de dispositivos: Intervalo entre pedidos por dispositivo (1–60 segundos)\n• Limite de obsolescência: Após este tempo sem atualizações, o estado do rastreador muda para desconhecido\n\nFiltro Google Home:\n• Ativar para associar deteções de dispositivos Google Home à zona Casa\n• As palavras-chave suportam correspondências parciais (separadas por vírgulas)\n• Exemplo: \"nest\" corresponde a \"Kitchen Nest Mini\"",
+        "description": "Ajustar definições de localização:\n• Intervalo de pesquisa predefinido: Aplica-se a cada rastreador sem intervalo próprio (5–1440 minutos)\n• Atraso entre sondagens de dispositivos: Intervalo entre pedidos por dispositivo (1–60 segundos)\n• Limite de obsolescência: Após este tempo sem atualizações, o estado do rastreador muda para desconhecido\n\nFiltro Google Home:\n• Ativar para associar deteções de dispositivos Google Home à zona Casa\n• As palavras-chave suportam correspondências parciais (separadas por vírgulas)\n• Exemplo: \"nest\" corresponde a \"Kitchen Nest Mini\"",
         "data": {
-          "location_poll_interval": "Intervalo(s) de pesquisa de localização",
+          "location_poll_interval": "Intervalo de pesquisa predefinido para rastreadores (min)",
           "device_poll_delay": "Intervalo entre pesquisas do dispositivo",
           "stale_threshold": "Limite de obsolescência (s)",
           "show_location_age": "Mostrar atributo de idade da localização",
@@ -302,7 +305,8 @@
           "map_view_token_expiration": "Quando ativado, os tokens de visualização do mapa expiram após 1 semana. ",
           "map_view_enabled": "Ativado por predefinição. Quando desativado, os pedidos à vista de mapa são recusados como com um token inválido e as hiperligações dos dispositivos são apagadas. Não renova hiperligações existentes; se uma puder ter sido exposta, use 'Ativar a expiração do token de visualização do mapa' (até duas semanas se já estava ativada).",
           "contributor_mode": "Escolha como seu dispositivo contribui para a rede do Google (todas as áreas por padrão para relatórios de crowdsourcing ou apenas áreas de alto tráfego).",
-          "secrets_extra_watch_paths": "Opcional. Caminhos absolutos adicionais para ficheiros secrets.json que a integração deve monitorizar para deteção automática, um por linha. Deixe vazio para monitorizar apenas os locais predefinidos."
+          "secrets_extra_watch_paths": "Opcional. Caminhos absolutos adicionais para ficheiros secrets.json que a integração deve monitorizar para deteção automática, um por linha. Deixe vazio para monitorizar apenas os locais predefinidos.",
+          "location_poll_interval": "Aplica-se a cada rastreador sem intervalo próprio; na página do dispositivo, pode definir um valor próprio para cada rastreador com «Intervalo de pesquisa de localização». O valor mínimo é de 5 minutos: longe do seu próprio telemóvel, um pedido mais frequente raramente traz algo novo, porque a Google limita os relatórios de dispositivos localizadores de um rastreador a um a cada 5 ou 10 minutos. Os relatórios de telemóveis de outras pessoas (a rede de localização) chegam quase só como resposta a um pedido; um intervalo longo atrasa-os até ao pedido seguinte. Nenhum intervalo é mais curto do que o definido; cada pedido pode atrasar-se pelo tempo de que esta conta precisa para os rastreadores que vencem antes dele: até 65 s por rastreador para a resposta da Google (cerca de 30 s quando não há nenhum dispositivo localizador por perto) mais o intervalo entre dispositivos. Uma atualização de localização entretanto (push ou localização manual) reinicia o intervalo. O botão «Localize agora» só fica desativado enquanto decorre um pedido de localização para este rastreador, até 5 minutos depois de o seu último pedido ter chegado à Google, e enquanto o rastreador for considerado ausente. Se a conta não conseguir atender todos os seus rastreadores, os intervalos aumentam; o atributo «Último intervalo automático» mostra o valor medido."
         }
       },
       "visibility": {
@@ -824,7 +828,15 @@
     },
     "number": {
       "location_poll_interval": {
-        "name": "Location poll interval"
+        "name": "Intervalo de pesquisa de localização",
+        "state_attributes": {
+          "next_automatic_poll": {
+            "name": "Próxima pesquisa automática"
+          },
+          "last_automatic_interval_s": {
+            "name": "Último intervalo automático"
+          }
+        }
       }
     },
     "switch": {

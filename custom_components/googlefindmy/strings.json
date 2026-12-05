@@ -47,15 +47,18 @@
       },
       "device_selection": {
         "title": "Polling Settings",
-        "description": "Newly discovered devices appear disabled and can be enabled in device settings. Configure the general polling parameters:\n• Location poll interval: How often to start a new polling cycle (60–3600 seconds)\n• Device poll delay: Delay between individual device polls within a cycle (1–60 seconds)\n\nGoogle Home filter: Enabled by default with keywords nest/google/home/mini/hub/display/chromecast/speaker. Matches substitute Home zone coordinates for Google/Nest/Chromecast detections and debounce repeated \"home\" updates for 15 minutes. Adjust the keywords here if your devices use different names.",
+        "description": "Newly discovered devices appear disabled and can be enabled in device settings. Configure the general polling parameters:\n• Default location poll interval: Used by every tracker without its own interval (5–1440 minutes)\n• Device poll delay: Delay between individual device polls within a cycle (1–60 seconds)\n\nGoogle Home filter: Enabled by default with keywords nest/google/home/mini/hub/display/chromecast/speaker. Matches substitute Home zone coordinates for Google/Nest/Chromecast detections and debounce repeated \"home\" updates for 15 minutes. Adjust the keywords here if your devices use different names.",
         "data": {
-          "location_poll_interval": "Location poll interval (s)",
+          "location_poll_interval": "Default location poll interval for trackers (min)",
           "device_poll_delay": "Device poll delay (s)",
           "google_home_filter_enabled": "Filter Google Home devices",
           "google_home_filter_keywords": "Filter keywords (comma-separated)",
           "enable_stats_entities": "Create statistics entities",
           "map_view_token_expiration": "Enable map view token expiration",
           "map_view_enabled": "Enable map view"
+        },
+        "data_description": {
+          "location_poll_interval": "Used by every tracker without its own interval; each tracker can set its own value with \"Location poll interval\" on its device page. The lowest value is 5 minutes: away from your own phone, a request more often than that rarely brings anything new, because Google throttles finder reports for a tracker to one every 5 or 10 minutes. Reports from other people's phones (the finder network) arrive almost only as the answer to a request, so a long interval delays them until the next request. No interval is shorter than set; each request can be late by the time this account needs for the trackers due before it: up to 65 s per tracker for Google's answer (about 30 s when no finder is nearby) plus the device poll delay. A location update in between (push or manual locate) restarts the interval. The button \"Locate now\" is greyed out only while a location request for this tracker is running, for up to 5 minutes after the last request for this tracker reached Google, and while the tracker is considered absent. If the account cannot fit all its trackers, the intervals grow; the attribute \"Last automatic interval\" shows the measured value."
         }
       },
       "select_hub_for_visibility": {
@@ -272,9 +275,9 @@
       },
       "settings": {
         "title": "Options",
-        "description": "Adjust location settings:\n• Location poll interval: How often to poll for locations (60–3600 seconds)\n• Device poll delay: Delay between device polls (1–60 seconds)\n• Stale threshold: After this time without updates, tracker state becomes unknown\n\nGoogle Home Filter:\n• Enable to associate detections from Google Home devices with the Home zone\n• Keywords support partial matching (comma-separated)\n• Example: nest matches Kitchen Nest Mini",
+        "description": "Adjust location settings:\n• Default location poll interval: Used by every tracker without its own interval (5–1440 minutes)\n• Device poll delay: Delay between device polls (1–60 seconds)\n• Stale threshold: After this time without updates, tracker state becomes unknown\n\nGoogle Home Filter:\n• Enable to associate detections from Google Home devices with the Home zone\n• Keywords support partial matching (comma-separated)\n• Example: nest matches Kitchen Nest Mini",
         "data": {
-          "location_poll_interval": "Location poll interval (s)",
+          "location_poll_interval": "Default location poll interval for trackers (min)",
           "device_poll_delay": "Device poll delay (s)",
           "stale_threshold": "Stale threshold (s)",
           "show_location_age": "Show location age attribute",
@@ -302,7 +305,8 @@
           "map_view_token_expiration": "When enabled, map view tokens expire after 1 week. When disabled (default), tokens do not expire.",
           "map_view_enabled": "Enabled by default. When disabled, Map View requests are refused like an invalid token and device links are cleared. Does not rotate existing share links; if one may have leaked, use \"Enable map view token expiration\" (allow up to two weeks if it was already on).",
           "contributor_mode": "Choose how your device contributes to Google's network (All areas by default for crowdsourced reporting, or High-traffic areas only).",
-          "secrets_extra_watch_paths": "Optional. Extra absolute paths to secrets.json files the integration should watch for automatic pickup, one per line. Leave empty to watch only the default locations."
+          "secrets_extra_watch_paths": "Optional. Extra absolute paths to secrets.json files the integration should watch for automatic pickup, one per line. Leave empty to watch only the default locations.",
+          "location_poll_interval": "Used by every tracker without its own interval; each tracker can set its own value with \"Location poll interval\" on its device page. The lowest value is 5 minutes: away from your own phone, a request more often than that rarely brings anything new, because Google throttles finder reports for a tracker to one every 5 or 10 minutes. Reports from other people's phones (the finder network) arrive almost only as the answer to a request, so a long interval delays them until the next request. No interval is shorter than set; each request can be late by the time this account needs for the trackers due before it: up to 65 s per tracker for Google's answer (about 30 s when no finder is nearby) plus the device poll delay. A location update in between (push or manual locate) restarts the interval. The button \"Locate now\" is greyed out only while a location request for this tracker is running, for up to 5 minutes after the last request for this tracker reached Google, and while the tracker is considered absent. If the account cannot fit all its trackers, the intervals grow; the attribute \"Last automatic interval\" shows the measured value."
         }
       },
       "visibility": {
@@ -824,7 +828,15 @@
     },
     "number": {
       "location_poll_interval": {
-        "name": "Location poll interval"
+        "name": "Location poll interval",
+        "state_attributes": {
+          "next_automatic_poll": {
+            "name": "Next automatic poll"
+          },
+          "last_automatic_interval_s": {
+            "name": "Last automatic interval"
+          }
+        }
       }
     },
     "switch": {

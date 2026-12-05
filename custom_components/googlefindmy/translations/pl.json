@@ -47,15 +47,18 @@
       },
       "device_selection": {
         "title": "Ustawienia odpytywania",
-        "description": "Nowo wykryte urządzenia pojawiają się jako wyłączone i można je włączyć w ustawieniach urządzenia. Skonfiguruj tutaj ogólne parametry odpytywania:\n• Interwał odpytywania lokalizacji: jak często rozpoczyna się nowy cykl (60–3600 sekund)\n• Opóźnienie między odpytywaniem urządzeń: odstęp między zapytaniami dla poszczególnych urządzeń w cyklu (1–60 sekund)\n\nFiltr Google Home: domyślnie włączony ze słowami kluczowymi nest/google/home/mini/hub/display/chromecast/speaker. Podmienia współrzędne strefy Home dla wykryć Google/Nest/Chromecast i tłumi powtarzające się zgłoszenia \"home\" przez 15 minut. Dostosuj słowa kluczowe tutaj, jeśli urządzenia używają innych nazw.",
+        "description": "Nowo wykryte urządzenia pojawiają się jako wyłączone i można je włączyć w ustawieniach urządzenia. Skonfiguruj tutaj ogólne parametry odpytywania:\n• Domyślny interwał odpytywania: dotyczy każdego lokalizatora bez własnego interwału (5–1440 minut)\n• Opóźnienie między odpytywaniem urządzeń: odstęp między zapytaniami dla poszczególnych urządzeń w cyklu (1–60 sekund)\n\nFiltr Google Home: domyślnie włączony ze słowami kluczowymi nest/google/home/mini/hub/display/chromecast/speaker. Podmienia współrzędne strefy Home dla wykryć Google/Nest/Chromecast i tłumi powtarzające się zgłoszenia \"home\" przez 15 minut. Dostosuj słowa kluczowe tutaj, jeśli urządzenia używają innych nazw.",
         "data": {
-          "location_poll_interval": "Interwał odpytywania lokalizacji (s)",
+          "location_poll_interval": "Domyślny interwał odpytywania dla lokalizatorów (min)",
           "device_poll_delay": "Opóźnienie między odpytywaniem urządzeń (s)",
           "google_home_filter_enabled": "Filtruj urządzenia Google Home",
           "google_home_filter_keywords": "Słowa kluczowe filtra (oddzielone przecinkami)",
           "enable_stats_entities": "Twórz encje statystyczne",
           "map_view_token_expiration": "Włącz wygasanie tokenu widoku mapy",
           "map_view_enabled": "Włącz widok mapy"
+        },
+        "data_description": {
+          "location_poll_interval": "Dotyczy każdego lokalizatora bez własnego interwału; na stronie urządzenia możesz ustawić własną wartość dla każdego lokalizatora za pomocą encji „Interwał odpytywania lokalizacji”. Najmniejsza wartość to 5 minut: z dala od twojego telefonu częstsze zapytanie rzadko przynosi coś nowego, ponieważ Google ogranicza raporty urządzeń wyszukujących dla lokalizatora do jednego co 5 lub 10 minut. Raporty z telefonów innych osób (sieć wyszukiwania) przychodzą niemal wyłącznie jako odpowiedź na zapytanie; długi interwał opóźnia je do następnego zapytania. Żaden interwał nie jest krótszy niż ustawiony; każde zapytanie może się opóźnić o czas, którego to konto potrzebuje na lokalizatory przypadające przed nim: do 65 s na lokalizator na odpowiedź Google (około 30 s, gdy w pobliżu nie ma urządzenia wyszukującego) plus opóźnienie między urządzeniami. Aktualizacja lokalizacji w międzyczasie (push lub ręczna lokalizacja) uruchamia interwał od nowa. Przycisk „Zlokalizuj teraz” jest wyszarzony tylko wtedy, gdy trwa zapytanie o lokalizację tego lokalizatora, do 5 minut po tym, jak jego ostatnie zapytanie dotarło do Google, oraz gdy lokalizator jest uznawany za nieobecny. Jeśli konto nie jest w stanie obsłużyć wszystkich swoich lokalizatorów, interwały się wydłużają; atrybut „Ostatni automatyczny interwał” pokazuje zmierzoną wartość."
         }
       },
       "select_hub_for_visibility": {
@@ -272,9 +275,9 @@
       },
       "settings": {
         "title": "Opcje",
-        "description": "Dostosuj ustawienia lokalizacji:\n• Interwał odpytywania lokalizacji: Jak często pobierać lokalizacje (60–3600 sekund)\n• Opóźnienie między odpytywaniem urządzeń: Przerwa między zapytaniami dla urządzeń (1–60 sekund)\n• Próg nieaktualności: Po tym czasie bez aktualizacji status trackera zmieni się na nieznany\n\nFiltr Google Home:\n• Włącz, aby powiązać wykrycia z urządzeń Google Home ze strefą Dom\n• Słowa kluczowe obsługują częściowe dopasowania (oddzielone przecinkami)\n• Przykład: „nest“ pasuje do „Kitchen Nest Mini“",
+        "description": "Dostosuj ustawienia lokalizacji:\n• Domyślny interwał odpytywania: Dotyczy każdego lokalizatora bez własnego interwału (5–1440 minut)\n• Opóźnienie między odpytywaniem urządzeń: Przerwa między zapytaniami dla urządzeń (1–60 sekund)\n• Próg nieaktualności: Po tym czasie bez aktualizacji status trackera zmieni się na nieznany\n\nFiltr Google Home:\n• Włącz, aby powiązać wykrycia z urządzeń Google Home ze strefą Dom\n• Słowa kluczowe obsługują częściowe dopasowania (oddzielone przecinkami)\n• Przykład: „nest“ pasuje do „Kitchen Nest Mini“",
         "data": {
-          "location_poll_interval": "Interwał odpytywania lokalizacji (s)",
+          "location_poll_interval": "Domyślny interwał odpytywania dla lokalizatorów (min)",
           "device_poll_delay": "Opóźnienie między odpytywaniem urządzeń (s)",
           "stale_threshold": "Próg nieaktualności (s)",
           "show_location_age": "Pokaż atrybut wieku lokalizacji",
@@ -302,7 +305,8 @@
           "map_view_token_expiration": "Po włączeniu tokeny widoku mapy wygasają po 1 tygodniu. Po wyłączeniu (domyślnie) nie wygasają.",
           "map_view_enabled": "Domyślnie włączone. Po wyłączeniu żądania widoku mapy są odrzucane jak przy nieprawidłowym tokenie, a linki urządzeń są usuwane. Nie unieważnia istniejących linków; jeśli link mógł wyciec, użyj 'Włącz wygasanie tokenu widoku mapy' (do dwóch tygodni, jeśli było już włączone).",
           "contributor_mode": "Wybierz, jak urządzenie współpracuje z siecią Google (domyślnie Wszystkie obszary w trybie crowdsourcingu lub tylko obszary o dużym ruchu).",
-          "secrets_extra_watch_paths": "Opcjonalne. Dodatkowe bezwzględne ścieżki do plików secrets.json, które integracja powinna obserwować w celu automatycznego wczytywania, po jednej w wierszu. Pozostaw puste, aby obserwować tylko domyślne lokalizacje."
+          "secrets_extra_watch_paths": "Opcjonalne. Dodatkowe bezwzględne ścieżki do plików secrets.json, które integracja powinna obserwować w celu automatycznego wczytywania, po jednej w wierszu. Pozostaw puste, aby obserwować tylko domyślne lokalizacje.",
+          "location_poll_interval": "Dotyczy każdego lokalizatora bez własnego interwału; na stronie urządzenia możesz ustawić własną wartość dla każdego lokalizatora za pomocą encji „Interwał odpytywania lokalizacji”. Najmniejsza wartość to 5 minut: z dala od twojego telefonu częstsze zapytanie rzadko przynosi coś nowego, ponieważ Google ogranicza raporty urządzeń wyszukujących dla lokalizatora do jednego co 5 lub 10 minut. Raporty z telefonów innych osób (sieć wyszukiwania) przychodzą niemal wyłącznie jako odpowiedź na zapytanie; długi interwał opóźnia je do następnego zapytania. Żaden interwał nie jest krótszy niż ustawiony; każde zapytanie może się opóźnić o czas, którego to konto potrzebuje na lokalizatory przypadające przed nim: do 65 s na lokalizator na odpowiedź Google (około 30 s, gdy w pobliżu nie ma urządzenia wyszukującego) plus opóźnienie między urządzeniami. Aktualizacja lokalizacji w międzyczasie (push lub ręczna lokalizacja) uruchamia interwał od nowa. Przycisk „Zlokalizuj teraz” jest wyszarzony tylko wtedy, gdy trwa zapytanie o lokalizację tego lokalizatora, do 5 minut po tym, jak jego ostatnie zapytanie dotarło do Google, oraz gdy lokalizator jest uznawany za nieobecny. Jeśli konto nie jest w stanie obsłużyć wszystkich swoich lokalizatorów, interwały się wydłużają; atrybut „Ostatni automatyczny interwał” pokazuje zmierzoną wartość."
         }
       },
       "visibility": {
@@ -824,7 +828,15 @@
     },
     "number": {
       "location_poll_interval": {
-        "name": "Location poll interval"
+        "name": "Interwał odpytywania lokalizacji",
+        "state_attributes": {
+          "next_automatic_poll": {
+            "name": "Następne automatyczne odpytanie"
+          },
+          "last_automatic_interval_s": {
+            "name": "Ostatni automatyczny interwał"
+          }
+        }
       }
     },
     "switch": {

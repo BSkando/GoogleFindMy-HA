@@ -10,15 +10,25 @@ from the English one. A language may keep the English word only with an entry
 and a reason in ``ALLOWED_IDENTICAL``.
 
 Each finding is one line: ``MISSING <file> <key>``, ``ENGLISH <file> <key>`` or
-``MISMATCH en/strings <key>``.
+``MISMATCH en/strings <key>``. Keys whose English text changed (``CHANGED_KEYS``)
+are held to the same predicate, and texts that quote numbers of the code
+(``TOLERANCE_KEYS``) must carry each of them in every file:
+``TOLERANCE <file> <key>``.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+
+from custom_components.googlefindmy.const import (
+    LOCATION_REQUEST_TIMEOUT_S,
+    POLL_DEVICE_OUTER_TIMEOUT_S,
+    TRACKER_POLL_INTERVAL_MIN_S,
+)
 
 _ROOT = Path(__file__).resolve().parents[1] / "custom_components" / "googlefindmy"
 
@@ -48,6 +58,32 @@ NEW_KEYS: tuple[str, ...] = (
     "entity.sensor.outlier_hold.state.none",
     "entity.sensor.outlier_hold.state.held",
     "entity.sensor.outlier_hold.state.unconfirmed",
+    "entity.number.location_poll_interval.name",
+    "entity.number.location_poll_interval.state_attributes.next_automatic_poll.name",
+    "entity.number.location_poll_interval.state_attributes.last_automatic_interval_s.name",
+    "config.step.device_selection.data_description.location_poll_interval",
+    "options.step.settings.data_description.location_poll_interval",
+)
+
+# Keys whose English text changed with a feature. The same predicate applies:
+# a language that kept or copied the new English text is reported, so an
+# English copy of a changed text is caught like one of a new text.
+CHANGED_KEYS: tuple[str, ...] = (
+    "config.step.device_selection.data.location_poll_interval",
+    "options.step.settings.data.location_poll_interval",
+    "config.step.device_selection.description",
+    "options.step.settings.description",
+)
+
+# Texts that quote numbers of the code; each language must carry each number.
+TOLERANCE_KEYS: tuple[str, ...] = (
+    "config.step.device_selection.data_description.location_poll_interval",
+    "options.step.settings.data_description.location_poll_interval",
+)
+TOLERANCE_NUMBERS: tuple[str, ...] = (
+    str(POLL_DEVICE_OUTER_TIMEOUT_S),
+    str(LOCATION_REQUEST_TIMEOUT_S),
+    str(TRACKER_POLL_INTERVAL_MIN_S // 60),
 )
 
 # The discovery card title is the account address alone; there is no word to
@@ -109,26 +145,84 @@ def localization_findings(
     return findings
 
 
+def tolerance_findings(
+    files: Mapping[str, Mapping[str, Any]],
+    keys: tuple[str, ...],
+    numbers: tuple[str, ...],
+) -> list[str]:
+    """Return one line per file and key whose text lacks one of ``numbers``.
+
+    A number counts only on its own, so ``5`` is not found inside ``65``.
+    """
+    findings: list[str] = []
+    for key in keys:
+        for name in sorted(files):
+            value = _lookup(files[name], key)
+            if _empty(value) or any(
+                re.search(rf"(?<!\d){re.escape(number)}(?!\d)", value) is None
+                for number in numbers
+            ):
+                findings.append(f"TOLERANCE {name} {key}")
+    return findings
+
+
 def _load(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def test_new_keys_are_localized() -> None:
-    """Every key in NEW_KEYS is translated in every language file."""
+def _language_files() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     translations = _ROOT / "translations"
     others = {
         path.name: _load(path)
         for path in sorted(translations.glob("*.json"))
         if path.name != "en.json"
     }
+    return _load(_ROOT / "strings.json"), _load(translations / "en.json"), others
+
+
+def test_new_keys_are_localized() -> None:
+    """Every key in NEW_KEYS and CHANGED_KEYS is translated in every language file."""
+    strings, english, others = _language_files()
     findings = localization_findings(
-        _load(_ROOT / "strings.json"),
-        _load(translations / "en.json"),
-        others,
-        NEW_KEYS,
-        ALLOWED_IDENTICAL,
+        strings, english, others, NEW_KEYS + CHANGED_KEYS, ALLOWED_IDENTICAL
     )
     assert not findings, "\n".join(findings)
+
+
+def test_tolerance_numbers_in_all_languages() -> None:
+    """The poll interval texts quote 65 s, 30 s and 5 minutes in every file."""
+    strings, english, others = _language_files()
+    files = {"strings.json": strings, "en.json": english, **others}
+    assert TOLERANCE_NUMBERS == ("65", "30", "5")
+    findings = tolerance_findings(files, TOLERANCE_KEYS, TOLERANCE_NUMBERS)
+    assert not findings, "\n".join(findings)
+
+
+def test_tolerance_predicate_reports_a_missing_number() -> None:
+    """Negative path: a text without one of the numbers names file and key."""
+    key = "options.step.settings.data_description.location_poll_interval"
+
+    def tree(text: str) -> dict[str, Any]:
+        return {
+            "options": {
+                "step": {
+                    "settings": {"data_description": {"location_poll_interval": text}}
+                }
+            }
+        }
+
+    files = {
+        "de.json": tree("bis zu sechzig s, rund 30 s, ab 5 min"),
+        "it.json": tree("fino a 65 s, circa 30 s, da 5 min"),
+        "pl.json": tree("do 65 s, około 30 s"),
+        "nl.json": {},
+    }
+
+    assert tolerance_findings(files, (key,), ("65", "30", "5")) == [
+        f"TOLERANCE de.json {key}",
+        f"TOLERANCE nl.json {key}",
+        f"TOLERANCE pl.json {key}",
+    ]
 
 
 def test_predicate_reports_each_kind_of_finding() -> None:

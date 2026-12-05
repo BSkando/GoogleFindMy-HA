@@ -47,15 +47,18 @@
       },
       "device_selection": {
         "title": "Ajustes de sondeo",
-        "description": "Los dispositivos descubiertos recientemente aparecen desactivados y se pueden activar en la configuración del dispositivo. Configura aquí los parámetros generales de sondeo:\n• Intervalo de sondeo de ubicación: con qué frecuencia iniciar un nuevo ciclo de sondeo (60–3600 segundos)\n• Retardo entre sondeos de dispositivos: intervalo entre las consultas de cada dispositivo dentro de un ciclo (1–60 segundos)\n\nFiltro Google Home: activado por defecto con las palabras clave nest/google/home/mini/hub/display/chromecast/speaker. Sustituye las coordenadas de la zona Home para detecciones de Google/Nest/Chromecast y atenúa informes repetidos de \"home\" durante 15 minutos. Ajusta aquí las palabras clave si tus dispositivos usan otros nombres.",
+        "description": "Los dispositivos descubiertos recientemente aparecen desactivados y se pueden activar en la configuración del dispositivo. Configura aquí los parámetros generales de sondeo:\n• Intervalo de sondeo predeterminado: se aplica a cada rastreador sin intervalo propio (5–1440 minutos)\n• Retardo entre sondeos de dispositivos: intervalo entre las consultas de cada dispositivo dentro de un ciclo (1–60 segundos)\n\nFiltro Google Home: activado por defecto con las palabras clave nest/google/home/mini/hub/display/chromecast/speaker. Sustituye las coordenadas de la zona Home para detecciones de Google/Nest/Chromecast y atenúa informes repetidos de \"home\" durante 15 minutos. Ajusta aquí las palabras clave si tus dispositivos usan otros nombres.",
         "data": {
-          "location_poll_interval": "Intervalo de sondeo de ubicación (s)",
+          "location_poll_interval": "Intervalo de sondeo predeterminado para rastreadores (min)",
           "device_poll_delay": "Retardo entre sondeos de dispositivos (s)",
           "google_home_filter_enabled": "Filtrar dispositivos Google Home",
           "google_home_filter_keywords": "Palabras clave del filtro (separadas por comas)",
           "enable_stats_entities": "Crear entidades de estadísticas",
           "map_view_token_expiration": "Activar caducidad del token de la vista de mapa",
           "map_view_enabled": "Activar la vista de mapa"
+        },
+        "data_description": {
+          "location_poll_interval": "Se aplica a cada rastreador sin intervalo propio; en la página del dispositivo puedes fijar un valor propio para cada rastreador con «Intervalo de sondeo de ubicación». El valor mínimo es 5 minutos: lejos de tu propio teléfono, una consulta más frecuente rara vez aporta algo nuevo, porque Google limita los informes de dispositivos de búsqueda de un rastreador a uno cada 5 o 10 minutos. Los informes de teléfonos de otras personas (la red de búsqueda) llegan casi solo como respuesta a una consulta; un intervalo largo los retrasa hasta la siguiente consulta. Ningún intervalo es más corto que el configurado; cada consulta puede retrasarse el tiempo que esta cuenta necesita para los rastreadores que vencen antes: hasta 65 s por rastreador para la respuesta de Google (unos 30 s si no hay ningún dispositivo de búsqueda cerca) más el retardo entre dispositivos. Una actualización de ubicación intermedia (push o localización manual) reinicia el intervalo. El botón «Localizar ahora» solo está desactivado mientras se ejecuta una consulta de ubicación para este rastreador, hasta 5 minutos después de que su última consulta llegara a Google y mientras el rastreador se considere ausente. Si la cuenta no puede atender a todos sus rastreadores, los intervalos se alargan; el atributo «Último intervalo automático» muestra el valor medido."
         }
       },
       "select_hub_for_visibility": {
@@ -272,9 +275,9 @@
       },
       "settings": {
         "title": "Opciones",
-        "description": "Ajustar opciones de localización:\n• Intervalo de sondeo de ubicación: Con qué frecuencia sondear ubicaciones (60–3600 segundos)\n• Retraso de sondeo de dispositivos: Retraso entre sondeos de dispositivos (1–60 segundos)\n• Umbral de obsolescencia: Tras este tiempo sin actualizaciones, el estado del rastreador pasa a desconocido\n\nFiltro Google Home:\n• Activar para asociar detecciones de dispositivos Google Home con la zona Hogar\n• Las palabras clave admiten coincidencia parcial (separadas por comas)\n• Ejemplo: \"nest\" coincide con \"Kitchen Nest Mini\"",
+        "description": "Ajustar opciones de localización:\n• Intervalo de sondeo predeterminado: Se aplica a cada rastreador sin intervalo propio (5–1440 minutos)\n• Retraso de sondeo de dispositivos: Retraso entre sondeos de dispositivos (1–60 segundos)\n• Umbral de obsolescencia: Tras este tiempo sin actualizaciones, el estado del rastreador pasa a desconocido\n\nFiltro Google Home:\n• Activar para asociar detecciones de dispositivos Google Home con la zona Hogar\n• Las palabras clave admiten coincidencia parcial (separadas por comas)\n• Ejemplo: \"nest\" coincide con \"Kitchen Nest Mini\"",
         "data": {
-          "location_poll_interval": "Intervalo de sondeo de ubicación (s)",
+          "location_poll_interval": "Intervalo de sondeo predeterminado para rastreadores (min)",
           "device_poll_delay": "Retardo entre sondeos de dispositivos (s)",
           "stale_threshold": "Umbral de obsolescencia (s)",
           "show_location_age": "Mostrar atributo de antigüedad de la ubicación",
@@ -302,7 +305,8 @@
           "map_view_token_expiration": "Si está activado, los tokens de la vista de mapa caducan tras 1 semana. Si está desactivado (por defecto), no caducan.",
           "map_view_enabled": "Activado por defecto. Si está desactivado, las solicitudes a la vista de mapa se rechazan como con un token inválido y se borran los enlaces de dispositivo. No renueva los enlaces existentes; si uno pudo filtrarse, usa 'Activar caducidad del token de la vista de mapa' (hasta dos semanas si ya estaba activada).",
           "contributor_mode": "Elige cómo contribuye tu dispositivo a la red de Google (Todas las zonas por defecto para aportes colaborativos o solo Zonas de alto tránsito).",
-          "secrets_extra_watch_paths": "Opcional. Rutas absolutas adicionales a archivos secrets.json que la integración debe vigilar para recogerlos automáticamente, una por línea. Déjalo vacío para vigilar solo las ubicaciones predeterminadas."
+          "secrets_extra_watch_paths": "Opcional. Rutas absolutas adicionales a archivos secrets.json que la integración debe vigilar para recogerlos automáticamente, una por línea. Déjalo vacío para vigilar solo las ubicaciones predeterminadas.",
+          "location_poll_interval": "Se aplica a cada rastreador sin intervalo propio; en la página del dispositivo puedes fijar un valor propio para cada rastreador con «Intervalo de sondeo de ubicación». El valor mínimo es 5 minutos: lejos de tu propio teléfono, una consulta más frecuente rara vez aporta algo nuevo, porque Google limita los informes de dispositivos de búsqueda de un rastreador a uno cada 5 o 10 minutos. Los informes de teléfonos de otras personas (la red de búsqueda) llegan casi solo como respuesta a una consulta; un intervalo largo los retrasa hasta la siguiente consulta. Ningún intervalo es más corto que el configurado; cada consulta puede retrasarse el tiempo que esta cuenta necesita para los rastreadores que vencen antes: hasta 65 s por rastreador para la respuesta de Google (unos 30 s si no hay ningún dispositivo de búsqueda cerca) más el retardo entre dispositivos. Una actualización de ubicación intermedia (push o localización manual) reinicia el intervalo. El botón «Localizar ahora» solo está desactivado mientras se ejecuta una consulta de ubicación para este rastreador, hasta 5 minutos después de que su última consulta llegara a Google y mientras el rastreador se considere ausente. Si la cuenta no puede atender a todos sus rastreadores, los intervalos se alargan; el atributo «Último intervalo automático» muestra el valor medido."
         }
       },
       "visibility": {
@@ -824,7 +828,15 @@
     },
     "number": {
       "location_poll_interval": {
-        "name": "Location poll interval"
+        "name": "Intervalo de sondeo de ubicación",
+        "state_attributes": {
+          "next_automatic_poll": {
+            "name": "Próximo sondeo automático"
+          },
+          "last_automatic_interval_s": {
+            "name": "Último intervalo automático"
+          }
+        }
       }
     },
     "switch": {

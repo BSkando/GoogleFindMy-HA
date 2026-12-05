@@ -47,15 +47,18 @@
       },
       "device_selection": {
         "title": "Impostazioni di interrogazione",
-        "description": "I nuovi dispositivi rilevati appaiono disattivati e possono essere attivati nelle impostazioni del dispositivo. Configura qui i parametri generali di polling:\n• Intervallo di polling posizione: frequenza di avvio di un nuovo ciclo (60–3600 secondi)\n• Ritardo tra interrogazioni dei dispositivi: intervallo tra le richieste per ciascun dispositivo all’interno di un ciclo (1–60 secondi)\n\nFiltro Google Home: attivo per impostazione predefinita con le parole chiave nest/google/home/mini/hub/display/chromecast/speaker. Sostituisce le coordinate della zona Home per i rilevamenti Google/Nest/Chromecast e ignora le segnalazioni ripetute di \"home\" per 15 minuti. Regola qui le parole chiave se i tuoi dispositivi usano altri nomi.",
+        "description": "I nuovi dispositivi rilevati appaiono disattivati e possono essere attivati nelle impostazioni del dispositivo. Configura qui i parametri generali di polling:\n• Intervallo di polling predefinito: vale per ogni tracker senza un intervallo proprio (5–1440 minuti)\n• Ritardo tra interrogazioni dei dispositivi: intervallo tra le richieste per ciascun dispositivo all’interno di un ciclo (1–60 secondi)\n\nFiltro Google Home: attivo per impostazione predefinita con le parole chiave nest/google/home/mini/hub/display/chromecast/speaker. Sostituisce le coordinate della zona Home per i rilevamenti Google/Nest/Chromecast e ignora le segnalazioni ripetute di \"home\" per 15 minuti. Regola qui le parole chiave se i tuoi dispositivi usano altri nomi.",
         "data": {
-          "location_poll_interval": "Intervallo di polling posizione (s)",
+          "location_poll_interval": "Intervallo di polling predefinito per i tracker (min)",
           "device_poll_delay": "Ritardo tra interrogazioni dei dispositivi (s)",
           "google_home_filter_enabled": "Filtra dispositivi Google Home",
           "google_home_filter_keywords": "Parole chiave del filtro (separate da virgole)",
           "enable_stats_entities": "Crea entità statistiche",
           "map_view_token_expiration": "Abilita scadenza dei token della vista mappa",
           "map_view_enabled": "Abilita la vista mappa"
+        },
+        "data_description": {
+          "location_poll_interval": "Vale per ogni tracker senza un intervallo proprio; nella pagina del dispositivo puoi impostare un valore proprio per ciascun tracker con «Intervallo di polling della posizione». Il valore minimo è 5 minuti: lontano dal tuo telefono, una richiesta più frequente porta raramente qualcosa di nuovo, perché Google limita i rapporti dei dispositivi di ricerca per un tracker a uno ogni 5 o 10 minuti. I rapporti dei telefoni di altre persone (la rete di ricerca) arrivano quasi solo come risposta a una richiesta; un intervallo lungo li ritarda fino alla richiesta successiva. Nessun intervallo è più breve di quello impostato; ogni richiesta può ritardare del tempo che questo account impiega per i tracker in scadenza prima di essa: fino a 65 s per tracker per la risposta di Google (circa 30 s se non c’è nessun dispositivo di ricerca nelle vicinanze) più il ritardo tra i dispositivi. Un aggiornamento della posizione nel frattempo (push o localizzazione manuale) fa ripartire l’intervallo. Il pulsante «Localizza ora» è disattivato solo mentre è in corso una richiesta di posizione per questo tracker, fino a 5 minuti dopo che la sua ultima richiesta ha raggiunto Google e finché il tracker è considerato assente. Se l’account non riesce a gestire tutti i suoi tracker, gli intervalli si allungano; l’attributo «Ultimo intervallo automatico» mostra il valore misurato."
         }
       },
       "select_hub_for_visibility": {
@@ -272,9 +275,9 @@
       },
       "settings": {
         "title": "Opzioni",
-        "description": "Regola le impostazioni di localizzazione:\n• Intervallo di polling della posizione: Frequenza di polling delle posizioni (60–3600 secondi)\n• Ritardo di polling dei dispositivi: Ritardo tra i polling dei dispositivi (1–60 secondi)\n• Soglia di obsolescenza: Dopo questo tempo senza aggiornamenti, lo stato del tracker diventa sconosciuto\n\nFiltro Google Home:\n• Attiva per associare i rilevamenti dei dispositivi Google Home alla zona Casa\n• Le parole chiave supportano la corrispondenza parziale (separate da virgola)\n• Esempio: \"nest\" corrisponde a \"Kitchen Nest Mini\"",
+        "description": "Regola le impostazioni di localizzazione:\n• Intervallo di polling predefinito: Vale per ogni tracker senza un intervallo proprio (5–1440 minuti)\n• Ritardo di polling dei dispositivi: Ritardo tra i polling dei dispositivi (1–60 secondi)\n• Soglia di obsolescenza: Dopo questo tempo senza aggiornamenti, lo stato del tracker diventa sconosciuto\n\nFiltro Google Home:\n• Attiva per associare i rilevamenti dei dispositivi Google Home alla zona Casa\n• Le parole chiave supportano la corrispondenza parziale (separate da virgola)\n• Esempio: \"nest\" corrisponde a \"Kitchen Nest Mini\"",
         "data": {
-          "location_poll_interval": "Intervallo di polling posizione (s)",
+          "location_poll_interval": "Intervallo di polling predefinito per i tracker (min)",
           "device_poll_delay": "Ritardo tra interrogazioni dei dispositivi (s)",
           "stale_threshold": "Soglia di obsolescenza (s)",
           "show_location_age": "Mostra attributo età della posizione",
@@ -302,7 +305,8 @@
           "map_view_token_expiration": "Se abilitato, i token della vista mappa scadono dopo 1 settimana. Se disabilitato (predefinito), non scadono.",
           "map_view_enabled": "Abilitata per impostazione predefinita. Se disabilitata, le richieste alla vista mappa vengono rifiutate come con un token non valido e i link dei dispositivi vengono cancellati. Non ruota i link esistenti; se un link potrebbe essere trapelato, usare 'Abilita scadenza dei token della vista mappa' (fino a due settimane se già abilitata).",
           "contributor_mode": "Scegli come il dispositivo contribuisce alla rete di Google (per impostazione predefinita Tutte le aree per un contributo collaborativo oppure solo Aree ad alto traffico).",
-          "secrets_extra_watch_paths": "Facoltativo. Percorsi assoluti aggiuntivi ai file secrets.json che l'integrazione deve monitorare per l'importazione automatica, uno per riga. Lascia vuoto per monitorare solo le posizioni predefinite."
+          "secrets_extra_watch_paths": "Facoltativo. Percorsi assoluti aggiuntivi ai file secrets.json che l'integrazione deve monitorare per l'importazione automatica, uno per riga. Lascia vuoto per monitorare solo le posizioni predefinite.",
+          "location_poll_interval": "Vale per ogni tracker senza un intervallo proprio; nella pagina del dispositivo puoi impostare un valore proprio per ciascun tracker con «Intervallo di polling della posizione». Il valore minimo è 5 minuti: lontano dal tuo telefono, una richiesta più frequente porta raramente qualcosa di nuovo, perché Google limita i rapporti dei dispositivi di ricerca per un tracker a uno ogni 5 o 10 minuti. I rapporti dei telefoni di altre persone (la rete di ricerca) arrivano quasi solo come risposta a una richiesta; un intervallo lungo li ritarda fino alla richiesta successiva. Nessun intervallo è più breve di quello impostato; ogni richiesta può ritardare del tempo che questo account impiega per i tracker in scadenza prima di essa: fino a 65 s per tracker per la risposta di Google (circa 30 s se non c’è nessun dispositivo di ricerca nelle vicinanze) più il ritardo tra i dispositivi. Un aggiornamento della posizione nel frattempo (push o localizzazione manuale) fa ripartire l’intervallo. Il pulsante «Localizza ora» è disattivato solo mentre è in corso una richiesta di posizione per questo tracker, fino a 5 minuti dopo che la sua ultima richiesta ha raggiunto Google e finché il tracker è considerato assente. Se l’account non riesce a gestire tutti i suoi tracker, gli intervalli si allungano; l’attributo «Ultimo intervallo automatico» mostra il valore misurato."
         }
       },
       "visibility": {
@@ -824,7 +828,15 @@
     },
     "number": {
       "location_poll_interval": {
-        "name": "Location poll interval"
+        "name": "Intervallo di polling della posizione",
+        "state_attributes": {
+          "next_automatic_poll": {
+            "name": "Prossimo polling automatico"
+          },
+          "last_automatic_interval_s": {
+            "name": "Ultimo intervallo automatico"
+          }
+        }
       }
     },
     "switch": {
