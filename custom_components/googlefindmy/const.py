@@ -726,7 +726,7 @@ bursts to a single scheduled task.
 
 The value (3.0 s, sensible band 2-5 s) is deliberately small relative to the
 device poll delay (``device_poll_delay`` 5-15 s) and the location poll interval
-(``location_poll_interval`` 300-600 s), so a legitimate change is still picked
+of a tracker (at least ``TRACKER_POLL_INTERVAL_MIN_S``, 300 s), so a legitimate change is still picked
 up promptly while same-burst triggers within 3 s coalesce. The debounce only
 delays *task creation*; the actual rebuild-vs-skip decision stays with the
 AP-B1 skip guard inside the resolver, so a genuine change is never dropped.
@@ -1248,8 +1248,8 @@ FCM_ABORT_ON_SEQ_ERROR_COUNT: int = 3
 # Calibration (live DEBUG capture 2026-07-04, 2h23m healthy window): normal gaps
 # between data messages reach ~349s (they grow with the observation window; only
 # ~305s over a 71-min window), so the threshold must be a *generous* multiple of
-# the poll cycle, well above 349s, never a value near it. 900s ≈ 3 default poll
-# cycles (300s) and ≈ 30× the 30s locate timeout — conservatively large so the
+# the poll cycle, well above 349s, never a value near it. 900s ≈ 3 poll cycles
+# at the former 300s default and ≈ 30× the 30s locate timeout — conservatively large so the
 # watchdog reacts later, never more aggressively (storm-safe by construction).
 # The MCS session lifetime is ~2h, so 15-minute detection is fast enough.
 FCM_DATA_STARVATION_S: int = 900

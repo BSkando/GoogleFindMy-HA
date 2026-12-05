@@ -857,6 +857,29 @@ fixture from ``tests/conftest.py`` (``pytestmark =
 pytest.mark.usefixtures("automatic_polling_on")``), which turns every tracker
 of the test on.
 
+#### Uptime clock fixture
+
+``tests/helpers/uptime_clock.py`` provides the fixture ``uptime_clock``. Load it
+with ``pytest_plugins = ("tests.helpers.uptime_clock",)`` and import
+``UptimeClock`` only under ``TYPE_CHECKING``. Every test that uses it runs
+twice: ``long_uptime`` (the monotonic clock reads 1 000 000 s at the start) and
+``early_uptime`` (100 s, as right after a boot), so a stamp near zero cannot
+pass on a long-running host and fail on a fresh CI runner. The fixture replaces
+only the module attribute ``time`` of the modules in ``CLOCK_MODULES`` with a
+stand-in that overrides ``monotonic``; never patch ``time.monotonic`` globally.
+A test with its own fake clock starts it at ``uptime_clock.start`` and installs
+it on ``uptime_clock.modules``.
+
+#### ``async_update_listeners`` on the coordinator stub
+
+The ``DataUpdateCoordinator`` stub in ``tests/conftest.py`` has
+``async_update_listeners`` with the core signature. The poll cycle calls it in
+the ``finally`` of each tracker, and the manual locate after releasing the
+device lock, so a refused or empty answer still refreshes the entities
+(``custom_components/googlefindmy/AGENTS.md``, "A refusal is not silence").
+The stub has no listeners to call; a test that needs the notification counts
+calls by replacing the method on its coordinator.
+
 #### Deferred subentry identifier assignment helper
 
 Use :func:`tests.helpers.homeassistant.deferred_subentry_entry_id_assignment` to

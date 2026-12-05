@@ -346,8 +346,9 @@ pinned by `tests/test_cache_accuracy_gate.py::test_gate_stops_rejecting_once_the
 (unique_id suffix `_coarse_fix`); the main tracker holds its `coarse_*` attributes with the observation and takes a new coarse fix only with
 the next observation, and the `_last_location` tracker carries none. So every one of the three callers has to notify the listeners
 even when nothing was committed - and all three already
-do, from a place far enough from the rejection that a reader looking only at the branch will miss it. The poll cycle publishes
-`end_snapshot` from the `finally` of `_async_start_poll_cycle`; `async_locate_device` calls `async_update_listeners()`
+do, from a place far enough from the rejection that a reader looking only at the branch will miss it. The poll cycle calls
+`async_update_listeners()` as the first statement of the `finally` that closes each tracker's turn (and publishes
+`end_snapshot` at the end of the cycle); `async_locate_device` calls `async_update_listeners()`
 from the outer `finally` that closes its whole body after the device lock is released, roughly 350 lines below the `return {}`
 (it does not use `async_set_updated_data`, which would move the refresh tick); and the push fan-out reaches
 `_notify_coordinator` because `_write_coordinator_payload` reports success whenever `update_device_cache` was callable, which it
@@ -528,9 +529,10 @@ rejected, at least one unaccepted): when every tracker is switched off mid-cycle
 equality of 0 == 0 surfaces nothing. Do NOT
 replace that check with "the device list would have caught it one layer up": `async_get_basic_device_list` is a
 different RPC (`nbe_list_devices`) from the per-device location request, and it runs on its own clock:
-`DEVICE_LIST_POLL_INTERVAL` is a fixed 300s (`const.py`) while the location poll interval is configurable between 60
-and 3600s. Below 300s most cycles reuse the cached list without calling it at all; at the default of 300s it is
-refreshed in nearly every cycle. Either way the first reason stands on its own. That claim was written here once and
+`DEVICE_LIST_POLL_INTERVAL` is a fixed 300s (`const.py`), checked on the coordinator tick, while the location poll
+interval of each tracker is set between `TRACKER_POLL_INTERVAL_MIN_S` (300 s) and `TRACKER_POLL_INTERVAL_MAX_S`
+(86400 s), default `DEFAULT_LOCATION_POLL_INTERVAL` (7200 s). A cycle starts at the wake-up of a due tracker, not on
+the list's clock, so most cycles reuse the cached list. Either way the first reason stands on its own. That claim was written here once and
 was wrong.
 Read the check for exactly what it tests, and no more. It does NOT say that a cycle failing the equality had a sibling
 success. It is one of TWO post-loop guards, and the other one is what closed the gap this paragraph used to describe as
@@ -639,9 +641,8 @@ more AT THE DEVICE SITE: not the idle BLE tag, not the four pre-accept failures 
 statement it is. A cycle in which nothing was rejected AND at least one request was not refused clears the count itself, cycle-wide,
 so an idle tag can no longer wipe the rejection a sibling booked in the same pass. The price was measured and accepted with the change, and it is bounded:
 an auth error already on screen is now cleared by the next device-list refresh instead of by the next poll of any
-kind. `DEVICE_LIST_POLL_INTERVAL` is a fixed 300 seconds while the poll interval is an option between 60 and 3600
-seconds (default 300), so at the default both run on the same cadence and at the shortest setting the wait grows to at
-most five poll cycles.
+kind. `DEVICE_LIST_POLL_INTERVAL` is a fixed 300 seconds and no tracker is asked more often than every
+`TRACKER_POLL_INTERVAL_MIN_S` (300 s), so the wait is at most one list interval, 300 s, whatever the poll intervals.
 Why the counter is NOT reset from the device-list refresh, written down because two earlier revisions did reset it
 there and each produced its own failure. Revision one cleared it unconditionally: the refresh runs inside the same
 `_async_update_data` and BEFORE the poll cycle is scheduled, so at the default cadence the count was zeroed
@@ -660,6 +661,12 @@ from the cycle immediately, so a sibling that would have answered with content w
 gave opposite verdicts depending on device order. Both are pinned:
 `test_two_rejecting_devices_count_as_one_failing_cycle` and
 `test_the_reauth_verdict_does_not_depend_on_device_order`.
+Since each wake-up asks only the trackers due at that moment, a cycle is often a single tracker, so the streak counts
+ROUNDS (`_extend_transient_auth_round`): a round ends when a tracker that was already rejected in it is rejected again,
+and a cycle whose rejected trackers are all new to the round only joins it. For one tracker, or for trackers asked in
+the same cycle, a round is a cycle. Without rounds, three trackers refused one after the other escalated an expired
+login after about 200 s instead of at the third request of one tracker, the per-device fault above in a new form.
+Pinned by `tests/test_coordinator_per_tracker_interval.py::test_staggered_rejections_escalate_after_three_rounds`.
 The reset therefore sits where the counting happens, and it asks for two things. A poll cycle zeroes the count and
 the stored cause when it booked NO rejection and at least one of its requests was not refused -- a location with
 content, or an empty result, which is the FCM wait returning without raising. The second half is not decoration: a
@@ -751,6 +758,29 @@ sentence above and checked both its number and its names. What was loose until n
 other contracts under this component. A name may therefore not be written into any of them before the test exists.
 Citations of a FILE (`tests/foo.py`) stay unchecked by design, so renaming a test module still dangles silently.
 
+### Per-tracker poll interval and schedule
+
+* Each tracker's automatic requests follow its own interval (`tracker_poll_intervals`, written by the number entity
+  `location_poll_interval`), else the account option `location_poll_interval`, else `DEFAULT_LOCATION_POLL_INTERVAL`
+  (7200 s); a phone row without a canonical ID defaults to `PHONE_DEFAULT_POLL_INTERVAL_S` (900 s) instead of the
+  account value. The schedule computes only with `effective_tracker_poll_interval` (raised to `min_poll_interval`), and
+  the number shows exactly that value, so what is shown and what is done cannot drift apart.
+* Never lower `TRACKER_POLL_INTERVAL_MIN_S` (300 s). Away from the owner, new locations come only from finder reports,
+  which Google hands out for a tracker at most every 5 or 10 minutes after an hour of continuous requests (Böttger et
+  al., PoPETs 2025(4), section 4.3.4); a shorter interval only adds requests. Pinned by
+  `tests/test_poll_interval_contract_claims.py` and
+  `tests/test_number_poll_interval.py::test_number_bounds_match_floor`.
+* Never derive a protection time or the presence TTL from a tracker's interval. A manual locate is blocked only by a
+  request for the same tracker in flight and by the floor `tracker_request_floor_s()` after its last POST; presence
+  follows the device list. Pinned by `tests/test_coordinator_tracker_guard.py::test_floor_blocks_manual_after_auto_send`,
+  `::test_manual_locate_not_blocked_by_other_tracker_cycle` and
+  `tests/test_coordinator_per_tracker_interval.py::test_presence_ttl_ignores_tracker_interval`.
+* The setup converts the stored account interval only while the marker `OPT_POLL_INTERVAL_EXACT` is missing, and
+  writes value and marker in one update, so a second setup changes nothing. Pinned by
+  `tests/test_poll_interval_migration.py::test_poll_interval_migration_is_idempotent`.
+* Setting a tracker's interval writes the options copy-on-write and never reloads the entry. Pinned by
+  `tests/test_number_poll_interval.py::test_set_value_does_not_reload_entry`.
+
 ### Location request clock (`poll_age_s`)
 
 Every site that awaits `api.async_get_device_location` for a locate wraps the await in `stamp_on_dispatch`
@@ -804,11 +834,13 @@ these rules:
   phone; the bound exists so that a phone never rings or reports its location minutes after the trigger, as the full
   tracker sequence (up to about 9.5 min) would allow. Never pass the phone actions without both arguments. The sound
   outcomes go through the same classification as the tracker ring.
-- Automatic locate requests to such a phone are spaced by at least `max(account interval, PHONE_MIN_AUTO_POLL_INTERVAL_S)`
-  (900 s, `const.py`), measured from the POST stamp in `_locate_requested_mono` (`coordinator/polling.py`), because
+- Automatic locate requests to such a phone follow its own location poll interval; without one it uses the class
+  default `PHONE_DEFAULT_POLL_INTERVAL_S` (900 s, `const.py`) instead of the account interval, with the same floor as
+  every tracker (`TRACKER_POLL_INTERVAL_MIN_S`, 300 s, measured from the POST stamp in `_locate_requested_mono`). The
+  default is 900 s because
   action 4 showed a notification on the phone in every measured request: from the owner's account and from an account
-  the phone is shared into (one phone, n = 3, 2026-11-18). A manual "Locate now" is not held back and writes the same stamp. The
-  stamp lives in memory, so a phone is due once after each restart or reload.
+  the phone is shared into (one phone, n = 3, 2026-11-18). A manual "Locate now" follows the same 300 s floor and writes the same stamp. The
+  schedule of the phone is kept across a restart or reload like that of every tracker.
 - Capabilities come from the row, never from optimism: `can_ring` (action 1) and `can_stop_ring` (action 5) from
   `supportedActions`. `can_play_sound` and `can_stop_sound` return `False` for a phone row without them.
 - The stop is device-scoped: action 5 carries a fresh request UUID and no cancel key, and an accepted stop is

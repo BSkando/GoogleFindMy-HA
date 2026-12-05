@@ -1785,8 +1785,9 @@ class CacheOperations(_MixinBase):
         if fused_applied and status == "Fused (Weighted)":
             self.increment_stat("fused_updates")
 
-        # Report-type cooldown removed: location_poll_interval (default 300s)
-        # already provides sufficient protection against excessive polling.
+        # Report-type cooldown removed: the per-tracker poll interval (at least
+        # TRACKER_POLL_INTERVAL_MIN_S, 300 s) already protects against excessive
+        # polling.
         # The previous 600s cooldown for crowdsourced reports caused a feedback
         # loop where replays kept extending the cooldown indefinitely.
 

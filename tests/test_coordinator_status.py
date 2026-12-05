@@ -1010,8 +1010,8 @@ def test_issue_183_status_stuck_on_false_readiness_then_recovers(
 # once did: AP-2 made this refresh the transient counter's everyday reset
 # source as well. AP-7 took that half back. The proof is sound for what it
 # proves -- the auth state is still cleared here -- but the counter counts
-# consecutive POLL CYCLES in which the action RPC rejected, and this refresh
-# runs on an independent cadence (a fixed 300 s against a 60..3600 s option).
+# consecutive ROUNDS of poll cycles in which the action RPC rejected, and this refresh
+# runs on an independent cadence (a fixed 300 s against 300 s to a day per tracker).
 # Zeroing a per-cycle counter from a foreign clock produced starvation at one
 # ratio and premature escalation at another. See the AP-7 block at the end of
 # this file for both, each pinned as a measurement.
@@ -1186,7 +1186,7 @@ def test_two_refreshes_between_two_polls_do_not_clear_the_counter(
     """No number of list refreshes clears the count.
 
     Nothing in the code couples the two cadences. `DEVICE_LIST_POLL_INTERVAL`
-    is a fixed 300 s while `location_poll_interval` is an option up to 3600 s,
+    is a fixed 300 s while a tracker's poll interval runs up to 86400 s,
     and a deferred empty list re-fetches on the next 60 s tick without moving
     `_last_list_poll_mono`. Under AP-6 this pinned that a marker must not be
     consumed by a refresh; three refreshes made the point past any off-by-one
