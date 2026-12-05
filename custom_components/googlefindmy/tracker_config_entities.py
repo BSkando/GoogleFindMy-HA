@@ -38,19 +38,20 @@ if TYPE_CHECKING:
     # holder of the coordinator class (tests/test_guard_coordinator_identity.py).
     from .coordinator import GoogleFindMyCoordinator
 
+    # Annotation only as well: the factory type appears in signatures alone, so
+    # the runtime never builds the class and its stub body never runs.
+    class TrackerEntityFactory[EntityT](Protocol):
+        """Build one configuration entity for ``device`` in a tracker scope."""
 
-class TrackerEntityFactory[EntityT](Protocol):
-    """Build one configuration entity for ``device`` in a tracker scope."""
-
-    def __call__(
-        self,
-        coordinator: GoogleFindMyCoordinator,
-        device: dict[str, Any],
-        fallback_label: str | None,
-        *,
-        subentry_key: str,
-        subentry_identifier: str,
-    ) -> EntityT: ...  # pragma: no cover
+        def __call__(
+            self,
+            coordinator: GoogleFindMyCoordinator,
+            device: dict[str, Any],
+            fallback_label: str | None,
+            *,
+            subentry_key: str,
+            subentry_identifier: str,
+        ) -> EntityT: ...
 
 
 class _TrackerScope(NamedTuple):
