@@ -172,6 +172,7 @@ def _make_coordinator(
     options: dict[str, Any],
     api: _DispatchingAPI,
     devices: list[dict[str, str]] | None = None,
+    clock: UptimeClock | None = None,
 ) -> GoogleFindMyCoordinator:
     # A tracker without a stored choice is not polled automatically; the
     # tracker these tests expect to be polled carries the choice "on".
@@ -208,7 +209,11 @@ def _make_coordinator(
     coord._get_google_home_filter = lambda: None
     coord._is_fcm_ready_soft = lambda: True
     coord._last_device_list = [dict(dev) for dev in devices or _DEVICES]
-    coord._last_list_poll_mono = time.monotonic()
+    # Stamped on the clock the coordinator reads (``tests/AGENTS.md``,
+    # uptime clock fixture).
+    coord._last_list_poll_mono = (
+        clock.monotonic() if clock is not None else time.monotonic()
+    )
     monkeypatch.setattr(coord, "_ensure_service_device_exists", lambda: None)
     monkeypatch.setattr(coord, "_ensure_registry_for_devices", lambda *_a, **_k: 0)
     monkeypatch.setattr(coord, "_refresh_subentry_index", lambda *_a, **_k: None)
@@ -474,6 +479,19 @@ async def test_counter_auto_zero_when_switched_off_during_cycle(
 _BOTH_ON = {_OPT_ENABLED: [_DEV_ON["id"], _DEV_OFF["id"]]}
 
 
+_REAL_SLEEP = asyncio.sleep
+
+
+class _AsyncioWithSleep:
+    """The ``asyncio`` module with ``sleep`` replaced, for one module attribute."""
+
+    def __init__(self, sleep: Any) -> None:
+        self.sleep = sleep
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio, name)
+
+
 def _set_option(coord: GoogleFindMyCoordinator, key: str, value: Any) -> None:
     options = dict(coord.config_entry.options)
     options[key] = value
@@ -487,23 +505,22 @@ async def test_switch_off_during_the_pause_skips_the_next_tracker(
     """(q1) Switched off while the cycle waits the delay before its turn."""
     api = _DispatchingAPI()
     coord = _make_coordinator(monkeypatch, options=dict(_BOTH_ON), api=api)
-    coord.device_poll_delay = 1
-    loop = asyncio.get_running_loop()
+    coord.device_poll_delay = 60
+    pauses: list[float] = []
 
-    def _switch_off_second() -> None:
+    async def _pause(delay: float) -> None:
+        # The switch flips inside the pause, after the check before it.
+        pauses.append(delay)
         _set_option(coord, _OPT_ENABLED, [_DEV_ON["id"]])
         _set_option(coord, _OPT_DISABLED, [_DEV_OFF["id"]])
+        await _REAL_SLEEP(0)
 
-    def _on_call(dev_id: str) -> None:
-        # After the check before the pause, inside the pause.
-        if dev_id == _DEV_ON["id"]:
-            loop.call_later(0.1, _switch_off_second)
-
-    api.on_call = _on_call
+    monkeypatch.setattr(polling_module, "asyncio", _AsyncioWithSleep(_pause))
 
     await coord._async_start_poll_cycle([dict(d) for d in _DEVICES], force=True)
     await _drain(coord)
 
+    assert len(pauses) == 1
     assert api.calls == [_DEV_ON["id"]]
     assert _auto_count(coord, _DEV_OFF["id"]) == 0
 
@@ -515,7 +532,9 @@ async def test_interval_raised_during_the_cycle_skips_the_later_tracker(
 ) -> None:
     """(q2) Due at the wake-up; its interval is raised while the first is asked."""
     api = _DispatchingAPI()
-    coord = _make_coordinator(monkeypatch, options=dict(_BOTH_ON), api=api)
+    coord = _make_coordinator(
+        monkeypatch, options=dict(_BOTH_ON), api=api, clock=uptime_clock
+    )
     anchors = coord._poll_schedule_map("_poll_anchor_mono")
     # Due at the account interval of 200 s, not at 7200 s.
     anchors[_DEV_OFF["id"]] = uptime_clock.monotonic() - 300.0
@@ -544,7 +563,9 @@ async def test_report_during_the_cycle_skips_the_later_tracker(
 ) -> None:
     """(q3) A report anchors the later tracker while the first is asked."""
     api = _DispatchingAPI()
-    coord = _make_coordinator(monkeypatch, options=dict(_BOTH_ON), api=api)
+    coord = _make_coordinator(
+        monkeypatch, options=dict(_BOTH_ON), api=api, clock=uptime_clock
+    )
     reported_at: list[float] = []
 
     def _on_call(dev_id: str) -> None:
@@ -566,13 +587,41 @@ async def test_report_during_the_cycle_skips_the_later_tracker(
 
 
 @pytest.mark.asyncio
+async def test_later_but_still_due_tracker_is_still_asked(
+    monkeypatch: pytest.MonkeyPatch,
+    uptime_clock: UptimeClock,
+) -> None:
+    """(q5) Its interval grows during the cycle, but it is still due: asked."""
+    api = _DispatchingAPI()
+    coord = _make_coordinator(
+        monkeypatch, options=dict(_BOTH_ON), api=api, clock=uptime_clock
+    )
+    anchors = coord._poll_schedule_map("_poll_anchor_mono")
+    # Due 100 s ago at 200 s; at 300 s still due, 0 s ago at the latest.
+    anchors[_DEV_OFF["id"]] = uptime_clock.monotonic() - 300.0
+
+    def _on_call(dev_id: str) -> None:
+        if dev_id == _DEV_ON["id"]:
+            _set_option(coord, const.OPT_TRACKER_POLL_INTERVALS, {_DEV_OFF["id"]: 300})
+
+    api.on_call = _on_call
+
+    await coord._async_start_poll_cycle([dict(d) for d in _DEVICES], force=True)
+    await _drain(coord)
+
+    assert api.calls == [_DEV_ON["id"], _DEV_OFF["id"]]
+
+
+@pytest.mark.asyncio
 async def test_unchanged_schedule_still_asks_the_later_tracker(
     monkeypatch: pytest.MonkeyPatch,
     uptime_clock: UptimeClock,
 ) -> None:
     """(q4) Control: nothing changes during the cycle, both trackers are asked."""
     api = _DispatchingAPI()
-    coord = _make_coordinator(monkeypatch, options=dict(_BOTH_ON), api=api)
+    coord = _make_coordinator(
+        monkeypatch, options=dict(_BOTH_ON), api=api, clock=uptime_clock
+    )
     anchors = coord._poll_schedule_map("_poll_anchor_mono")
     anchors[_DEV_OFF["id"]] = uptime_clock.monotonic() - 300.0
 

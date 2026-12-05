@@ -138,6 +138,12 @@ def _latest(*stamps: Any) -> float | None:
 
 _LOGGER = logging.getLogger(__name__)
 
+# How far a tracker's schedule hold must move later during a poll cycle before
+# the cycle skips the tracker at its turn. A predicted report block is computed
+# from two clocks and differs by microseconds between two readings; real moves
+# (a raised interval, an anchor moved by a report) are seconds or more.
+_HOLD_MOVE_TOLERANCE_S = 1.0
+
 
 # Iter-14 (Codex follow-up): re-auth-escalation classification SSOT.
 # The FCM receiver's ``_fatal_errors`` map is a shared channel: it carries
@@ -2800,8 +2806,10 @@ class PollingOperations(_MixinBase):
                     hold_now = self._poll_schedule_holds([dev], turn_mono).get(
                         dev_id, -math.inf
                     )
-                    if hold_now > turn_mono and hold_now > planned_holds.get(
-                        dev_id, -math.inf
+                    if (
+                        hold_now > turn_mono
+                        and hold_now
+                        > planned_holds.get(dev_id, -math.inf) + _HOLD_MOVE_TOLERANCE_S
                     ):
                         _LOGGER.debug(
                             "Sequential poll: skipping %s (%d/%d), no longer "
