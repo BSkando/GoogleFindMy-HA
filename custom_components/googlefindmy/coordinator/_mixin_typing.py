@@ -65,6 +65,7 @@ class _MixinBase:
     hass: HomeAssistant
     config_entry: ConfigEntry | None
     data: list[dict[str, Any]]
+    last_update_success: bool
 
     # ------------------------------------------------------------------
     # Attributes from GoogleFindMyCoordinator.__init__
@@ -105,6 +106,7 @@ class _MixinBase:
     _device_poll_cooldown_until: dict[str, float]
     _poll_anchor_mono: dict[str, float]
     _poll_last_sent_mono: dict[str, float]
+    _poll_last_gap_s: dict[str, float]
     _poll_start_offset_s: float
     _poll_schedule_started_mono: float | None
     _enabled_poll_device_ids: set[str]

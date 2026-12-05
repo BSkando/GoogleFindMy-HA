@@ -859,7 +859,7 @@ async def test_poll_schedule_diagnostics_follow_the_wake(
 
 
 def test_diagnostics_survive_a_failing_schedule_reader(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A reader that raises leaves ``poll_schedule`` empty, not the whole dump."""
     from custom_components.googlefindmy import diagnostics  # noqa: PLC0415
@@ -878,8 +878,12 @@ def test_diagnostics_survive_a_failing_schedule_reader(
         raise RuntimeError("schedule unreadable")
 
     coordinator.poll_schedule_diagnostics = _broken  # type: ignore[method-assign]
+    caplog.set_level(logging.DEBUG, logger="custom_components.googlefindmy")
     payload = _run(diagnostics.async_get_config_entry_diagnostics(hass, entry))
     assert payload["coordinator"]["poll_schedule"] is None
+    assert any(
+        "Poll schedule unavailable" in record.getMessage() for record in caplog.records
+    ), [record.getMessage() for record in caplog.records]
 
     coordinator.poll_schedule_diagnostics = lambda: {"wake_armed": False}  # type: ignore[method-assign]
     payload = _run(diagnostics.async_get_config_entry_diagnostics(hass, entry))
@@ -888,9 +892,12 @@ def test_diagnostics_survive_a_failing_schedule_reader(
 
 @pytest.mark.asyncio
 async def test_stale_wake_remover_does_not_raise(
-    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+    monkeypatch: pytest.MonkeyPatch,
+    uptime_clock: UptimeClock,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A remover that raises is dropped; the next wake-up is armed anyway."""
+    """A remover that raises is dropped and logged; the next wake-up is armed."""
+    caplog.set_level(logging.DEBUG, logger="custom_components.googlefindmy")
     coord, clock, _api, start = _setup(
         monkeypatch, uptime_clock, devices=[_A], own={"trk-a": 300}
     )
@@ -903,6 +910,11 @@ async def test_stale_wake_remover_does_not_raise(
     assert _recorder(coord).pending_at == pytest.approx(start)
     assert coord._poll_wake_cancel is not None
     assert coord._poll_wake_cancel is not _stale
+    assert any(
+        "failed poll wake-up remover" in record.getMessage()
+        and "RuntimeError" in record.getMessage()
+        for record in caplog.records
+    ), [record.getMessage() for record in caplog.records]
 
 
 @pytest.mark.asyncio

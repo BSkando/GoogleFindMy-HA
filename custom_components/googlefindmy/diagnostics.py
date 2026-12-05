@@ -34,6 +34,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 
+from .Auth.log_safety import describe_exception
 from .const import (
     CONF_GOOGLE_EMAIL,
     # secrets in entry.data (must never be exposed)
@@ -1027,7 +1028,11 @@ async def async_get_config_entry_diagnostics(
             coordinator_block["poll_schedule"] = (
                 schedule_reader() if callable(schedule_reader) else None
             )
-        except Exception:
+        except Exception as err:  # noqa: BLE001 - diagnostics must not fail
+            _LOGGER.debug(
+                "Poll schedule unavailable for diagnostics: %s",
+                describe_exception(err),
+            )
             coordinator_block["poll_schedule"] = None
 
         # Start of the in-memory request counters behind ``locate_requests_*``.

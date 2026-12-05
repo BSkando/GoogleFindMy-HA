@@ -462,6 +462,35 @@ async def test_many_manual_locates_parallel(
 
 
 @pytest.mark.asyncio
+async def test_stale_release_removers_are_logged_not_raised(
+    monkeypatch: pytest.MonkeyPatch,
+    uptime_clock: UptimeClock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A release remover that raises is dropped with a log line, on re-arm and unload."""
+    caplog.set_level(logging.DEBUG, logger="custom_components.googlefindmy")
+    h = _harness(monkeypatch, uptime_clock)
+
+    def _stale() -> None:
+        raise RuntimeError("timer already gone")
+
+    # A pending release time, as after a POST.
+    h.coord._locate_release_at = lambda _dev: h.clock.mono + 60.0  # type: ignore[method-assign]
+    h.coord._button_release_cancel = {_A: _stale}
+    h.coord._arm_button_release(_A)
+    assert h.coord._button_release_cancel.get(_A) is not _stale
+    rearm = [r.getMessage() for r in caplog.records]
+    assert any("failed button release remover:" in m for m in rearm), rearm
+
+    caplog.clear()
+    h.coord._button_release_cancel = {_A: _stale}
+    await h.coord._async_cancel_poll_cycle()
+    assert not h.coord._button_release_cancel
+    unload = [r.getMessage() for r in caplog.records]
+    assert any("failed button release remover at shutdown" in m for m in unload), unload
+
+
+@pytest.mark.asyncio
 async def test_unload_during_manual_locate_leaves_no_handle(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
 ) -> None:

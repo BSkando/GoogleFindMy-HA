@@ -24,6 +24,7 @@ import ast
 import asyncio
 import importlib
 import importlib.util
+import inspect
 import math
 from pathlib import Path
 from types import MappingProxyType, ModuleType, SimpleNamespace
@@ -1188,6 +1189,50 @@ async def test_failed_anchor_write_is_swallowed(
     coord._persist_poll_anchors()
     coord._cache = None
     await coord._async_save_poll_anchors({_A: 1.0})
+
+
+@pytest.mark.asyncio
+async def test_anchor_save_falls_back_to_a_scheduler_without_name(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """A scheduler that takes only the coroutine still gets the write."""
+    coord, clock, cache, start = _restart_setup(monkeypatch, uptime_clock)
+    _ask_due(coord, clock, start)
+    scheduled: list[asyncio.Task[Any]] = []
+
+    def create_task(coro: Any) -> asyncio.Task[Any]:
+        task = asyncio.ensure_future(coro)
+        scheduled.append(task)
+        return task
+
+    coord.hass = SimpleNamespace(async_create_task=create_task)
+    coord._persist_poll_anchors()
+    await asyncio.gather(*scheduled)
+
+    assert len(scheduled) == 1
+    assert [key for key, _value in cache.writes] == [_ANCHOR_KEY]
+
+
+@pytest.mark.asyncio
+async def test_anchor_save_closes_the_coroutine_when_no_scheduler_takes_it(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """A scheduler that refuses both calls leaves no un-awaited coroutine."""
+    coord, clock, cache, start = _restart_setup(monkeypatch, uptime_clock)
+    _ask_due(coord, clock, start)
+    offered: list[Any] = []
+
+    def create_task(coro: Any, **_kwargs: Any) -> None:
+        offered.append(coro)
+        raise TypeError("scheduler refuses")
+
+    coord.hass = SimpleNamespace(async_create_task=create_task)
+    coord._persist_poll_anchors()
+
+    assert len(offered) == 2
+    assert offered[0] is offered[1]
+    assert inspect.getcoroutinestate(offered[0]) == inspect.CORO_CLOSED
+    assert cache.writes == []
 
 
 @pytest.mark.asyncio

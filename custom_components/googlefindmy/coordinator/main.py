@@ -1377,8 +1377,11 @@ class GoogleFindMyCoordinator(
         for remove_release in list(release_handles.values()):
             try:
                 remove_release()
-            except Exception:  # noqa: BLE001 - a stale remover must not raise here
-                pass
+            except Exception as err:  # noqa: BLE001 - a stale remover must not raise here
+                _LOGGER.debug(
+                    "Ignoring a failed button release remover at shutdown: %s",
+                    describe_exception(err),
+                )
         release_handles.clear()
         for attr in (
             "_short_retry_cancel",

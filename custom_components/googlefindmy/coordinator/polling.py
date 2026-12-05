@@ -2105,8 +2105,11 @@ class PollingOperations(_MixinBase):
         if cancel is not None:
             try:
                 cancel()
-            except Exception:  # noqa: BLE001 - a stale remover must not raise here
-                pass
+            except Exception as err:  # noqa: BLE001 - a stale remover must not raise here
+                _LOGGER.debug(
+                    "Ignoring a failed poll wake-up remover: %s",
+                    describe_exception(err),
+                )
 
     def _arm_poll_wake(self, delay: float) -> None:
         """Arm the wake-up ``delay`` seconds from now, replacing a pending one.
@@ -2393,8 +2396,11 @@ class PollingOperations(_MixinBase):
         if old is not None:
             try:
                 old()
-            except Exception:  # noqa: BLE001 - a stale remover must not raise here
-                pass
+            except Exception as err:  # noqa: BLE001 - a stale remover must not raise here
+                _LOGGER.debug(
+                    "Ignoring a failed button release remover: %s",
+                    describe_exception(err),
+                )
         # Own seam, apart from ``_poll_call_later``: a test that records the
         # wake-up keeps one timer and must not see the release timers.
         call_later = getattr(self, "_release_call_later", None) or async_call_later
@@ -2488,10 +2494,19 @@ class PollingOperations(_MixinBase):
             create_task = getattr(
                 self.hass, "async_create_background_task", self.hass.async_create_task
             )
-            create_task(
-                self._async_save_poll_anchors(record),
-                name=f"{DOMAIN}.save_poll_anchors",
-            )
+            save = self._async_save_poll_anchors(record)
+            try:
+                try:
+                    create_task(save, name=f"{DOMAIN}.save_poll_anchors")
+                except TypeError:
+                    # A scheduler may take only the coroutine (test doubles of
+                    # ``async_create_task``); hand it over without the name.
+                    create_task(save)
+            except BaseException:
+                # Nothing took the coroutine: close it, so it is not left
+                # behind un-awaited.
+                save.close()
+                raise
         except Exception as err:  # noqa: BLE001 - must not break the cycle end
             _LOGGER.debug(
                 "Failed to schedule saving poll anchors: %s", describe_exception(err)
