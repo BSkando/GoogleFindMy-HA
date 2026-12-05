@@ -860,6 +860,67 @@ def test_write_end_an_external_stop_ends_with_143(
     _assert_no_process_kill(cli_sandbox)
 
 
+def test_write_end_a_stop_taken_by_another_thread_wakes_the_wait(
+    tmp_path: Path,
+    cli_sandbox: _CliSandbox,  # noqa: F811 - the fixture imported above
+) -> None:
+    """A SIGTERM another thread takes still ends the push wait at once.
+
+    The kernel hands a process-directed signal to any thread that does not
+    block it. Then only the C-level handler runs, the main thread stays asleep
+    in ``select``, and without a wakeup socket the stop waited for the next
+    poll step (60.1 s in CI). The same gap opens when the signal lands just
+    before the loop enters ``select``; this test makes it deterministic.
+    """
+    import subprocess
+    import sys
+    import threading
+    import time
+
+    path = tmp_path / "secrets.json"
+    path.write_text(json.dumps({"username": "user@example.com"}), encoding="utf-8")
+    assert cli_sandbox.env["GOOGLEFINDMY_SECRETS_PATH"] == str(path)
+    root = Path(__file__).resolve().parents[1]
+    child = subprocess.Popen(
+        [sys.executable, str(_STOP_AT_WRITE_END), "wait-other-thread"],
+        cwd=root,
+        env=cli_sandbox.env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    guard = threading.Timer(120, child.kill)
+    guard.start()
+    try:
+        assert child.stderr is not None
+        seen: list[str] = []
+        line = child.stderr.readline()
+        while line and line.strip() != "SIGNAL_SENT":
+            seen.append(line)
+            line = child.stderr.readline()
+        assert line.strip() == "SIGNAL_SENT", "".join(seen)[-2000:]
+        sent = time.monotonic()
+        _out, err = child.communicate(timeout=90)
+        took = time.monotonic() - sent
+    finally:
+        guard.cancel()
+        guard.join()
+        if child.poll() is None:
+            child.kill()
+            child.communicate()
+
+    err = "".join(seen) + err
+    assert "MENU_REACHED" not in err, "the stop was lost: the menu ran"
+    assert took < _STOP_BOUND_S, f"the stop took {took:.1f} s"
+    assert child.returncode == 143, err[-2000:]
+    final = json.loads(path.read_text(encoding="utf-8"))
+    assert final["shared_key"] == "aa" * 32
+    assert "fcm_credentials" not in final
+    assert _STOP_LINE_SIGN_IN_TWO in err
+    _assert_no_process_kill(cli_sandbox)
+
+
 _STOP_IN_BROWSER_WORKER = (
     Path(__file__).resolve().parent / "fixtures" / "stop_probe" / "browser_worker.py"
 )

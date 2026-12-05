@@ -34,6 +34,7 @@ import asyncio
 import contextlib
 import os
 import signal
+import socket
 import sys
 import types
 from pathlib import Path
@@ -1586,6 +1587,63 @@ class _StopRequest:
 _CANCEL_ON_SIGTERM_SUPPORTED: Final = sys.platform != "win32"
 
 
+def _wake_loop_on_signals(loop: asyncio.AbstractEventLoop) -> Callable[[], None]:
+    """Let a caught signal wake ``loop`` out of ``select``; return the undo.
+
+    A Python signal handler runs in the main thread, between two bytecodes. The
+    C-level handler only marks the signal, and while the loop sleeps in
+    ``select`` nothing runs the Python one unless the system call is
+    interrupted. It is not when the kernel hands the signal to another thread
+    (the process-directed SIGTERM of ``docker stop`` goes to any thread that
+    does not block it), and not when it lands just before the loop enters
+    ``select``. The handler then ran only when the next timer woke the loop,
+    up to a whole poll step later (60.1 s in CI, PR #1515).
+    ``signal.set_wakeup_fd`` closes both gaps: the C-level handler writes a
+    byte to that socket in whatever thread it runs, and the loop watches the
+    other end. asyncio sets such a socket only in ``add_signal_handler``,
+    which ``_cancel_on_sigterm`` does not use (see its docstring).
+
+    A wakeup socket that is already set stays as it is: in the main thread it
+    usually belongs to the running loop's ``add_signal_handler``, which already
+    wakes that loop. One that code inside the block sets is left in place too.
+    Outside the main thread ``set_wakeup_fd`` refuses; nothing changes then.
+    """
+    reader, writer = socket.socketpair()
+    reader.setblocking(False)
+    writer.setblocking(False)
+
+    def _close() -> None:
+        reader.close()
+        writer.close()
+
+    try:
+        previous = signal.set_wakeup_fd(writer.fileno(), warn_on_full_buffer=False)
+    except ValueError:  # outside the main thread
+        _close()
+        return lambda: None
+    if previous != -1:
+        signal.set_wakeup_fd(previous)
+        _close()
+        return lambda: None
+
+    def _drain() -> None:
+        # The bytes only wake the loop; the Python handler does the work.
+        with contextlib.suppress(OSError):
+            while reader.recv(4096):
+                pass
+
+    loop.add_reader(reader.fileno(), _drain)
+
+    def _undo() -> None:
+        current = signal.set_wakeup_fd(-1)
+        if current not in (-1, writer.fileno()):
+            signal.set_wakeup_fd(current)  # set inside the block; not ours
+        loop.remove_reader(reader.fileno())
+        _close()
+
+    return _undo
+
+
 @contextlib.contextmanager
 def _cancel_on_sigterm() -> Iterator[_StopRequest]:
     """While the block runs, let SIGTERM cancel the current task instead of killing.
@@ -1604,6 +1662,10 @@ def _cancel_on_sigterm() -> Iterator[_StopRequest]:
     could not do that: removed at the end of the block, it dropped a signal
     that the loop had not read yet (R-F3). The previous handler comes back
     when the block ends, so outside it SIGTERM keeps its default.
+
+    While the block runs, ``_wake_loop_on_signals`` makes the signal wake the
+    event loop, so a stop during the push wait ends the run at once and not at
+    the next poll step, whichever thread the kernel hands the signal to.
 
     Outside the main thread ``signal.signal`` refuses with ``ValueError``, and
     on Windows there is no handler; in both cases the login runs as before.
@@ -1628,10 +1690,12 @@ def _cancel_on_sigterm() -> Iterator[_StopRequest]:
     except ValueError:  # outside the main thread
         yield request
         return
+    stop_waking = _wake_loop_on_signals(loop)
     try:
         yield request
     finally:
         signal.signal(signal.SIGTERM, previous)
+        stop_waking()
         # A cancellation still waiting in the loop must not outlive the block.
         # When ``fired`` is set, the caller ends the run before the loop could
         # run it; this matters only when the block ends on another exception
