@@ -1846,6 +1846,13 @@ class PollingOperations(_MixinBase):
                 ):
                     devices_to_poll.append(dev)
 
+            # A tracker that is no longer pollable (switched off, ignored, gone)
+            # leaves the open auth round: it will not be asked, so it cannot end
+            # the round, and the empty answers of its siblings break the streak
+            # again, as they did when one cycle asked every tracker.
+            round_ids = getattr(self, "_transient_auth_round", None)
+            if isinstance(round_ids, set) and round_ids:
+                round_ids &= {dev["id"] for dev in devices_to_poll}
             if (
                 filtered_devices
                 and not devices_to_poll

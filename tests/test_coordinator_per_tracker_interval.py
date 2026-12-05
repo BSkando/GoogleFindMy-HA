@@ -661,7 +661,7 @@ class _OneRejectingAPI(_CadenceAPI):
 async def test_empty_answer_of_a_sibling_does_not_break_the_streak(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
 ) -> None:
-    """(n2) A sibling's empty answer in its own cycle leaves the streak standing.
+    """A sibling's empty answer in its own cycle leaves the streak standing.
 
     ``trk-0`` is refused, ``trk-1`` answers empty 100 s later in a cycle of
     its own. When one cycle asked both, the empty answer stood next to the
@@ -699,6 +699,43 @@ async def test_empty_answer_of_a_sibling_does_not_break_the_streak(
     await _run_ticks(coord, clock, _grid(start + 560.0, start + 700.0))
     assert len(escalated) == 1
     assert 600.0 <= escalated[0] < 700.0
+
+
+@pytest.mark.asyncio
+async def test_a_switched_off_tracker_leaves_the_auth_round(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """A refused tracker turned off no longer holds the streak.
+
+    ``trk-0`` is refused once, then turned off; ``trk-1`` keeps answering
+    empty. The refused tracker cannot end its round any more, so the empty
+    answers clear the streak, as they did when one cycle asked both.
+    """
+    rows = [{"id": "trk-0", "name": "Tag 0"}, {"id": "trk-1", "name": "Tag 1"}]
+    coord, clock, api, start = _setup(
+        monkeypatch,
+        uptime_clock,
+        _OneRejectingAPI,
+        devices=rows,
+        own={"trk-0": 300, "trk-1": 300},
+        interval=300,
+    )
+    for i, row in enumerate(rows):
+        coord._poll_anchor_mono[row["id"]] = start - 300.0 + 100.0 * i
+        coord._poll_last_sent_mono[row["id"]] = start - 300.0 + 100.0 * i
+    coord._request_poll_reauth = lambda _exc: None
+
+    await _run_ticks(coord, clock, _grid(start, start + 50.0))
+    assert [dev for dev, _ in api.calls] == ["trk-0"]
+    assert coord._consecutive_transient_auth_failures == 1
+
+    coord.config_entry.options[_OPT_ENABLED] = ["trk-1"]
+    await _run_ticks(coord, clock, _grid(start + 60.0, start + 550.0))
+
+    assert "trk-0" not in [dev for dev, _ in api.calls[1:]]
+    assert "trk-1" in [dev for dev, _ in api.calls]
+    assert coord._consecutive_transient_auth_failures == 0
+    assert coord._last_transient_auth_error is None
 
 
 @pytest.mark.asyncio
@@ -744,16 +781,20 @@ async def test_manual_locate_stays_allowed(
 async def test_force_poll_due_keeps_the_phone_interval_and_the_cycle_gap(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
 ) -> None:
-    """``force_poll_due`` right after a cycle: the tracker is asked again only
-    ``device_poll_delay`` after that cycle ended, the phone row without a
-    canonical ID not before its class interval of 900 s.
+    """``force_poll_due`` right after a cycle keeps two limits.
+
+    ``trk-b`` is turned on only after the first cycle, so neither an anchor
+    nor a floor holds it back: it is asked ``device_poll_delay`` after the end
+    of that cycle, not at once. The phone row without a canonical ID is not
+    asked again before its class interval of 900 s.
     """
     coord, clock, api, start = _setup(
         monkeypatch,
         uptime_clock,
         _PostFirstAPI,
-        devices=[_TRACKER_ROW, _PHONE_ROW],
-        own={"trk-a": 3600},
+        devices=[_TRACKER_ROW, _OTHER_ROW, _PHONE_ROW],
+        own={"trk-a": 3600, "trk-b": 3600},
+        enabled=["trk-a", _PHONE_ID],
     )
 
     await _refresh_at(coord, clock, start)
@@ -761,12 +802,13 @@ async def test_force_poll_due_keeps_the_phone_interval_and_the_cycle_gap(
     cycle_end = coord._last_poll_mono
     phone_first = coord._locate_requested_mono[_PHONE_ID]
 
+    coord.config_entry.options[_OPT_ENABLED] = ["trk-a", "trk-b", _PHONE_ID]
     coord.force_poll_due()
     await _run_ticks(coord, clock, _grid(cycle_end, start + 700.0))
 
-    tracker_times = [t for dev, t in api.calls if dev == "trk-a"]
-    assert len(tracker_times) >= 2
-    assert tracker_times[1] >= cycle_end + coord.device_poll_delay - _TOLERANCE_S
+    other_times = [t for dev, t in api.calls if dev == "trk-b"]
+    assert other_times
+    assert other_times[0] >= cycle_end + coord.device_poll_delay - _TOLERANCE_S
     phone_times = [t for dev, t in api.calls if dev == _PHONE_ID]
     assert phone_times == [phone_first]
 
