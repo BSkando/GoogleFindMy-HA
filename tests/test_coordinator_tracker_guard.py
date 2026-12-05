@@ -597,16 +597,31 @@ async def test_button_free_right_after_unsent_cycle_attempt(
 ) -> None:
     h = _harness(monkeypatch, uptime_clock)
     seen = _listener_log(monkeypatch, h.coord, _A)
+    # The cycle end always notifies last, after the lock is long free; the
+    # polling flag tells the notifications inside the cycle apart from it.
+    polling: list[bool] = []
+    logged = h.coord.async_update_listeners
+
+    def _notify() -> None:
+        polling.append(h.coord._is_polling)
+        logged()
+
+    monkeypatch.setattr(h.coord, "async_update_listeners", _notify)
     h.api.fail[_A] = LocationRequestNotAcceptedError(stage="no_fcm_token")
 
     # The first cycle changes the snapshot; the second one ends on an
     # unchanged snapshot, and its end still notifies.
     await _bounded(_cycle(h, _A), "the first cycle ends")
     seen.clear()
+    polling.clear()
     await _bounded(_cycle(h, _A), "the second cycle ends")
     assert h.api.entered == [_A, _A], "the second cycle did not ask A"
 
-    assert seen, "no notification at all"
+    in_cycle = [s for s, p in zip(seen, polling, strict=True) if p]
+    assert in_cycle, "no notification inside the cycle"
+    assert in_cycle[-1] == (False, True), (
+        f"last notification inside the cycle saw (lock held, offered) = {in_cycle[-1]}"
+    )
     assert seen[-1] == (False, True), (
         f"last notification saw (lock held, offered) = {seen[-1]}"
     )

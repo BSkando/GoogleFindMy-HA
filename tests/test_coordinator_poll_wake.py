@@ -529,8 +529,8 @@ async def test_tick_survives_dense_cycles(
         own={row["id"]: 300 for row in rows},
         duration=31.0,
     )
-    # Every cycle brings a new fix, so every cycle end publishes a new
-    # snapshot, the case in which the call it guards also stores the data.
+    # A new fix each cycle also covers the branch that stores the snapshot;
+    # the end notifies either way.
     api.answer = {"latitude": 49.89, "longitude": 10.89, "accuracy": 20.0}
     published: list[float] = []
     coord.async_update_listeners = lambda: published.append(clock.mono)
