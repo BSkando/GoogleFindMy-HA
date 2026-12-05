@@ -11,6 +11,7 @@ child directory overrides it.
 | Config flows, reconfigure hooks, service validation, and service permission checks | [`agents/config_flow/AGENTS.md`](agents/config_flow/AGENTS.md) (permissions: section *Service permission checks*) |
 | Runtime lifecycle patterns, platform forwarding, and subentry helpers (**entity lifecycle requirements live here**) | [`agents/runtime_patterns/AGENTS.md`](agents/runtime_patterns/AGENTS.md) |
 | Typing reminders, stub imports, and strict mypy expectations | [`agents/typing_guidance/AGENTS.md`](agents/typing_guidance/AGENTS.md) |
+| Per-tracker poll interval, its schedule, the floor and the stored anchors | [`agents/poll_schedule/AGENTS.md`](agents/poll_schedule/AGENTS.md) |
 
 ### FHNA frame slicing reminder
 
@@ -759,31 +760,6 @@ sentence above and checked both its number and its names. What was loose until n
 other contracts under this component. A name may therefore not be written into any of them before the test exists.
 Citations of a FILE (`tests/foo.py`) stay unchecked by design, so renaming a test module still dangles silently.
 
-### Per-tracker poll interval and schedule
-
-* Each tracker's automatic requests follow its own interval (`tracker_poll_intervals`, written by the number entity
-  `location_poll_interval`), else the account option `location_poll_interval`, else `DEFAULT_LOCATION_POLL_INTERVAL`
-  (7200 s); a phone row without a canonical ID defaults to `PHONE_DEFAULT_POLL_INTERVAL_S` (900 s) instead of the
-  account value. The schedule computes only with `effective_tracker_poll_interval` (raised to `min_poll_interval`), and
-  the number shows exactly that value, so what is shown and what is done cannot drift apart.
-* Never lower `TRACKER_POLL_INTERVAL_MIN_S` (300 s). Away from the owner, new locations come only from finder reports,
-  which Google hands out for a tracker at most every 5 or 10 minutes after an hour of continuous requests (Böttger et
-  al., PoPETs 2025(4), section 4.3.4); a shorter interval only adds requests. Pinned by
-  `tests/test_poll_interval_contract_claims.py` and
-  `tests/test_number_poll_interval.py::test_number_bounds_match_floor`.
-* Never derive a protection time or the presence TTL from a tracker's interval. A manual locate is blocked only by a
-  request for the same tracker in flight, by the floor `tracker_request_floor_s()` after its last POST (the button may
-  send earlier when the last report is older than that POST, `LOCATE_BUTTON_MIN_AFTER_SEND_S`), by the ignore list and by the
-  push recovery cooldown; presence
-  follows the device list. Pinned by `tests/test_coordinator_tracker_guard.py::test_floor_blocks_manual_after_auto_send`,
-  `::test_manual_locate_not_blocked_by_other_tracker_cycle` and
-  `tests/test_coordinator_per_tracker_interval.py::test_presence_ttl_ignores_tracker_interval`.
-* The setup converts the stored account interval only while the marker `OPT_POLL_INTERVAL_EXACT` is missing, and
-  writes value and marker in one update, so a second setup changes nothing. Pinned by
-  `tests/test_poll_interval_migration.py::test_poll_interval_migration_is_idempotent`.
-* Setting a tracker's interval writes the options copy-on-write and never reloads the entry. Pinned by
-  `tests/test_number_poll_interval.py::test_set_value_does_not_reload_entry`.
-
 ### Location request clock (`poll_age_s`)
 
 Every site that awaits `api.async_get_device_location` for a locate wraps the await in `stamp_on_dispatch`
@@ -809,7 +785,9 @@ update of that test; one that skips them bypasses the switch or drops out of the
 Read the effective state of the switch through `is_automatic_polling_enabled`, never the raw option lists
 `automatic_polling_enabled` and `automatic_polling_disabled`: a tracker without a stored choice is off, and an id in
 both lists is off. The candidate list of the poll cycle, the poll prediction and the diagnostics rows all go through
-that method.
+that method. Setup code that runs before the coordinator exists reads it through `automatic_polling_enabled_ids` in
+`const.py`, which `tests/test_poll_interval_migration.py::test_enabled_ids_match_the_coordinator_switch` holds to the
+same answer as the method.
 
 ### Phones without a canonical ID (phone actions 1, 4, 5)
 

@@ -870,6 +870,27 @@ stand-in that overrides ``monotonic``; never patch ``time.monotonic`` globally.
 A test with its own fake clock starts it at ``uptime_clock.start`` and installs
 it on ``uptime_clock.modules``.
 
+#### Poll wake-up recorder
+
+``tests/helpers/poll_wake.py`` stands in for the timer behind the poll wake-up:
+automatic location requests start only at the wake-up time of an account
+(``_async_on_poll_wake``), and a refresh only arms that time. ``WakeRecorder``
+keeps the one pending wake-up on the monotonic clock the coordinator reads, so
+it follows a fake clock installed on the coordinator modules; ``fire_due`` runs
+it once that clock has reached it, as the Home Assistant timer does.
+``install_wake_recorder`` sets it as ``_poll_call_later`` on a coordinator. Use
+the full import path; nothing is re-exported.
+
+#### Number platform stub
+
+``tests/conftest.py`` installs ``homeassistant.components.number`` with
+``NumberEntity``, ``NumberEntityDescription``, ``NumberMode`` and
+``async_set_value``. Like the core service handler, ``async_set_value`` checks
+only ``min_value`` and ``max_value`` (it raises ``ValueError`` where the core
+raises ``ServiceValidationError``) and does not check ``native_step``; a value
+between the steps therefore reaches ``async_set_native_value``, which is the
+case the poll interval number has to refuse itself.
+
 #### ``async_update_listeners`` on the coordinator stub
 
 The ``DataUpdateCoordinator`` stub in ``tests/conftest.py`` has

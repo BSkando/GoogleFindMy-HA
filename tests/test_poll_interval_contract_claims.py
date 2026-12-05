@@ -23,6 +23,14 @@ from custom_components.googlefindmy.const import (
 
 _ROOT = Path(__file__).resolve().parents[1]
 _CONTRACT = _ROOT / "custom_components" / "googlefindmy" / "AGENTS.md"
+_SCHEDULE_CONTRACT = (
+    _ROOT
+    / "custom_components"
+    / "googlefindmy"
+    / "agents"
+    / "poll_schedule"
+    / "AGENTS.md"
+)
 _README = _ROOT / "README.md"
 _POLLING = _ROOT / "custom_components" / "googlefindmy" / "coordinator" / "polling.py"
 
@@ -40,13 +48,13 @@ def _near(text: str, term: str, value: str, width: int = 80) -> bool:
 
 
 def test_no_old_range_statement_is_left() -> None:
-    for path in (_CONTRACT, _README, _POLLING):
+    for path in (_CONTRACT, _SCHEDULE_CONTRACT, _README, _POLLING):
         found = _OLD_RANGE.findall(_text(path))
         assert not found, f"{path.name} still states the old range: {found}"
 
 
 def test_contract_names_bounds_and_default_from_const() -> None:
-    text = _text(_CONTRACT)
+    text = _text(_CONTRACT) + " " + _text(_SCHEDULE_CONTRACT)
     assert _near(
         text, "TRACKER_POLL_INTERVAL_MIN_S", f"({TRACKER_POLL_INTERVAL_MIN_S} s)"
     )
