@@ -2677,6 +2677,9 @@ class PollingOperations(_MixinBase):
                 # Trackers that booked a rejection in this cycle; the verdict
                 # after the loop compares them with the current round.
                 cycle_rejecting_ids: set[str] = set()
+                # Trackers whose request was accepted without content. Such an
+                # answer breaks the streak only for a tracker of the open round.
+                cycle_weak_accept_ids: set[str] = set()
                 for idx, dev in enumerate(devices):
                     dev_id = dev["id"]
                     dev_name = dev.get("name", dev_id)
@@ -2804,6 +2807,7 @@ class PollingOperations(_MixinBase):
                                     # streak of rejections; it does not clear the auth
                                     # state, and it does not zero the counter here.
                                     cycle_accepted_requests += 1
+                                    cycle_weak_accept_ids.add(dev_id)
                                     continue
 
                                 self._note_location_content(dev_id, dev_name)
@@ -3716,7 +3720,19 @@ class PollingOperations(_MixinBase):
                         self._consecutive_transient_auth_failures,
                         _MAX_TRANSIENT_AUTH_FAILURES,
                     )
-                elif cycle_accepted_requests:
+                elif cycle_accepted_requests and (
+                    cycle_content_proofs
+                    or self._consecutive_transient_auth_failures <= 0
+                    or not self._transient_auth_round
+                    or self._transient_auth_round & cycle_weak_accept_ids
+                ):
+                    # A cycle asks only the trackers due at its wake-up. An empty
+                    # answer of a tracker outside the open round says nothing
+                    # about the rejected ones: when one cycle asked them all, the
+                    # same answer stood next to the rejection and did not break
+                    # the streak. Only an answer of a tracker in the round, or a
+                    # location with content, breaks it.
+                    #
                     # The cycle is not counted as a failing one -- either nothing
                     # rejected, or something rejected and a sibling answered WITH
                     # content, which the branch above lets win -- and at least one

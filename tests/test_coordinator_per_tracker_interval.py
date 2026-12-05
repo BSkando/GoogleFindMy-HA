@@ -647,6 +647,60 @@ async def test_staggered_rejections_escalate_after_three_rounds(
     assert coord._consecutive_transient_auth_failures == 3
 
 
+class _OneRejectingAPI(_CadenceAPI):
+    """``trk-0`` is refused with HTTP 401; every other tracker answers empty."""
+
+    async def async_get_device_location(self, dev_id: str, _dev_name: str) -> Any:
+        answer = await super().async_get_device_location(dev_id, _dev_name)
+        if dev_id == "trk-0":
+            raise nova_request_module.NovaAuthError(401, "expired")
+        return answer
+
+
+@pytest.mark.asyncio
+async def test_empty_answer_of_a_sibling_does_not_break_the_streak(
+    monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
+) -> None:
+    """(n2) A sibling's empty answer in its own cycle leaves the streak standing.
+
+    ``trk-0`` is refused, ``trk-1`` answers empty 100 s later in a cycle of
+    its own. When one cycle asked both, the empty answer stood next to the
+    refusal and did not break the streak; it does not break it here either,
+    so the login escalates at the third request of ``trk-0`` (600 s).
+    """
+    rows = [{"id": "trk-0", "name": "Tag 0"}, {"id": "trk-1", "name": "Tag 1"}]
+    coord, clock, api, start = _setup(
+        monkeypatch,
+        uptime_clock,
+        _OneRejectingAPI,
+        devices=rows,
+        own={"trk-0": 300, "trk-1": 300},
+        interval=300,
+    )
+    for i, row in enumerate(rows):
+        coord._poll_anchor_mono[row["id"]] = start - 300.0 + 100.0 * i
+        coord._poll_last_sent_mono[row["id"]] = start - 300.0 + 100.0 * i
+    coord._request_poll_reauth = lambda _exc: None
+    escalated: list[float] = []
+    set_auth_state = coord._set_auth_state
+
+    def _record(**kwargs: Any) -> None:
+        if kwargs.get("failed"):
+            escalated.append(clock.mono - start)
+        set_auth_state(**kwargs)
+
+    coord._set_auth_state = _record
+
+    await _run_ticks(coord, clock, _grid(start, start + 550.0))
+    assert [dev for dev, _ in api.calls] == ["trk-0", "trk-1"] * 2
+    assert coord._consecutive_transient_auth_failures == 2
+    assert escalated == []
+
+    await _run_ticks(coord, clock, _grid(start + 560.0, start + 700.0))
+    assert len(escalated) == 1
+    assert 600.0 <= escalated[0] < 700.0
+
+
 @pytest.mark.asyncio
 async def test_one_tracker_still_counts_each_cycle(
     monkeypatch: pytest.MonkeyPatch, uptime_clock: UptimeClock
