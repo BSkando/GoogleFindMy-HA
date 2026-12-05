@@ -117,11 +117,12 @@ async def coordinator(monkeypatch: pytest.MonkeyPatch):
 
 
 def _prime_cached_devices(
-    coordinator: GoogleFindMyCoordinator, wall_now: float
+    coordinator: GoogleFindMyCoordinator, wall_now: float, mono_now: float
 ) -> None:
+    """Seed a fresh device list; ``mono_now`` is a reading of the coordinator's clock."""
     coordinator._last_device_list = [{"id": "dev-id"}]
-    coordinator._last_list_poll_mono = time.monotonic()
-    coordinator._last_poll_mono = time.monotonic()
+    coordinator._last_list_poll_mono = mono_now
+    coordinator._last_poll_mono = mono_now
     coordinator._device_location_data["dev-id"] = {"last_seen": wall_now}
 
 
@@ -144,7 +145,7 @@ async def test_prediction_holds_back_only_its_tracker(
         [wall_now - 240, wall_now - 120, wall_now],
         maxlen=4,
     )
-    _prime_cached_devices(coordinator, wall_now)
+    _prime_cached_devices(coordinator, wall_now, uptime_clock.monotonic())
     coordinator._last_device_list = [{"id": "dev-id"}, {"id": "dev-2"}]
     effective_interval = max(
         coordinator.location_poll_interval, coordinator.min_poll_interval
@@ -227,7 +228,7 @@ async def test_predictive_overdue_does_not_poll_below_cadence_floor(
         [wall_now - 900, wall_now - 600, wall_now - 350],
         maxlen=4,
     )
-    _prime_cached_devices(coordinator, wall_now)
+    _prime_cached_devices(coordinator, wall_now, uptime_clock.monotonic())
     # The tracker's interval, as the schedule computes it (no magic value).
     interval = coordinator.effective_tracker_poll_interval("dev-id")
     assert coordinator.min_poll_interval < interval
@@ -297,7 +298,7 @@ async def test_predictive_overdue_polls_at_cadence_floor(
         [wall_now - 900, wall_now - 600, wall_now - 350],
         maxlen=4,
     )
-    _prime_cached_devices(coordinator, wall_now)
+    _prime_cached_devices(coordinator, wall_now, uptime_clock.monotonic())
     interval = coordinator.effective_tracker_poll_interval("dev-id")
     # Last asked one interval ago, and at least the floor ago: due now.
     anchor = uptime_clock.monotonic() - max(
@@ -363,7 +364,7 @@ async def test_no_poll_cycle_is_scheduled_once_teardown_started(
         [wall_now - 900, wall_now - 600, wall_now - 350],
         maxlen=4,
     )
-    _prime_cached_devices(coordinator, wall_now)
+    _prime_cached_devices(coordinator, wall_now, time.monotonic())
     effective_interval = max(
         coordinator.location_poll_interval, coordinator.min_poll_interval
     )

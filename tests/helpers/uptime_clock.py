@@ -8,7 +8,9 @@ a host that has been running for weeks and red on a freshly started CI runner.
 
 Every test that uses the fixture runs twice:
 
-* ``long_uptime``: the monotonic clock reads 1 000 000 s when the test starts;
+* ``long_uptime``: the monotonic clock reads the host's own reading plus
+  1 000 000 s when the test starts, so it is far ahead of the real clock on
+  every host;
 * ``early_uptime``: it reads 100 s, as right after a boot.
 
 The fixture replaces the module attribute ``time`` of the coordinator modules
@@ -38,11 +40,16 @@ from custom_components.googlefindmy.coordinator.helpers import locate_clock
 
 __all__ = ["CLOCK_MODULES", "UPTIME_RUNS", "UptimeClock", "uptime_clock"]
 
-# Reading of the monotonic clock when a test starts, per run.
+# Reading of the monotonic clock when a test starts, per run. A run listed in
+# ``_AHEAD_OF_HOST`` adds the host's own reading: a fixed 1 000 000 s lies
+# behind the real clock on a host that has been up for more than about eleven
+# days, and a test that stamps with the real clock while the code reads this
+# one would then pass there and fail only on a freshly started CI runner.
 UPTIME_RUNS: dict[str, float] = {
     "long_uptime": 1_000_000.0,
     "early_uptime": 100.0,
 }
+_AHEAD_OF_HOST: frozenset[str] = frozenset({"long_uptime"})
 
 # Every coordinator module that reads ``time.monotonic`` through its own
 # module attribute ``time``.
@@ -85,7 +92,10 @@ def uptime_clock(
 ) -> UptimeClock:
     """Run the test with an early and with a long host uptime."""
     run = str(request.param)
-    clock = UptimeClock(run, UPTIME_RUNS[run])
+    start = UPTIME_RUNS[run]
+    if run in _AHEAD_OF_HOST:
+        start += time.monotonic()
+    clock = UptimeClock(run, start)
     shifted = _ShiftedTime(clock)
     for module in CLOCK_MODULES:
         monkeypatch.setattr(module, "time", shifted)

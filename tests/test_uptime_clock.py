@@ -31,6 +31,19 @@ def test_early_uptime_reads_early(uptime_clock: UptimeClock) -> None:
         assert reading >= _LONG_AT_LEAST_S
 
 
+def test_long_uptime_is_ahead_of_the_host(uptime_clock: UptimeClock) -> None:
+    """The long run is ahead of the real clock on every host, however long it is up.
+
+    A test that stamps with the real clock while the code under test reads
+    the shifted one must fail on any machine, not only on a fresh CI runner.
+    """
+    if uptime_clock.run != "long_uptime":
+        return
+    lead = polling_module.time.monotonic() - _REAL_MONOTONIC()
+
+    assert lead >= _LONG_AT_LEAST_S - 1.0
+
+
 def test_clock_shift_is_local(uptime_clock: UptimeClock) -> None:
     """Only the module attribute moves; the global clock stays untouched."""
     assert time.monotonic is _REAL_MONOTONIC

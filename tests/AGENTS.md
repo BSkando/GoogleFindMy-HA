@@ -862,9 +862,13 @@ of the test on.
 ``tests/helpers/uptime_clock.py`` provides the fixture ``uptime_clock``. Load it
 with ``pytest_plugins = ("tests.helpers.uptime_clock",)`` and import
 ``UptimeClock`` only under ``TYPE_CHECKING``. Every test that uses it runs
-twice: ``long_uptime`` (the monotonic clock reads 1 000 000 s at the start) and
-``early_uptime`` (100 s, as right after a boot), so a stamp near zero cannot
-pass on a long-running host and fail on a fresh CI runner. The fixture replaces
+twice: ``long_uptime`` (the monotonic clock reads the host's own reading plus
+1 000 000 s at the start) and ``early_uptime`` (100 s, as right after a boot),
+so a stamp near zero cannot pass on a long-running host and fail on a fresh CI
+runner. A stamp the test writes for the code under test comes from
+``uptime_clock.monotonic()``, never from the global ``time.monotonic()``: the
+long run is ahead of the real clock on every host, so a mixed stamp fails
+everywhere instead of only on a CI runner that has just booted. The fixture replaces
 only the module attribute ``time`` of the modules in ``CLOCK_MODULES`` with a
 stand-in that overrides ``monotonic``; never patch ``time.monotonic`` globally.
 A test with its own fake clock starts it at ``uptime_clock.start`` and installs
