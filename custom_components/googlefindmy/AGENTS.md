@@ -524,15 +524,19 @@ account-wide is only knowable once every device has been tried, the same reasoni
 "every device" is not the cycle: `_book_latest_poll_verdicts` books the latest answer of each asked tracker
 (`rejected`, `not_accepted`, `decrypted`; any other outcome removes the entry) and judges every tracker that may be
 asked automatically (the stored candidates still switched on and not ignored, plus the ones this cycle asked). If
-the cycle refused at least one tracker and each of those trackers was refused at its latest request, with none of them
-unaccepted, every device was refused, which is account-wide on the rejections' own terms, and the cycle surfaces an
+the cycle refused at least one tracker and every eligible tracker, not only the ones this cycle asked, was refused at
+its latest request, with none of them unaccepted, every device was refused, which is account-wide on the rejections' own terms, and the cycle surfaces an
 `UpdateFailed`. One refused tracker among healthy siblings that were not due stays a per-device skip
 (`tests/test_poll_account_verdict_across_wakeups.py`); a tracker that has not answered yet has no entry, so the
 verdict waits for it. A tracker switched off, even mid-cycle, leaves the judged set, so it can neither hide the
 verdict nor hold it up (`test_switched_off_mid_cycle_does_not_hide_the_cycle_verdict`). Both guards require the cycle
 itself to have refused one: when every tracker is switched off mid-cycle, nothing surfaces. The decrypt verdict reads
 the same booking: a sibling whose latest request decrypted refutes the device-local own-report failure as it did in
-the same cycle (`sibling_decrypted`), and nothing else. Do NOT
+the same cycle (`sibling_decrypted`), and nothing else. The price is latency, named rather than discovered: the
+booked answers have no age limit, so a genuine account-wide outage surfaces only once every eligible tracker has been
+asked again, up to one tracker interval later (at most `TRACKER_POLL_INTERVAL_MAX_S`), and a sibling's old
+`decrypted` keeps refuting a device-local own-report failure until that sibling is asked again. Manual locates book
+nothing. Do NOT
 replace that check with "the device list would have caught it one layer up": `async_get_basic_device_list` is a
 different RPC (`nbe_list_devices`) from the per-device location request, and it runs on its own clock:
 `DEVICE_LIST_POLL_INTERVAL` is a fixed 300s (`const.py`), checked on the coordinator tick, while the location poll
@@ -540,9 +544,9 @@ interval of each tracker is set between `TRACKER_POLL_INTERVAL_MIN_S` (300 s) an
 (86400 s), default `DEFAULT_LOCATION_POLL_INTERVAL` (7200 s). A cycle starts at the wake-up of a due tracker, not on
 the list's clock, so most cycles reuse the cached list. Either way the first reason stands on its own. That claim was written here once and
 was wrong.
-Read the check for exactly what it tests, and no more. It does NOT say that a cycle failing the equality had a sibling
+Read the check for exactly what it tests, and no more. It does NOT say that a cycle failing the guard had a sibling
 success. It is one of TWO post-loop guards, and the other one is what closed the gap this paragraph used to describe as
-open. `cycle_unaccepted_devices` counts the devices whose locate request was never accepted, and the sum guard
+open. `cycle_unaccepted_devices` counts the devices whose locate request was never accepted, and the not-accepted guard
 (every tracker refused at its latest request, at least one of them unaccepted) surfaces the state in which no device's
 latest request got through. The two are kept apart so the reported message names the condition: a deleted tracker is a configuration
 change, a cycle in which no request was accepted is an outage.
