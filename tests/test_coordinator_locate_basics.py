@@ -1435,6 +1435,19 @@ class TestCorrelationPredicateIsShared:
         assert coord._sound_request_uuids["dev-1"] == "uuid-old"
 
 
+class _FixedMonotonic:
+    """Stand-in for the ``time`` module whose ``monotonic`` reads a fixed value."""
+
+    def __init__(self, value: float) -> None:
+        self._value = value
+
+    def monotonic(self) -> float:
+        return self._value
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(time, name)
+
+
 class TestAsyncLocateDeviceResultBranches:
     """Result and error branches of ``async_locate_device`` behind the Nova call.
 
@@ -1443,12 +1456,13 @@ class TestAsyncLocateDeviceResultBranches:
     answer, not only that it runs.
     """
 
+    pytestmark = pytest.mark.asyncio
+
     @pytest.fixture(autouse=True)
     def _pass_cooldown(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(
-            "custom_components.googlefindmy.coordinator.locate.time.monotonic",
-            lambda: 1000.0,
-        )
+        # Only the module attribute ``time`` of ``locate`` is replaced, never
+        # ``time.monotonic`` itself (tests/AGENTS.md, uptime clock fixture).
+        monkeypatch.setattr(locate_module, "time", _FixedMonotonic(1000.0))
 
     async def test_push_not_ready_without_cooldown_still_sends(
         self, coord: LocateStub
