@@ -1011,10 +1011,10 @@
       "message": "Bei der Ortungsanfrage für Gerät {device_id} wurde das Zeitlimit überschritten."
     },
     "locate_not_accepted": {
-      "message": "In diesem Durchlauf wurde die Ortungsanfrage keines Geräts angenommen ({not_accepted} nicht angenommen, {rejected} abgelehnt)."
+      "message": "Bei keinem Gerät wurde die letzte Ortungsanfrage angenommen ({not_accepted} nicht angenommen, {rejected} abgelehnt)."
     },
     "locate_all_rejected": {
-      "message": "Der Server hat die Ortungsanfrage in diesem Durchlauf für alle Geräte ({rejected}) abgelehnt."
+      "message": "Der Server hat die letzte Ortungsanfrage aller Geräte ({rejected}) abgelehnt."
     },
     "beacon_keys_unavailable": {
       "message": "Für dieses Gerät ist kein Schlüsselmaterial verfügbar."

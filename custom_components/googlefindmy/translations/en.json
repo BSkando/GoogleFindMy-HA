@@ -1011,10 +1011,10 @@
       "message": "The location request for device {device_id} timed out."
     },
     "locate_not_accepted": {
-      "message": "No device's location request was accepted this cycle ({not_accepted} not accepted, {rejected} rejected)."
+      "message": "No device's latest location request was accepted ({not_accepted} not accepted, {rejected} rejected)."
     },
     "locate_all_rejected": {
-      "message": "The server rejected the location request for every device ({rejected}) this cycle."
+      "message": "The server rejected the latest location request of every device ({rejected})."
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."

@@ -1011,10 +1011,10 @@
       "message": "La richiesta di localizzazione per il dispositivo {device_id} è scaduta."
     },
     "locate_not_accepted": {
-      "message": "In questo ciclo non è stata accettata la richiesta di localizzazione di alcun dispositivo ({not_accepted} non accettate, {rejected} rifiutate)."
+      "message": "L'ultima richiesta di localizzazione non è stata accettata per alcun dispositivo ({not_accepted} non accettate, {rejected} rifiutate)."
     },
     "locate_all_rejected": {
-      "message": "Il server ha rifiutato la richiesta di localizzazione per tutti i dispositivi ({rejected}) in questo ciclo."
+      "message": "Il server ha rifiutato l'ultima richiesta di localizzazione di tutti i dispositivi ({rejected})."
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."

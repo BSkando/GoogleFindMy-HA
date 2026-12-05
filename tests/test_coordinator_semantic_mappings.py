@@ -1797,7 +1797,7 @@ async def test_the_surfaced_error_names_which_counter_fired() -> None:
 
     assert recorded
     message = str(recorded[-1])
-    assert "was accepted this cycle" in message, message
+    assert "latest locate request was accepted" in message, message
     assert "1 not accepted" in message, message
     # Not the rejection wording: that guard must not have claimed this cycle.
     assert "was rejected by" not in message, message
@@ -1952,7 +1952,9 @@ async def test_an_unaccepted_device_does_not_touch_the_transient_auth_counter() 
     # branch outright. The guard's own wording is the one observable that only
     # this path produces.
     assert coordinator.api.calls == 1
-    assert recorded and "was accepted this cycle" in str(recorded[-1]), recorded
+    assert recorded and "latest locate request was accepted" in str(recorded[-1]), (
+        recorded
+    )
 
 
 @pytest.mark.asyncio
@@ -1985,7 +1987,9 @@ async def test_an_unaccepted_request_no_longer_clears_the_counter() -> None:
     assert not [kw for kw in auth_calls if kw.get("failed") is False]
     assert coordinator._consecutive_transient_auth_failures == 2
     # See the sibling above: without this the broad neighbour satisfies the test.
-    assert recorded and "was accepted this cycle" in str(recorded[-1]), recorded
+    assert recorded and "latest locate request was accepted" in str(recorded[-1]), (
+        recorded
+    )
 
 
 @pytest.mark.asyncio
@@ -2015,7 +2019,7 @@ async def test_an_all_rejected_cycle_still_uses_the_rejection_wording() -> None:
 
     assert recorded
     message = str(recorded[-1])
-    assert "Every device (2) was rejected by" in message, message
+    assert "of every device (2) was rejected by" in message, message
     assert "not accepted" not in message, message
     assert recorded[-1].translation_domain == DOMAIN
     assert recorded[-1].translation_key == "locate_all_rejected"

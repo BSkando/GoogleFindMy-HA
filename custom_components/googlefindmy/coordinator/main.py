@@ -1123,6 +1123,9 @@ class GoogleFindMyCoordinator(
         # Trackers rejected since the streak was last raised; one round of
         # requests counts once (``_extend_transient_auth_round``).
         self._transient_auth_round: set[str] = set()
+        # Latest automatic answer per tracker for the account-wide cycle
+        # verdicts (``_book_latest_poll_verdicts``).
+        self._poll_latest_verdicts: dict[str, str] = {}
 
         # FIX 3: structured, redaction-safe record of the most recent reauth
         # trigger, mirrored into diagnostics so the reason is visible without a

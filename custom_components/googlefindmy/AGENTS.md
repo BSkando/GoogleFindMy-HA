@@ -520,14 +520,19 @@ three slots), `test_without_content_the_rejection_keeps_the_report_it_booked` (n
 rejection stays) and `test_only_the_provisional_rejection_gives_way_not_an_earlier_diagnosis`.
 The all-rejected case is handled after the loop, not in the branch: whether a rejection is per-device or
 account-wide is only knowable once every device has been tried, the same reasoning by which
-`_finalize_cycle_decrypt_state` defers the decrypt verdict. If at least one device was rejected and
-`cycle_rejected_devices == cycle_polled_devices`, every device was refused, which is account-wide on the rejections' own terms, and the cycle surfaces an `UpdateFailed`.
-Both post-loop guards compare against `cycle_polled_devices` (`len(devices) - cycle_skipped_devices`), never against
-`len(devices)`: a tracker whose automatic polling is switched off, even one switched off mid-cycle, is skipped at its
-turn and was never asked, so counting it would keep either equality from holding and hide the verdict for that cycle
-(`test_switched_off_mid_cycle_does_not_hide_the_cycle_verdict`). Both guards also require a non-zero count (at least one
-rejected, at least one unaccepted): when every tracker is switched off mid-cycle, `cycle_polled_devices` is 0 and an
-equality of 0 == 0 surfaces nothing. Do NOT
+`_finalize_cycle_decrypt_state` defers the decrypt verdict. A wake-up asks only the trackers due then, often one, so
+"every device" is not the cycle: `_book_latest_poll_verdicts` books the latest answer of each asked tracker
+(`rejected`, `not_accepted`, `decrypted`; any other outcome removes the entry) and judges every tracker that may be
+asked automatically (the stored candidates still switched on and not ignored, plus the ones this cycle asked). If
+the cycle refused at least one tracker and each of those trackers was refused at its latest request, with none of them
+unaccepted, every device was refused, which is account-wide on the rejections' own terms, and the cycle surfaces an
+`UpdateFailed`. One refused tracker among healthy siblings that were not due stays a per-device skip
+(`tests/test_poll_account_verdict_across_wakeups.py`); a tracker that has not answered yet has no entry, so the
+verdict waits for it. A tracker switched off, even mid-cycle, leaves the judged set, so it can neither hide the
+verdict nor hold it up (`test_switched_off_mid_cycle_does_not_hide_the_cycle_verdict`). Both guards require the cycle
+itself to have refused one: when every tracker is switched off mid-cycle, nothing surfaces. The decrypt verdict reads
+the same booking: a sibling whose latest request decrypted refutes the device-local own-report failure as it did in
+the same cycle (`sibling_decrypted`), and nothing else. Do NOT
 replace that check with "the device list would have caught it one layer up": `async_get_basic_device_list` is a
 different RPC (`nbe_list_devices`) from the per-device location request, and it runs on its own clock:
 `DEVICE_LIST_POLL_INTERVAL` is a fixed 300s (`const.py`), checked on the coordinator tick, while the location poll
@@ -538,8 +543,8 @@ was wrong.
 Read the check for exactly what it tests, and no more. It does NOT say that a cycle failing the equality had a sibling
 success. It is one of TWO post-loop guards, and the other one is what closed the gap this paragraph used to describe as
 open. `cycle_unaccepted_devices` counts the devices whose locate request was never accepted, and the sum guard
-(`unaccepted + rejected == cycle_polled_devices`, with at least one unaccepted) surfaces a cycle in which no device's request
-got through. The two are kept apart so the reported message names the condition: a deleted tracker is a configuration
+(every tracker refused at its latest request, at least one of them unaccepted) surfaces the state in which no device's
+latest request got through. The two are kept apart so the reported message names the condition: a deleted tracker is a configuration
 change, a cycle in which no request was accepted is an outage.
 That difference is NOT flow position, and writing it that way would be measurably wrong. `location_request.py`
 re-raises the non-credential 4xx from the same `try` that produces the 5xx and the 429, all of them BEFORE the

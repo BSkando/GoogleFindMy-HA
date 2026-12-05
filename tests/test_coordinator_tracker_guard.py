@@ -778,7 +778,7 @@ async def test_skipped_and_unaccepted_still_report_the_cycle(
     await _bounded(_cycle(h, _A, _B), "the cycle ends")
 
     assert [type(err).__name__ for err in errors] == ["UpdateFailed"], errors
-    assert "was accepted this cycle" in str(errors[0])
+    assert "latest locate request was accepted" in str(errors[0])
 
 
 @pytest.mark.asyncio

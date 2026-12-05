@@ -1011,10 +1011,10 @@
       "message": "Er is een time-out opgetreden bij het locatieverzoek voor apparaat {device_id}."
     },
     "locate_not_accepted": {
-      "message": "In deze ronde is het locatieverzoek van geen enkel apparaat geaccepteerd ({not_accepted} niet geaccepteerd, {rejected} geweigerd)."
+      "message": "Van geen enkel apparaat is het laatste locatieverzoek geaccepteerd ({not_accepted} niet geaccepteerd, {rejected} geweigerd)."
     },
     "locate_all_rejected": {
-      "message": "De server heeft het locatieverzoek in deze ronde voor alle apparaten ({rejected}) geweigerd."
+      "message": "De server heeft het laatste locatieverzoek van alle apparaten ({rejected}) geweigerd."
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."

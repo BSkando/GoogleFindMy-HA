@@ -40,7 +40,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from statistics import mean, stdev
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 from homeassistant.config_entries import ConfigEntryAuthFailed
 from homeassistant.core import Event
@@ -221,6 +221,21 @@ _PUSH_NOT_READY_TIMEOUT_S = 15
 
 # Predictive polling buffer to avoid requesting data before it is available server-side
 _PREDICTION_BUFFER_S = 45
+
+
+class _LatestPollVerdicts(NamedTuple):
+    """The latest automatic answer of every tracker that may be asked now.
+
+    ``every_refused``: each of them was refused (rejected or not accepted) at
+    its latest request. ``rejected`` and ``not_accepted`` count them.
+    ``decrypted``: at least one of them decrypted a location at its latest
+    request.
+    """
+
+    every_refused: bool
+    rejected: int
+    not_accepted: int
+    decrypted: bool
 
 
 class PollingOperations(_MixinBase):
@@ -641,6 +656,7 @@ class PollingOperations(_MixinBase):
         self,
         cycle_decrypt_error: DecryptionError | None,
         cycle_had_successful_decrypt: bool,
+        sibling_decrypted: bool = False,
     ) -> bool:
         """Does a cycle's decrypt failure implicate the account-wide shared key?
 
@@ -660,6 +676,11 @@ class PollingOperations(_MixinBase):
           shared-key subclasses AND a plain identity-key derivation failure remain
           account-wide -- a sibling decrypting from cached owner/EIK material cannot
           refute them, so they keep their reauth prompt (the Codex finding class).
+        - ``sibling_decrypted``: a tracker that may be asked decrypted at its
+          latest request in an earlier cycle (``_book_latest_poll_verdicts``).
+          A wake-up often asks one tracker, so the sibling's proof is no longer
+          in the same cycle; it refutes the same device-local class and no
+          other.
         """
         if cycle_decrypt_error is None:
             return False
@@ -674,7 +695,7 @@ class PollingOperations(_MixinBase):
             # An owner-key version gap (issue #246) is per tracker and may be
             # permanent; a reauth cannot be proven to fix it. Never account-wide.
             return False
-        if not cycle_had_successful_decrypt:
+        if not (cycle_had_successful_decrypt or sibling_decrypted):
             return True
         return not self._is_device_local_decrypt_failure(cycle_decrypt_error)
 
@@ -685,6 +706,7 @@ class PollingOperations(_MixinBase):
         cycle_had_successful_decrypt: bool,
         cycle_had_stale_key: bool,
         cycle_had_owner_key_version_gap: bool = False,
+        sibling_decrypted: bool = False,
     ) -> bool:
         """Resolve a poll cycle's decrypt verdict and return whether to escalate.
 
@@ -722,7 +744,7 @@ class PollingOperations(_MixinBase):
         # predicate (which returns False for None) but keeps the predicate the
         # single source of truth for the account-wide DECISION.
         if cycle_decrypt_error is not None and self._decrypt_failure_is_account_wide(
-            cycle_decrypt_error, cycle_had_successful_decrypt
+            cycle_decrypt_error, cycle_had_successful_decrypt, sibling_decrypted
         ):
             # Account-wide failure: either NOT ONE device decrypted this cycle, OR
             # the failure is anything other than the device-local own-report class (a
@@ -737,13 +759,13 @@ class PollingOperations(_MixinBase):
         # Either a clean cycle, or a per-device decrypt failure that a sibling
         # success refutes as account-wide. Never escalate to reauth from here.
         if cycle_decrypt_error is not None:
-            # cycle_had_successful_decrypt is True here (guard above): a sibling
-            # proved the shared key works, so this failure is device-local. Log it
+            # A sibling proved the shared key works (guard above), in this cycle
+            # or at its latest request, so this failure is device-local. Log it
             # as a warning -- the account-wide escalation ERROR is reserved for the
             # genuinely account-wide path -- and leave the reauth budget untouched.
             _LOGGER.warning(
-                "Location decryption failed for a device this cycle while other "
-                "devices decrypted successfully; the account shared key is "
+                "Location decryption failed for a device while another device "
+                "decrypted successfully; the account shared key is "
                 "healthy, so no re-authentication is required. Details: %s",
                 cycle_decrypt_error,
             )
@@ -777,6 +799,7 @@ class PollingOperations(_MixinBase):
         cycle_failed: bool,
         last_exception: Exception | None,
         cycle_had_owner_key_version_gap: bool = False,
+        sibling_decrypted: bool = False,
     ) -> tuple[bool, Exception | None, ConfigEntryAuthFailed | None]:
         """Apply the cycle's decrypt verdict and reconcile the cycle-failure state.
 
@@ -803,6 +826,7 @@ class PollingOperations(_MixinBase):
             cycle_had_successful_decrypt=cycle_had_successful_decrypt,
             cycle_had_stale_key=cycle_had_stale_key,
             cycle_had_owner_key_version_gap=cycle_had_owner_key_version_gap,
+            sibling_decrypted=sibling_decrypted,
         ):
             reauth_exc = ConfigEntryAuthFailed(
                 "Location decryption keeps failing: the shared key "
@@ -812,7 +836,7 @@ class PollingOperations(_MixinBase):
             reauth_exc.reauth_code = ReauthReasonCode.DECRYPT_STALE_KEY
             return True, reauth_exc, reauth_exc
         if self._decrypt_failure_is_account_wide(
-            cycle_decrypt_error, cycle_had_successful_decrypt
+            cycle_decrypt_error, cycle_had_successful_decrypt, sibling_decrypted
         ):
             # Genuine account-wide decrypt failure below the reauth threshold: the
             # cycle failed to decrypt account data, so surface it on the coordinator
@@ -2323,6 +2347,63 @@ class PollingOperations(_MixinBase):
             return True
         return bool(current & weak_accept_ids)
 
+    def _book_latest_poll_verdicts(
+        self,
+        *,
+        asked_ids: set[str],
+        rejected_ids: set[str],
+        not_accepted_ids: set[str],
+        decrypted_ids: set[str],
+    ) -> _LatestPollVerdicts:
+        """Book each asked tracker's answer; judge the account on the latest ones.
+
+        A wake-up asks only the trackers due then, often one, so a cycle is no
+        longer the account. The account-wide verdicts after the loop (every
+        request refused, none accepted, no location decrypted) therefore read
+        the latest answer of every tracker that may be asked automatically:
+        the stored candidates still switched on and not ignored, plus the ones
+        this cycle asked (they were due). An asked tracker books
+        ``rejected``, ``not_accepted`` or ``decrypted``; any other outcome (an
+        empty answer, a timeout, a failed decryption) removes its entry. A
+        tracker not asked keeps its entry, one that may no longer be asked
+        loses it, and one never asked has none, so the refusal verdict waits
+        until each tracker has answered. When every tracker is asked in one
+        cycle, this is the cycle's own verdict, as before. Read through
+        ``getattr`` like the auth round, for coordinators built without
+        ``__init__``.
+        """
+        latest = getattr(self, "_poll_latest_verdicts", None)
+        if not isinstance(latest, dict):
+            latest = {}
+            self._poll_latest_verdicts = latest
+        for dev_id in asked_ids:
+            if dev_id in rejected_ids:
+                latest[dev_id] = "rejected"
+            elif dev_id in not_accepted_ids:
+                latest[dev_id] = "not_accepted"
+            elif dev_id in decrypted_ids:
+                latest[dev_id] = "decrypted"
+            else:
+                latest.pop(dev_id, None)
+        ignored = self._get_ignored_set()
+        eligible = {dev["id"] for dev in self._live_poll_candidates()}
+        eligible |= {
+            dev_id
+            for dev_id in asked_ids
+            if dev_id not in ignored and self.is_automatic_polling_enabled(dev_id)
+        }
+        for gone in set(latest) - eligible:
+            del latest[gone]
+        answers = [latest.get(dev_id) for dev_id in eligible]
+        rejected = answers.count("rejected")
+        not_accepted = answers.count("not_accepted")
+        return _LatestPollVerdicts(
+            every_refused=bool(eligible) and rejected + not_accepted == len(eligible),
+            rejected=rejected,
+            not_accepted=not_accepted,
+            decrypted="decrypted" in answers,
+        )
+
     def next_automatic_poll_utc(self, device_id: str) -> datetime | None:
         """Return when ``device_id`` may next be asked automatically, in UTC.
 
@@ -2705,6 +2786,14 @@ class PollingOperations(_MixinBase):
                 # never asked, so the post-loop guards judge the cycle on the
                 # trackers that were: ``len(devices)`` minus these.
                 cycle_skipped_devices = 0
+                # The same trackers by id, so the asked ones can be told apart
+                # from them after the loop (``_book_latest_poll_verdicts``).
+                cycle_skipped_ids: set[str] = set()
+                # The trackers refused, not accepted or decrypted this cycle,
+                # booked per tracker after the loop.
+                cycle_rejected_ids: set[str] = set()
+                cycle_unaccepted_ids: set[str] = set()
+                cycle_decrypted_ids: set[str] = set()
                 # Monotonic time of the last POST of this cycle; the pause
                 # between two trackers is measured from it.
                 cycle_last_post_mono: float | None = None
@@ -2771,6 +2860,7 @@ class PollingOperations(_MixinBase):
                             len(devices),
                         )
                         cycle_skipped_devices += 1
+                        cycle_skipped_ids.add(dev_id)
                         continue
                     # The pause between two trackers comes at the turn of the
                     # next one and follows the last POST of this cycle: a
@@ -2801,6 +2891,7 @@ class PollingOperations(_MixinBase):
                             len(devices),
                         )
                         cycle_skipped_devices += 1
+                        cycle_skipped_ids.add(dev_id)
                         continue
                     turn_mono = time.monotonic()
                     hold_now = self._poll_schedule_holds([dev], turn_mono).get(
@@ -2819,6 +2910,7 @@ class PollingOperations(_MixinBase):
                             len(devices),
                         )
                         cycle_skipped_devices += 1
+                        cycle_skipped_ids.add(dev_id)
                         continue
                     # A manual locate of this tracker holds its device lock:
                     # skip the tracker instead of waiting behind it.
@@ -2832,6 +2924,7 @@ class PollingOperations(_MixinBase):
                             len(devices),
                         )
                         cycle_skipped_devices += 1
+                        cycle_skipped_ids.add(dev_id)
                         continue
                     _LOGGER.debug(
                         "Sequential poll: requesting location for %s (%d/%d)",
@@ -2901,6 +2994,7 @@ class PollingOperations(_MixinBase):
                                     )
                                     floor_skipped = True
                                     cycle_skipped_devices += 1
+                                    cycle_skipped_ids.add(dev_id)
                                     continue
 
                                 if not location:
@@ -2988,6 +3082,7 @@ class PollingOperations(_MixinBase):
                                     decrypt_proven = is_real_location_record(location)
                                 if decrypt_proven:
                                     cycle_had_successful_decrypt = True
+                                    cycle_decrypted_ids.add(dev_id)
 
                                 self._record_semantic_label(location, device_id=dev_id)
                                 raw_semantic_name = (
@@ -3503,6 +3598,7 @@ class PollingOperations(_MixinBase):
                                     # do not.
                                     cycle_failed = True
                                     cycle_rejected_devices += 1
+                                    cycle_rejected_ids.add(dev_id)
                                     # Deliberately NOT touched HERE: the transient-auth
                                     # counter is neither raised nor reset. A client
                                     # rejection says nothing about the credentials in
@@ -3735,6 +3831,7 @@ class PollingOperations(_MixinBase):
                                 )
                                 cycle_failed = True
                                 cycle_unaccepted_devices += 1
+                                cycle_unaccepted_ids.add(dev_id)
                                 continue
                             except Exception as err:
                                 _LOGGER.error(
@@ -3777,6 +3874,12 @@ class PollingOperations(_MixinBase):
                             cycle_last_post_mono = post_stamp
 
                 cycle_polled_devices = len(devices) - cycle_skipped_devices
+                latest_verdicts = self._book_latest_poll_verdicts(
+                    asked_ids={dev["id"] for dev in devices} - cycle_skipped_ids,
+                    rejected_ids=cycle_rejected_ids,
+                    not_accepted_ids=cycle_unaccepted_ids,
+                    decrypted_ids=cycle_decrypted_ids,
+                )
                 _LOGGER.debug(
                     "Completed polling cycle for %d devices (%d skipped)",
                     cycle_polled_devices,
@@ -4029,41 +4132,49 @@ class PollingOperations(_MixinBase):
                 # obvious next edit is a branch that both counts and reports, and
                 # then it is the difference between reporting the expired
                 # credential and reporting the outage that hid it.
+                # "Every device" means every tracker that may be asked, judged
+                # on its latest answer (``_book_latest_poll_verdicts``), not the
+                # trackers of this wake-up: those are often one, and a single
+                # refused tracker must not take its healthy siblings unavailable.
+                # The verdict surfaces only in a cycle that itself refused one.
+                cycle_refused = bool(cycle_unaccepted_devices or cycle_rejected_devices)
                 if (
-                    cycle_unaccepted_devices
-                    and (cycle_unaccepted_devices + cycle_rejected_devices)
-                    == cycle_polled_devices
+                    cycle_refused
+                    and latest_verdicts.every_refused
+                    and latest_verdicts.not_accepted
                     and last_exception is None
                 ):
                     last_exception = UpdateFailed(
-                        f"No device's locate request was accepted this cycle "
-                        f"({cycle_unaccepted_devices} not accepted, "
-                        f"{cycle_rejected_devices} rejected)",
+                        f"No device's latest locate request was accepted "
+                        f"({latest_verdicts.not_accepted} not accepted, "
+                        f"{latest_verdicts.rejected} rejected)",
                         translation_domain=DOMAIN,
                         translation_key="locate_not_accepted",
                         translation_placeholders={
-                            "not_accepted": str(cycle_unaccepted_devices),
-                            "rejected": str(cycle_rejected_devices),
+                            "not_accepted": str(latest_verdicts.not_accepted),
+                            "rejected": str(latest_verdicts.rejected),
                         },
                     )
-                # Every device was refused by name: on the rejections' own
-                # terms that is account-wide, so the cycle must surface. Kept as
+                # Every tracker was refused by name at its latest request: on the
+                # rejections' own terms that is account-wide, so the cycle must
+                # surface. Kept as
                 # its own guard rather than folded into the sum above so the
                 # reported message names the condition; the two are mutually
                 # exclusive by construction, because this one requires the
-                # unaccepted count to be zero for the equality to hold.
+                # unaccepted count to be zero.
                 if (
-                    cycle_rejected_devices
-                    and cycle_rejected_devices == cycle_polled_devices
+                    cycle_refused
+                    and latest_verdicts.every_refused
+                    and not latest_verdicts.not_accepted
                     and last_exception is None
                 ):
                     last_exception = UpdateFailed(
-                        f"Every device ({cycle_rejected_devices}) was rejected by "
-                        "the server this cycle",
+                        f"The latest locate request of every device "
+                        f"({latest_verdicts.rejected}) was rejected by the server",
                         translation_domain=DOMAIN,
                         translation_key="locate_all_rejected",
                         translation_placeholders={
-                            "rejected": str(cycle_rejected_devices)
+                            "rejected": str(latest_verdicts.rejected)
                         },
                     )
                 # Resolve the cycle's decrypt verdict AND reconcile the cycle's
@@ -4079,6 +4190,7 @@ class PollingOperations(_MixinBase):
                     self._finalize_cycle_decrypt_state(
                         cycle_decrypt_error=cycle_decrypt_error,
                         cycle_had_successful_decrypt=cycle_had_successful_decrypt,
+                        sibling_decrypted=latest_verdicts.decrypted,
                         cycle_had_stale_key=cycle_had_stale_key,
                         cycle_failed=cycle_failed,
                         last_exception=last_exception,

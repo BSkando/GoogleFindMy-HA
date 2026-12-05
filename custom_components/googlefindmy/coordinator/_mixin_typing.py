@@ -139,6 +139,7 @@ class _MixinBase:
     _fcm_defer_started_mono: float
     _consecutive_transient_auth_failures: int
     _transient_auth_round: set[str]
+    _poll_latest_verdicts: dict[str, str]
     _last_transient_auth_error: str | None
     # Structured, redaction-safe record of the most recent reauth trigger (FIX 3).
     _reauth_reason: ReauthReason | None

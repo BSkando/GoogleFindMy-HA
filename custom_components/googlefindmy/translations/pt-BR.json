@@ -1011,10 +1011,10 @@
       "message": "A solicitação de localização do dispositivo {device_id} excedeu o tempo limite."
     },
     "locate_not_accepted": {
-      "message": "Neste ciclo, a solicitação de localização de nenhum dispositivo foi aceita ({not_accepted} não aceitas, {rejected} recusadas)."
+      "message": "Nenhum dispositivo teve sua última solicitação de localização aceita ({not_accepted} não aceitas, {rejected} recusadas)."
     },
     "locate_all_rejected": {
-      "message": "O servidor recusou a solicitação de localização de todos os dispositivos ({rejected}) neste ciclo."
+      "message": "O servidor recusou a última solicitação de localização de todos os dispositivos ({rejected})."
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."

@@ -1011,10 +1011,10 @@
       "message": "תם הזמן הקצוב לבקשת המיקום עבור המכשיר {device_id}."
     },
     "locate_not_accepted": {
-      "message": "במחזור זה לא התקבלה בקשת מיקום של אף מכשיר ({not_accepted} לא התקבלו, {rejected} נדחו)."
+      "message": "בקשת המיקום האחרונה של אף מכשיר לא התקבלה ({not_accepted} לא התקבלו, {rejected} נדחו)."
     },
     "locate_all_rejected": {
-      "message": "השרת דחה במחזור זה את בקשת המיקום עבור כל המכשירים ({rejected})."
+      "message": "השרת דחה את בקשת המיקום האחרונה של כל המכשירים ({rejected})."
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
