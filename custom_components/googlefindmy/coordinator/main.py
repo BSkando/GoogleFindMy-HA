@@ -69,6 +69,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from .._reauth_reason import ReauthReason, ReauthReasonCode
+from ..Auth.log_safety import describe_exception
 
 # Operations classes - currently empty mixins for future method extraction
 from .cache import CacheOperations
@@ -1207,7 +1208,9 @@ class GoogleFindMyCoordinator(
         try:
             stored = await self._cache.async_get_cached_value("poll_anchor_at")
         except Exception as err:  # noqa: BLE001 - a broken cache must not block setup
-            _LOGGER.debug("Failed to load poll anchors from cache: %s", err)
+            _LOGGER.debug(
+                "Failed to load poll anchors from cache: %s", describe_exception(err)
+            )
             return
         if not isinstance(stored, Mapping):
             return
@@ -2033,7 +2036,7 @@ class GoogleFindMyCoordinator(
             _LOGGER.debug(
                 "Reading the per-device poll intervals failed; "
                 "treating no device as having its own interval: %s",
-                err,
+                describe_exception(err),
             )
         return {}
 

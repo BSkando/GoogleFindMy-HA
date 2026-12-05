@@ -2472,7 +2472,9 @@ class PollingOperations(_MixinBase):
                 name=f"{DOMAIN}.save_poll_anchors",
             )
         except Exception as err:  # noqa: BLE001 - must not break the cycle end
-            _LOGGER.debug("Failed to schedule saving poll anchors: %s", err)
+            _LOGGER.debug(
+                "Failed to schedule saving poll anchors: %s", describe_exception(err)
+            )
 
     async def _async_save_poll_anchors(self, record: dict[str, float]) -> None:
         """Write the anchors built by ``_persist_poll_anchors`` to the cache."""
@@ -2482,7 +2484,9 @@ class PollingOperations(_MixinBase):
         try:
             await cache.async_set_cached_value("poll_anchor_at", record)
         except Exception as err:  # noqa: BLE001 - a failed write keeps the old record
-            _LOGGER.debug("Failed to save poll anchors to cache: %s", err)
+            _LOGGER.debug(
+                "Failed to save poll anchors to cache: %s", describe_exception(err)
+            )
 
     async def _async_start_poll_cycle(
         self,
