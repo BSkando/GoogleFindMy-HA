@@ -674,6 +674,33 @@ def _check_sign_in_one_account(
     _report_account_switch(file_account, detected_email)
 
 
+def _report_sign_in_two_mismatch(err: Exception, file_account: object) -> None:
+    """Explain on stderr why sign-in 2 of 2 stopped; masked addresses only."""
+
+    from custom_components.googlefindmy.Auth.aas_token_retrieval import (  # noqa: PLC0415
+        _mask_email_for_logs,
+    )
+    from custom_components.googlefindmy.chrome_driver import (  # noqa: PLC0415
+        _is_container_login,
+    )
+
+    file_mask = _mask_email_for_logs(
+        file_account if isinstance(file_account, str) else None
+    )
+    way_out = "add --no-account-check" + (
+        " (Docker login helper: GFMY_ARGS=--no-account-check)"
+        if _is_container_login()
+        else ""
+    )
+    print(
+        f"\n{err} The key was not saved; the result of sign-in 1 of 2 is kept. "
+        f"Run the login again and sign in with {file_mask}. If it is the same "
+        f"account and this check is wrong, {way_out}.\n",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def _credential_file_location(bundle_path: Path) -> str:
     """Name the credential file the way the reader knows it."""
 
@@ -1037,10 +1064,24 @@ async def _ensure_shared_key(
         async_get_shared_key,
     )
 
+    account = username if isinstance(username, str) and username else None
+    if account is not None:
+        from custom_components.googlefindmy.Auth.aas_token_retrieval import (  # noqa: PLC0415
+            _mask_email_for_logs,
+        )
+
+        # The browser starts from a fresh profile, so any account can sign in.
+        print(
+            "Sign in with the account of the credential file: "
+            f"{_mask_email_for_logs(account)}\n"
+        )
+    # Read here, in the main task: a worker thread sees only the default.
+    expected = account if _RUN_OPTIONS.get().account_check else None
     await async_get_shared_key(
         cache=cache,  # type: ignore[arg-type]
-        username=username if isinstance(username, str) else None,
+        username=account,
         vault_sink=vault_sink,
+        expected_account=expected,
     )
     if vault_sink is not None:
         vault_sink.shared_key_refreshed = True
@@ -1246,7 +1287,14 @@ async def _ensure_vault_keys(cache: object) -> None:
         )
         from custom_components.googlefindmy.KeyBackup.vault_web_api import (  # noqa: PLC0415
             SharedKeyStepAborted,
+            SignInAccountMismatch,
         )
+
+        # Another account signed in to sign-in 2 of 2: its key would not open
+        # the vault of the account in the file, so it was not saved.
+        if isinstance(err, SignInAccountMismatch):
+            _report_sign_in_two_mismatch(err, await cache.get("username"))  # type: ignore[attr-defined]
+            sys.exit(_EXIT_ACCOUNT_MISMATCH)
 
         # The user closed sign-in 2 of 2 or cancelled it on the Google page.
         # Its message names the step and what is kept; the advice below would

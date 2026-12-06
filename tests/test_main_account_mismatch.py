@@ -326,3 +326,135 @@ def test_no_account_check_reaches_the_diagnosis(
 
     assert excinfo.value.code == 0
     assert _stored(path)["username"] == "alice@example.com"
+
+
+# ---------------------------------------------------------------------------
+# Sign-in 2 of 2: the real chain from ``main._ensure_vault_keys`` through
+# ``shared_key_retrieval`` into ``shared_key_flow``; only the driver, the waits
+# and the key parser are doubles (``tests/test_login_window_restart.py``).
+# ---------------------------------------------------------------------------
+
+from tests.helpers.shared_key_flow_doubles import FakeDriver as _StepTwoDriver  # noqa: E402
+from tests.test_login_window_restart import _SET_KEYS, _step_two  # noqa: E402
+from tests.test_main_owner_key_versions import _CountingCache, _run  # noqa: E402
+
+
+class _AccountStepTwoDriver(_StepTwoDriver):
+    """Sign-in 2 of 2 whose page shows ``account`` as the signed-in address."""
+
+    def __init__(self, payloads: list[str], account: str | None) -> None:
+        super().__init__(payloads)
+        self.account = account
+
+    def execute_script(self, script: str) -> Any:
+        if "querySelector" in script:
+            return self.account
+        return super().execute_script(script)
+
+
+def _file(**extra: object) -> dict[str, object]:
+    data: dict[str, object] = {
+        "username": "alice@example.com",
+        "oauth_token": "o",
+        "owner_key": "00" * 32,
+    }
+    data.update(extra)
+    return data
+
+
+def _console(capsys: pytest.CaptureFixture[str]) -> str:
+    captured = capsys.readouterr()
+    return captured.out + captured.err
+
+
+async def test_another_account_in_sign_in_two_ends_with_status_3(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """T3.8: the key of another account is never saved; masked text only."""
+    _step_two(monkeypatch, [_AccountStepTwoDriver([_SET_KEYS], "bob@example.com")])
+    cache = _CountingCache(_file())
+
+    code = await _run(cache)
+
+    assert code == _EXIT_ACCOUNT_MISMATCH
+    assert cache.data.get("shared_key") is None
+    err = capsys.readouterr().err
+    assert "Sign-in 2 of 2 used the Google account b***@example.com" in err
+    assert "a***@example.com" in err
+    assert "The key was not saved" in err
+    _assert_masked_only(err)
+
+
+async def test_every_flag_in_the_sign_in_two_message_is_an_option(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """T3.12: the remedy names only flags main.py accepts, the way out among them."""
+    _step_two(monkeypatch, [_AccountStepTwoDriver([_SET_KEYS], "bob@example.com")])
+
+    await _run(_CountingCache(_file()))
+
+    err = capsys.readouterr().err
+    flags = set(re.findall(r"--[a-z][a-z-]+", err))
+    options = {
+        option
+        for action in cli_main._build_cli_parser()._actions
+        for option in action.option_strings
+    }
+    assert "--no-account-check" in flags
+    assert flags <= options, flags - options
+
+
+async def test_sign_in_two_names_the_account_to_use_masked(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """T3.10a: before the browser opens, the expected account is named."""
+    _step_two(monkeypatch, [_AccountStepTwoDriver([_SET_KEYS], None)])
+    cache = _CountingCache(_file())
+
+    await cli_main._ensure_shared_key(cache)
+
+    out = _console(capsys)
+    assert "Sign in with the account of the credential file: a***@example.com" in out
+    assert "alice@example.com" not in out
+    assert cache.data.get("shared_key") == bytes(range(32)).hex()
+
+
+async def test_a_stored_key_needs_no_hint_and_no_browser(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """T3.10b: nothing to sign in for, nothing to say."""
+    _step_two(monkeypatch, [])
+    cache = _CountingCache(_file(shared_key="ab" * 32))
+
+    await cli_main._ensure_shared_key(cache)
+
+    assert "Sign in with the account" not in _console(capsys)
+
+
+@pytest.mark.parametrize(
+    ("account_check", "expected"), [(True, "alice@example.com"), (False, None)]
+)
+async def test_no_account_check_reaches_sign_in_two(
+    monkeypatch: pytest.MonkeyPatch, account_check: bool, expected: str | None
+) -> None:
+    """T3.11: ``--no-account-check`` hands no account to the flow."""
+    from custom_components.googlefindmy.KeyBackup import (  # noqa: PLC0415
+        shared_key_retrieval,
+    )
+
+    calls: list[dict[str, Any]] = []
+
+    async def _record(**kwargs: Any) -> bytes:
+        calls.append(kwargs)
+        return bytes(32)
+
+    monkeypatch.setattr(shared_key_retrieval, "async_get_shared_key", _record)
+    options = cli_main._RunOptions(account_check=account_check)
+    token = cli_main._RUN_OPTIONS.set(options)
+    try:
+        await cli_main._ensure_shared_key(_CountingCache(_file()))
+    finally:
+        cli_main._RUN_OPTIONS.reset(token)
+
+    assert len(calls) == 1
+    assert calls[0]["expected_account"] == expected

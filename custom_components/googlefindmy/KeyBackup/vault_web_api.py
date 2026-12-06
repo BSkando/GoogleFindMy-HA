@@ -176,6 +176,17 @@ class SharedKeyStepAborted(RuntimeError):
     """
 
 
+class SignInAccountMismatch(RuntimeError):
+    """Sign-in 2 of 2 used another Google account than the credential file.
+
+    The browser signs in from a fresh profile, so any account can end up there;
+    its shared key would not open the vault of the account in the file. The
+    message carries masked addresses only, because the login tool prints it.
+    Never restarted: the window was not closed, the account was wrong. Defined
+    here so code without the browser packages can tell it apart.
+    """
+
+
 class SharedKeyCancelledOnPage(SharedKeyStepAborted):
     """The Google unlock page called ``closeView``: the user cancelled there.
 

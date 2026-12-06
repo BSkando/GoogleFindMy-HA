@@ -33,10 +33,13 @@ except ImportError as _err:  # pragma: no cover - needs a selenium-less environm
 
 from custom_components.googlefindmy.Auth.auth_flow import (
     LoginWindowClosed,
+    _extract_email_from_session,
     container_sign_in_notice,
     describe_lost_session,
     in_container_login,
+    masked_account_pair,
     restart_on_closed_window,
+    same_account,
 )
 from custom_components.googlefindmy.chrome_driver import create_driver, safe_quit_driver
 from custom_components.googlefindmy.KeyBackup.response_parser import (
@@ -51,6 +54,7 @@ from custom_components.googlefindmy.KeyBackup.vault_web_api import (
     SharedKeyCancelledOnPage,
     SharedKeyFlowDeadlineError,
     SharedKeyStepAborted,
+    SignInAccountMismatch,
     VaultCause,
     VaultFetchResult,
     parse_batchexecute,
@@ -254,6 +258,7 @@ def request_shared_key_flow(
     chrome_path: str | None = None,
     chrome_version: int | None = None,
     vault_sink: Callable[[VaultFetchResult], None] | None = None,
+    expected_account: str | None = None,
 ) -> str | None:
     """Run sign-in 2 of 2; reopen its window at most twice if the user closes it.
 
@@ -263,6 +268,10 @@ def request_shared_key_flow(
     window closed once more than it is reopened raises `SharedKeyStepAborted`
     with the message for the terminal. `SharedKeyCancelledOnPage` and the
     deadline are never restarted.
+
+    With ``expected_account`` the signed-in account is compared with it right
+    after the sign-in; another account raises `SignInAccountMismatch` (never
+    restarted). Without it, or when no address can be read, nothing changes.
     """
     try:
         return restart_on_closed_window(
@@ -271,6 +280,7 @@ def request_shared_key_flow(
                 chrome_path=chrome_path,
                 chrome_version=chrome_version,
                 vault_sink=vault_sink,
+                expected_account=expected_account,
             ),
             step=2,
             total=2,
@@ -279,11 +289,37 @@ def request_shared_key_flow(
         raise SharedKeyStepAborted(str(err)) from err
 
 
+def _check_signed_in_account(driver: WebDriver, expected_account: str | None) -> None:
+    """Raise `SignInAccountMismatch` when the browser signed in with another account.
+
+    No expected account (the Home Assistant path, ``--no-account-check``) and no
+    readable address both let the flow go on: only a detected and different
+    account stops it. The log names the verdict, never an address.
+    """
+
+    if expected_account is None:
+        return
+    detected = _extract_email_from_session(driver)
+    if not detected:
+        LOGGER.debug("Account check after sign-in: %s", "not detected")
+        return
+    if same_account(expected_account, detected):
+        LOGGER.debug("Account check after sign-in: %s", "match")
+        return
+    LOGGER.debug("Account check after sign-in: %s", "mismatch")
+    file_mask, signed_in_mask, note = masked_account_pair(expected_account, detected)
+    raise SignInAccountMismatch(
+        f"Sign-in 2 of 2 used the Google account {signed_in_mask}, but the "
+        f"credential file is for {file_mask}{note}."
+    )
+
+
 def _shared_key_flow_once(  # noqa: PLR0912, PLR0915 - the alert loop is one protocol
     *,
     chrome_path: str | None,
     chrome_version: int | None,
     vault_sink: Callable[[VaultFetchResult], None] | None,
+    expected_account: str | None = None,
 ) -> str | None:
     """Execute the manual shared key retrieval flow via Selenium, one window.
 
@@ -341,6 +377,9 @@ def _shared_key_flow_once(  # noqa: PLR0912, PLR0915 - the alert loop is one pro
             print(SIGN_IN_EXPIRED_MESSAGE, flush=True)
             return None
         LOGGER.info("Signed in successfully during shared key flow")
+        # Before the vault and the unlock page: a key of another account must
+        # never be read, let alone saved.
+        _check_signed_in_account(driver, expected_account)
 
         if vault_sink is not None:
             vault = fetch_vault_entries(driver)
@@ -421,7 +460,7 @@ def _shared_key_flow_once(  # noqa: PLR0912, PLR0915 - the alert loop is one pro
 
         LOGGER.warning("Shared key flow ended: cause=%s", VaultCause.ALERT_DEADLINE)
 
-    except (LoginWindowClosed, SharedKeyStepAborted):
+    except (LoginWindowClosed, SharedKeyStepAborted, SignInAccountMismatch):
         raise
     except WebDriverException as err:
         # Closing the window kills the session, and the next command reports

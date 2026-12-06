@@ -759,3 +759,44 @@ async def test_retrieve_shared_key_reraises_unusable_browser_packages(
         await skr._retrieve_shared_key_hex()
 
     assert excinfo.value is original
+
+
+# ---------------------------------------------------------------------------
+# Account check of sign-in 2 of 2: the expected account travels to the flow
+# only when it is set, and a mismatch leaves unchanged.
+# ---------------------------------------------------------------------------
+
+
+async def test_async_get_shared_key_hands_the_expected_account_to_the_flow(
+    tty_stdin: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T3.6a: with an account it is passed on; without, the call stays as before."""
+    record = _install_recording_flow(monkeypatch)
+
+    await skr.async_get_shared_key(cache=FakeCache(), expected_account="a@x")
+
+    assert record["shared"] == [{"vault_sink": None, "expected_account": "a@x"}]
+
+
+async def test_retrieve_shared_key_passes_an_account_mismatch_through(
+    tty_stdin: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """T3.6b: the mismatch keeps its type and is not logged as a failed flow."""
+    from custom_components.googlefindmy.KeyBackup import vault_web_api  # noqa: PLC0415
+
+    mismatch_type: type[Exception] = vault_web_api.SignInAccountMismatch
+    original = mismatch_type("masked text")
+
+    async def _flow(**_kwargs: object) -> str:
+        raise original
+
+    monkeypatch.setattr(skr, "_interactive_flow_hex", _flow)
+    monkeypatch.setattr(skr, "_browser_flow_attempted", False)
+
+    with pytest.raises(Exception) as excinfo:
+        await skr._retrieve_shared_key_hex(expected_account="a@x")
+
+    assert excinfo.value is original
+    assert "Interactive shared key flow failed" not in caplog.text
