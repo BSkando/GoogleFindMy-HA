@@ -1,9 +1,9 @@
-# tests/helpers/socket_guard_probe_case.py
+# tests/fixtures/socket_guard_probe/refusal_cases.py
 """Inner cases for the network guard test.
 
 Only ``tests/test_guard_socket_blocked_fails.py`` runs this file, as an
-explicit argument of an inner pytest run; without the ``test_`` prefix normal
-collection skips it.  Each case reaches a non-loopback address and swallows
+explicit argument of an inner pytest run, and imports its two constants;
+without the ``test_`` prefix normal collection skips it.  Each case reaches a non-loopback address and swallows
 the refusal, the way ``homeassistant.components.network.util`` does, so only
 the guard ``fail_on_blocked_socket`` in ``tests/conftest.py`` can make it fail.
 Besides the plain case they cover two spots a per-test fixture would miss (a

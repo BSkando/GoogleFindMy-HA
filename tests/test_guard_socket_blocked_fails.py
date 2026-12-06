@@ -16,10 +16,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tests.helpers.socket_guard_probe_case import EXPECTED_REPORTS, PROBE_HOST
+from tests.fixtures.socket_guard_probe.refusal_cases import (
+    EXPECTED_REPORTS,
+    PROBE_HOST,
+)
 
 _REPO = Path(__file__).resolve().parents[1]
-_INNER_CASE = "tests/helpers/socket_guard_probe_case.py"
+_INNER_CASE = "tests/fixtures/socket_guard_probe/refusal_cases.py"
 
 
 def _run_inner_case() -> subprocess.CompletedProcess[str]:
