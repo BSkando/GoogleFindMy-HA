@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
@@ -493,20 +494,28 @@ def request_oauth_account_token_flow(
         safe_quit_driver(driver)
 
 
+# One address: a local part, one "@", a domain of at least two labels. Cookie
+# values never hold spaces (RFC 6265, cookie-octet) but may hold an "@" next to
+# "&", "=" or "/", so the whole value has to fit, not just its "@" count.
+_ACCOUNT_SHAPE = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+
+
+def is_account_address(value: str | None) -> bool:
+    """Return whether ``value`` has the shape of one account address."""
+
+    return value is not None and _ACCOUNT_SHAPE.fullmatch(value.strip()) is not None
+
+
 def mask_account(account: str | None) -> str:
     """Return the masked form of one account address for terminal output.
 
-    Only a single address-shaped value is masked (exactly one ``@``, no
-    whitespace); anything else becomes ``<unknown>``. The session scan can
-    return cookie values that merely contain an ``@``, and the shared masker
-    keeps everything after the first ``@`` in clear text.
+    Only a value of address shape is masked (``is_account_address``); anything
+    else becomes ``<unknown>``. The session scan can return cookie values that
+    merely contain an ``@``, and the shared masker keeps everything after the
+    first ``@`` in clear text.
     """
 
-    if (
-        not account
-        or account.count("@") != 1
-        or any(char.isspace() for char in account)
-    ):
+    if not is_account_address(account):
         return "<unknown>"
     # Imported here so this module keeps its module-level import set: the
     # browser boundary test crawls those imports from this file.
@@ -544,6 +553,7 @@ def masked_account_pair(
     note = (
         " (the two addresses differ in characters hidden here)"
         if file_mask.casefold() == signed_in_mask.casefold()
+        and file_mask != "<unknown>"
         else ""
     )
     return file_mask, signed_in_mask, note

@@ -750,7 +750,11 @@ imported it already, so the warning also appears when the import has happened
 but the file could not be removed (a read-only mount).
 
 The login also checks that you sign in with the Google account the file is
-for, in both sign-ins. The account is named masked, the same way as above. If
+for: in sign-in 1 of 2, and in sign-in 2 of 2 when it fetches the key. The
+account is named masked, the same way as above. (A later run that only fetches
+the owner-key versions for a file that already has its key, and the vault
+sign-in of `--diagnose-owner-key-versions`, do not check the account yet; the
+first saves nothing for another account, the second saves nothing at all.) If
 sign-in 1 of 2 uses another account than the file names and the run has no
 `--reauth`, the login stops with exit status `3` before it saves anything
 and prints:

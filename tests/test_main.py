@@ -1143,6 +1143,21 @@ class TestConfigureCliLogging:
         self._captured_level(monkeypatch, debug_flag=False, env={})
         assert logging.getLogger("urllib3.connectionpool").level == logging.ERROR
 
+    @pytest.mark.parametrize("debug_flag", [False, True])
+    def test_no_run_logs_the_selenium_wire_traffic(
+        self, monkeypatch: pytest.MonkeyPatch, debug_flag: bool
+    ) -> None:
+        """Selenium logs each command and response body at DEBUG: cookies, keys."""
+        logger = logging.getLogger("selenium.webdriver.remote.remote_connection")
+        level = logger.level
+        try:
+            logger.setLevel(logging.NOTSET)
+            self._captured_level(monkeypatch, debug_flag=debug_flag, env={})
+            # Its own level, not the effective one: pytest's root sits at WARNING.
+            assert logger.level >= logging.INFO
+        finally:
+            logger.setLevel(level)
+
     def test_debug_run_keeps_urllib3_retry_warnings(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

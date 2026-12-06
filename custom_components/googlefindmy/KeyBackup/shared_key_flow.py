@@ -37,6 +37,7 @@ from custom_components.googlefindmy.Auth.auth_flow import (
     container_sign_in_notice,
     describe_lost_session,
     in_container_login,
+    is_account_address,
     masked_account_pair,
     restart_on_closed_window,
     same_account,
@@ -300,7 +301,8 @@ def _check_signed_in_account(driver: WebDriver, expected_account: str | None) ->
     if expected_account is None:
         return
     detected = _extract_email_from_session(driver)
-    if not detected:
+    # A cookie value with an "@" is no account: treated like no detection.
+    if detected is None or not is_account_address(detected):
         LOGGER.debug("Account check after sign-in: %s", "not detected")
         return
     if same_account(expected_account, detected):

@@ -767,6 +767,7 @@ async def test_retrieve_shared_key_reraises_unusable_browser_packages(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_async_get_shared_key_hands_the_expected_account_to_the_flow(
     tty_stdin: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -778,6 +779,7 @@ async def test_async_get_shared_key_hands_the_expected_account_to_the_flow(
     assert record["shared"] == [{"vault_sink": None, "expected_account": "a@x"}]
 
 
+@pytest.mark.asyncio
 async def test_retrieve_shared_key_passes_an_account_mismatch_through(
     tty_stdin: None,
     monkeypatch: pytest.MonkeyPatch,

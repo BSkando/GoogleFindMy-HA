@@ -624,6 +624,16 @@ def _same_account(first: str, second: str) -> bool:
     return same_account(first, second)
 
 
+def _is_account_address(value: str | None) -> bool:
+    """The address shape of ``auth_flow``; imported late like the flow itself."""
+
+    from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
+        is_account_address,
+    )
+
+    return is_account_address(value)
+
+
 def _report_account_switch(file_account: str, signed_in_account: str) -> None:
     """Say on stdout that ``--reauth`` switched the account; masked only."""
 
@@ -651,21 +661,24 @@ def _check_sign_in_one_account(
 ) -> None:
     """Stop or switch when sign-in 1 of 2 used another account than the file.
 
-    Nothing to compare (no ``username`` yet, or no address detected) leaves
-    ``data`` as it is. Another account ends the run before anything is written
-    unless ``reauth`` is set; then the signed-in account replaces ``username``
-    (only that key: the bug-fix minimum, other per-account keys stay).
+    Nothing to compare (no ``username`` yet, or no address detected; a value
+    without address shape counts as none) leaves ``data`` as it is. Another
+    account ends the run before anything is written unless ``reauth`` is set
+    outside the read-only diagnosis; then the signed-in account replaces
+    ``username`` (only that key: the bug-fix minimum, other per-account keys
+    stay).
     """
 
     file_account = data.get("username")
     if (
         not isinstance(file_account, str)
         or not file_account
-        or not detected_email
+        or detected_email is None
+        or not _is_account_address(detected_email)
         or _same_account(file_account, detected_email)
     ):
         return
-    if not reauth:
+    if not reauth or diagnosis:
         _report_sign_in_one_mismatch(
             file_account, detected_email, secrets_path, diagnosis=diagnosis
         )
@@ -677,16 +690,14 @@ def _check_sign_in_one_account(
 def _report_sign_in_two_mismatch(err: Exception, file_account: object) -> None:
     """Explain on stderr why sign-in 2 of 2 stopped; masked addresses only."""
 
-    from custom_components.googlefindmy.Auth.aas_token_retrieval import (  # noqa: PLC0415
-        _mask_email_for_logs,
+    from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
+        mask_account,
     )
     from custom_components.googlefindmy.chrome_driver import (  # noqa: PLC0415
         _is_container_login,
     )
 
-    file_mask = _mask_email_for_logs(
-        file_account if isinstance(file_account, str) else None
-    )
+    file_mask = mask_account(file_account if isinstance(file_account, str) else None)
     way_out = "add --no-account-check" + (
         " (Docker login helper: GFMY_ARGS=--no-account-check)"
         if _is_container_login()
@@ -1066,14 +1077,14 @@ async def _ensure_shared_key(
 
     account = username if isinstance(username, str) and username else None
     if account is not None:
-        from custom_components.googlefindmy.Auth.aas_token_retrieval import (  # noqa: PLC0415
-            _mask_email_for_logs,
+        from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
+            mask_account,
         )
 
         # The browser starts from a fresh profile, so any account can sign in.
         print(
             "Sign in with the account of the credential file: "
-            f"{_mask_email_for_logs(account)}\n"
+            f"{mask_account(account)}\n"
         )
     # Read here, in the main task: a worker thread sees only the default.
     expected = account if _RUN_OPTIONS.get().account_check else None
@@ -2274,6 +2285,12 @@ def _configure_cli_logging(*, debug_flag: bool, env: Mapping[str, str]) -> None:
     logging.basicConfig(
         level=logging.DEBUG if debug_enabled else logging.WARNING,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    # Selenium logs every command and every response body at DEBUG: session
+    # cookies, the OAuth token, the shared key read from the page. The CLI's
+    # --debug is for this package's own records, so that logger stays at INFO.
+    logging.getLogger("selenium.webdriver.remote.remote_connection").setLevel(
+        logging.INFO
     )
     if not debug_enabled:
         # Selenium talks to the local ChromeDriver through urllib3, which warns

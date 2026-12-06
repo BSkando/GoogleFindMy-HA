@@ -240,6 +240,60 @@ def test_a_file_without_account_takes_the_detected_one(
     assert _stored(path)["username"] == "bob@example.com"
 
 
+@pytest.mark.parametrize("reauth", [False, True])
+def test_a_detected_value_that_is_no_address_keeps_the_file_account(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    reauth: bool,
+) -> None:
+    """A cookie value with an "@" is no account: no stop, no switch to it."""
+
+    path, _ = _setup(
+        monkeypatch,
+        tmp_path,
+        {"username": "alice@example.com"},
+        "AKx9@mail.example&sig=SECRETVALUE",
+    )
+
+    cli_main._main(["--reauth"] if reauth else [])
+
+    assert _stored(path)["username"] == "alice@example.com"
+    captured = capsys.readouterr()
+    assert "SECRETVALUE" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize("stored", ["", 123])
+def test_an_empty_or_odd_username_counts_as_no_account(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stored: object
+) -> None:
+    """Nothing usable to compare against: no stop, as without ``username``."""
+
+    path, _ = _setup(monkeypatch, tmp_path, {"username": stored}, "bob@example.com")
+
+    cli_main._main([])
+
+    assert _stored(path)["username"] == "bob@example.com"
+
+
+def test_the_diagnosis_with_reauth_still_stops_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The diagnosis is read-only: ``--reauth`` does not make it switch accounts."""
+
+    path, writes = _setup(
+        monkeypatch, tmp_path, {"username": "alice@example.com"}, "bob@example.com"
+    )
+    before = path.read_bytes()
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli_main._main(["--diagnose-owner-key-versions", "--reauth"])
+
+    assert excinfo.value.code == cli_main._EXIT_ACCOUNT_MISMATCH
+    assert path.read_bytes() == before
+    assert writes == []
+
+
 def test_no_account_check_keeps_the_old_behaviour(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -387,6 +441,18 @@ async def test_another_account_in_sign_in_two_ends_with_status_3(
 
 
 @pytest.mark.asyncio
+async def test_a_username_that_is_no_address_prints_nothing_of_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Both sign-in 2 of 2 texts mask through the strict masker."""
+    _step_two(monkeypatch, [_AccountStepTwoDriver([_SET_KEYS], "bob@example.com")])
+
+    await _run(_CountingCache(_file(username="sid=1; tok@x.y SECRETPART")))
+
+    assert "SECRETPART" not in _console(capsys)
+
+
+@pytest.mark.asyncio
 async def test_every_flag_in_the_sign_in_two_message_is_an_option(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -508,7 +574,7 @@ async def test_the_guide_quotes_each_account_mismatch_message(
     ):
         after = [(prose, block) for prose, block in quotes if prose.endswith(lead)]
         assert [block for _, block in after] == [message], (lead, after, message)
-        assert code == _EXIT_ACCOUNT_MISMATCH
+        assert code == cli_main._EXIT_ACCOUNT_MISMATCH
         assert f"exit status `{code}`" in after[0][0]
     _assert_masked_only(sign_in_one + sign_in_two)
 

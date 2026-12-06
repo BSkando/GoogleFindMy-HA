@@ -331,6 +331,11 @@ def test_request_oauth_flow_without_email_skips_account_line(
         ("user@example.com", "u***@example.com"),
         ("sid=1; tok@x y", "<unknown>"),
         ("a@b@c", "<unknown>"),
+        # A cookie value has no spaces (RFC 6265, cookie-octet) and can still
+        # carry one "@": the shape, not the "@" count, decides.
+        ("AKx9@mail.example&sig=SECRETVALUE", "<unknown>"),
+        ("tok@nodot", "<unknown>"),
+        ("first.last+tag@sub.example.co", "f***@sub.example.co"),
         ("", "<unknown>"),
         (None, "<unknown>"),
     ],
@@ -345,6 +350,16 @@ def test_mask_account_rejects_non_address_values(
     """
 
     assert auth_flow.mask_account(value) == expected
+
+
+def test_masks_that_are_both_unknown_get_no_note() -> None:
+    """The note explains a hidden difference; two unknown values hide nothing."""
+
+    assert auth_flow.masked_account_pair("sid=1", "tok@x y") == (
+        "<unknown>",
+        "<unknown>",
+        "",
+    )
 
 
 def test_request_oauth_flow_headless_skips_prompts(

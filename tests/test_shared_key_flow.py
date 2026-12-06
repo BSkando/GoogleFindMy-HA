@@ -1208,6 +1208,24 @@ def test_no_detected_account_returns_the_key(
     assert "alice@example.com" not in caplog.text
 
 
+def test_a_detected_value_that_is_no_address_counts_as_not_detected(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A cookie value with an "@" is no account: no stop, the key comes back."""
+    driver = _AccountDriver([_SET_KEYS], "AKx9@mail.example&sig=SECRETVALUE")
+    _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
+    _quitting(monkeypatch)
+    caplog.set_level("DEBUG", logger=shared_key_flow.LOGGER.name)
+
+    result = shared_key_flow.request_shared_key_flow(
+        expected_account="alice@example.com"
+    )
+
+    assert result == bytes(range(32)).hex()
+    assert "Account check after sign-in: not detected" in caplog.text
+    assert "SECRETVALUE" not in caplog.text
+
+
 def test_without_an_expected_account_nothing_is_looked_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
