@@ -241,6 +241,62 @@ async def test_rate_limit_after_retries(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply", "sent"),
+    [(b"", 1), (None, spot_request_module._SPOT_MAX_RETRIES + 1)],
+    ids=["empty-message", "no-message"],
+)
+async def test_empty_reply_ok_accepts_only_an_empty_message(
+    monkeypatch: pytest.MonkeyPatch, reply: bytes | None, sent: int
+) -> None:
+    """A write method's empty reply is success once; a missing reply still retries."""
+
+    stub = _install_stub_method(
+        monkeypatch, [reply] * (spot_request_module._SPOT_MAX_RETRIES + 1)
+    )
+
+    cache = _DummyCache()
+    await cache.set("username", "user")
+
+    monkeypatch.setattr(
+        spot_request_module, "async_get_username", AsyncMock(return_value="user")
+    )
+    monkeypatch.setattr(
+        spot_request_module, "async_get_spot_token", AsyncMock(return_value="token")
+    )
+    monkeypatch.setattr(
+        spot_request_module, "async_get_adm_token_api", AsyncMock(return_value="adm")
+    )
+
+    transport = AsyncMock()
+    transport.get_channel = AsyncMock(return_value=object())
+    transport.reset = AsyncMock()
+
+    if reply is None:
+        with pytest.raises(spot_request_module.SpotTrailersOnlyError):
+            await spot_request_module.async_spot_request(
+                "Scope",
+                b"payload",
+                cache=cache,
+                transport=transport,  # type: ignore[arg-type]
+                empty_reply_ok=True,
+            )
+    else:
+        assert (
+            await spot_request_module.async_spot_request(
+                "Scope",
+                b"payload",
+                cache=cache,
+                transport=transport,  # type: ignore[arg-type]
+                empty_reply_ok=True,
+            )
+            == b""
+        )
+
+    assert stub.calls == sent
+
+
+@pytest.mark.asyncio
 async def test_trailers_only_after_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     """Empty replies retry before surfacing trailers-only errors."""
 

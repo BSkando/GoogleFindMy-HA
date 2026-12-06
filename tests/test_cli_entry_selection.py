@@ -116,7 +116,14 @@ async def test_cli_main_passes_selected_cache(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(
         nbe_list_devices, "get_canonic_ids", lambda _: [("Tracker", "id-1")]
     )
-    fake_spot_module = types.SimpleNamespace(refresh_custom_trackers=lambda _: None)
+    refresh_calls: list[tuple[Any, bool]] = []
+
+    async def fake_refresh(device_list: Any, *, cache: Any) -> None:
+        # Recorded inside the coroutine body: a call without ``await`` only
+        # creates the coroutine and never gets here.
+        refresh_calls.append((cache, True))
+
+    fake_spot_module = types.SimpleNamespace(async_refresh_custom_trackers=fake_refresh)
     # The signal type has to be on the stub, not just the function: the CLI reads
     # both off the same lazily imported module object so that catching the signal
     # costs nothing at import time. The REAL class is used rather than a
@@ -148,6 +155,8 @@ async def test_cli_main_passes_selected_cache(monkeypatch: pytest.MonkeyPatch) -
     assert called["list_namespace"] == "entry-one"
     assert called["loc_cache"] is cache
     assert called["loc_namespace"] == "entry-one"
+    # The DIY tracker refresh is awaited with the cache the CLI resolved.
+    assert refresh_calls == [(cache, True)]
 
 
 class _StopAfterResolve(Exception):
@@ -217,6 +226,10 @@ class TestAsyncCliMainEntryResolution:
         assert seen["hint"] == "explicit"
 
 
+async def _no_refresh(_device_list: Any, *, cache: Any) -> None:
+    """Async stand-in for the DIY tracker refresh; these tests do not reach it."""
+
+
 def _install_cli_stubs(
     monkeypatch: pytest.MonkeyPatch,
     cache: _DummyCache,
@@ -243,7 +256,7 @@ def _install_cli_stubs(
     monkeypatch.setitem(
         sys.modules,
         "custom_components.googlefindmy.SpotApi.UploadPrecomputedPublicKeyIds.upload_precomputed_public_key_ids",
-        types.SimpleNamespace(refresh_custom_trackers=lambda _: None),
+        types.SimpleNamespace(async_refresh_custom_trackers=_no_refresh),
     )
     monkeypatch.setitem(
         sys.modules,

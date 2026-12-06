@@ -263,7 +263,7 @@ This integration already uses the following **confirmed working** Spot API endpo
    - Full URL: `https://spot-pa.googleapis.com/google.internal.spot.v1.SpotService/UploadPrecomputedPublicKeyIds`
    - Purpose: Upload precomputed public key IDs
    - Protocol: gRPC over HTTP/2
-   - Source: `SpotApi/UploadPrecomputedPublicKeyIds/upload_precomputed_public_key_ids.py:43`
+   - Source: `SpotApi/UploadPrecomputedPublicKeyIds/upload_precomputed_public_key_ids.py` (`async_refresh_custom_trackers`, called by `NovaApi/ListDevices/nbe_list_devices.py`)
 
 ### Spot API Endpoint Known From `leonboe1/Spot` (Not Used by This Integration)
 
