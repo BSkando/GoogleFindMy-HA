@@ -1110,3 +1110,148 @@ def test_driver_unreachable_survives_a_cyclic_exception_chain() -> None:
 
     assert shared_key_flow._driver_unreachable(first) is False
     assert shared_key_flow._driver_unreachable(_refused_driver_error()) is True
+
+
+# ---------------------------------------------------------------------------
+# Account check after sign-in 2 of 2
+#
+# The browser signs in from a fresh profile, so any Google account can end up
+# here. With ``expected_account`` the flow compares the signed-in address with
+# the credential file before it reads the vault or opens the unlock page.
+# Names introduced with the check are looked up inside the tests, so the red
+# probe against the old code fails on a call, not on the collection.
+# ---------------------------------------------------------------------------
+
+
+class _AccountDriver(_FakeDriver):
+    """Answers the account lookup of ``_extract_email_from_session``."""
+
+    def __init__(self, payloads: list[str], account: str | None) -> None:
+        super().__init__(payloads)
+        self.account = account
+        self.account_lookups = 0
+
+    def execute_script(self, script: str) -> Any:
+        if "querySelector" in script:
+            self.account_lookups += 1
+            return self.account
+        return super().execute_script(script)
+
+
+def _mismatch_type() -> type[Exception]:
+    from custom_components.googlefindmy.KeyBackup import vault_web_api  # noqa: PLC0415
+
+    mismatch: type[Exception] = vault_web_api.SignInAccountMismatch
+    return mismatch
+
+
+def test_another_signed_in_account_stops_before_vault_and_unlock_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another account raises, nothing is read, the window closes."""
+    driver = _AccountDriver([_SET_KEYS], "bob@example.com")
+    _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
+    _quitting(monkeypatch)
+    received: list[VaultFetchResult] = []
+
+    with pytest.raises(Exception) as excinfo:
+        shared_key_flow._shared_key_flow_once(
+            chrome_path=None,
+            chrome_version=None,
+            vault_sink=received.append,
+            expected_account="alice@example.com",
+        )
+
+    assert type(excinfo.value) is _mismatch_type()
+    assert received == []
+    assert driver.visited_urls == ["https://accounts.google.com/"]
+    assert FIND_MY_DEVICE_URL not in driver.visited_urls
+    assert driver.quit_calls == 1
+    message = str(excinfo.value)
+    assert "a***@example.com" in message
+    assert "b***@example.com" in message
+    assert "alice@example.com" not in message
+    assert "bob@example.com" not in message
+
+
+def test_the_same_account_in_another_spelling_returns_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Case and surrounding spaces do not count."""
+    driver = _AccountDriver([_SET_KEYS], " Alice@Example.com")
+    _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
+    _quitting(monkeypatch)
+
+    result = shared_key_flow.request_shared_key_flow(
+        expected_account="alice@example.com"
+    )
+
+    assert result == bytes(range(32)).hex()
+    assert driver.account_lookups >= 1
+
+
+def test_no_detected_account_returns_the_key(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Nothing detected is no reason to stop."""
+    driver = _AccountDriver([_SET_KEYS], None)
+    _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
+    _quitting(monkeypatch)
+    caplog.set_level("DEBUG", logger=shared_key_flow.LOGGER.name)
+
+    result = shared_key_flow.request_shared_key_flow(
+        expected_account="alice@example.com"
+    )
+
+    assert result == bytes(range(32)).hex()
+    assert "Account check after sign-in: not detected" in caplog.text
+    assert "alice@example.com" not in caplog.text
+
+
+def test_a_detected_value_that_is_no_address_counts_as_not_detected(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A cookie value with an "@" is no account: no stop, the key comes back."""
+    driver = _AccountDriver([_SET_KEYS], "AKx9@mail.example&sig=SECRETVALUE")
+    _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
+    _quitting(monkeypatch)
+    caplog.set_level("DEBUG", logger=shared_key_flow.LOGGER.name)
+
+    result = shared_key_flow.request_shared_key_flow(
+        expected_account="alice@example.com"
+    )
+
+    assert result == bytes(range(32)).hex()
+    assert "Account check after sign-in: not detected" in caplog.text
+    assert "SECRETVALUE" not in caplog.text
+
+
+def test_without_an_expected_account_nothing_is_looked_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The default keeps today's behaviour (the Home Assistant path)."""
+    driver = _AccountDriver([_SET_KEYS], "bob@example.com")
+    _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
+    _quitting(monkeypatch)
+
+    assert shared_key_flow.request_shared_key_flow() == bytes(range(32)).hex()
+    assert driver.account_lookups == 0
+
+
+def test_another_account_is_not_restarted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mismatch is no closed window; the browser starts once."""
+    started: list[_FakeDriver] = []
+    driver = _AccountDriver([_SET_KEYS], "bob@example.com")
+    _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
+    _quitting(monkeypatch)
+    monkeypatch.setattr(
+        shared_key_flow,
+        "create_driver",
+        lambda **kwargs: started.append(driver) or driver,
+    )
+
+    with pytest.raises(Exception) as excinfo:
+        shared_key_flow.request_shared_key_flow(expected_account="alice@example.com")
+
+    assert type(excinfo.value) is _mismatch_type()
+    assert len(started) == 1

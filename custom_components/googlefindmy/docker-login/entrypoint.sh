@@ -327,6 +327,9 @@ function notice_partial_bundle {
   local path="${GOOGLEFINDMY_SECRETS_PATH:-/data/secrets.json}"
   [ -n "${_login_ran}" ] || return 0
   [ "${status}" -ne 0 ] || return 0
+  # 3 is main.py's account check, which names what it kept; sign-in 1 of 2
+  # stops there before any write, so "it left" would blame this run.
+  [ "${status}" -ne 3 ] || return 0
   [ -f "${path}" ] || return 0
   if grep -q '"shared_key"' "${path}" 2>/dev/null; then
     return 0

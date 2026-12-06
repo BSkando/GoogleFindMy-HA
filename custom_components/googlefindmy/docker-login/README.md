@@ -749,8 +749,38 @@ console that passes input through a pipe); then it asks as well. A file only kno
 imported it already, so the warning also appears when the import has happened
 but the file could not be removed (a read-only mount).
 
+The login also checks that you sign in with the Google account the file is
+for: in sign-in 1 of 2, and in sign-in 2 of 2 when it fetches the key. The
+account is named masked, the same way as above. (A later run that only fetches
+the owner-key versions for a file that already has its key, and the vault
+sign-in of `--diagnose-owner-key-versions`, do not check the account yet; the
+first saves nothing for another account, the second saves nothing at all.) If
+sign-in 1 of 2 uses another account than the file names and the run has no
+`--reauth`, the login stops with exit status `3` before it saves anything
+and prints:
+
+```
+Sign-in 1 of 2 used the Google account b***@example.com, but the credential file (data/secrets.json next to the launcher) is for a***@example.com. Nothing was saved.
+To keep a***@example.com, run the login again and sign in with that account. To switch to b***@example.com, start the login with --reauth (Docker login helper: GFMY_ARGS=--reauth), or start over with an empty file: echo '{}' > data/secrets.json. If both are the same account and this check is wrong, add --no-account-check (Docker login helper: GFMY_ARGS=--no-account-check).
+```
+
+With `--reauth` the other account is what you asked for: the run goes on, keeps
+the new account and says in one line which account the file switched from and
+to. If sign-in 2 of 2 uses another account than the file names, the login
+stops with exit status `3` before it saves the key and prints:
+
+```
+Sign-in 2 of 2 used the Google account b***@example.com, but the credential file is for a***@example.com. The key was not saved; the result of sign-in 1 of 2 is kept. Run the login again and sign in with a***@example.com. If it is the same account and this check is wrong, add --no-account-check (Docker login helper: GFMY_ARGS=--no-account-check).
+```
+
+Upper and lower case and spaces around the
+address do not count as a difference; a dot inside a Gmail address does, and
+when the two masked addresses look the same, the message says that they differ
+in characters the mask hides. `--no-account-check` switches the check off for
+one run, for the rare case where Google names the same account in two ways.
+
 `GFMY_ARGS` is forwarded to `main.py`. Useful values: `--reauth` (force login),
-`--debug` (verbose bootstrap/FCM logging), `--entry <id>` (select one config
+`--no-account-check` (skip the account check above for one run), `--debug` (verbose bootstrap/FCM logging), `--entry <id>` (select one config
 entry when the cache holds several).
 
 ## Terminal handoff (optional, no manual copy of the file)
@@ -876,6 +906,10 @@ there is no separate image to rebuild for code changes.
   after the login finished, leaves a complete `secrets.json`; a stop before
   that needs another run. What a stop during sign-in 2 of 2 keeps is described
   under [Cancelling a login](#cancelling-a-login).
+- **The run ended with exit status 3:** you signed in with another Google
+  account than `data/secrets.json` is for. The message above the status names
+  both accounts masked, which sign-in it was, and what was kept; see
+  [Forcing a fresh login](#forcing-a-fresh-login) for the ways on.
 - **A `TimeoutException` traceback instead of an `[AuthFlow]` line:** that is
   the opposite case, and the exit status is *not* `130`. Chrome or ChromeDriver
   stopped answering while the login was still being waited for, so the run

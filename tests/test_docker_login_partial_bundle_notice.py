@@ -93,6 +93,9 @@ def test_a_failed_run_names_the_partial_bundle(tmp_path: Path) -> None:
         ),
         pytest.param(1, None, True, id="no-file"),
         pytest.param(130, '{"aas_token": "x"}', False, id="login-never-started"),
+        # main.py's account check says itself what it kept; this run may have
+        # written nothing at all (sign-in 1 of 2 stops before any write).
+        pytest.param(3, '{"aas_token": "x"}', True, id="account-mismatch"),
     ],
 )
 def test_no_notice_when_this_run_left_nothing_half_done(

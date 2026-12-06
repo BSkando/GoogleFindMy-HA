@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
@@ -458,7 +459,7 @@ def request_oauth_account_token_flow(
         if not headless:
             print("[AuthFlow] Retrieved Account Token successfully.")
             if email:
-                print(f"[AuthFlow] Detected account: {email}")
+                print(f"[AuthFlow] Detected account: {mask_account(email)}")
             # The program closes this window itself in the ``finally`` below.
             # Say so first: a window that vanishes without a word looks like a
             # failure, and the user might close the next one in reaction.
@@ -493,6 +494,73 @@ def request_oauth_account_token_flow(
         safe_quit_driver(driver)
 
 
+# One address: a local part of RFC 5322 atext and dots, one "@", a domain of at
+# least two labels; letters outside ASCII count, as in internationalised
+# addresses. Cookie values never hold spaces (RFC 6265, cookie-octet) but may
+# hold an "@" followed by "&", "=" or "/", which no domain label contains, so the
+# whole value has to fit, not just its "@" count.
+_ACCOUNT_SHAPE = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def is_account_address(value: str | None) -> bool:
+    """Return whether ``value`` has the shape of one account address."""
+
+    return value is not None and _ACCOUNT_SHAPE.fullmatch(value.strip()) is not None
+
+
+def mask_account(account: str | None) -> str:
+    """Return the masked form of one account address for terminal output.
+
+    Only a value of address shape is masked (``is_account_address``); anything
+    else becomes ``<unknown>``. The session scan can return cookie values that
+    merely contain an ``@``, and the shared masker keeps everything after the
+    first ``@`` in clear text.
+    """
+
+    if not is_account_address(account):
+        return "<unknown>"
+    # Imported here so this module keeps its module-level import set: the
+    # browser boundary test crawls those imports from this file.
+    from custom_components.googlefindmy.Auth.aas_token_retrieval import (  # noqa: PLC0415
+        _mask_email_for_logs,
+    )
+
+    return _mask_email_for_logs(account)
+
+
+def same_account(first: str, second: str) -> bool:
+    """Return whether two account addresses name the same Google account.
+
+    Case and surrounding whitespace do not count. Dots in a Gmail address do:
+    Google ignores them, this check does not, because a false "different" has a
+    way out (``--no-account-check``) while a false "same" mixes two accounts in
+    one credential file. Both sign-ins compare through this one function.
+    """
+
+    return first.strip().casefold() == second.strip().casefold()
+
+
+def masked_account_pair(
+    file_account: str, signed_in_account: str
+) -> tuple[str, str, str]:
+    """Return both masked addresses and a note when the masks look alike.
+
+    The mask keeps the first character and the domain, so two different
+    addresses can print as the same (or nearly the same) text; the note tells
+    the reader that the difference sits in the hidden part.
+    """
+
+    file_mask = mask_account(file_account)
+    signed_in_mask = mask_account(signed_in_account)
+    note = (
+        " (the two addresses differ in characters hidden here)"
+        if file_mask.casefold() == signed_in_mask.casefold()
+        and file_mask != "<unknown>"
+        else ""
+    )
+    return file_mask, signed_in_mask, note
+
+
 def _extract_email_from_session(driver: WebDriver) -> str | None:
     """Best-effort extraction of the Google account email from the Chrome session.
 
@@ -511,16 +579,17 @@ def _extract_email_from_session(driver: WebDriver) -> str | None:
                 "if (!el) return null;"
                 "return el.dataset.email || el.textContent || null;"
             )
-            if isinstance(result, str) and "@" in result:
+            if isinstance(result, str) and is_account_address(result):
                 return result.strip()
         except Exception:  # noqa: BLE001
             continue
 
-    # Strategy 2: scan all cookies for one that looks like an email
+    # Strategy 2: scan all cookies for one that is an address as a whole; a
+    # value that merely holds an "@" is skipped, not taken.
     try:
         for c in driver.get_cookies():
             val = c.get("value", "")
-            if isinstance(val, str) and "@" in val and "." in val.split("@")[-1]:
+            if isinstance(val, str) and is_account_address(val):
                 return val.strip()
     except Exception:  # noqa: BLE001
         pass

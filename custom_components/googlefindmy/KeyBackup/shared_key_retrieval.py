@@ -49,6 +49,7 @@ from custom_components.googlefindmy.Auth.token_cache import TokenCache
 from custom_components.googlefindmy.KeyBackup.vault_web_api import (
     SharedKeyFlowDeadlineError,
     SharedKeyStepAborted,
+    SignInAccountMismatch,
 )
 from custom_components.googlefindmy.typing_utils import (
     run_in_executor as _run_in_executor,
@@ -151,7 +152,19 @@ def _decode_base64_like_32(s: str) -> bytes:
 # -----------------------------------------------------------------------------
 
 
-async def _interactive_flow_hex(*, vault_sink: VaultSink | None = None) -> str:
+def _account_kwargs(expected_account: str | None) -> dict[str, str]:
+    """Pass the expected account on only when there is one.
+
+    Callers without it (Home Assistant, ``--no-account-check``) keep the call
+    they made before the account check existed.
+    """
+
+    return {} if expected_account is None else {"expected_account": expected_account}
+
+
+async def _interactive_flow_hex(
+    *, vault_sink: VaultSink | None = None, expected_account: str | None = None
+) -> str:
     """Run the interactive shared-key flow (CLI only) and return a hex string.
 
     This opens a browser and requires a TTY; **not suitable for Home Assistant**.
@@ -180,7 +193,11 @@ async def _interactive_flow_hex(*, vault_sink: VaultSink | None = None) -> str:
     # Run potentially interactive/GUI logic in executor. `run_in_executor` takes
     # positional arguments only, hence the partial.
     result = await _run_in_executor(
-        functools.partial(request_shared_key_flow, vault_sink=vault_sink)
+        functools.partial(
+            request_shared_key_flow,
+            vault_sink=vault_sink,
+            **_account_kwargs(expected_account),
+        )
     )
 
     # Normalize the result to hex
@@ -240,7 +257,9 @@ def _attended_session() -> bool:
     return bool(sys.stdin and sys.stdin.isatty())
 
 
-async def _retrieve_shared_key_hex(*, vault_sink: VaultSink | None = None) -> str:
+async def _retrieve_shared_key_hex(
+    *, vault_sink: VaultSink | None = None, expected_account: str | None = None
+) -> str:
     """Obtain a hex-encoded shared key (32 bytes) via the interactive browser flow.
 
     The interactive flow opens Chrome, navigates to Google's Key Backup vault,
@@ -273,7 +292,13 @@ async def _retrieve_shared_key_hex(*, vault_sink: VaultSink | None = None) -> st
     _browser_flow_attempted = True
     try:
         _LOGGER.info("Retrieving shared key via interactive browser flow (CLI mode)")
-        return await _interactive_flow_hex(vault_sink=vault_sink)
+        return await _interactive_flow_hex(
+            vault_sink=vault_sink, **_account_kwargs(expected_account)
+        )
+    except SignInAccountMismatch:
+        # Another account signed in: the message says so, masked; it is not a
+        # failed flow, and "install Chrome" would send the user the wrong way.
+        raise
     except Exception as err:
         _LOGGER.warning("Interactive shared key flow failed: %s", err)
         from custom_components.googlefindmy.browser_deps import (  # noqa: PLC0415
@@ -405,6 +430,7 @@ async def _get_or_generate_shared_key_hex(
     username: str | None,
     force_refresh: bool = False,
     vault_sink: VaultSink | None = None,
+    expected_account: str | None = None,
 ) -> str:
     """Return the shared key hex string with proper scoping & one-time migration."""
     if cache is None:
@@ -434,7 +460,9 @@ async def _get_or_generate_shared_key_hex(
 
     # Generate fresh and persist
     async def _generate() -> str:
-        return await _retrieve_shared_key_hex(vault_sink=vault_sink)
+        return await _retrieve_shared_key_hex(
+            vault_sink=vault_sink, **_account_kwargs(expected_account)
+        )
 
     generator = cast(
         Callable[[], Awaitable[str] | str],
@@ -463,6 +491,7 @@ async def async_get_shared_key(
     username: str | None = None,
     force_refresh: bool = False,
     vault_sink: VaultSink | None = None,
+    expected_account: str | None = None,
 ) -> bytes:
     """Return the 32-byte shared key (entry-scoped capable).
 
@@ -476,6 +505,9 @@ async def async_get_shared_key(
           which triggers the reauth flow.
         - ``vault_sink`` receives the owner-key vault entries when the browser
           flow runs; with a cached key it is never called.
+        - ``expected_account`` (command-line tool only) makes the browser flow
+          compare the signed-in account with it; another account raises
+          ``SignInAccountMismatch`` and nothing is cached.
 
     Returns:
         bytes: a 32-byte key.
@@ -491,6 +523,7 @@ async def async_get_shared_key(
         username=username,
         force_refresh=force_refresh,
         vault_sink=vault_sink,
+        **_account_kwargs(expected_account),
     )
 
     # Validate and return as bytes; self-heal non-hex to hex

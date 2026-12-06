@@ -280,6 +280,7 @@ def test_desktop_gate_refuses_a_pipe_without_consuming_it(
 
 def test_request_oauth_flow_prints_on_the_attended_desktop_path(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The attended desktop path (``headless=False``) walks print and input."""
 
@@ -296,11 +297,17 @@ def test_request_oauth_flow_prints_on_the_attended_desktop_path(
     token, email = request_oauth_account_token_flow(headless=False)
 
     assert token == "tok"
+    # The caller stores the full address as ``username``; only the terminal
+    # line is masked.
     assert email == "user@example.com"
+    out = capsys.readouterr().out
+    assert "[AuthFlow] Detected account: u***@example.com" in out
+    assert "user@example.com" not in out
 
 
 def test_request_oauth_flow_without_email_skips_account_line(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The attended path with no detected email skips the 'Detected account' print."""
 
@@ -315,6 +322,50 @@ def test_request_oauth_flow_without_email_skips_account_line(
 
     assert token == "tok"
     assert email is None
+    assert "Detected account" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("user@example.com", "u***@example.com"),
+        ("sid=1; tok@x y", "<unknown>"),
+        ("a@b@c", "<unknown>"),
+        # A cookie value has no spaces (RFC 6265, cookie-octet) and can still
+        # carry one "@": the shape, not the "@" count, decides.
+        ("AKx9@mail.example&sig=SECRETVALUE", "<unknown>"),
+        ("tok@nodot", "<unknown>"),
+        ("first.last+tag@sub.example.co", "f***@sub.example.co"),
+        # Addresses outside ASCII and with rarer atext characters are accounts
+        # too; refusing them would switch the check off without a word.
+        ("bob@café.fr", "b***@café.fr"),
+        ("josé@example.com", "j***@example.com"),
+        ("o&m@example.com", "o***@example.com"),
+        ("bob@xn--bcher-kva.de", "b***@xn--bcher-kva.de"),
+        ("", "<unknown>"),
+        (None, "<unknown>"),
+    ],
+)
+def test_mask_account_rejects_non_address_values(
+    value: str | None, expected: str
+) -> None:
+    """Only one address-shaped value is masked; anything else prints nothing of it.
+
+    The session scan also returns cookie values that merely contain an ``@``,
+    and the shared masker prints everything after the first ``@`` verbatim.
+    """
+
+    assert auth_flow.mask_account(value) == expected
+
+
+def test_masks_that_are_both_unknown_get_no_note() -> None:
+    """The note explains a hidden difference; two unknown values hide nothing."""
+
+    assert auth_flow.masked_account_pair("sid=1", "tok@x y") == (
+        "<unknown>",
+        "<unknown>",
+        "",
+    )
 
 
 def test_request_oauth_flow_headless_skips_prompts(
@@ -564,6 +615,22 @@ def test_extract_email_from_cookie_scan() -> None:
         cookies=[
             {"value": 123},
             {"value": "plain"},
+            {"value": "found@example.com"},
+        ],
+    )
+    assert (
+        auth_flow._extract_email_from_session(driver)  # type: ignore[arg-type]
+        == "found@example.com"
+    )
+
+
+def test_extract_email_skips_values_that_only_contain_an_at_sign() -> None:
+    """A cookie value with an "@" is skipped; the address behind it is found."""
+
+    driver = _ScriptDriver(
+        script_results=["sid=1; tok@x.y z", None],
+        cookies=[
+            {"value": "AKx9@mail.example&sig=SECRETVALUE"},
             {"value": "found@example.com"},
         ],
     )
@@ -1384,3 +1451,23 @@ def test_sign_in_one_notice_keeps_its_exact_text(
     )
 
     assert notice == _SIGN_IN_ONE_NOTICE.format(url=shown_url, password=shown_password)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "same"),
+    [
+        ("alice@example.com", "alice@example.com", True),
+        ("Alice@Example.com", "alice@example.com", True),
+        ("  alice@example.com ", "alice@example.com", True),
+        # Gmail ignores dots, this check does not: a false "different"
+        # has a way out (--no-account-check), a false "same" mixes accounts.
+        ("firstlast@gmail.com", "first.last@gmail.com", False),
+        ("alice@example.com", "bob@example.com", False),
+    ],
+)
+def test_same_account_ignores_case_and_surrounding_spaces_only(
+    first: str, second: str, same: bool
+) -> None:
+    """The one comparison both sign-ins use."""
+
+    assert auth_flow.same_account(first, second) is same
