@@ -86,7 +86,7 @@ def test_a_different_account_ends_the_run_and_saves_nothing(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """T2.1: no ``--reauth``, another account: status 3, file untouched."""
+    """No ``--reauth``, another account: status 3, file untouched."""
 
     path, writes = _setup(
         monkeypatch,
@@ -115,7 +115,7 @@ def test_case_and_surrounding_spaces_do_not_count(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """T2.2: the same account in another spelling signs in as before."""
+    """The same account in another spelling signs in as before."""
 
     path, _ = _setup(
         monkeypatch, tmp_path, {"username": "Alice@Example.com"}, "  alice@example.com "
@@ -134,7 +134,7 @@ def test_a_dot_in_a_gmail_address_counts_and_the_note_says_why(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """T2.3: dots count (V-3); masks that look alike get a note."""
+    """Dots count; masks that look alike get a note."""
 
     path, writes = _setup(
         monkeypatch,
@@ -163,7 +163,7 @@ def test_no_detected_account_keeps_the_file_account(
     capsys: pytest.CaptureFixture[str],
     detected: str | None,
 ) -> None:
-    """T2.4: nothing detected, nothing to compare: today's behaviour."""
+    """Nothing detected, nothing to compare: today's behaviour."""
 
     path, _ = _setup(monkeypatch, tmp_path, {"username": "alice@example.com"}, detected)
 
@@ -182,7 +182,7 @@ def test_reauth_switches_to_the_signed_in_account(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """T2.5: ``--reauth`` with another account takes it over (V-4 minimal)."""
+    """``--reauth`` with another account takes it over."""
 
     path, _ = _setup(
         monkeypatch,
@@ -213,7 +213,7 @@ def test_reauth_with_the_same_account_prints_no_switch(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """T2.6: ``--reauth`` with the same account changes nothing about it."""
+    """``--reauth`` with the same account changes nothing about it."""
 
     path, _ = _setup(
         monkeypatch,
@@ -231,7 +231,7 @@ def test_reauth_with_the_same_account_prints_no_switch(
 def test_a_file_without_account_takes_the_detected_one(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """T2.7: no ``username`` yet: the detected address becomes it."""
+    """No ``username`` yet: the detected address becomes it."""
 
     path, _ = _setup(monkeypatch, tmp_path, {}, "bob@example.com")
 
@@ -243,7 +243,7 @@ def test_a_file_without_account_takes_the_detected_one(
 def test_no_account_check_keeps_the_old_behaviour(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """T2.8: ``--no-account-check`` signs in as before, no abort."""
+    """``--no-account-check`` signs in as before, no abort."""
 
     path, _ = _setup(
         monkeypatch, tmp_path, {"username": "alice@example.com"}, "bob@example.com"
@@ -263,7 +263,7 @@ def test_every_flag_in_the_sign_in_one_message_is_an_option(
     capsys: pytest.CaptureFixture[str],
     container: bool,
 ) -> None:
-    """T2.9: the remedy names only flags main.py accepts, the way out among them."""
+    """The remedy names only flags main.py accepts, the way out among them."""
 
     _setup(monkeypatch, tmp_path, {"username": "alice@example.com"}, "bob@example.com")
     if container:
@@ -293,7 +293,7 @@ def test_the_diagnosis_checks_the_account_too(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """T2.11: the diagnosis signs in too; its remedy cannot point at --reauth."""
+    """The diagnosis signs in too; its remedy cannot point at --reauth."""
 
     path, writes = _setup(
         monkeypatch, tmp_path, {"username": "alice@example.com"}, "bob@example.com"
@@ -315,7 +315,7 @@ def test_the_diagnosis_checks_the_account_too(
 def test_no_account_check_reaches_the_diagnosis(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """T2.11: the switch is set before the diagnosis branch."""
+    """The switch is set before the diagnosis branch."""
 
     path, _ = _setup(
         monkeypatch, tmp_path, {"username": "alice@example.com"}, "bob@example.com"
@@ -367,10 +367,11 @@ def _console(capsys: pytest.CaptureFixture[str]) -> str:
     return captured.out + captured.err
 
 
+@pytest.mark.asyncio
 async def test_another_account_in_sign_in_two_ends_with_status_3(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """T3.8: the key of another account is never saved; masked text only."""
+    """The key of another account is never saved; masked text only."""
     _step_two(monkeypatch, [_AccountStepTwoDriver([_SET_KEYS], "bob@example.com")])
     cache = _CountingCache(_file())
 
@@ -385,10 +386,11 @@ async def test_another_account_in_sign_in_two_ends_with_status_3(
     _assert_masked_only(err)
 
 
+@pytest.mark.asyncio
 async def test_every_flag_in_the_sign_in_two_message_is_an_option(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """T3.12: the remedy names only flags main.py accepts, the way out among them."""
+    """The remedy names only flags main.py accepts, the way out among them."""
     _step_two(monkeypatch, [_AccountStepTwoDriver([_SET_KEYS], "bob@example.com")])
 
     await _run(_CountingCache(_file()))
@@ -404,10 +406,11 @@ async def test_every_flag_in_the_sign_in_two_message_is_an_option(
     assert flags <= options, flags - options
 
 
+@pytest.mark.asyncio
 async def test_sign_in_two_names_the_account_to_use_masked(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """T3.10a: before the browser opens, the expected account is named."""
+    """Before the browser opens, the expected account is named."""
     _step_two(monkeypatch, [_AccountStepTwoDriver([_SET_KEYS], None)])
     cache = _CountingCache(_file())
 
@@ -419,10 +422,11 @@ async def test_sign_in_two_names_the_account_to_use_masked(
     assert cache.data.get("shared_key") == bytes(range(32)).hex()
 
 
+@pytest.mark.asyncio
 async def test_a_stored_key_needs_no_hint_and_no_browser(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """T3.10b: nothing to sign in for, nothing to say."""
+    """Nothing to sign in for, nothing to say."""
     _step_two(monkeypatch, [])
     cache = _CountingCache(_file(shared_key="ab" * 32))
 
@@ -434,10 +438,11 @@ async def test_a_stored_key_needs_no_hint_and_no_browser(
 @pytest.mark.parametrize(
     ("account_check", "expected"), [(True, "alice@example.com"), (False, None)]
 )
+@pytest.mark.asyncio
 async def test_no_account_check_reaches_sign_in_two(
     monkeypatch: pytest.MonkeyPatch, account_check: bool, expected: str | None
 ) -> None:
-    """T3.11: ``--no-account-check`` hands no account to the flow."""
+    """``--no-account-check`` hands no account to the flow."""
     from custom_components.googlefindmy.KeyBackup import (  # noqa: PLC0415
         shared_key_retrieval,
     )
@@ -471,6 +476,7 @@ _SIGN_IN_TWO_LEAD = (
 )
 
 
+@pytest.mark.asyncio
 async def test_the_guide_quotes_each_account_mismatch_message(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -505,3 +511,30 @@ async def test_the_guide_quotes_each_account_mismatch_message(
         assert code == _EXIT_ACCOUNT_MISMATCH
         assert f"exit status `{code}`" in after[0][0]
     _assert_masked_only(sign_in_one + sign_in_two)
+
+
+@pytest.mark.asyncio
+async def test_a_file_without_account_names_none_and_checks_none(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No ``username`` in the file: no account to name, none to compare against."""
+    from custom_components.googlefindmy.KeyBackup import (  # noqa: PLC0415
+        shared_key_retrieval,
+    )
+
+    calls: list[dict[str, Any]] = []
+
+    async def _record(**kwargs: Any) -> bytes:
+        calls.append(kwargs)
+        return bytes(32)
+
+    monkeypatch.setattr(shared_key_retrieval, "async_get_shared_key", _record)
+    data = _file()
+    del data["username"]
+
+    await cli_main._ensure_shared_key(_CountingCache(data))
+
+    assert "Sign in with the account" not in _console(capsys)
+    assert len(calls) == 1
+    assert calls[0]["username"] is None
+    assert calls[0]["expected_account"] is None

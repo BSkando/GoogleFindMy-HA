@@ -2322,8 +2322,6 @@ def _main(argv: Sequence[str] | None = None) -> None:
 
 def _run_cli(args: argparse.Namespace) -> None:
     """Run the sign-in and the bootstrap with the options ``_main`` set."""
-    import asyncio  # noqa: PLC0415
-
     # getattr: callers that build their own namespace predate this flag.
     if getattr(args, "diagnose_owner_key_versions", None) is not None:
         # Read-only diagnosis (issue #246): sign-in, vault listing and Spot

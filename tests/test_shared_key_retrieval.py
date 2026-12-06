@@ -770,7 +770,7 @@ async def test_retrieve_shared_key_reraises_unusable_browser_packages(
 async def test_async_get_shared_key_hands_the_expected_account_to_the_flow(
     tty_stdin: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T3.6a: with an account it is passed on; without, the call stays as before."""
+    """With an account it is passed on; without, the call stays as before."""
     record = _install_recording_flow(monkeypatch)
 
     await skr.async_get_shared_key(cache=FakeCache(), expected_account="a@x")
@@ -783,7 +783,7 @@ async def test_retrieve_shared_key_passes_an_account_mismatch_through(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """T3.6b: the mismatch keeps its type and is not logged as a failed flow."""
+    """The mismatch keeps its type and is not logged as a failed flow."""
     from custom_components.googlefindmy.KeyBackup import vault_web_api  # noqa: PLC0415
 
     mismatch_type: type[Exception] = vault_web_api.SignInAccountMismatch

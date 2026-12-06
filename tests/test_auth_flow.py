@@ -1422,7 +1422,7 @@ def test_sign_in_one_notice_keeps_its_exact_text(
         ("alice@example.com", "alice@example.com", True),
         ("Alice@Example.com", "alice@example.com", True),
         ("  alice@example.com ", "alice@example.com", True),
-        # Gmail ignores dots, this check does not (V-3): a false "different"
+        # Gmail ignores dots, this check does not: a false "different"
         # has a way out (--no-account-check), a false "same" mixes accounts.
         ("firstlast@gmail.com", "first.last@gmail.com", False),
         ("alice@example.com", "bob@example.com", False),
@@ -1431,6 +1431,6 @@ def test_sign_in_one_notice_keeps_its_exact_text(
 def test_same_account_ignores_case_and_surrounding_spaces_only(
     first: str, second: str, same: bool
 ) -> None:
-    """T2.10: the one comparison both sign-ins use."""
+    """The one comparison both sign-ins use."""
 
     assert auth_flow.same_account(first, second) is same

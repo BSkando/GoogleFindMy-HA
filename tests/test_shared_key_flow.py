@@ -1148,7 +1148,7 @@ def _mismatch_type() -> type[Exception]:
 def test_another_signed_in_account_stops_before_vault_and_unlock_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """T3.1: another account raises, nothing is read, the window closes."""
+    """Another account raises, nothing is read, the window closes."""
     driver = _AccountDriver([_SET_KEYS], "bob@example.com")
     _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
     _quitting(monkeypatch)
@@ -1177,7 +1177,7 @@ def test_another_signed_in_account_stops_before_vault_and_unlock_page(
 def test_the_same_account_in_another_spelling_returns_the_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """T3.2: case and surrounding spaces do not count."""
+    """Case and surrounding spaces do not count."""
     driver = _AccountDriver([_SET_KEYS], " Alice@Example.com")
     _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
     _quitting(monkeypatch)
@@ -1193,7 +1193,7 @@ def test_the_same_account_in_another_spelling_returns_the_key(
 def test_no_detected_account_returns_the_key(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """T3.3: nothing detected is no reason to stop (fallback (a))."""
+    """Nothing detected is no reason to stop."""
     driver = _AccountDriver([_SET_KEYS], None)
     _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
     _quitting(monkeypatch)
@@ -1211,7 +1211,7 @@ def test_no_detected_account_returns_the_key(
 def test_without_an_expected_account_nothing_is_looked_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """T3.4: the default keeps today's behaviour (the Home Assistant path)."""
+    """The default keeps today's behaviour (the Home Assistant path)."""
     driver = _AccountDriver([_SET_KEYS], "bob@example.com")
     _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
     _quitting(monkeypatch)
@@ -1221,7 +1221,7 @@ def test_without_an_expected_account_nothing_is_looked_up(
 
 
 def test_another_account_is_not_restarted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """T3.5: a mismatch is no closed window; the browser starts once."""
+    """A mismatch is no closed window; the browser starts once."""
     started: list[_FakeDriver] = []
     driver = _AccountDriver([_SET_KEYS], "bob@example.com")
     _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
