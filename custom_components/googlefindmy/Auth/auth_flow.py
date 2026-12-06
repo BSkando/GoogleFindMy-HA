@@ -517,6 +517,38 @@ def mask_account(account: str | None) -> str:
     return _mask_email_for_logs(account)
 
 
+def same_account(first: str, second: str) -> bool:
+    """Return whether two account addresses name the same Google account.
+
+    Case and surrounding whitespace do not count. Dots in a Gmail address do:
+    Google ignores them, this check does not, because a false "different" has a
+    way out (``--no-account-check``) while a false "same" mixes two accounts in
+    one credential file. Both sign-ins compare through this one function.
+    """
+
+    return first.strip().casefold() == second.strip().casefold()
+
+
+def masked_account_pair(
+    file_account: str, signed_in_account: str
+) -> tuple[str, str, str]:
+    """Return both masked addresses and a note when the masks look alike.
+
+    The mask keeps the first character and the domain, so two different
+    addresses can print as the same (or nearly the same) text; the note tells
+    the reader that the difference sits in the hidden part.
+    """
+
+    file_mask = mask_account(file_account)
+    signed_in_mask = mask_account(signed_in_account)
+    note = (
+        " (the two addresses differ in characters hidden here)"
+        if file_mask.casefold() == signed_in_mask.casefold()
+        else ""
+    )
+    return file_mask, signed_in_mask, note
+
+
 def _extract_email_from_session(driver: WebDriver) -> str | None:
     """Best-effort extraction of the Google account email from the Chrome session.
 

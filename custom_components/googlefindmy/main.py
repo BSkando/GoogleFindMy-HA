@@ -19,6 +19,11 @@ Flags:
                package configures no logging otherwise, so bootstrap/FCM diagnostics
                are invisible without this flag.  May also be enabled via the
                ``GOOGLEFINDMY_DEBUG`` environment variable.
+    --no-account-check
+               Do not compare the signed-in Google account with the ``username``
+               of the credential file.  Without it, sign-in 1 of 2 with another
+               account ends with status 3 and writes nothing (``--reauth``
+               switches the file to the signed-in account instead).
 
 Run as a script, the module always runs the full token-bootstrap pipeline and
 writes ``secrets.json``, regardless of flat vs. repo directory layout.  When a
@@ -37,6 +42,8 @@ import signal
 import socket
 import sys
 import types
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NoReturn, cast
 
@@ -507,6 +514,27 @@ def _register_file_cache(entry_id: str = "") -> object:
 # wait). Kept apart from 1/2, which login.sh spends on its own failures.
 _EXIT_LOGIN_ABORTED = 130
 
+# Exit status for a sign-in with another Google account than the credential
+# file. Neither "you stopped" (130) nor "it broke" (1); login.sh spends 1 and 2
+# on its own failures, and nothing in the login chain uses 3.
+_EXIT_ACCOUNT_MISMATCH: Final = 3
+
+
+@dataclass(frozen=True, slots=True)
+class _RunOptions:
+    """Command-line switches the sign-in steps need, set once by ``_main``."""
+
+    reauth: bool = False
+    account_check: bool = True
+    diagnosis: bool = False
+
+
+# Read only in this module and only in the main task: a worker thread of the
+# event loop sees the default, not the value ``_main`` set.
+_RUN_OPTIONS: ContextVar[_RunOptions] = ContextVar(
+    "googlefindmy_cli_run_options", default=_RunOptions()
+)
+
 
 def _run_oauth_flow_or_exit(
     flow: Callable[[], tuple[str, str | None]],
@@ -586,14 +614,147 @@ def _run_oauth_flow_or_exit(
         raise
 
 
-def _ensure_authenticated() -> None:
+def _same_account(first: str, second: str) -> bool:
+    """The comparison of ``auth_flow``; imported late like the flow itself."""
+
+    from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
+        same_account,
+    )
+
+    return same_account(first, second)
+
+
+def _report_account_switch(file_account: str, signed_in_account: str) -> None:
+    """Say on stdout that ``--reauth`` switched the account; masked only."""
+
+    from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
+        masked_account_pair,
+    )
+
+    file_mask, signed_in_mask, note = masked_account_pair(
+        file_account, signed_in_account
+    )
+    print(
+        f"Sign-in 1 of 2 switched the credential file from {file_mask} to "
+        f"{signed_in_mask}{note}.",
+        flush=True,
+    )
+
+
+def _check_sign_in_one_account(
+    data: dict[str, object],
+    detected_email: str | None,
+    secrets_path: Path,
+    *,
+    reauth: bool,
+    diagnosis: bool,
+) -> None:
+    """Stop or switch when sign-in 1 of 2 used another account than the file.
+
+    Nothing to compare (no ``username`` yet, or no address detected) leaves
+    ``data`` as it is. Another account ends the run before anything is written
+    unless ``reauth`` is set; then the signed-in account replaces ``username``
+    (only that key: the bug-fix minimum, other per-account keys stay).
+    """
+
+    file_account = data.get("username")
+    if (
+        not isinstance(file_account, str)
+        or not file_account
+        or not detected_email
+        or _same_account(file_account, detected_email)
+    ):
+        return
+    if not reauth:
+        _report_sign_in_one_mismatch(
+            file_account, detected_email, secrets_path, diagnosis=diagnosis
+        )
+        sys.exit(_EXIT_ACCOUNT_MISMATCH)
+    data["username"] = detected_email
+    _report_account_switch(file_account, detected_email)
+
+
+def _credential_file_location(bundle_path: Path) -> str:
+    """Name the credential file the way the reader knows it."""
+
+    from custom_components.googlefindmy.chrome_driver import (  # noqa: PLC0415
+        _is_container_login,
+    )
+
+    # The launcher's own wording for the same file (entrypoint.sh).
+    if _is_container_login():
+        return "data/secrets.json next to the launcher"
+    return str(bundle_path)
+
+
+def _report_sign_in_one_mismatch(
+    file_account: str, signed_in_account: str, bundle_path: Path, *, diagnosis: bool
+) -> None:
+    """Explain on stderr why sign-in 1 of 2 stopped; masked addresses only."""
+
+    from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
+        masked_account_pair,
+    )
+    from custom_components.googlefindmy.chrome_driver import (  # noqa: PLC0415
+        _is_container_login,
+    )
+
+    file_mask, signed_in_mask, note = masked_account_pair(
+        file_account, signed_in_account
+    )
+    container = _is_container_login()
+    location = _credential_file_location(bundle_path)
+    if diagnosis:
+        switch = (
+            f"To switch to {signed_in_mask}, run the login without "
+            "--diagnose-owner-key-versions first."
+        )
+    elif container:
+        switch = (
+            f"To switch to {signed_in_mask}, start the login with --reauth "
+            "(Docker login helper: GFMY_ARGS=--reauth), or start over with an "
+            "empty file: echo '{}' > data/secrets.json."
+        )
+    else:
+        switch = (
+            f"To switch to {signed_in_mask}, start the login with --reauth, or "
+            f"start over with an empty file: write {{}} into {location}."
+        )
+    way_out = "add --no-account-check" + (
+        " (Docker login helper: GFMY_ARGS=--no-account-check)" if container else ""
+    )
+    print(
+        f"\nSign-in 1 of 2 used the Google account {signed_in_mask}, but the "
+        f"credential file ({location}) is for {file_mask}{note}. Nothing was "
+        "saved.\n"
+        f"To keep {file_mask}, run the login again and sign in with that "
+        f"account. {switch} If both are the same account and this check is "
+        f"wrong, {way_out}.",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _ensure_authenticated(
+    *, reauth: bool | None = None, account_check: bool | None = None
+) -> None:
     """Run the Chrome-based OAuth login when no credentials exist yet.
 
     This replicates the original GoogleFindMyTools first-run experience:
     Chrome opens for Google login, the user enters their e-mail, and both
     the OAuth token and username are persisted to ``Auth/secrets.json``.
+
+    When the file already names an account and the browser signed in with
+    another one, nothing is written: without ``--reauth`` the run ends with
+    ``_EXIT_ACCOUNT_MISMATCH`` (3); with ``--reauth`` the signed-in account
+    replaces ``username``. ``--no-account-check`` skips the comparison. The
+    switches come from ``_RUN_OPTIONS`` unless passed here.
     """
     import json  # noqa: PLC0415
+
+    options = _RUN_OPTIONS.get()
+    reauth = options.reauth if reauth is None else reauth
+    account_check = options.account_check if account_check is None else account_check
 
     secrets_path = _resolve_secrets_path()
     data: dict[str, object] = {}
@@ -643,6 +804,18 @@ def _ensure_authenticated() -> None:
     oauth_token, detected_email = _run_oauth_flow_or_exit(
         request_oauth_account_token_flow
     )
+
+    # 1b) Compare the signed-in account with the file before anything is
+    #     written: keeping the file's ``username`` with a token of another
+    #     account mixed two accounts in one bundle.
+    if account_check:
+        _check_sign_in_one_account(
+            data,
+            detected_email,
+            secrets_path,
+            reauth=reauth,
+            diagnosis=options.diagnosis,
+        )
 
     # 2) Set the Google account e-mail (needed for gpsoauth exchange).
     #    Prefer the email extracted from the Chrome session; fall back to
@@ -1878,6 +2051,15 @@ def _build_cli_parser() -> argparse.ArgumentParser:
         help="Force re-authentication by clearing cached tokens and running Chrome login",
     )
     parser.add_argument(
+        "--no-account-check",
+        action="store_true",
+        help=(
+            "Do not compare the signed-in Google account with the credential "
+            "file. Only for a check that is wrong about an account that is the "
+            "same."
+        ),
+    )
+    parser.add_argument(
         "--entry",
         default=None,
         help=(
@@ -2062,8 +2244,6 @@ def _main(argv: Sequence[str] | None = None) -> None:
     Logging is configured *before* ``_ensure_authenticated`` so the Chrome/FCM
     diagnostics are captured from the very first step.
     """
-    import asyncio  # noqa: PLC0415
-
     # Mark this process as the command-line tool before anything else runs. The
     # interactive key-backup fallback used to ask "is a terminal attached",
     # which a foreground Home Assistant also answers with yes; it now asks for
@@ -2076,6 +2256,25 @@ def _main(argv: Sequence[str] | None = None) -> None:
 
     args = _build_cli_parser().parse_args(argv)
     _configure_cli_logging(debug_flag=args.debug, env=os.environ)
+
+    # Set before the diagnosis branch: it signs in too. getattr: callers that
+    # build their own namespace predate these flags.
+    options_token = _RUN_OPTIONS.set(
+        _RunOptions(
+            reauth=bool(args.reauth),
+            account_check=not getattr(args, "no_account_check", False),
+            diagnosis=getattr(args, "diagnose_owner_key_versions", None) is not None,
+        )
+    )
+    try:
+        _run_cli(args)
+    finally:
+        _RUN_OPTIONS.reset(options_token)
+
+
+def _run_cli(args: argparse.Namespace) -> None:
+    """Run the sign-in and the bootstrap with the options ``_main`` set."""
+    import asyncio  # noqa: PLC0415
 
     # getattr: callers that build their own namespace predate this flag.
     if getattr(args, "diagnose_owner_key_versions", None) is not None:
