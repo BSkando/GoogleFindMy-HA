@@ -208,6 +208,28 @@ async def test_a_broken_device_does_not_stop_the_others(
 
 
 @pytest.mark.asyncio
+async def test_no_request_when_every_tracker_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Nothing left to upload: no request and no batch announcement."""
+
+    async def keys(_device_id: str | None) -> list[bytes]:
+        raise StaleOwnerKeyError("tracker needs re-pairing")
+
+    fakes = _Fakes(keys)
+    fakes.install(monkeypatch)
+    device_list = DeviceUpdate_pb2.DevicesList()
+    for canonic_id in ("first", "second"):
+        _add_device(device_list, canonic_id)
+
+    await upload_module.async_refresh_custom_trackers(device_list, cache=fakes.cache)
+
+    assert fakes.key_calls == ["first", "second"]
+    assert fakes.payloads == []
+    assert "batch" not in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error",
     [
