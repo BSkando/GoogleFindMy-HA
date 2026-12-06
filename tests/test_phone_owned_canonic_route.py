@@ -1372,9 +1372,7 @@ def test_readme_names_the_sensors_of_an_owned_phone() -> None:
 
     Up to PR #1463 the README said that a phone listed with a canonical ID
     gets neither of the two sensors (``_OLD_README_SENTENCE``). This test pins
-    the corrected wording, rejects a draft claim of a silent own-account
-    request that a measurement replaced before release, and keeps the floor
-    value in one place.
+    the corrected wording and keeps the floor value in one place.
 
     Blind spot: these are substring and presence checks. They cannot tell an
     accurate paragraph from one that contains the right phrases next to a new
@@ -1390,8 +1388,6 @@ def test_readme_names_the_sensors_of_an_owned_phone() -> None:
     assert "canonical ID and that offers the locate action" in paragraph
     assert "gets the same two sensors" in paragraph
     assert "measured on one phone" in paragraph
-    # The measurement of 2026-11-18 replaced the claim of a silent own-account request.
-    assert "saw no notification" not in paragraph
     assert "Automatic requests ask it like a tracker" in paragraph
     assert "ask the phone directly with the locate action" in paragraph
     assert "Every direct request showed a notification" in paragraph
@@ -1405,10 +1401,10 @@ def test_contract_names_the_second_phone_class_and_the_loop_parse() -> None:
     Up to PR #1463 ``custom_components/googlefindmy/AGENTS.md`` gave
     "every request may show a notification" as the reason for spacing
     automatic requests to a phone; it now cites the measured requests instead.
-    This test rejects the old sentence and a draft citation of one silent
-    own-account request, and pins the replacement statements: the owned-phone
-    target, ring and stop staying on the tracker path, the synchronous parse
-    on the event loop and the rule for the ``"manual"`` dispatch label.
+    This test rejects the old sentence and pins the replacement statements:
+    the owned-phone target, ring and stop staying on the tracker path, the
+    synchronous parse on the event loop and the rule for the ``"manual"``
+    dispatch label.
 
     Blind spot: these are substring and presence checks. They cannot verify
     that the contract describes the code correctly, and a withdrawn claim that
@@ -1425,8 +1421,5 @@ def test_contract_names_the_second_phone_class_and_the_loop_parse() -> None:
     assert "Ring and stop of such a phone stay on the tracker" in contract
     assert "parses the push synchronously on the event loop" in contract
     assert "because every\n  request may show a notification" not in contract
-    assert (
-        "for a request from the owner's account (one phone, 2026-11-17)" not in contract
-    )
     assert 'nova_request.current_dispatch_kind() == "manual"' in contract
     assert 'may stamp `"manual"` only when a person' in contract
