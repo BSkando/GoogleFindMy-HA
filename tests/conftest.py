@@ -8,7 +8,7 @@ import inspect
 import json
 import sys
 import warnings
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -32,6 +32,8 @@ def pytest_configure(config: pytest.Config) -> None:
         "asyncio: execute the coroutine test using an isolated event loop",
     )
     _freeze_coordinator_identity_reference()
+    _record_blocked_socket_errors()
+    config.pluginmanager.register(_SocketRefusalGuard(), "fail_on_blocked_socket")
 
 
 #: Frozen at ``pytest_configure`` time, before the first test can patch
@@ -194,6 +196,154 @@ def enable_real_sockets() -> Iterable[None]:
     pytest_socket.enable_socket()
     pytest_socket.socket_allow_hosts(["127.0.0.1", "::1", "localhost"])
     yield
+
+
+#: Both refusals pytest-socket raises.  They are separate classes that each
+#: derive directly from ``RuntimeError``, so neither covers the other.
+_BLOCKED_SOCKET_ERRORS: tuple[type[RuntimeError], ...] = (
+    pytest_socket.SocketBlockedError,
+    pytest_socket.SocketConnectBlockedError,
+)
+
+#: Refusals recorded since the guard last reported; filled by the patched
+#: constructors, drained by :class:`_SocketRefusalGuard` after each test phase.
+_SOCKET_REFUSALS: list[str] = []
+
+
+def _record_blocked_socket_errors() -> None:
+    """Make both pytest-socket errors note their message when created.
+
+    Patched once for the whole process in :func:`pytest_configure`, not per
+    test through ``monkeypatch``: a test that calls ``monkeypatch.undo()``
+    would otherwise remove the guard with its own patches.
+    """
+
+    for error_class in _BLOCKED_SOCKET_ERRORS:
+        original_init = error_class.__init__
+        if getattr(original_init, "_records_socket_refusals", False):
+            continue
+
+        def recording_init(
+            self: RuntimeError,
+            *args: Any,
+            __original: Callable[..., None] = original_init,
+            **kwargs: Any,
+        ) -> None:
+            __original(self, *args, **kwargs)
+            _SOCKET_REFUSALS.append(str(self))
+
+        recording_init._records_socket_refusals = True  # type: ignore[attr-defined]
+        error_class.__init__ = recording_init  # type: ignore[method-assign]
+
+
+#: Report of a refusal in a test marked ``xfail`` (whether the phase raised or
+#: not), handed to the report hook, which turns XFAIL or XPASS into a failure.
+_SOCKET_REFUSAL_REPORT = pytest.StashKey[str]()
+
+#: Outcomes whose display drops an attached note: a skip, an ``xfail()`` call
+#: and ``pytest.fail()``.
+_OUTCOMES_THAT_HIDE_NOTES: tuple[type[BaseException], ...] = (
+    pytest.skip.Exception,
+    pytest.xfail.Exception,
+    pytest.fail.Exception,
+)
+
+
+class _SocketRefusalGuard:
+    """Network guard ``fail_on_blocked_socket``: fail a test that left loopback.
+
+    pytest-socket refuses a ``connect()`` to anything but loopback, and a
+    ``socket.socket()`` while sockets are disabled, by raising; it only warns
+    besides.  Code under test often swallows the refusal: Home Assistant's
+    ``network.util.async_get_source_ip`` catches every exception, so the test
+    stays green and the only trace is a warning.  The constructors therefore
+    record each refusal before anyone can catch it, and this plugin fails the
+    setup or call phase in which it was recorded.  A refusal while module or
+    session fixtures are set up counts for the test that triggered the setup.
+    When the phase raises anyway, the report goes with that error, so it never
+    moves on to a later phase or test: as a note, or, where a note would not be
+    shown (a skip, an xfail call or marker, ``pytest.fail()``), as a failure.
+    A test marked ``xfail`` fails on a refusal whether the phase raised or not.
+
+    Not seen: fixture finalizers, because pytest-socket lifts its restrictions
+    before teardown and nothing is refused there; ``sendto()`` and
+    ``connect_ex()``, which pytest-socket does not guard; host lookups the
+    Home Assistant plugin refuses with a plain ``RuntimeError``; subprocesses.
+    A refusal from a thread that outlives its test is reported for whichever
+    phase runs when it happens.
+
+    Fix the cause (a missing mock or a lost patch); do not widen the allowed
+    hosts.
+    """
+
+    @staticmethod
+    def _drain(phase: str) -> str | None:
+        """Empty the record and return the report for ``phase``, if any."""
+
+        refusals = list(_SOCKET_REFUSALS)
+        _SOCKET_REFUSALS.clear()
+        if not refusals:
+            return None
+        return (
+            f"fail_on_blocked_socket: the test tried to reach the network "
+            f"{len(refusals)} time(s) during {phase}; pytest-socket refused: "
+            + " | ".join(refusals)
+        )
+
+    @classmethod
+    def _guard(cls, phase: str, item: pytest.Item) -> Generator[None, object, object]:
+        try:
+            result = yield
+        except BaseException as exc:
+            report = cls._drain(phase)
+            if report is None:
+                raise
+            if item.get_closest_marker("xfail"):
+                # The marker turns any error into XFAIL, notes and all; the
+                # report hook below turns the phase into a failure instead.
+                item.stash[_SOCKET_REFUSAL_REPORT] = report
+                raise
+            if isinstance(exc, _OUTCOMES_THAT_HIDE_NOTES):
+                # A skip or xfail() would hide the refusal, and pytest.fail()
+                # prints no notes; fail with the report instead.
+                raise pytest.fail.Exception(
+                    f"{report} (the phase also raised {exc!r})", pytrace=False
+                ) from exc
+            exc.add_note(report)
+            raise
+        report = cls._drain(phase)
+        if report is None:
+            return result
+        if item.get_closest_marker("xfail"):
+            # pytest.fail() here would become XFAIL as well; let the report
+            # hook below fail the phase.
+            item.stash[_SOCKET_REFUSAL_REPORT] = report
+            return result
+        pytest.fail(report, pytrace=False)
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_setup(
+        self, item: pytest.Item
+    ) -> Generator[None, object, object]:
+        return (yield from self._guard("setup", item))
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_call(self, item: pytest.Item) -> Generator[None, object, object]:
+        return (yield from self._guard("call", item))
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_makereport(
+        self, item: pytest.Item, call: pytest.CallInfo[None]
+    ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+        report = yield
+        refusal = item.stash.get(_SOCKET_REFUSAL_REPORT, None)
+        if refusal is not None and call.when in {"setup", "call"}:
+            del item.stash[_SOCKET_REFUSAL_REPORT]
+            report.outcome = "failed"
+            report.longrepr = refusal
+            if hasattr(report, "wasxfail"):
+                del report.wasxfail
+        return report
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -2830,8 +2980,22 @@ gf_pkg = importlib.import_module("custom_components.googlefindmy")
 setattr(components_pkg, "googlefindmy", gf_pkg)
 
 
+#: Session patches of pytest-homeassistant-custom-component that keep tests off
+#: the network and target a ``homeassistant.*`` module.  They are started once
+#: per session against the module objects of that moment, so a fresh import
+#: does not carry them; :func:`use_real_homeassistant_modules` re-applies them.
+#: Only ``mock_get_source_ip`` was seen to let a test reach the network.  Two
+#: more session patches are lost the same way and stay unlisted because no
+#: network access from their loss was observed: ``mock_zeroconf_resolver``
+#: (``aiohttp_client._async_make_resolver``) and the part of ``mock_network``
+#: on ``network.async_get_loaded_adapters``; its ``ifaddr`` part survives.
+_NETWORK_SESSION_PATCHES: tuple[str, ...] = ("mock_get_source_ip",)
+
+
 @pytest.fixture
-def use_real_homeassistant_modules() -> Iterable[None]:
+def use_real_homeassistant_modules(
+    request: pytest.FixtureRequest,
+) -> Iterable[None]:
     """Temporarily replace the stubbed Home Assistant modules with the real ones.
 
     Use this fixture in tests that require the real Home Assistant implementation
@@ -2880,9 +3044,22 @@ def use_real_homeassistant_modules() -> Iterable[None]:
     # like "no deprecation".  See tests/helpers/deprecation_recorder.py.
     _deprecation_recorder.rebind_active()
 
+    # The session patch on ``network.util.async_get_source_ip`` lives on the
+    # module object deleted above.  Without a copy on the fresh module, setting
+    # up ``http`` calls the real function, which opens UDP sockets to 8.8.8.8
+    # and 224.0.0.251.  ``copy()`` resolves the target again, so the copy
+    # lands on the module that is current now.
+    reapplied = []
     try:
+        for fixture_name in _NETWORK_SESSION_PATCHES:
+            if fixture_name in request.fixturenames:
+                patcher = request.getfixturevalue(fixture_name).copy()
+                patcher.start()
+                reapplied.append(patcher)
         yield
     finally:
+        for patcher in reversed(reapplied):
+            patcher.stop()
         for name in list(sys.modules):
             if name.startswith("homeassistant"):
                 del sys.modules[name]

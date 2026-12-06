@@ -90,9 +90,9 @@ violation for a guard) live under `tests/fixtures/<name>/` with an
 `__init__.py` that says what they are for, each file carrying the
 repository-relative path header like every other test file. Keep the
 `test_*.py` and `*_test.py` naming away from them: pytest collects nothing
-there, `ruff` reads all of it. The five instances are `tests/fixtures/registry_guard_probe/`,
-`tests/fixtures/kill_probe/`, `tests/fixtures/map_tiles_probe/`, `tests/fixtures/stop_probe/`
-and `tests/fixtures/undefined_alias_probe/`; source held in a string literal inside a
+there, `ruff` reads all of it. The six instances are `tests/fixtures/registry_guard_probe/`,
+`tests/fixtures/kill_probe/`, `tests/fixtures/map_tiles_probe/`, `tests/fixtures/stop_probe/`,
+`tests/fixtures/undefined_alias_probe/` and `tests/fixtures/socket_guard_probe/`; source held in a string literal inside a
 test is read by no linter, and a typo there surfaces only as a broken child at
 run time.
 
@@ -492,6 +492,30 @@ pytest-asyncio only warns about it, and that warning sat unread in a CI summary
 (PR #1515). `tests/test_guard_async_test_marker.py` finds such tests statically
 (no allowlist), and `filterwarnings` in `pyproject.toml` turns the warning into
 an error for any marker the scan cannot see.
+
+### Network access in tests
+
+Test setup and test bodies may connect to loopback only (`127.0.0.1`, `::1`,
+`localhost`, set in `tests/conftest.py`); pytest-socket lifts its restrictions
+before fixture finalizers run. It refuses `connect()` to anything else by
+raising, but code under test may swallow the refusal: Home Assistant's
+`network.util.async_get_source_ip` catches every exception, so such a test
+stayed green and the only trace was a warning in the Python 3.14 job. The
+guard `fail_on_blocked_socket` (a plugin registered in `pytest_configure`)
+records each refusal in the constructor of both pytest-socket errors and fails
+the setup or call phase it happened in (a phase that ends badly anyway, by an
+error, a skip or an expected failure, still reports it);
+`tests/test_guard_socket_blocked_fails.py` proves that with an inner run. It
+does not see fixture finalizers, `sendto()`, `connect_ex()`, refused host lookups (the Home
+Assistant plugin raises a plain `RuntimeError` for those) or subprocesses.
+When it fires, fix the cause (a missing mock, or a session patch lost because
+modules were imported again); never widen the allowed hosts.
+
+`use_real_homeassistant_modules` imports every `homeassistant.*` module again,
+which drops the session patches pytest-homeassistant-custom-component started
+on the old module objects. It re-applies those that keep tests off the network
+(`_NETWORK_SESSION_PATCHES`); a new fixture that purges modules must do the
+same.
 
 ### Async setup entry harness expectations
 

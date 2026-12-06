@@ -314,10 +314,14 @@ filterwarnings = [
     # which aiohttp has deprecated. This cannot be fixed in this project.
     # Remove when HA Core addresses this deprecation.
     "ignore:Inheritance class HomeAssistantApplication from web.Application is discouraged:DeprecationWarning:homeassistant.components.http",
-    # Upstream issue in trio: register_random receives a weakref-eligible object
-    # that may be GC'd immediately. Cannot be fixed in this project.
-    # Remove when trio addresses this (see trio issue tracker).
-    "ignore:It looks like `register_random` was passed an object:hypothesis.errors.HypothesisWarning:trio",
+    # Hypothesis warns about its own generator: deterministic_PRNG()
+    # creates its own Random(), keeps it in a thread-local and registers it,
+    # and register_random() then warns that the object may be collected
+    # (hypothesis/internal/entropy.py, deterministic_PRNG). It comes once per
+    # thread, so whichever test first runs a @given sees it; seen on Python
+    # 3.14. Still raised by hypothesis 6.170.29 (2026-12-06); remove when a
+    # release stops warning about its own generator.
+    "ignore:It looks like `register_random` was passed an object:hypothesis.errors.HypothesisWarning:hypothesis.internal.entropy",
     # A synchronous test under an asyncio marker: pytest-asyncio only warns,
     # and the warning went unread in a CI summary (PR #1515). An error instead;
     # tests/test_guard_async_test_marker.py finds the same statically.
