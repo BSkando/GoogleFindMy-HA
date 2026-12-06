@@ -23,10 +23,10 @@ import pytest
 #: TEST-NET-1 (RFC 5737): reserved for documentation, never routed.
 PROBE_HOST = "192.0.2.1"
 
-#: Reports the guard must make for this file, by test phase: two fixtures in
-#: setup, five test bodies in call.  One more anywhere means a report moved on
+#: Reports the guard must make for this file, by test phase: three fixtures
+#: in setup, six test bodies in call.  One more anywhere means a report moved on
 #: to an innocent test.
-EXPECTED_REPORTS = {"setup": 2, "call": 5}
+EXPECTED_REPORTS = {"setup": 3, "call": 6}
 
 
 def _swallowed_connect() -> None:
@@ -106,6 +106,28 @@ def test_a_refusal_in_an_expected_failure() -> None:
 
     _swallowed_connect()
     raise AssertionError("expected")
+
+
+@pytest.mark.xfail(reason="expected to fail, but only the refusal happens")
+def test_a_refusal_in_an_xfail_test_that_returns() -> None:
+    """The xfail marker must not swallow the guard's own failure either."""
+
+    _swallowed_connect()
+
+
+@pytest.fixture
+def refusal_in_a_quiet_setup() -> Iterator[None]:
+    """Reach the network during setup and otherwise succeed."""
+
+    _swallowed_connect()
+    yield
+
+
+@pytest.mark.xfail(reason="the setup refusal must still fail the test")
+def test_a_refusal_in_the_setup_of_an_xfail_test(
+    refusal_in_a_quiet_setup: None,
+) -> None:
+    """The xfail marker must not hide a refusal during setup."""
 
 
 def test_innocent_after_a_skip_and_an_xfail() -> None:

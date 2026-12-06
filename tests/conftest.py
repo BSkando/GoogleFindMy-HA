@@ -236,7 +236,8 @@ def _record_blocked_socket_errors() -> None:
         error_class.__init__ = recording_init  # type: ignore[method-assign]
 
 
-#: Report of a refusal in a test marked ``xfail``, handed to the report hook.
+#: Report of a refusal in a test marked ``xfail`` (whether the phase raised or
+#: not), handed to the report hook, which turns XFAIL or XPASS into a failure.
 _SOCKET_REFUSAL_REPORT = pytest.StashKey[str]()
 
 #: Outcomes whose display drops an attached note: a skip, an ``xfail()`` call
@@ -262,6 +263,7 @@ class _SocketRefusalGuard:
     When the phase raises anyway, the report goes with that error, so it never
     moves on to a later phase or test: as a note, or, where a note would not be
     shown (a skip, an xfail call or marker, ``pytest.fail()``), as a failure.
+    A test marked ``xfail`` fails on a refusal whether the phase raised or not.
 
     Not seen: fixture finalizers, because pytest-socket lifts its restrictions
     before teardown and nothing is refused there; ``sendto()`` and
@@ -310,9 +312,14 @@ class _SocketRefusalGuard:
             exc.add_note(report)
             raise
         report = cls._drain(phase)
-        if report is not None:
-            pytest.fail(report, pytrace=False)
-        return result
+        if report is None:
+            return result
+        if item.get_closest_marker("xfail"):
+            # pytest.fail() here would become XFAIL as well; let the report
+            # hook below fail the phase.
+            item.stash[_SOCKET_REFUSAL_REPORT] = report
+            return result
+        pytest.fail(report, pytrace=False)
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_setup(
