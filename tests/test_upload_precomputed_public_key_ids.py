@@ -374,33 +374,43 @@ async def test_a_session_failure_stops_the_remaining_batches(
     assert "batch 1/3" in capsys.readouterr().out
 
 
+_SECRET = _EIK.hex()
+_LEAKS: dict[str, tuple[BaseException, str]] = {
+    "tracker-skip": (StaleOwnerKeyError(f"stale {_SECRET}"), "key"),
+    "lookup-stop": (ValueError(f"bad key {_SECRET}"), "key"),
+    "batch-skip": (SpotGrpcStatusError(f"grpc-message {_SECRET}"), "upload"),
+    "batch-stop": (RuntimeError(f"echo {_SECRET}"), "upload"),
+}
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("where", ["key", "upload"])
-async def test_no_key_or_payload_reaches_the_output(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], where: str
+@pytest.mark.parametrize("case", sorted(_LEAKS))
+async def test_no_key_payload_or_id_reaches_the_output(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str
 ) -> None:
-    """Error texts are foreign; only the exception type is printed."""
+    """Error texts are foreign; only the exception type is printed, no ID."""
+
+    error, where = _LEAKS[case]
 
     async def keys(_device_id: str | None) -> list[bytes]:
-        raise ValueError(f"bad key {_EIK.hex()}")
+        raise error
 
     fakes = _Fakes(
         keys if where == "key" else None,
-        upload_error=(lambda _n: RuntimeError(f"echo {_EIK.hex()}"))
-        if where == "upload"
-        else None,
+        upload_error=(lambda _n: error) if where == "upload" else None,
     )
     fakes.install(monkeypatch)
     device_list = DeviceUpdate_pb2.DevicesList()
-    _add_device(device_list, "diy")
+    _add_device(device_list, "diy-canonic-secret")
 
     await upload_module.async_refresh_custom_trackers(device_list, cache=fakes.cache)
 
     out = capsys.readouterr().out
-    assert _EIK.hex() not in out
+    assert _SECRET not in out
+    assert "diy-canonic-secret" not in out
     for payload in fakes.payloads:
         assert payload.hex() not in out
-    assert ("ValueError" if where == "key" else "RuntimeError") in out
+    assert type(error).__name__ in out
 
 
 def test_the_sync_entry_point_names_the_async_one() -> None:

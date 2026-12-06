@@ -50,10 +50,12 @@ _LOG_PREFIX = "[UploadPrecomputedPublicKeyIds]"
 # tracker is skipped and the others go on. Any other failure stops the lookup.
 # It may concern the account's session or keys (an invalid session arrives as
 # ConfigEntryAuthFailed), and every further tracker would run the same failing
-# chain again. A lookup that succeeds can still make Spot calls of its own: when
-# some decrypt attempts fail, async_retrieve_identity_key fetches the E2EE
-# metadata for diagnostics and swallows that call's errors. That is the same
-# per-tracker cost the coordinator pays on every poll; it is not changed here.
+# chain again. Limit: a lookup that succeeds still makes a Spot call of its own.
+# For a DIY tracker some of the decrypt attempts always fail, so
+# async_retrieve_identity_key fetches the E2EE metadata for diagnostics on every
+# tracker and swallows that call's errors; a session or rate-limit failure there
+# does not stop this loop. The coordinator pays the same per-tracker cost on
+# every poll; the shared key path is not changed here.
 _PER_TRACKER_ERRORS: tuple[type[Exception], ...] = (
     StaleOwnerKeyError,
     OwnerKeyVersionUnavailableError,
@@ -82,7 +84,8 @@ async def async_refresh_custom_trackers(
 
     Only trackers ``is_mcu_tracker`` accepts are sent; Google and vendor trackers
     never are. A failure known to concern one tracker skips it; any other
-    failure of the key lookup stops it before anything is sent. A tracker is
+    failure the key lookup raises stops it before anything is sent (its
+    swallowed diagnostic metadata call excepted, see ``_PER_TRACKER_ERRORS``). A tracker is
     only sent with exactly one key candidate: with several, the right one is
     unknown and a wrong one would upload EIDs that never match. Batches go out
     one after the other, each through ``async_spot_request`` with its own
