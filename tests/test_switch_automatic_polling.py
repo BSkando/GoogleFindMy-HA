@@ -343,6 +343,10 @@ async def test_toggle_does_not_reload_entry(
             name,
             types.MethodType(getattr(GoogleFindMyCoordinator, name), coordinator),
         )
+    # The switch moves the wake-up time of the account; the timer itself is
+    # not under test here, only that the toggle asks for it.
+    rearms: list[None] = []
+    coordinator._async_rearm_poll_wake = lambda: rearms.append(None)
     entity = switch.GoogleFindMyAutomaticPollingSwitch(
         coordinator,
         {"id": "dev-a", "name": "Keys"},
@@ -357,6 +361,7 @@ async def test_toggle_does_not_reload_entry(
     await asyncio.gather(*listener_tasks)
     assert entry.options[_OPT_DISABLED] == ["dev-a"]
     assert entity.is_on is False
+    assert rearms
 
     await entity.async_turn_on()
     await asyncio.gather(*listener_tasks)

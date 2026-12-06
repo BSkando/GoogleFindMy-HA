@@ -47,15 +47,18 @@
       },
       "device_selection": {
         "title": "Paramètres d’interrogation",
-        "description": "Les nouveaux appareils détectés apparaissent désactivés et peuvent être activés dans les paramètres de l’appareil. Configurez ici les paramètres généraux d’interrogation :\n• Intervalle d’interrogation de position : fréquence de démarrage d’un nouveau cycle (60–3600 secondes)\n• Délai entre les interrogations d’appareil : intervalle entre les requêtes pour chaque appareil au sein d’un cycle (1–60 secondes)\n\nFiltre Google Home : activé par défaut avec les mots-clés nest/google/home/mini/hub/display/chromecast/speaker. Remplace les coordonnées de la zone Home pour les détections Google/Nest/Chromecast et ignore les rapports \"home\" répétés pendant 15 minutes. Ajustez ici les mots-clés si vos appareils utilisent d’autres noms.",
+        "description": "Les nouveaux appareils détectés apparaissent désactivés et peuvent être activés dans les paramètres de l’appareil. Configurez ici les paramètres généraux d’interrogation :\n• Intervalle d’interrogation par défaut : s’applique à chaque traceur sans intervalle propre (5–1440 minutes)\n• Délai entre les interrogations d’appareil : intervalle entre les requêtes pour chaque appareil au sein d’un cycle (1–60 secondes)\n\nFiltre Google Home : activé par défaut avec les mots-clés nest/google/home/mini/hub/display/chromecast/speaker. Remplace les coordonnées de la zone Home pour les détections Google/Nest/Chromecast et ignore les rapports \"home\" répétés pendant 15 minutes. Ajustez ici les mots-clés si vos appareils utilisent d’autres noms.",
         "data": {
-          "location_poll_interval": "Intervalle d’interrogation de position (s)",
+          "location_poll_interval": "Intervalle d’interrogation par défaut des traceurs (min)",
           "device_poll_delay": "Délai entre les interrogations d’appareil (s)",
           "google_home_filter_enabled": "Filtrer les appareils Google Home",
           "google_home_filter_keywords": "Mots-clés du filtre (séparés par des virgules)",
           "enable_stats_entities": "Créer des entités de statistiques",
           "map_view_token_expiration": "Activer l’expiration du jeton de la vue carte",
           "map_view_enabled": "Activer la vue carte"
+        },
+        "data_description": {
+          "location_poll_interval": "S’applique à chaque traceur sans intervalle propre ; sur la page de l’appareil, vous pouvez définir une valeur propre pour chaque traceur avec « Intervalle d’interrogation de position ». La valeur minimale est de 5 minutes : loin de votre propre téléphone, une interrogation plus fréquente apporte rarement du nouveau, car Google limite les rapports des appareils détecteurs pour un traceur à un toutes les 5 ou 10 minutes. Les rapports des téléphones d’autres personnes (le réseau de localisation) n’arrivent presque qu’en réponse à une interrogation ; un intervalle long les retarde jusqu’à la suivante. Aucun intervalle n’est plus court que la valeur définie ; chaque interrogation peut être retardée du temps dont ce compte a besoin pour les traceurs à interroger avant elle : jusqu’à 65 s par traceur pour la réponse de Google (environ 30 s si aucun appareil détecteur n’est à proximité) plus le délai entre les appareils. Une mise à jour de position entre-temps (push ou localisation manuelle) relance l’intervalle. Le bouton « Localiser maintenant » n’est grisé que pendant qu’une demande de localisation est en cours pour ce traceur, jusqu’à 5 minutes après que sa dernière demande a atteint Google, et tant que le traceur est considéré comme absent. Si le compte ne peut pas traiter tous ses traceurs, les intervalles s’allongent ; l’attribut « Dernier intervalle automatique » indique la valeur mesurée."
         }
       },
       "select_hub_for_visibility": {
@@ -272,9 +275,9 @@
       },
       "settings": {
         "title": "Options",
-        "description": "Ajuster les paramètres de localisation :\n• Intervalle de sondage de localisation : Fréquence de sondage des localisations (60–3600 secondes)\n• Délai entre les sondages d’appareils : Délai entre les sondages d’appareils (1–60 secondes)\n• Seuil d’obsolescence : Au-delà de ce délai sans mise à jour, l’état du traceur passe à inconnu\n\nFiltre Google Home :\n• Activer pour associer les détections d’appareils Google Home à la zone Domicile\n• Les mots-clés prennent en charge la correspondance partielle (séparés par des virgules)\n• Exemple : « nest » correspond à « Kitchen Nest Mini »",
+        "description": "Ajuster les paramètres de localisation :\n• Intervalle d’interrogation par défaut : S’applique à chaque traceur sans intervalle propre (5–1440 minutes)\n• Délai entre les sondages d’appareils : Délai entre les sondages d’appareils (1–60 secondes)\n• Seuil d’obsolescence : Au-delà de ce délai sans mise à jour, l’état du traceur passe à inconnu\n\nFiltre Google Home :\n• Activer pour associer les détections d’appareils Google Home à la zone Domicile\n• Les mots-clés prennent en charge la correspondance partielle (séparés par des virgules)\n• Exemple : « nest » correspond à « Kitchen Nest Mini »",
         "data": {
-          "location_poll_interval": "Intervalle d'interrogation de position (s)",
+          "location_poll_interval": "Intervalle d’interrogation par défaut des traceurs (min)",
           "device_poll_delay": "Délai entre les interrogations d'appareil (s)",
           "stale_threshold": "Seuil d'obsolescence (s)",
           "show_location_age": "Afficher l'attribut d'ancienneté de l'emplacement",
@@ -302,7 +305,8 @@
           "map_view_token_expiration": "Lorsqu'elle est activée, les jetons de la vue carte expirent après 1 semaine. Lorsqu'elle est désactivée (par défaut), ils n'expirent pas.",
           "map_view_enabled": "Activée par défaut. Si désactivée, les requêtes de la vue carte sont refusées comme avec un jeton invalide et les liens des appareils sont effacés. Ne fait pas tourner les liens existants ; si un lien a pu fuiter, utilisez « Activer l'expiration du jeton de la vue carte » (jusqu'à deux semaines si déjà activée).",
           "contributor_mode": "Choisissez comment votre appareil contribue au réseau Google (par défaut Toutes les zones pour une contribution participative ou uniquement les zones à forte affluence).",
-          "secrets_extra_watch_paths": "Facultatif. Chemins absolus supplémentaires vers des fichiers secrets.json que l'intégration doit surveiller pour une prise en charge automatique, un par ligne. Laissez vide pour ne surveiller que les emplacements par défaut."
+          "secrets_extra_watch_paths": "Facultatif. Chemins absolus supplémentaires vers des fichiers secrets.json que l'intégration doit surveiller pour une prise en charge automatique, un par ligne. Laissez vide pour ne surveiller que les emplacements par défaut.",
+          "location_poll_interval": "S’applique à chaque traceur sans intervalle propre ; sur la page de l’appareil, vous pouvez définir une valeur propre pour chaque traceur avec « Intervalle d’interrogation de position ». La valeur minimale est de 5 minutes : loin de votre propre téléphone, une interrogation plus fréquente apporte rarement du nouveau, car Google limite les rapports des appareils détecteurs pour un traceur à un toutes les 5 ou 10 minutes. Les rapports des téléphones d’autres personnes (le réseau de localisation) n’arrivent presque qu’en réponse à une interrogation ; un intervalle long les retarde jusqu’à la suivante. Aucun intervalle n’est plus court que la valeur définie ; chaque interrogation peut être retardée du temps dont ce compte a besoin pour les traceurs à interroger avant elle : jusqu’à 65 s par traceur pour la réponse de Google (environ 30 s si aucun appareil détecteur n’est à proximité) plus le délai entre les appareils. Une mise à jour de position entre-temps (push ou localisation manuelle) relance l’intervalle. Le bouton « Localiser maintenant » n’est grisé que pendant qu’une demande de localisation est en cours pour ce traceur, jusqu’à 5 minutes après que sa dernière demande a atteint Google, et tant que le traceur est considéré comme absent. Si le compte ne peut pas traiter tous ses traceurs, les intervalles s’allongent ; l’attribut « Dernier intervalle automatique » indique la valeur mesurée."
         }
       },
       "visibility": {
@@ -822,6 +826,19 @@
         "name": "Mises à jour de position fusionnées"
       }
     },
+    "number": {
+      "location_poll_interval": {
+        "name": "Intervalle d’interrogation de position",
+        "state_attributes": {
+          "next_automatic_poll": {
+            "name": "Prochaine interrogation automatique"
+          },
+          "last_automatic_interval_s": {
+            "name": "Dernier intervalle automatique"
+          }
+        }
+      }
+    },
     "switch": {
       "automatic_location_polling": {
         "name": "Interrogation automatique de position"
@@ -994,10 +1011,10 @@
       "message": "La demande de localisation de l'appareil {device_id} a expiré."
     },
     "locate_not_accepted": {
-      "message": "Aucune demande de localisation n'a été acceptée lors de ce cycle ({not_accepted} non acceptées, {rejected} refusées)."
+      "message": "Aucun appareil n'a vu sa dernière demande de localisation acceptée ({not_accepted} non acceptées, {rejected} refusées)."
     },
     "locate_all_rejected": {
-      "message": "Le serveur a refusé la demande de localisation pour tous les appareils ({rejected}) lors de ce cycle."
+      "message": "Le serveur a refusé la dernière demande de localisation de tous les appareils ({rejected})."
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
@@ -1013,6 +1030,9 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "poll_interval_not_whole_minutes": {
+      "message": "L’intervalle d’interrogation de position doit être un nombre entier de minutes ; {value} ne l’est pas."
     }
   },
   "system_health": {

@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -860,6 +860,174 @@ def test_write_end_an_external_stop_ends_with_143(
     _assert_no_process_kill(cli_sandbox)
 
 
+def test_write_end_a_stop_taken_by_another_thread_wakes_the_wait(
+    tmp_path: Path,
+    cli_sandbox: _CliSandbox,  # noqa: F811 - the fixture imported above
+) -> None:
+    """A SIGTERM another thread takes still ends the push wait at once.
+
+    The kernel hands a process-directed signal to any thread that does not
+    block it. Then only the C-level handler runs, the main thread stays asleep
+    in ``select``, and without a wakeup socket the stop waited for the next
+    poll step (60.1 s in CI). The same gap opens when the signal lands just
+    before the loop enters ``select``; this test makes it deterministic.
+    """
+    import subprocess
+    import sys
+    import threading
+    import time
+
+    path = tmp_path / "secrets.json"
+    path.write_text(json.dumps({"username": "user@example.com"}), encoding="utf-8")
+    assert cli_sandbox.env["GOOGLEFINDMY_SECRETS_PATH"] == str(path)
+    root = Path(__file__).resolve().parents[1]
+    child = subprocess.Popen(
+        [sys.executable, str(_STOP_AT_WRITE_END), "wait-other-thread"],
+        cwd=root,
+        env=cli_sandbox.env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    guard = threading.Timer(120, child.kill)
+    guard.start()
+    try:
+        assert child.stderr is not None
+        seen: list[str] = []
+        line = child.stderr.readline()
+        while line and line.strip() != "SIGNAL_SENT":
+            seen.append(line)
+            line = child.stderr.readline()
+        assert line.strip() == "SIGNAL_SENT", "".join(seen)[-2000:]
+        sent = time.monotonic()
+        _out, err = child.communicate(timeout=90)
+        took = time.monotonic() - sent
+    finally:
+        guard.cancel()
+        guard.join()
+        if child.poll() is None:
+            child.kill()
+            child.communicate()
+
+    err = "".join(seen) + err
+    assert "MENU_REACHED" not in err, "the stop was lost: the menu ran"
+    assert took < _STOP_BOUND_S, f"the stop took {took:.1f} s"
+    assert child.returncode == 143, err[-2000:]
+    final = json.loads(path.read_text(encoding="utf-8"))
+    assert final["shared_key"] == "aa" * 32
+    assert "fcm_credentials" not in final
+    assert _STOP_LINE_SIGN_IN_TWO in err
+    _assert_no_process_kill(cli_sandbox)
+
+
+@pytest.fixture
+def _no_wakeup_fd() -> Any:
+    """Run with no signal wakeup fd set, and put the previous one back after."""
+    import signal
+
+    saved = signal.set_wakeup_fd(-1)
+    yield
+    signal.set_wakeup_fd(saved)
+
+
+def _current_wakeup_fd() -> int:
+    import signal
+
+    current = signal.set_wakeup_fd(-1)
+    signal.set_wakeup_fd(current)
+    return current
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_wakeup_fd")
+async def test_the_wakeup_socket_wakes_the_loop_and_goes_away(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Set while the block runs, emptied by the loop, cleared after it."""
+    import os
+    import select
+
+    from custom_components.googlefindmy import main as cli_main
+
+    loop = asyncio.get_running_loop()
+    watched: list[int] = []
+    real_add_reader = loop.add_reader
+
+    def _add_reader(fd: Any, callback: Any, *args: Any) -> None:
+        watched.append(fd)
+        real_add_reader(fd, callback, *args)
+
+    monkeypatch.setattr(loop, "add_reader", _add_reader)
+    undo = cli_main._wake_loop_on_signals(loop)
+    ours = _current_wakeup_fd()
+    assert ours != -1
+    assert len(watched) == 1
+    woken = loop.create_future()
+    # What the C-level handler does for a caught signal: one byte per signal.
+    loop.call_soon(os.write, ours, b"\x0f\x0f")
+    loop.call_later(0.05, woken.set_result, None)
+    await woken
+
+    assert select.select(watched, [], [], 0)[0] == [], "the loop left the bytes"
+    undo()
+
+    assert _current_wakeup_fd() == -1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_wakeup_fd")
+async def test_a_wakeup_socket_set_before_or_inside_the_block_is_kept() -> None:
+    """Another owner's wakeup socket survives the block, set before it or in it."""
+    import signal
+    import socket
+
+    from custom_components.googlefindmy import main as cli_main
+
+    loop = asyncio.get_running_loop()
+    theirs, theirs_writer = socket.socketpair()
+    theirs_writer.setblocking(False)
+    try:
+        signal.set_wakeup_fd(theirs_writer.fileno())
+        undo = cli_main._wake_loop_on_signals(loop)
+        assert _current_wakeup_fd() == theirs_writer.fileno()
+        undo()
+        assert _current_wakeup_fd() == theirs_writer.fileno()
+
+        signal.set_wakeup_fd(-1)
+        undo = cli_main._wake_loop_on_signals(loop)
+        signal.set_wakeup_fd(theirs_writer.fileno())  # set inside the block
+        undo()
+        assert _current_wakeup_fd() == theirs_writer.fileno()
+    finally:
+        signal.set_wakeup_fd(-1)
+        theirs.close()
+        theirs_writer.close()
+
+
+def test_outside_the_main_thread_the_wakeup_socket_is_left_alone() -> None:
+    """``set_wakeup_fd`` refuses outside the main thread; nothing is set."""
+    import threading
+
+    from custom_components.googlefindmy import main as cli_main
+
+    before = _current_wakeup_fd()
+    outcome: list[object] = []
+
+    def _in_a_thread() -> None:
+        # The loop is not touched on this path.
+        undo = cli_main._wake_loop_on_signals(cast("asyncio.AbstractEventLoop", None))
+        undo()
+        outcome.append("done")
+
+    worker = threading.Thread(target=_in_a_thread)
+    worker.start()
+    worker.join(timeout=10)
+
+    assert outcome == ["done"]
+    assert _current_wakeup_fd() == before
+
+
 _STOP_IN_BROWSER_WORKER = (
     Path(__file__).resolve().parent / "fixtures" / "stop_probe" / "browser_worker.py"
 )
@@ -1214,3 +1382,36 @@ async def test_the_guide_quotes_the_sigterm_stop_message(
     assert status in prose, (
         f"the lead-in of the SIGTERM block must name the exit status {status}"
     )
+
+
+@pytest.mark.asyncio
+async def test_the_cli_coordinator_stub_takes_the_receiver_s_push_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The receiver passes ``reset_baseline``; the CLI stub must accept it.
+
+    Without the keyword the call raised ``TypeError`` for every background
+    push in CLI use, which the receiver only logged at DEBUG level.
+    """
+    from custom_components.googlefindmy import main as cli_main
+
+    cache, _path, _writes = _bootstrap_world(
+        monkeypatch,
+        tmp_path,
+        {"username": "user@example.com", "oauth_token": "oauth2_4/X"},
+    )
+    _real_receiver_with_fake_push_client(monkeypatch)
+
+    fcm = await cli_main._setup_fcm_receiver(cache)
+    try:
+        # The supervisor is only scheduled; let it start so the stop finds it.
+        for _ in range(20):
+            if fcm.supervisors:
+                break
+            await asyncio.sleep(0)
+        assert len(fcm.coordinators) == 1
+        stub = fcm.coordinators[0]
+        for anchor in (True, False):
+            await fcm._notify_coordinator(stub, "tracker-1", anchor=anchor)
+    finally:
+        await fcm.async_stop()

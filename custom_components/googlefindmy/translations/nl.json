@@ -47,15 +47,18 @@
       },
       "device_selection": {
         "title": "Polling-instellingen",
-        "description": "Nieuw ontdekte apparaten verschijnen uitgeschakeld en kunnen worden ingeschakeld in de apparaatinstellingen. Configureer hier de algemene pollingparameters:\n• Locatie-pollinginterval: Hoe vaak een nieuwe pollingcyclus wordt gestart (60–3600 seconden)\n• Apparaat-pollingvertraging: Vertraging tussen het pollen van individuele apparaten binnen een cyclus (1–60 seconden)\n\nGoogle Home-filter: Standaard ingeschakeld met trefwoorden nest/google/home/mini/hub/display/chromecast/speaker. Voor Google/Nest/Chromecast-detecties worden de coördinaten van de Thuiszone ingevuld en worden herhaalde \"thuis\"-meldingen 15 minuten lang onderdrukt. Pas de trefwoorden hier aan als je apparaten andere namen gebruiken.",
+        "description": "Nieuw ontdekte apparaten verschijnen uitgeschakeld en kunnen worden ingeschakeld in de apparaatinstellingen. Configureer hier de algemene pollingparameters:\n• Standaard pollinginterval: Geldt voor elke tracker zonder eigen interval (5–1440 minuten)\n• Apparaat-pollingvertraging: Vertraging tussen het pollen van individuele apparaten binnen een cyclus (1–60 seconden)\n\nGoogle Home-filter: Standaard ingeschakeld met trefwoorden nest/google/home/mini/hub/display/chromecast/speaker. Voor Google/Nest/Chromecast-detecties worden de coördinaten van de Thuiszone ingevuld en worden herhaalde \"thuis\"-meldingen 15 minuten lang onderdrukt. Pas de trefwoorden hier aan als je apparaten andere namen gebruiken.",
         "data": {
-          "location_poll_interval": "Locatie-pollinginterval (s)",
+          "location_poll_interval": "Standaard pollinginterval voor trackers (min)",
           "device_poll_delay": "Apparaat-pollingvertraging (s)",
           "google_home_filter_enabled": "Google Home-apparaten filteren",
           "google_home_filter_keywords": "Filtertrefwoorden (kommagescheiden)",
           "enable_stats_entities": "Statistiekentiteiten aanmaken",
           "map_view_token_expiration": "Kaartweergave-tokenverloopdatum inschakelen",
           "map_view_enabled": "Kaartweergave inschakelen"
+        },
+        "data_description": {
+          "location_poll_interval": "Geldt voor elke tracker zonder eigen interval; op de apparaatpagina kun je per tracker een eigen waarde instellen met \"Locatie-pollinginterval\". De kleinste waarde is 5 minuten: ver van je eigen telefoon levert een frequenter verzoek zelden iets nieuws op, omdat Google meldingen van vinders voor een tracker beperkt tot één per 5 of 10 minuten. Meldingen van telefoons van anderen (het zoeknetwerk) komen bijna alleen als antwoord op een verzoek; een lang interval vertraagt ze tot het volgende verzoek. Geen interval is korter dan ingesteld; elk verzoek kan vertraagd worden met de tijd die dit account nodig heeft voor de trackers die eerder aan de beurt zijn: tot 65 s per tracker voor het antwoord van Google (ongeveer 30 s als er geen vinder in de buurt is) plus de vertraging tussen apparaten. Een locatie-update tussendoor (push of handmatig lokaliseren) start het interval opnieuw. De knop \"Nu lokaliseren\" is alleen uitgeschakeld zolang er voor deze tracker een locatieverzoek loopt, tot 5 minuten nadat zijn laatste verzoek Google heeft bereikt, en zolang de tracker als afwezig geldt. Als het account niet al zijn trackers kan bedienen, worden de intervallen langer; het attribuut \"Laatste automatische interval\" toont de gemeten waarde."
         }
       },
       "select_hub_for_visibility": {
@@ -272,9 +275,9 @@
       },
       "settings": {
         "title": "Opties",
-        "description": "Locatie-instellingen aanpassen:\n• Locatie-pollinginterval: Hoe vaak locaties worden gepolld (60–3600 seconden)\n• Apparaat-pollingvertraging: Vertraging tussen apparaat-polls (1–60 seconden)\n• Verouderingsdrempel: Na deze tijd zonder updates wordt de trackerstatus onbekend\n\nGoogle Home-filter:\n• Schakel in om detecties van Google Home-apparaten te koppelen aan de Thuiszone\n• Trefwoorden ondersteunen gedeeltelijke overeenkomsten (kommagescheiden)\n• Voorbeeld: \"nest\" komt overeen met \"Keuken Nest Mini\"",
+        "description": "Locatie-instellingen aanpassen:\n• Standaard pollinginterval: Geldt voor elke tracker zonder eigen interval (5–1440 minuten)\n• Apparaat-pollingvertraging: Vertraging tussen apparaat-polls (1–60 seconden)\n• Verouderingsdrempel: Na deze tijd zonder updates wordt de trackerstatus onbekend\n\nGoogle Home-filter:\n• Schakel in om detecties van Google Home-apparaten te koppelen aan de Thuiszone\n• Trefwoorden ondersteunen gedeeltelijke overeenkomsten (kommagescheiden)\n• Voorbeeld: \"nest\" komt overeen met \"Keuken Nest Mini\"",
         "data": {
-          "location_poll_interval": "Locatie-pollinginterval (s)",
+          "location_poll_interval": "Standaard pollinginterval voor trackers (min)",
           "device_poll_delay": "Apparaat-pollingvertraging (s)",
           "stale_threshold": "Verouderingsdrempel (s)",
           "show_location_age": "Locatie-leeftijd attribuut weergeven",
@@ -302,7 +305,8 @@
           "map_view_token_expiration": "Indien ingeschakeld, verlopen kaartweergavetokens na 1 week. Indien uitgeschakeld (standaard), verlopen tokens niet.",
           "map_view_enabled": "Standaard ingeschakeld. Indien uitgeschakeld worden kaartweergave-verzoeken geweigerd als bij een ongeldig token en worden apparaatlinks gewist. Vernieuwt bestaande links niet; als een link mogelijk is gelekt, gebruik 'Kaartweergave-tokenverloopdatum inschakelen' (tot twee weken indien al ingeschakeld).",
           "contributor_mode": "Kies hoe je apparaat bijdraagt aan het Google-netwerk (standaard Alle gebieden voor crowdsourced rapportage, of alleen drukbezochte gebieden).",
-          "secrets_extra_watch_paths": "Optioneel. Extra absolute paden naar secrets.json-bestanden die de integratie moet bewaken voor automatische overname, één per regel. Laat leeg om alleen de standaardlocaties te bewaken."
+          "secrets_extra_watch_paths": "Optioneel. Extra absolute paden naar secrets.json-bestanden die de integratie moet bewaken voor automatische overname, één per regel. Laat leeg om alleen de standaardlocaties te bewaken.",
+          "location_poll_interval": "Geldt voor elke tracker zonder eigen interval; op de apparaatpagina kun je per tracker een eigen waarde instellen met \"Locatie-pollinginterval\". De kleinste waarde is 5 minuten: ver van je eigen telefoon levert een frequenter verzoek zelden iets nieuws op, omdat Google meldingen van vinders voor een tracker beperkt tot één per 5 of 10 minuten. Meldingen van telefoons van anderen (het zoeknetwerk) komen bijna alleen als antwoord op een verzoek; een lang interval vertraagt ze tot het volgende verzoek. Geen interval is korter dan ingesteld; elk verzoek kan vertraagd worden met de tijd die dit account nodig heeft voor de trackers die eerder aan de beurt zijn: tot 65 s per tracker voor het antwoord van Google (ongeveer 30 s als er geen vinder in de buurt is) plus de vertraging tussen apparaten. Een locatie-update tussendoor (push of handmatig lokaliseren) start het interval opnieuw. De knop \"Nu lokaliseren\" is alleen uitgeschakeld zolang er voor deze tracker een locatieverzoek loopt, tot 5 minuten nadat zijn laatste verzoek Google heeft bereikt, en zolang de tracker als afwezig geldt. Als het account niet al zijn trackers kan bedienen, worden de intervallen langer; het attribuut \"Laatste automatische interval\" toont de gemeten waarde."
         }
       },
       "visibility": {
@@ -822,6 +826,19 @@
         "name": "Gefuseerde locatie-updates"
       }
     },
+    "number": {
+      "location_poll_interval": {
+        "name": "Locatie-pollinginterval",
+        "state_attributes": {
+          "next_automatic_poll": {
+            "name": "Volgende automatische poll"
+          },
+          "last_automatic_interval_s": {
+            "name": "Laatste automatische interval"
+          }
+        }
+      }
+    },
     "switch": {
       "automatic_location_polling": {
         "name": "Automatische locatie-polling"
@@ -994,10 +1011,10 @@
       "message": "Er is een time-out opgetreden bij het locatieverzoek voor apparaat {device_id}."
     },
     "locate_not_accepted": {
-      "message": "In deze ronde is het locatieverzoek van geen enkel apparaat geaccepteerd ({not_accepted} niet geaccepteerd, {rejected} geweigerd)."
+      "message": "Van geen enkel apparaat is het laatste locatieverzoek geaccepteerd ({not_accepted} niet geaccepteerd, {rejected} geweigerd)."
     },
     "locate_all_rejected": {
-      "message": "De server heeft het locatieverzoek in deze ronde voor alle apparaten ({rejected}) geweigerd."
+      "message": "De server heeft het laatste locatieverzoek van alle apparaten ({rejected}) geweigerd."
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
@@ -1013,6 +1030,9 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "poll_interval_not_whole_minutes": {
+      "message": "Het locatie-pollinginterval moet een geheel aantal minuten zijn; {value} is dat niet."
     }
   },
   "system_health": {

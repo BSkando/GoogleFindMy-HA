@@ -30,9 +30,9 @@ Why this is needed:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -43,8 +43,11 @@ if TYPE_CHECKING:
     from ..api import GoogleFindMyAPI
     from ..const import StopSoundOutcome
     from .helpers.locate_clock import LocateCounts
+    from .helpers.poll_schedule import RequestSkipped
     from .ring_sessions import RingSessions
     from .subentry import SubentryMetadata
+
+_T = TypeVar("_T")
 
 
 class _MixinBase:
@@ -62,6 +65,7 @@ class _MixinBase:
     hass: HomeAssistant
     config_entry: ConfigEntry | None
     data: list[dict[str, Any]]
+    last_update_success: bool
 
     # ------------------------------------------------------------------
     # Attributes from GoogleFindMyCoordinator.__init__
@@ -89,10 +93,10 @@ class _MixinBase:
     _poll_lock: asyncio.Lock
     _push_cooldown_until: float
     _locate_inflight: set[str]
-    _locate_cooldown_until: dict[str, float]
     _locate_requested_mono: dict[str, float]
     _locate_request_counts: LocateCounts
     _device_action_locks: dict[str, asyncio.Lock]
+    _button_release_cancel: dict[str, Callable[[], None]]
     _sound_request_uuids: dict[str, str]
     # Created lazily by LocateOperations._ring_sessions() and
     # LocateOperations._tracker_stops(), because tests build the coordinator
@@ -100,6 +104,11 @@ class _MixinBase:
     _ring_sessions_store: RingSessions
     _pending_tracker_stops: dict[str, asyncio.Task[StopSoundOutcome]]
     _device_poll_cooldown_until: dict[str, float]
+    _poll_anchor_mono: dict[str, float]
+    _poll_last_sent_mono: dict[str, float]
+    _poll_last_gap_s: dict[str, float]
+    _poll_start_offset_s: float
+    _poll_schedule_started_mono: float | None
     _enabled_poll_device_ids: set[str]
     _devices_with_entry: set[str]
     _identity_key_to_devices: dict[bytes, set[str]]
@@ -129,6 +138,8 @@ class _MixinBase:
     _force_device_list_refresh: bool
     _fcm_defer_started_mono: float
     _consecutive_transient_auth_failures: int
+    _transient_auth_round: set[str]
+    _poll_latest_verdicts: dict[str, str]
     _last_transient_auth_error: str | None
     # Structured, redaction-safe record of the most recent reauth trigger (FIX 3).
     _reauth_reason: ReauthReason | None
@@ -136,6 +147,9 @@ class _MixinBase:
     _last_decrypt_reauth_monotonic: float | None
     _last_decrypt_error: str | None
     _monotonic: Callable[[], float]
+    # Wake-up time of the account (coordinator/polling.py)
+    _poll_candidates: list[dict[str, Any]]
+    _poll_wake_cancel: Callable[[], None] | None
 
     # Diagnostics / statistics
     stats: dict[str, int]
@@ -158,8 +172,9 @@ class _MixinBase:
     # ------------------------------------------------------------------
     # Methods from DataUpdateCoordinator
     # ------------------------------------------------------------------
-    # NOTE: async_set_updated_data, async_request_refresh, and
-    # async_set_update_error must NOT be defined here at runtime.
+    # NOTE: async_set_updated_data, async_request_refresh,
+    # async_set_update_error and async_update_listeners must NOT be defined
+    # here at runtime.
     # _MixinBase precedes DataUpdateCoordinator in the MRO, so any
     # concrete stub here would shadow the real implementations and
     # raise NotImplementedError at runtime.  We guard them with
@@ -167,6 +182,8 @@ class _MixinBase:
     if TYPE_CHECKING:
 
         def async_set_updated_data(self, data: list[dict[str, Any]]) -> None: ...
+
+        def async_update_listeners(self) -> None: ...
 
         async def async_request_refresh(self) -> None: ...
 
@@ -225,6 +242,49 @@ class _MixinBase:
         raise NotImplementedError
 
     def is_automatic_polling_enabled(self, device_id: str) -> bool:
+        raise NotImplementedError
+
+    def effective_tracker_poll_interval(self, device_id: str) -> int:
+        raise NotImplementedError
+
+    def _reanchor_poll_schedule(self, dev_id: str, at: float) -> None:
+        raise NotImplementedError
+
+    def _persist_poll_anchors(self) -> None:
+        raise NotImplementedError
+
+    def _async_rearm_poll_wake(self) -> None:
+        raise NotImplementedError
+
+    def _get_device_lock(self, device_id: str) -> asyncio.Lock:
+        raise NotImplementedError
+
+    def tracker_request_floor_s(self) -> int:
+        raise NotImplementedError
+
+    def _floor_blocks(self, device_id: str) -> bool:
+        raise NotImplementedError
+
+    def _press_blocks(self, device_id: str) -> bool:
+        raise NotImplementedError
+
+    def _locate_release_at(self, device_id: str) -> float | None:
+        raise NotImplementedError
+
+    def _can_send_locate(self, device_id: str, *, press: bool = False) -> bool:
+        raise NotImplementedError
+
+    def is_on_phone_route(self, device_id: str) -> bool:
+        raise NotImplementedError
+
+    async def _async_guarded_request(
+        self,
+        device_id: str,
+        call: Callable[[], Awaitable[_T]],
+        *,
+        outer_timeout: float | None,
+        press: bool = False,
+    ) -> _T | RequestSkipped:
         raise NotImplementedError
 
     def locate_request_counts(self, device_id: str) -> tuple[int, int]:
@@ -439,7 +499,7 @@ class _MixinBase:
         device_id: str,
         payload: dict[str, Any],
         *,
-        source: str = "poll",
+        source: str | None = None,
     ) -> None:
         raise NotImplementedError
 

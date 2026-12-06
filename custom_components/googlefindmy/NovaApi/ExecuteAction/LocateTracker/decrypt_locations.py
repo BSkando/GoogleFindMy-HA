@@ -533,7 +533,8 @@ class OwnReportIdentityMismatchError(DecryptionError):
     the identity key candidates tried, and the same call produced no usable
     network fix. The cause is not measured; unconfirmed examples are a phone
     powered off for days or a re-paired device. When a sibling decrypts in the
-    same cycle, the account keys are proven healthy, so the coordinator
+    same cycle, or did at its latest automatic request, the account keys are
+    proven healthy, so the coordinator
     downgrades this to a per-device warning instead of prompting for
     re-authentication.
 
@@ -2599,8 +2600,8 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
     # cache invalidation above still forces own-key re-derivation on the next
     # poll; when a real network fix exists, suppressing the raise lets that
     # good position flow through the normal return path below. (A sibling device
-    # decrypting in the same cycle is handled one layer up, in the sibling-gated
-    # coordinator/FCM callers.)
+    # decrypting, in the same cycle or at its latest automatic request, is handled
+    # one layer up, in the sibling-gated coordinator/FCM callers.)
     if (
         _own_encrypted_report_count > 0
         and _own_auth_failures >= _own_encrypted_report_count

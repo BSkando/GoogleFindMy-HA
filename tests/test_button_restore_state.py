@@ -30,7 +30,7 @@ async def test_button_restores_last_pressed(monkeypatch: pytest.MonkeyPatch) -> 
         hass=hass,
         config_entry=make_config_entry(entry_id="entry-id"),
         is_device_visible_in_subentry=lambda *_args: True,
-        can_request_location=lambda _dev_id: True,
+        can_press_locate=lambda _dev_id: True,
         async_request_refresh=AsyncMock(),
     )
     button = GoogleFindMyLocateButton(
@@ -116,7 +116,7 @@ async def test_locate_button_does_not_claim_success(
         hass=hass,
         config_entry=make_config_entry(entry_id="entry-id"),
         is_device_visible_in_subentry=lambda *_args: True,
-        can_request_location=lambda _dev_id: True,
+        can_press_locate=lambda _dev_id: True,
         async_request_refresh=AsyncMock(),
     )
     button = GoogleFindMyLocateButton(
@@ -134,7 +134,7 @@ async def test_locate_button_does_not_claim_success(
     service_call.assert_awaited_once_with(
         DOMAIN,
         SERVICE_LOCATE_DEVICE,
-        {"device_id": "device-1"},
+        {"device_id": "device-1", "origin": "button"},
         blocking=False,
         context=button._context,
     )

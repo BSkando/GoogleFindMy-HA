@@ -11,6 +11,7 @@ child directory overrides it.
 | Config flows, reconfigure hooks, service validation, and service permission checks | [`agents/config_flow/AGENTS.md`](agents/config_flow/AGENTS.md) (permissions: section *Service permission checks*) |
 | Runtime lifecycle patterns, platform forwarding, and subentry helpers (**entity lifecycle requirements live here**) | [`agents/runtime_patterns/AGENTS.md`](agents/runtime_patterns/AGENTS.md) |
 | Typing reminders, stub imports, and strict mypy expectations | [`agents/typing_guidance/AGENTS.md`](agents/typing_guidance/AGENTS.md) |
+| Per-tracker poll interval, its schedule, the floor and the stored anchors | [`agents/poll_schedule/AGENTS.md`](agents/poll_schedule/AGENTS.md) |
 
 ### FHNA frame slicing reminder
 
@@ -92,7 +93,8 @@ Within `tests/`, **never** call `asyncio.run()` to drive coroutines. Home Assist
 test harness already provides a managed event loop via `pytest-asyncio`; starting a
 new loop inside a test causes fixture clashes and resource leaks. Mark coroutine tests
 with `@pytest.mark.asyncio` (or set `pytestmark = pytest.mark.asyncio` in the module)
-and `await` the coroutine directly.
+and `await` the coroutine directly. Conversely, no synchronous test may sit under such a
+marker; `tests/AGENTS.md` (Async tests) names the guard.
 
 ### Watched bundles and discovery cards
 
@@ -346,9 +348,11 @@ pinned by `tests/test_cache_accuracy_gate.py::test_gate_stops_rejecting_once_the
 (unique_id suffix `_coarse_fix`); the main tracker holds its `coarse_*` attributes with the observation and takes a new coarse fix only with
 the next observation, and the `_last_location` tracker carries none. So every one of the three callers has to notify the listeners
 even when nothing was committed - and all three already
-do, from a place far enough from the rejection that a reader looking only at the branch will miss it. The poll cycle publishes
-`end_snapshot` from the `finally` of `_async_start_poll_cycle`; `async_locate_device` calls `async_set_updated_data(self.data)`
-from the `finally` that closes its whole body, roughly 350 lines below the `return {}`; and the push fan-out reaches
+do, from a place far enough from the rejection that a reader looking only at the branch will miss it. The poll cycle calls
+`async_update_listeners()` as the first statement of the `finally` that closes each tracker's turn (and publishes
+`end_snapshot` at the end of the cycle); `async_locate_device` calls `async_update_listeners()`
+from the outer `finally` that closes its whole body after the device lock is released, roughly 350 lines below the `return {}`
+(it does not use `async_set_updated_data`, which would move the refresh tick); and the push fan-out reaches
 `_notify_coordinator` because `_write_coordinator_payload` reports success whenever `update_device_cache` was callable, which it
 was, refusal or not. In Home Assistant `async_set_updated_data` ends in `async_update_listeners`; every branch of the
 tracker's `_handle_coordinator_update` ends in one `async_write_ha_state`, and the coarse-fix sensor writes on every update after
@@ -517,25 +521,35 @@ three slots), `test_without_content_the_rejection_keeps_the_report_it_booked` (n
 rejection stays) and `test_only_the_provisional_rejection_gives_way_not_an_earlier_diagnosis`.
 The all-rejected case is handled after the loop, not in the branch: whether a rejection is per-device or
 account-wide is only knowable once every device has been tried, the same reasoning by which
-`_finalize_cycle_decrypt_state` defers the decrypt verdict. If at least one device was rejected and
-`cycle_rejected_devices == cycle_polled_devices`, every device was refused, which is account-wide on the rejections' own terms, and the cycle surfaces an `UpdateFailed`.
-Both post-loop guards compare against `cycle_polled_devices` (`len(devices) - cycle_skipped_devices`), never against
-`len(devices)`: a tracker whose automatic polling is switched off, even one switched off mid-cycle, is skipped at its
-turn and was never asked, so counting it would keep either equality from holding and hide the verdict for that cycle
-(`test_switched_off_mid_cycle_does_not_hide_the_cycle_verdict`). Both guards also require a non-zero count (at least one
-rejected, at least one unaccepted): when every tracker is switched off mid-cycle, `cycle_polled_devices` is 0 and an
-equality of 0 == 0 surfaces nothing. Do NOT
+`_finalize_cycle_decrypt_state` defers the decrypt verdict. A wake-up asks only the trackers due then, often one, so
+"every device" is not the cycle: `_book_latest_poll_verdicts` books the latest answer of each asked tracker
+(`rejected`, `not_accepted`, `decrypted`; any other outcome removes the entry) and judges every tracker that may be
+asked automatically (the stored candidates still switched on and not ignored, plus the ones this cycle asked). If
+the cycle refused at least one tracker and every eligible tracker, not only the ones this cycle asked, was refused at
+its latest request, with none of them unaccepted, every device was refused, which is account-wide on the rejections' own terms, and the cycle surfaces an
+`UpdateFailed`. One refused tracker among healthy siblings that were not due stays a per-device skip
+(`tests/test_poll_account_verdict_across_wakeups.py`); a tracker that has not answered yet has no entry, so the
+verdict waits for it. A tracker switched off, even mid-cycle, leaves the judged set, so it can neither hide the
+verdict nor hold it up (`test_switched_off_mid_cycle_does_not_hide_the_cycle_verdict`). Both guards require the cycle
+itself to have refused one: when every tracker is switched off mid-cycle, nothing surfaces. The decrypt verdict reads
+the same booking: a sibling whose latest request decrypted refutes the device-local own-report failure as it did in
+the same cycle (`sibling_decrypted`), and nothing else. The price is latency, named rather than discovered: the
+booked answers have no age limit, so a genuine account-wide outage surfaces only once every eligible tracker has been
+asked again, up to one tracker interval later (at most `TRACKER_POLL_INTERVAL_MAX_S`), and a sibling's old
+`decrypted` keeps refuting a device-local own-report failure until that sibling is asked again. Manual locates book
+nothing. Do NOT
 replace that check with "the device list would have caught it one layer up": `async_get_basic_device_list` is a
 different RPC (`nbe_list_devices`) from the per-device location request, and it runs on its own clock:
-`DEVICE_LIST_POLL_INTERVAL` is a fixed 300s (`const.py`) while the location poll interval is configurable between 60
-and 3600s. Below 300s most cycles reuse the cached list without calling it at all; at the default of 300s it is
-refreshed in nearly every cycle. Either way the first reason stands on its own. That claim was written here once and
+`DEVICE_LIST_POLL_INTERVAL` is a fixed 300s (`const.py`), checked on the coordinator tick, while the location poll
+interval of each tracker is set between `TRACKER_POLL_INTERVAL_MIN_S` (300 s) and `TRACKER_POLL_INTERVAL_MAX_S`
+(86400 s), default `DEFAULT_LOCATION_POLL_INTERVAL` (7200 s). A cycle starts at the wake-up of a due tracker, not on
+the list's clock, so most cycles reuse the cached list. Either way the first reason stands on its own. That claim was written here once and
 was wrong.
-Read the check for exactly what it tests, and no more. It does NOT say that a cycle failing the equality had a sibling
+Read the check for exactly what it tests, and no more. It does NOT say that a cycle failing the guard had a sibling
 success. It is one of TWO post-loop guards, and the other one is what closed the gap this paragraph used to describe as
-open. `cycle_unaccepted_devices` counts the devices whose locate request was never accepted, and the sum guard
-(`unaccepted + rejected == cycle_polled_devices`, with at least one unaccepted) surfaces a cycle in which no device's request
-got through. The two are kept apart so the reported message names the condition: a deleted tracker is a configuration
+open. `cycle_unaccepted_devices` counts the devices whose locate request was never accepted, and the not-accepted guard
+(every tracker refused at its latest request, at least one of them unaccepted) surfaces the state in which no device's
+latest request got through. The two are kept apart so the reported message names the condition: a deleted tracker is a configuration
 change, a cycle in which no request was accepted is an outage.
 That difference is NOT flow position, and writing it that way would be measurably wrong. `location_request.py`
 re-raises the non-credential 4xx from the same `try` that produces the 5xx and the 429, all of them BEFORE the
@@ -635,12 +649,12 @@ state, but it deliberately does NOT clear the counter; the paragraph after next 
 WITH content clears the counter at its own site as well, so the end-of-cycle rule is the everyday source, not the only
 one. An empty result clears nothing at all any
 more AT THE DEVICE SITE: not the idle BLE tag, not the four pre-accept failures named above. Read that as the narrow
-statement it is. A cycle in which nothing was rejected AND at least one request was not refused clears the count itself, cycle-wide,
+statement it is. A cycle in which nothing was rejected AND at least one request was not refused clears the count itself, cycle-wide
+(an empty answer counts only for a tracker of the open round, because a cycle asks only the trackers due at its wake-up),
 so an idle tag can no longer wipe the rejection a sibling booked in the same pass. The price was measured and accepted with the change, and it is bounded:
 an auth error already on screen is now cleared by the next device-list refresh instead of by the next poll of any
-kind. `DEVICE_LIST_POLL_INTERVAL` is a fixed 300 seconds while the poll interval is an option between 60 and 3600
-seconds (default 300), so at the default both run on the same cadence and at the shortest setting the wait grows to at
-most five poll cycles.
+kind. `DEVICE_LIST_POLL_INTERVAL` is a fixed 300 seconds and no tracker is asked automatically more often than every
+`TRACKER_POLL_INTERVAL_MIN_S` (300 s), so the wait is at most one list interval, 300 s, whatever the poll intervals.
 Why the counter is NOT reset from the device-list refresh, written down because two earlier revisions did reset it
 there and each produced its own failure. Revision one cleared it unconditionally: the refresh runs inside the same
 `_async_update_data` and BEFORE the poll cycle is scheduled, so at the default cadence the count was zeroed
@@ -659,6 +673,12 @@ from the cycle immediately, so a sibling that would have answered with content w
 gave opposite verdicts depending on device order. Both are pinned:
 `test_two_rejecting_devices_count_as_one_failing_cycle` and
 `test_the_reauth_verdict_does_not_depend_on_device_order`.
+Since each wake-up asks only the trackers due at that moment, a cycle is often a single tracker, so the streak counts
+ROUNDS (`_extend_transient_auth_round`): a round ends when a tracker that was already rejected in it is rejected again,
+and a cycle whose rejected trackers are all new to the round only joins it. For one tracker, or for trackers asked in
+the same cycle, a round is a cycle. Without rounds, three trackers refused one after the other escalated an expired
+login after about 200 s instead of at the third request of one tracker, the per-device fault above in a new form.
+Pinned by `tests/test_coordinator_per_tracker_interval.py::test_staggered_rejections_escalate_after_three_rounds`.
 The reset therefore sits where the counting happens, and it asks for two things. A poll cycle zeroes the count and
 the stored cause when it booked NO rejection and at least one of its requests was not refused -- a location with
 content, or an empty result, which is the FCM wait returning without raising. The second half is not decoration: a
@@ -762,20 +782,23 @@ logs the value at once, so a stamp for an attempt that later stops in its push o
 Inside Home Assistant, location requests leave through exactly two send sites, the poll cycle
 (`coordinator/polling.py`) and the manual locate (`coordinator/locate.py`); the synchronous `api.py` wrappers and the
 CLI serve callers outside Home Assistant and are not send sites of the integration.
-`test_location_requests_leave_only_through_two_send_sites` pins the set of integration modules outside
-`api.py` that call `async_get_device_location`, not the number of calls in them: a third send site inside `polling.py` or `locate.py` keeps it
-green, so review the call sites when adding one. Each site
-passes `counts=self._locate_request_counts` and its `kind` (`"auto"` for the poll cycle, `"manual"` for the manual
+`test_location_requests_leave_only_through_two_send_sites` reads every integration module outside `api.py` with
+`ast` and pins the number of calls of `async_get_device_location` per module: one in `polling.py`, one in `locate.py`.
+A third call fails it, wherever it stands, and so does an alias of the method or a string that names it (`getattr`).
+Each site passes `counts=self._locate_request_counts` and its `kind` (`"auto"` for the poll cycle, `"manual"` for the manual
 locate) to `stamp_on_dispatch`, so the per-tracker request counters see every POST. An automatic send site checks
-`is_automatic_polling_enabled(dev_id)` at the device's turn, not only when the cycle is planned, and skips a
-switched-off tracker without sending; the manual locate does NOT check the switch, because the switch stops only
+`is_automatic_polling_enabled(dev_id)` at the device's turn, not only when the cycle is planned, and again after the
+pause between two devices, with no await between that check and the request; it skips a switched-off tracker without
+sending (pinned by `tests/test_coordinator_automatic_polling.py::test_switch_off_during_the_pause_skips_the_next_tracker`); the manual locate does NOT check the switch, because the switch stops only
 automatic requests. A new send site therefore needs the switch check (if it is automatic), both arguments, and an
 update of that test; one that skips them bypasses the switch or drops out of the counters.
 
 Read the effective state of the switch through `is_automatic_polling_enabled`, never the raw option lists
 `automatic_polling_enabled` and `automatic_polling_disabled`: a tracker without a stored choice is off, and an id in
 both lists is off. The candidate list of the poll cycle, the poll prediction and the diagnostics rows all go through
-that method.
+that method. Setup code that runs before the coordinator exists reads it through `automatic_polling_enabled_ids` in
+`const.py`, which `tests/test_poll_interval_migration.py::test_enabled_ids_match_the_coordinator_switch` holds to the
+same answer as the method.
 
 ### Phones without a canonical ID (phone actions 1, 4, 5)
 
@@ -803,11 +826,13 @@ these rules:
   phone; the bound exists so that a phone never rings or reports its location minutes after the trigger, as the full
   tracker sequence (up to about 9.5 min) would allow. Never pass the phone actions without both arguments. The sound
   outcomes go through the same classification as the tracker ring.
-- Automatic locate requests to such a phone are spaced by at least `max(account interval, PHONE_MIN_AUTO_POLL_INTERVAL_S)`
-  (900 s, `const.py`), measured from the POST stamp in `_locate_requested_mono` (`coordinator/polling.py`), because
+- Automatic locate requests to such a phone follow its own location poll interval; without one it uses the class
+  default `PHONE_DEFAULT_POLL_INTERVAL_S` (900 s, `const.py`) instead of the account interval, with the same floor as
+  every tracker (`TRACKER_POLL_INTERVAL_MIN_S`, 300 s, measured from the POST stamp in `_locate_requested_mono`). The
+  default is 900 s because
   action 4 showed a notification on the phone in every measured request: from the owner's account and from an account
-  the phone is shared into (one phone, n = 3, 2026-11-18). A manual "Locate now" is not held back and writes the same stamp. The
-  stamp lives in memory, so a phone is due once after each restart or reload.
+  the phone is shared into (one phone, n = 3, 2026-11-18). A manual "Locate now" follows the same 300 s floor and writes the same stamp. The
+  schedule of the phone is kept across a restart or reload like that of every tracker.
 - Capabilities come from the row, never from optimism: `can_ring` (action 1) and `can_stop_ring` (action 5) from
   `supportedActions`. `can_play_sound` and `can_stop_sound` return `False` for a phone row without them.
 - The stop is device-scoped: action 5 carries a fresh request UUID and no cancel key, and an accepted stop is

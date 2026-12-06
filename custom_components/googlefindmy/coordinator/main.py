@@ -59,6 +59,7 @@ import asyncio
 import inspect
 import logging
 import math
+import random
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
@@ -68,6 +69,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from .._reauth_reason import ReauthReason, ReauthReasonCode
+from ..Auth.log_safety import describe_exception
 
 # Operations classes - currently empty mixins for future method extraction
 from .cache import CacheOperations
@@ -93,6 +95,7 @@ from .helpers.geo import (
     coerce_float as _coerce_float_impl,
 )
 from .helpers.locate_clock import LocateCounts, ensure_locate_counts
+from .helpers.poll_schedule import finite_or_none
 from .helpers.stats import (
     ApiStatus,
     CryptoStatus,
@@ -151,6 +154,7 @@ from ..const import (
     CONTRIBUTOR_MODE_IN_ALL_AREAS,
     DEFAULT_CONTRIBUTOR_MODE,
     # Core / options
+    DEFAULT_LOCATION_POLL_INTERVAL,
     DEFAULT_MIN_POLL_INTERVAL,
     DEFAULT_OPTIONS,
     DEFAULT_SEMANTIC_DETECTION_RADIUS,
@@ -163,10 +167,14 @@ from ..const import (
     OPT_AUTOMATIC_POLLING_ENABLED,
     OPT_IGNORED_DEVICES,
     OPT_SEMANTIC_LOCATIONS,
+    OPT_TRACKER_POLL_INTERVALS,
+    PHONE_DEFAULT_POLL_INTERVAL_S,
+    POLL_START_OFFSET_MAX_S,
     UPDATE_INTERVAL,
     coerce_changed_at_map,
     coerce_device_id_list,
     coerce_ignored_mapping,
+    coerce_tracker_poll_interval_mapping,
 )
 from ..ha_typing import DataUpdateCoordinator, callback
 from ..NovaApi.ExecuteAction.LocatePhone.phone_status import PhoneStatus
@@ -237,8 +245,10 @@ _COOLDOWN_MIN_HIGH_TRAFFIC_S = 5 * 60  # 5 minutes
 
 # Maximum consecutive transient auth failures before triggering reauth.
 # Transient failures (401 after token refresh) may self-heal as Google's
-# backend propagates the refreshed token. We give it 3 poll cycles before
-# asking the user to re-authenticate.
+# backend propagates the refreshed token. We give it 3 rounds before asking
+# the user to re-authenticate; a round ends when a tracker that already
+# rejected in it rejects again (``_extend_transient_auth_round``), so staggered
+# per-tracker wake-ups count like one account-wide poll cycle did.
 _MAX_TRANSIENT_AUTH_FAILURES = 3
 
 # Guardrails for owner-driven locate cooldown
@@ -704,6 +714,7 @@ class GoogleFindMyCoordinator(
         allow_history_fallback: bool = False,
         contributor_mode: str = DEFAULT_CONTRIBUTOR_MODE,
         contributor_mode_switch_epoch: int | None = None,
+        rng: random.Random | None = None,
     ) -> None:
         """Initialize the coordinator.
 
@@ -723,6 +734,8 @@ class GoogleFindMyCoordinator(
             allow_history_fallback: Whether to fall back to Recorder history for location.
             contributor_mode: Preferred Nova contributor mode ("high_traffic" or "in_all_areas").
             contributor_mode_switch_epoch: Epoch timestamp when the contributor mode last changed.
+            rng: Source of the start offset; tests pass a seeded ``random.Random``.
+                Without it the offset comes from ``random.SystemRandom``.
         """
         self.hass = hass
         self._cache = cache
@@ -828,7 +841,7 @@ class GoogleFindMyCoordinator(
         # Presence smoothing (TTL):
         # - Per-device "last seen in full list" timestamp (monotonic)
         # - Cold-start marker: timestamp of last non-empty list (monotonic)
-        # - Presence TTL in seconds (derived from poll interval, min 120s)
+        # - Presence TTL in seconds (twice the device list refresh, min 120s)
         self._present_last_seen: dict[str, float] = {}
         self._last_nonempty_wall: float = 0.0
         self._presence_ttl_s: int = 120
@@ -880,7 +893,6 @@ class GoogleFindMyCoordinator(
 
         # Manual locate gating (UX + server protection)
         self._locate_inflight: set[str] = set()  # device_id -> in-flight flag
-        self._locate_cooldown_until: dict[str, float] = {}  # device_id -> mono deadline
         # When the integration last sent a location request for a device, on
         # the ``time.monotonic`` clock. Written by the transport immediately
         # before the POST, for both send sites (poll cycle and manual locate),
@@ -917,6 +929,36 @@ class GoogleFindMyCoordinator(
 
         # Per-device poll cooldowns after owner/crowdsourced reports.
         self._device_poll_cooldown_until: dict[str, float] = {}
+        # Schedule of automatic location requests, per tracker, on the
+        # monotonic clock (``coordinator/helpers/poll_schedule.py``). The anchor
+        # moves to each attempt; the next request is due one interval later.
+        # ``_poll_last_sent_mono`` is the time of the last ATTEMPT, not a POST
+        # stamp: the only POST stamp is ``_locate_requested_mono``, written by
+        # the transport. In memory only. Read through ``getattr`` with a
+        # default, because many tests build the coordinator via ``__new__``.
+        self._poll_anchor_mono: dict[str, float] = {}
+        self._poll_last_sent_mono: dict[str, float] = {}
+        # Start offset of this account, drawn once per coordinator start and
+        # added to the due time of each tracker (``eligible_at``) only. It
+        # cancels out of every distance, because each anchor moves to the
+        # attempt time minus the offset. Read through ``getattr`` with 0.0, so
+        # coordinators built via ``__new__`` in tests have none.
+        self._poll_start_offset_s: float = (rng or random.SystemRandom()).uniform(
+            0.0, POLL_START_OFFSET_MAX_S
+        )
+        # Start of the schedule on the monotonic clock, set by the first
+        # wake-up that has a candidate (``_async_rearm_poll_wake``). Together
+        # with the offset it holds back the first request of a tracker without
+        # an anchor or overdue, so two accounts started together part.
+        self._poll_schedule_started_mono: float | None = None
+        # Last measured distance between two attempts, for diagnostics only.
+        self._poll_last_gap_s: dict[str, float] = {}
+        # Wake-up time of this account (``_async_rearm_poll_wake``): the rows
+        # the last tick found pollable and the remover of the pending timer.
+        self._poll_candidates: list[dict[str, Any]] = []
+        self._poll_wake_cancel: Callable[[], None] | None = None
+        # Release timer of the locate button per tracker (``polling.py``).
+        self._button_release_cancel: dict[str, Callable[[], None]] = {}
         # Per-device interval history for predictive polling
         self._device_interval_history: dict[str, list[float]] = {}
 
@@ -1078,6 +1120,12 @@ class GoogleFindMyCoordinator(
         # Google's backend is temporarily slow to propagate refreshed tokens.
         self._consecutive_transient_auth_failures: int = 0
         self._last_transient_auth_error: str | None = None
+        # Trackers rejected since the streak was last raised; one round of
+        # requests counts once (``_extend_transient_auth_round``).
+        self._transient_auth_round: set[str] = set()
+        # Latest automatic answer per tracker for the account-wide cycle
+        # verdicts (``_book_latest_poll_verdicts``).
+        self._poll_latest_verdicts: dict[str, str] = {}
 
         # FIX 3: structured, redaction-safe record of the most recent reauth
         # trigger, mirrored into diagnostics so the reason is visible without a
@@ -1124,7 +1172,13 @@ class GoogleFindMyCoordinator(
         )
 
     async def async_config_entry_first_refresh(self) -> None:
-        """Run the first refresh, tolerating coordinators without the helper."""
+        """Run the first refresh, tolerating coordinators without the helper.
+
+        The stored anchors are loaded first, so the first poll selection
+        already sees them.
+        """
+
+        await self._async_restore_poll_anchors()
 
         try:
             parent_first_refresh = super().async_config_entry_first_refresh
@@ -1140,6 +1194,40 @@ class GoogleFindMyCoordinator(
             self._entry_id() or "unknown",
         )
         await self.async_refresh()
+
+    async def _async_restore_poll_anchors(self) -> None:
+        """Load the anchor of each tracker stored before the restart.
+
+        The cache keeps each anchor as a wall-clock epoch, because the
+        monotonic clock starts again at boot. It is converted once, here:
+        ``anchor = now_mono - (now_wall - anchor_wall)``. A stored anchor ahead
+        of the wall clock (the clock jumped back) counts as ``now``. A value
+        that is not a finite number is dropped: that tracker has no anchor and
+        is due at once. An old anchor is kept as it is; the schedule asks such
+        a tracker once and then runs one interval after that request, without
+        catching up. In a freshly booted host an old anchor is negative on the
+        monotonic clock, which is valid.
+        """
+        try:
+            stored = await self._cache.async_get_cached_value("poll_anchor_at")
+        except Exception as err:  # noqa: BLE001 - a broken cache must not block setup
+            _LOGGER.debug(
+                "Failed to load poll anchors from cache: %s", describe_exception(err)
+            )
+            return
+        if not isinstance(stored, Mapping):
+            return
+        now_mono = time.monotonic()
+        now_wall = time.time()
+        anchors = getattr(self, "_poll_anchor_mono", None)
+        if not isinstance(anchors, dict):
+            anchors = {}
+            self._poll_anchor_mono = anchors
+        for dev_id, raw in stored.items():
+            anchor_wall = finite_or_none(raw)
+            if not isinstance(dev_id, str) or anchor_wall is None:
+                continue
+            anchors[dev_id] = now_mono - max(0.0, now_wall - anchor_wall)
 
     def mark_recent_reconfigure(self, when: float | None = None) -> None:
         """Record that a reconfigure just completed for diagnostics."""
@@ -1288,8 +1376,19 @@ class GoogleFindMyCoordinator(
                 await poll_task
             except (asyncio.CancelledError, Exception):
                 pass
+        release_handles = getattr(self, "_button_release_cancel", None) or {}
+        for remove_release in list(release_handles.values()):
+            try:
+                remove_release()
+            except Exception as err:  # noqa: BLE001 - a stale remover must not raise here
+                _LOGGER.debug(
+                    "Ignoring a failed button release remover at shutdown: %s",
+                    describe_exception(err),
+                )
+        release_handles.clear()
         for attr in (
             "_short_retry_cancel",
+            "_poll_wake_cancel",
             "_eid_refresh_debounce_handle",
             "_eid_inline_refresh_debounce_handle",
         ):
@@ -1297,8 +1396,9 @@ class GoogleFindMyCoordinator(
             if handle is None:
                 continue
             try:
-                # ``_short_retry_cancel`` is a remover, the others are timer handles.
-                if attr == "_short_retry_cancel":
+                # The two ``_cancel`` attributes are removers, the others are
+                # timer handles.
+                if attr in ("_short_retry_cancel", "_poll_wake_cancel"):
                     handle()
                 else:
                     handle.cancel()
@@ -1922,6 +2022,106 @@ class GoogleFindMyCoordinator(
                 self._schedule_automatic_polling_notice(device_id)
             else:
                 self._dismiss_automatic_polling_notice(device_id)
+            self._async_rearm_poll_wake()
+
+    def _get_tracker_poll_intervals(self) -> dict[str, int]:
+        """Return the own poll intervals by device id, read live and clamped.
+
+        Read from ``config_entry.options`` on every call, like the switch
+        lists, so a value set during a running cycle is seen at the next
+        device. A corrupt stored option yields no own value instead of
+        stopping a refresh.
+        """
+        try:
+            entry = getattr(self, "config_entry", None)
+            if entry is not None:
+                return coerce_tracker_poll_interval_mapping(
+                    entry.options.get(OPT_TRACKER_POLL_INTERVALS)
+                )
+        except Exception as err:  # defensive: a corrupt option must not stop a refresh
+            _LOGGER.debug(
+                "Reading the per-device poll intervals failed; "
+                "treating no device as having its own interval: %s",
+                describe_exception(err),
+            )
+        return {}
+
+    def _account_poll_interval(self) -> int:
+        """Return the account interval, or the default if it is not usable.
+
+        ``location_poll_interval`` is filled at setup from options before data
+        (``_opt`` in ``__init__.py``). A value that is not a finite positive
+        number (``bool``, ``NaN``, ``inf``, a string, zero) falls back to
+        ``DEFAULT_LOCATION_POLL_INTERVAL``. It is not clamped here: the cycle
+        code reads the same attribute unclamped, and both must agree.
+        """
+        raw: object = getattr(self, "location_poll_interval", None)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return DEFAULT_LOCATION_POLL_INTERVAL
+        if not math.isfinite(raw) or raw <= 0:
+            return DEFAULT_LOCATION_POLL_INTERVAL
+        return int(raw)
+
+    def get_tracker_poll_interval(self, device_id: str) -> int:
+        """Return the automatic location request interval of ``device_id``.
+
+        Cascade: the device's own value, else the account interval, else
+        ``DEFAULT_LOCATION_POLL_INTERVAL``. Own values are clamped to
+        ``TRACKER_POLL_INTERVAL_MIN_S`` .. ``TRACKER_POLL_INTERVAL_MAX_S``.
+
+        A phone row without a canonical ID (``is_phone_id``) does not follow
+        the account interval: without an own value it gets the class default
+        ``PHONE_DEFAULT_POLL_INTERVAL_S``. A phone listed with a canonical ID is
+        asked with the tracker request and follows the cascade like a tracker.
+        """
+        own = self._get_tracker_poll_intervals().get(device_id)
+        if own is not None:
+            return own
+        if is_phone_id(device_id):
+            return PHONE_DEFAULT_POLL_INTERVAL_S
+        return self._account_poll_interval()
+
+    def effective_tracker_poll_interval(self, device_id: str) -> int:
+        """Return the interval the schedule of ``device_id`` runs on.
+
+        ``get_tracker_poll_interval``, raised to ``min_poll_interval`` if it is
+        below. The schedule and the number entity compute with this value only,
+        so what they show is what the cycle does.
+
+        ``min_poll_interval`` is read with a fallback to its default: the poll
+        cycle calls this after every attempt, and a coordinator built without
+        ``__init__`` (test doubles) does not carry the attribute.
+        """
+        floor = getattr(self, "min_poll_interval", DEFAULT_MIN_POLL_INTERVAL)
+        return max(self.get_tracker_poll_interval(device_id), floor)
+
+    @callback
+    def async_set_tracker_poll_interval(self, device_id: str, seconds: int) -> bool:
+        """Store ``seconds`` as the own poll interval of ``device_id``.
+
+        Copy-on-write: a new mapping is built and stored, the stored one is
+        never changed in place and the empty default of ``DEFAULT_OPTIONS`` is
+        never taken over as an object. ``async_update_entry`` compares old and
+        new options with ``!=``, so an in-place change would compare equal, not
+        be stored, and be lost at the next restart. The value is clamped like a
+        stored one; a value that is not a finite number stores nothing.
+        Return whether the entry was updated.
+        """
+        entry = getattr(self, "config_entry", None)
+        if entry is None or not isinstance(device_id, str) or not device_id:
+            return False
+        coerced = coerce_tracker_poll_interval_mapping({device_id: seconds})
+        if device_id not in coerced:
+            return False
+        new_intervals = {**self._get_tracker_poll_intervals(), **coerced}
+        new_options = dict(entry.options)
+        new_options[OPT_TRACKER_POLL_INTERVALS] = new_intervals
+        updated = bool(
+            self.hass.config_entries.async_update_entry(entry, options=new_options)
+        )
+        if updated:
+            self._async_rearm_poll_wake()
+        return updated
 
     def _schedule_automatic_polling_notice(self, device_id: str) -> None:
         """Plan the notification task for ``device_id`` as a background task.
@@ -2206,7 +2406,9 @@ class GoogleFindMyCoordinator(
             cached.get("last_updated", 0) if isinstance(cached, Mapping) else 0
         )
         age = max(0.0, wall_now - float(last_updated_ts))
-        entry["status"] = determine_location_status(age, self.location_poll_interval)
+        entry["status"] = determine_location_status(
+            age, self.effective_tracker_poll_interval(dev_id)
+        )
         return True
 
     def _build_snapshot_from_cache(
@@ -3123,7 +3325,6 @@ class GoogleFindMyCoordinator(
         self._ensure_device_name_cache().pop(device_id, None)
         self._device_caps.pop(device_id, None)
         self._locate_inflight.discard(device_id)
-        self._locate_cooldown_until.pop(device_id, None)
         request_stamps = getattr(self, "_locate_requested_mono", None)
         if request_stamps is not None:
             request_stamps.pop(device_id, None)
@@ -3134,6 +3335,19 @@ class GoogleFindMyCoordinator(
         self._sound_request_timestamps.pop(device_id, None)
         self._ring_sessions().forget_device(device_id)
         self._device_poll_cooldown_until.pop(device_id, None)
+        for schedule_attr in (
+            "_poll_anchor_mono",
+            "_poll_last_sent_mono",
+            "_poll_last_gap_s",
+        ):
+            schedule = getattr(self, schedule_attr, None)
+            if isinstance(schedule, dict):
+                schedule.pop(device_id, None)
+        candidates = getattr(self, "_poll_candidates", None)
+        if isinstance(candidates, list):
+            self._poll_candidates = [
+                row for row in candidates if row.get("id") != device_id
+            ]
         self._present_device_ids.discard(device_id)
 
         if removed_uuid is not None:
@@ -3156,6 +3370,7 @@ class GoogleFindMyCoordinator(
         self._refresh_subentry_index(devices_stub)
         self._store_subentry_snapshots(current_snapshot)
         self.async_set_updated_data(current_snapshot)
+        self._async_rearm_poll_wake()
 
     # ---------------------------- Push updates ------------------------------
     def push_updated(
@@ -3170,14 +3385,20 @@ class GoogleFindMyCoordinator(
         publishing happens on the HA event loop.
 
         This **does not** trigger a poll. It:
-        - Immediately pushes cache state to entities via `async_set_updated_data()`.
-        - Optionally resets the internal poll baseline to 'now' to prevent an immediate
-          re-poll when push-driven updates arrive (`reset_baseline=True` by default).
+        - Immediately pushes cache state to entities via `async_update_listeners()`,
+          without moving the 60 s tick.
+        - With `reset_baseline=True` (default) anchors the schedule of each
+          reported tracker on now, so its next automatic request is due one
+          interval after this report; other trackers keep their schedule, and
+          without `device_ids` no schedule moves.
         - Optionally limits the snapshot to `device_ids`; otherwise includes all known devices.
 
         Args:
             device_ids: An optional list of device IDs to include in the update.
-            reset_baseline: If True (default), reset the scheduler baseline to now.
+            reset_baseline: True if the push carries a new location of the
+                reported trackers. False for an update that carries none or
+                anchors elsewhere: the cycle's own answer, a manual locate,
+                an acknowledgement without coordinates.
         """
         if not self._is_on_hass_loop():
             self._run_on_hass_loop(
@@ -3187,8 +3408,21 @@ class GoogleFindMyCoordinator(
 
         wall_now = time.time()
         self._set_fcm_status(FcmStatus.CONNECTED)
+        ignored = self._get_ignored_set()
+        now_mono = time.monotonic()
+
+        # A location report anchors only the trackers it reports; an ignored
+        # tracker is not polled and gets no anchor.
         if reset_baseline:
-            self._last_poll_mono = time.monotonic()  # optional: reset poll timer
+            reanchored = False
+            for dev_id in device_ids or ():
+                if dev_id in ignored:
+                    continue
+                self._reanchor_poll_schedule(dev_id, now_mono)
+                reanchored = True
+            if reanchored:
+                self._persist_poll_anchors()
+                self._async_rearm_poll_wake()
 
         # Choose device ids for the snapshot
         name_cache = self._ensure_device_name_cache()
@@ -3200,11 +3434,9 @@ class GoogleFindMyCoordinator(
             ids = list({*name_cache.keys(), *self._device_location_data.keys()})
 
         # Apply ignore filter first to avoid touching presence for ignored devices.
-        ignored = self._get_ignored_set()
         ids = [d for d in ids if d not in ignored]
 
         # Touch presence timestamps for pushed devices (keeps presence stable)
-        now_mono = time.monotonic()
         for dev_id in ids:
             self._present_last_seen[dev_id] = now_mono
 
@@ -3251,7 +3483,13 @@ class GoogleFindMyCoordinator(
         # to avoid the index reading stale self.data).
         self._refresh_subentry_index(merged_snapshot)
         self._store_subentry_snapshots(merged_snapshot)
-        self.async_set_updated_data(merged_snapshot)
+        # Not ``async_set_updated_data``: it cancels the 60 s tick and
+        # schedules it from now, so pushes less than a tick apart would hold
+        # the tick off for good. Like that method, a push marks the data as
+        # current again after a failed tick.
+        self.data = merged_snapshot
+        self.last_update_success = True
+        self.async_update_listeners()
         _LOGGER.debug(
             "Pushed snapshot for %d device(s) via push_updated() (merged total: %d)",
             len(snapshot),

@@ -87,6 +87,10 @@ from .helpers.subentry import normalize_epoch_seconds as _normalize_epoch_second
 
 _LOGGER = logging.getLogger(__name__)
 
+# Sources of the answers to our own requests. They do not feed the
+# report history behind the poll prediction.
+_OWN_REQUEST_SOURCES: frozenset[str] = frozenset({"poll", "locate"})
+
 # Maximum accepted future drift of a report timestamp, in seconds (2 hours).
 # Module level rather than local to ``_is_significant_update`` because the
 # accuracy gate needs the same bound: it retains a rejected fix BEFORE that
@@ -1419,7 +1423,12 @@ class CacheOperations(_MixinBase):
         self._present_last_seen[device_id] = timestamp
 
     def _track_device_interval(self, device_id: str, last_seen: float | None) -> None:
-        """Track last_seen history to predict future poll targets."""
+        """Track last_seen history to predict future poll targets.
+
+        Only reports that came without our own request reach this: the
+        caller leaves out the answers of the poll cycle and the manual
+        locate (``_OWN_REQUEST_SOURCES``).
+        """
         if last_seen is None:
             return
 
@@ -1776,8 +1785,9 @@ class CacheOperations(_MixinBase):
         if fused_applied and status == "Fused (Weighted)":
             self.increment_stat("fused_updates")
 
-        # Report-type cooldown removed: location_poll_interval (default 300s)
-        # already provides sufficient protection against excessive polling.
+        # Report-type cooldown removed: the per-tracker poll interval (at least
+        # TRACKER_POLL_INTERVAL_MIN_S, 300 s) already protects against excessive
+        # polling.
         # The previous 600s cooldown for crowdsourced reports caused a feedback
         # loop where replays kept extending the cooldown indefinitely.
 
@@ -1791,9 +1801,12 @@ class CacheOperations(_MixinBase):
         # Sanitize decoder row
         slot = _sanitize_decoder_row(slot)
 
-        # Track device interval
-        raw_last_seen = _normalize_epoch_seconds(slot.get("last_seen"))
-        self._track_device_interval(device_id, raw_last_seen)
+        # Track device interval. The answers to our own requests (the poll
+        # cycle and the manual locate) stay out: a prediction learned from
+        # them would hold back the next request of the same tracker.
+        if source not in _OWN_REQUEST_SOURCES:
+            raw_last_seen = _normalize_epoch_seconds(slot.get("last_seen"))
+            self._track_device_interval(device_id, raw_last_seen)
 
         # Significance check
         if not self._is_significant_update(device_id, slot):

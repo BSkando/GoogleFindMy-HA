@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import sys
 import time
@@ -13,6 +14,9 @@ from typing import Any
 
 import pytest
 
+from custom_components.googlefindmy.coordinator.helpers.poll_schedule import (
+    finite_or_none,
+)
 from tests.helpers import compile_class_method_from_module
 from tests.helpers.config_entries_stub import make_config_entry
 
@@ -194,10 +198,21 @@ def _ensure_button_dependencies() -> None:
         sys.modules["custom_components.googlefindmy.coordinator"] = coordinator_module
 
 
-def _load_can_request_location_impl() -> Any:
-    """Return the coordinator's can_request_location method for isolated testing."""
+# The chain the locate button reads, from ``can_press_locate`` down to the
+# release time of ``_locate_release_at``.
+_LOCATE_GATE_METHODS = (
+    "can_press_locate",
+    "_get_device_lock",
+    "_can_send_locate",
+    "_press_blocks",
+    "_locate_release_at",
+)
 
-    # Method moved to locate.py (LocateOperations mixin) during refactoring
+
+def _load_locate_gate_impls() -> dict[str, Any]:
+    """Return the coordinator's locate gate methods for isolated testing."""
+
+    # Methods moved to locate.py (LocateOperations mixin) during refactoring
     locate_path = (
         Path(__file__).resolve().parent.parent
         / "custom_components"
@@ -205,12 +220,21 @@ def _load_can_request_location_impl() -> Any:
         / "coordinator"
         / "locate.py"
     )
-    return compile_class_method_from_module(
-        module_path=locate_path,
-        class_name="LocateOperations",
-        method_name="can_request_location",
-        global_overrides={"time": time},
-    )
+    return {
+        name: compile_class_method_from_module(
+            module_path=locate_path,
+            class_name="LocateOperations",
+            method_name=name,
+            global_overrides={
+                "asyncio": asyncio,
+                "finite_or_none": finite_or_none,
+                # The helper's restricted builtins leave it out.
+                "getattr": getattr,
+                "time": time,
+            },
+        )
+        for name in _LOCATE_GATE_METHODS
+    }
 
 
 async def test_blank_device_name_populates_buttons(
@@ -312,7 +336,7 @@ async def test_locate_button_available_when_push_unready() -> None:
 
     _ensure_button_dependencies()
     button_module = importlib.import_module("custom_components.googlefindmy.button")
-    can_request_location_impl = _load_can_request_location_impl()
+    gate_impls = _load_locate_gate_impls()
 
     class _CoordinatorStub:
         def __init__(self) -> None:
@@ -322,12 +346,9 @@ async def test_locate_button_available_when_push_unready() -> None:
             self._listeners: list[Any] = []
             self._is_polling = False
             self._locate_inflight: set[str] = set()
-            self._locate_cooldown_until: dict[str, float] = {}
-            self._device_poll_cooldown_until: dict[str, float] = {}
-            self.can_request_location = MethodType(
-                can_request_location_impl,
-                self,
-            )
+            self._locate_requested_mono: dict[str, float] = {}
+            for name, impl in gate_impls.items():
+                setattr(self, name, MethodType(impl, self))
 
         def async_add_listener(self, listener):  # type: ignore[override]
             self._listeners.append(listener)
@@ -375,8 +396,6 @@ async def test_locate_button_unavailable_on_gate_error() -> None:
             self._listeners: list[Any] = []
             self._is_polling = False
             self._locate_inflight: set[str] = set()
-            self._locate_cooldown_until: dict[str, float] = {}
-            self._device_poll_cooldown_until: dict[str, float] = {}
 
         def async_add_listener(self, listener):  # type: ignore[override]
             self._listeners.append(listener)
@@ -396,7 +415,7 @@ async def test_locate_button_unavailable_on_gate_error() -> None:
         def is_device_present(self, device_id: str) -> bool:
             return True
 
-        def can_request_location(self, device_id: str) -> bool:  # type: ignore[override]
+        def can_press_locate(self, device_id: str) -> bool:
             raise RuntimeError("gate failed")
 
     coordinator = _CoordinatorStub()

@@ -11,6 +11,11 @@ moment the caller sends it at:
 ``wait``
     The bundle has no push data yet and the run waits for them. The stand-in for
     ``_setup_fcm_receiver`` writes ``PUSH_WAIT_STARTED`` to stderr.
+``wait-other-thread``
+    As ``wait``, but the probe stops itself: half a second into the wait a
+    second thread sends SIGTERM to itself and writes ``SIGNAL_SENT``. The
+    kernel may hand the SIGTERM of ``docker stop`` to any thread; this one
+    takes it on purpose, so the main thread's ``select`` is not interrupted.
 
 The stand-in for the menu that follows the write block writes ``MENU_REACHED``
 to stderr, so the caller can see that a stop went unnoticed. Network access and
@@ -22,7 +27,9 @@ and puts the repository root on ``PYTHONPATH``.
 from __future__ import annotations
 
 import os
+import signal
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -93,6 +100,16 @@ async def _push_data_never(_cache: Any) -> _Fcm:
     return _Fcm()
 
 
+async def _push_data_never_stopped_by_a_thread(_cache: Any) -> _Fcm:
+    def _stop_from_this_thread() -> None:
+        time.sleep(0.5)  # the run is asleep in the push wait by then
+        signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+        print("SIGNAL_SENT", file=sys.stderr, flush=True)
+
+    threading.Thread(target=_stop_from_this_thread, daemon=True).start()
+    return _Fcm()
+
+
 def _install_slow_bundle_write() -> None:
     real_write = cli_main._atomic_write_json
 
@@ -119,8 +136,13 @@ def main() -> None:
     if moment == "write":
         setattr(cli_main, "_setup_fcm_receiver", _push_data_at_once)  # noqa: B010
         _install_slow_bundle_write()
-    elif moment == "wait":
-        setattr(cli_main, "_setup_fcm_receiver", _push_data_never)  # noqa: B010
+    elif moment in ("wait", "wait-other-thread"):
+        receiver = (
+            _push_data_never
+            if moment == "wait"
+            else _push_data_never_stopped_by_a_thread
+        )
+        setattr(cli_main, "_setup_fcm_receiver", receiver)  # noqa: B010
         # A poll step far longer than the caller's bound: no timer wakes the
         # loop, so the stop only ends the run in time if the signal handler
         # wakes ``select`` itself.

@@ -24,7 +24,7 @@ Methods moved here:
 - _is_fcm_ready_soft: Check if push transport appears ready
 - _note_fcm_deferral: Escalation timeline for FCM not ready
 - _clear_fcm_deferral: Clear escalation on FCM ready
-- _get_predicted_poll_time: Predict next update time
+- _get_predicted_poll_times: Predict the next unrequested report of each tracker
 - _note_push_transport_problem: Enter cooldown after push failure
 - force_poll_due: Force next poll immediately
 """
@@ -35,11 +35,12 @@ import asyncio
 import functools
 import inspect
 import logging
+import math
 import time
-from collections.abc import Callable, Mapping
-from datetime import datetime
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime
 from statistics import mean, stdev
-from typing import Any
+from typing import Any, NamedTuple, TypeVar
 
 from homeassistant.config_entries import ConfigEntryAuthFailed
 from homeassistant.core import Event
@@ -55,10 +56,10 @@ from ..const import (
     DOMAIN,
     ISSUE_OWNER_KEY_VERSION_LOGIN_KEY,
     ISSUE_OWNER_KEY_VERSION_VAULT_KEY,
-    PHONE_MIN_AUTO_POLL_INTERVAL_S,
     POLL_DEVICE_OUTER_TIMEOUT_S,
     owner_key_version_issue_id,
 )
+from ..ha_typing import callback
 from ..NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
     DecryptionError,
     OwnerKeyLookupTransientError,
@@ -76,6 +77,7 @@ from ..NovaApi.nova_request import (
     NovaAuthPermanentError,
     is_credential_rejection,
 )
+from ..phone_identity import is_phone_id
 from ..ProtoDecoders import decoder
 from ..SpotApi.GetEidInfoForE2eeDevices.get_eid_info_request import (
     SpotApiEmptyResponseError,
@@ -98,6 +100,15 @@ from .helpers.locate_clock import (
     ensure_locate_stamps,
     stamp_on_dispatch,
 )
+from .helpers.poll_schedule import (
+    REQUEST_SKIPPED_FLOOR,
+    PollCandidate,
+    RequestSkipped,
+    advance_anchor,
+    finite_or_none,
+    next_wake_at,
+    order_due_devices,
+)
 from .helpers.stats import ApiStatus, CryptoStatus, FcmStatus, StatusSnapshot
 from .helpers.subentry import normalize_epoch_seconds as _normalize_epoch_seconds
 from .helpers.update import (
@@ -110,16 +121,28 @@ from .helpers.update import (
     is_fatal_fcm_auth_error as _is_fatal_fcm_auth_error_impl,
 )
 from .helpers.update import (
-    is_poll_cycle_due as _is_poll_cycle_due_impl,
-)
-from .helpers.update import (
     normalize_device_list_payload as _normalize_device_list_impl,
 )
 from .helpers.update import (
     should_defer_empty_list as _should_defer_empty_list_impl,
 )
 
+_T = TypeVar("_T")
+
+
+def _latest(*stamps: Any) -> float | None:
+    """Return the latest finite stamp, or ``None`` without one."""
+    finite = [value for value in map(finite_or_none, stamps) if value is not None]
+    return max(finite) if finite else None
+
+
 _LOGGER = logging.getLogger(__name__)
+
+# How far a tracker's schedule hold must move later during a poll cycle before
+# the cycle skips the tracker at its turn. A predicted report block is computed
+# from two clocks and differs by microseconds between two readings; real moves
+# (a raised interval, an anchor moved by a report) are seconds or more.
+_HOLD_MOVE_TOLERANCE_S = 1.0
 
 
 # Iter-14 (Codex follow-up): re-auth-escalation classification SSOT.
@@ -198,6 +221,21 @@ _PUSH_NOT_READY_TIMEOUT_S = 15
 
 # Predictive polling buffer to avoid requesting data before it is available server-side
 _PREDICTION_BUFFER_S = 45
+
+
+class _LatestPollVerdicts(NamedTuple):
+    """The latest automatic answer of every tracker that may be asked now.
+
+    ``every_refused``: each of them was refused (rejected or not accepted) at
+    its latest request. ``rejected`` and ``not_accepted`` count them.
+    ``decrypted``: at least one of them decrypted a location at its latest
+    request.
+    """
+
+    every_refused: bool
+    rejected: int
+    not_accepted: int
+    decrypted: bool
 
 
 class PollingOperations(_MixinBase):
@@ -618,6 +656,7 @@ class PollingOperations(_MixinBase):
         self,
         cycle_decrypt_error: DecryptionError | None,
         cycle_had_successful_decrypt: bool,
+        sibling_decrypted: bool = False,
     ) -> bool:
         """Does a cycle's decrypt failure implicate the account-wide shared key?
 
@@ -637,6 +676,11 @@ class PollingOperations(_MixinBase):
           shared-key subclasses AND a plain identity-key derivation failure remain
           account-wide -- a sibling decrypting from cached owner/EIK material cannot
           refute them, so they keep their reauth prompt (the Codex finding class).
+        - ``sibling_decrypted``: a tracker that may be asked decrypted at its
+          latest request in an earlier cycle (``_book_latest_poll_verdicts``).
+          A wake-up often asks one tracker, so the sibling's proof is no longer
+          in the same cycle; it refutes the same device-local class and no
+          other.
         """
         if cycle_decrypt_error is None:
             return False
@@ -651,7 +695,7 @@ class PollingOperations(_MixinBase):
             # An owner-key version gap (issue #246) is per tracker and may be
             # permanent; a reauth cannot be proven to fix it. Never account-wide.
             return False
-        if not cycle_had_successful_decrypt:
+        if not (cycle_had_successful_decrypt or sibling_decrypted):
             return True
         return not self._is_device_local_decrypt_failure(cycle_decrypt_error)
 
@@ -662,6 +706,7 @@ class PollingOperations(_MixinBase):
         cycle_had_successful_decrypt: bool,
         cycle_had_stale_key: bool,
         cycle_had_owner_key_version_gap: bool = False,
+        sibling_decrypted: bool = False,
     ) -> bool:
         """Resolve a poll cycle's decrypt verdict and return whether to escalate.
 
@@ -699,7 +744,7 @@ class PollingOperations(_MixinBase):
         # predicate (which returns False for None) but keeps the predicate the
         # single source of truth for the account-wide DECISION.
         if cycle_decrypt_error is not None and self._decrypt_failure_is_account_wide(
-            cycle_decrypt_error, cycle_had_successful_decrypt
+            cycle_decrypt_error, cycle_had_successful_decrypt, sibling_decrypted
         ):
             # Account-wide failure: either NOT ONE device decrypted this cycle, OR
             # the failure is anything other than the device-local own-report class (a
@@ -714,13 +759,13 @@ class PollingOperations(_MixinBase):
         # Either a clean cycle, or a per-device decrypt failure that a sibling
         # success refutes as account-wide. Never escalate to reauth from here.
         if cycle_decrypt_error is not None:
-            # cycle_had_successful_decrypt is True here (guard above): a sibling
-            # proved the shared key works, so this failure is device-local. Log it
+            # A sibling proved the shared key works (guard above), in this cycle
+            # or at its latest request, so this failure is device-local. Log it
             # as a warning -- the account-wide escalation ERROR is reserved for the
             # genuinely account-wide path -- and leave the reauth budget untouched.
             _LOGGER.warning(
-                "Location decryption failed for a device this cycle while other "
-                "devices decrypted successfully; the account shared key is "
+                "Location decryption failed for a device while another device "
+                "decrypted successfully; the account shared key is "
                 "healthy, so no re-authentication is required. Details: %s",
                 cycle_decrypt_error,
             )
@@ -754,6 +799,7 @@ class PollingOperations(_MixinBase):
         cycle_failed: bool,
         last_exception: Exception | None,
         cycle_had_owner_key_version_gap: bool = False,
+        sibling_decrypted: bool = False,
     ) -> tuple[bool, Exception | None, ConfigEntryAuthFailed | None]:
         """Apply the cycle's decrypt verdict and reconcile the cycle-failure state.
 
@@ -780,6 +826,7 @@ class PollingOperations(_MixinBase):
             cycle_had_successful_decrypt=cycle_had_successful_decrypt,
             cycle_had_stale_key=cycle_had_stale_key,
             cycle_had_owner_key_version_gap=cycle_had_owner_key_version_gap,
+            sibling_decrypted=sibling_decrypted,
         ):
             reauth_exc = ConfigEntryAuthFailed(
                 "Location decryption keeps failing: the shared key "
@@ -789,7 +836,7 @@ class PollingOperations(_MixinBase):
             reauth_exc.reauth_code = ReauthReasonCode.DECRYPT_STALE_KEY
             return True, reauth_exc, reauth_exc
         if self._decrypt_failure_is_account_wide(
-            cycle_decrypt_error, cycle_had_successful_decrypt
+            cycle_decrypt_error, cycle_had_successful_decrypt, sibling_decrypted
         ):
             # Genuine account-wide decrypt failure below the reauth threshold: the
             # cycle failed to decrypt account data, so surface it on the coordinator
@@ -1043,13 +1090,20 @@ class PollingOperations(_MixinBase):
                 finally:
                     self._short_retry_cancel = None
 
+            # ``@callback``: Home Assistant runs a timer action without it in
+            # its executor, off the event loop.
+            @callback
             def _cb(_now: datetime) -> None:
-                # Clear handle and request a refresh (non-blocking)
+                # Clear handle and request a refresh (non-blocking). A refresh
+                # no longer starts a poll cycle, so the retry also arms the
+                # wake-up time; a cycle held back only by push readiness
+                # starts there.
                 self._short_retry_cancel = None
                 self._dispatch_async_request_refresh(
                     task_name=f"{DOMAIN}.short_retry_refresh",
                     log_context="short retry",
                 )
+                self._async_rearm_poll_wake()
 
             self._short_retry_cancel = async_call_later(
                 self.hass, max(0.0, float(delay_s)), _cb
@@ -1261,8 +1315,14 @@ class PollingOperations(_MixinBase):
             pass
 
     # -------------------- Poll timing prediction --------------------
-    def _get_predicted_poll_time(self) -> float | None:
-        """Predict the earliest next update time based on device histories.
+    def _get_predicted_poll_times(self) -> dict[str, float]:
+        """Predict the next update time of each tracker from its history.
+
+        The history holds only reports that came without our own request;
+        the answers of the poll cycle and the manual locate stay out of it.
+        Returns a wall-clock time per tracker id. A tracker with fewer than
+        two updates, or with intervals that scatter by more than 300 s, has
+        no prediction.
 
         The histories of ignored trackers and of trackers whose automatic
         location requests are switched off (#242) are skipped. Both sets are read
@@ -1273,10 +1333,10 @@ class PollingOperations(_MixinBase):
 
         history_store = getattr(self, "_device_update_history", None)
         if not history_store:
-            return None
+            return {}
 
         excluded = self._get_ignored_set()
-        predictions: list[float] = []
+        predictions: dict[str, float] = {}
 
         for dev_id, history in history_store.items():
             if dev_id in excluded or not self.is_automatic_polling_enabled(dev_id):
@@ -1292,12 +1352,33 @@ class PollingOperations(_MixinBase):
             if len(intervals) >= 2 and stdev(intervals) > 300:
                 continue
 
-            predictions.append(history[-1] + avg_interval)
+            predictions[dev_id] = history[-1] + avg_interval
 
+        return predictions
+
+    def _predicted_poll_blocks(self, now: float) -> dict[str, float]:
+        """Return the end of the prediction block of each tracker.
+
+        A tracker whose next report is predicted within its own interval
+        is not asked before ``_PREDICTION_BUFFER_S`` after the prediction:
+        the block waits for a report that comes by itself, which is likely
+        to answer what the request would ask. The
+        block holds back only that tracker. ``now`` is a reading of the
+        monotonic clock; the wall-clock prediction is moved onto it by its
+        distance from the present. A prediction in the past or beyond the
+        tracker's interval blocks nothing.
+        """
+        predictions = self._get_predicted_poll_times()
         if not predictions:
-            return None
-
-        return min(predictions)
+            return {}
+        wall_now = time.time()
+        blocks: dict[str, float] = {}
+        for dev_id, predicted in predictions.items():
+            time_until = predicted - wall_now
+            interval = float(self.effective_tracker_poll_interval(dev_id))
+            if 0 < time_until <= interval:
+                blocks[dev_id] = now + time_until + _PREDICTION_BUFFER_S
+        return blocks
 
     # -------------------- Push transport error handling --------------------
     def _note_push_transport_problem(self, cooldown_s: int = 90) -> None:
@@ -1317,10 +1398,19 @@ class PollingOperations(_MixinBase):
         )
 
     def force_poll_due(self) -> None:
-        """Force the next poll to be due immediately (no private access required externally)."""
-        effective_interval = max(self.location_poll_interval, self.min_poll_interval)
-        # Move the baseline back so that (now - _last_poll_mono) >= effective_interval
-        self._last_poll_mono = time.monotonic() - float(effective_interval)
+        """Make every tracker due at once (no private access required externally).
+
+        Every tracker runs on its own schedule: without an anchor it is due at
+        once and is anchored again at its next attempt. Three limits stay: the
+        floor after the last attempt, ``device_poll_delay`` after the end of
+        the last cycle (``_last_poll_mono`` is left as it is), and a phone row
+        without a canonical ID keeps its anchor, so it is not asked before its
+        class interval, as before the schedule per tracker.
+        """
+        anchors = self._poll_schedule_map("_poll_anchor_mono")
+        for dev_id in [d for d in anchors if not is_phone_id(d)]:
+            del anchors[dev_id]
+        self._async_rearm_poll_wake()
 
     # ---------------------------- HA Coordinator ----------------------------
     async def _async_update_data(self) -> list[dict[str, Any]]:
@@ -1562,8 +1652,8 @@ class PollingOperations(_MixinBase):
                 # This branch proves the ACCOUNT token; the counter counts the
                 # action RPC accepting that same token, and the two are not the
                 # same claim. Worse, they run on different clocks:
-                # `DEVICE_LIST_POLL_INTERVAL` is a fixed 300 s while the poll
-                # interval is an option between 60 s and 3600 s. Zeroing a
+                # `DEVICE_LIST_POLL_INTERVAL` is a fixed 300 s while each
+                # tracker's interval runs from 300 s to 86400 s. Zeroing a
                 # per-cycle counter from this cadence produced one of two errors
                 # at every ratio, both found in review and both pinned as tests
                 # now: at a long poll interval the refresh cleared the count
@@ -1627,36 +1717,15 @@ class PollingOperations(_MixinBase):
                     self._last_list_poll_mono = list_check_mono
                     fresh_list_ids = {dev["id"] for dev in filtered_devices}
 
-            # Presence TTL derives from the effective poll cadence
-            effective_interval = max(
-                self.location_poll_interval, self.min_poll_interval
+            # Presence is fed by the device list, pushes and manual locates,
+            # not by the poll cadence, so its lifetime follows the device
+            # list, which refreshes every DEVICE_LIST_POLL_INTERVAL seconds in
+            # every account. A long tracker interval must not keep a tracker
+            # that was removed at Google present for days.
+            self._presence_ttl_s = _calculate_presence_ttl_impl(
+                DEVICE_LIST_POLL_INTERVAL, 120
             )
-            self._presence_ttl_s = _calculate_presence_ttl_impl(effective_interval, 120)
             now_mono = time.monotonic()
-
-            predicted_target = self._get_predicted_poll_time()
-            predictive_due = False
-            predictive_block = False
-            if predicted_target is not None:
-                wall_now = time.time()
-                time_until = predicted_target - wall_now
-
-                if 0 < time_until <= effective_interval:
-                    delay = time_until + _PREDICTION_BUFFER_S
-                    _LOGGER.debug(
-                        "Predictive polling: update expected in %.1fs; scheduling retry in %.1fs (buffer=%ss)",
-                        time_until,
-                        delay,
-                        _PREDICTION_BUFFER_S,
-                    )
-                    self._schedule_short_retry(delay)
-                    predictive_block = True
-                elif time_until <= 0:
-                    _LOGGER.debug(
-                        "Predictive polling: update overdue by %.1fs; polling now if limits allow.",
-                        abs(time_until),
-                    )
-                    predictive_due = True
 
             # Cold-start guard: if the very first seen list is empty, treat it as transient
             if not filtered_devices and self._last_nonempty_wall == 0.0:
@@ -1807,6 +1876,13 @@ class PollingOperations(_MixinBase):
                 ):
                     devices_to_poll.append(dev)
 
+            # A tracker that is no longer pollable (switched off, ignored, gone)
+            # leaves the open auth round: it will not be asked, so it cannot end
+            # the round, and the empty answers of its siblings break the streak
+            # again, as they did when one cycle asked every tracker.
+            round_ids = getattr(self, "_transient_auth_round", None)
+            if isinstance(round_ids, set) and round_ids:
+                round_ids &= {dev["id"] for dev in devices_to_poll}
             if (
                 filtered_devices
                 and not devices_to_poll
@@ -1844,103 +1920,14 @@ class PollingOperations(_MixinBase):
                 self._consecutive_transient_auth_failures = 0
                 self._last_transient_auth_error = None
 
-            # Apply per-device poll cooldowns
-            if self._device_poll_cooldown_until and devices_to_poll:
-                devices_to_poll = [
-                    d
-                    for d in devices_to_poll
-                    if now_mono >= self._device_poll_cooldown_until.get(d["id"], 0.0)
-                ]
-
-            # Cold start detection: force immediate poll on first install when devices have no location data
-            is_cold_start = bool(
-                self._last_poll_mono == 0.0
-                and filtered_devices
-                and not any(
-                    self._device_location_data.get(dev["id"])
-                    for dev in filtered_devices
-                )
-            )
-
-            elapsed_since_poll = now_mono - self._last_poll_mono
-            hard_limit_passed = elapsed_since_poll >= self.min_poll_interval
-
-            # Use helper to determine if poll cycle is due
-            due = _is_poll_cycle_due_impl(
-                elapsed=elapsed_since_poll,
-                effective_interval=effective_interval,
-                predictive_block=predictive_block,
-                predictive_due=predictive_due,
-                hard_limit_passed=hard_limit_passed,
-                is_cold_start=is_cold_start,
-            )
-            if self._poll_cycle_teardown:
-                # Unload or stop is under way. The cancel helper can only cancel a
-                # task that exists; a refresh that was already past the cancel
-                # when it ran would otherwise create a fresh cycle here, against
-                # a cache about to close or a core about to stop.
-                _LOGGER.debug("Teardown in progress; not scheduling a poll cycle")
-            elif due and not self._is_polling and devices_to_poll:
-                force_poll = False
-                fcm_ready = self._is_fcm_ready_soft()
-                if not fcm_ready:
-                    # No baseline jump; schedule a short retry and escalate politely.
-                    self._note_fcm_deferral(now_mono)
-                    defer_started = self._fcm_defer_started_mono or 0.0
-                    if defer_started:
-                        elapsed = now_mono - defer_started
-                        if elapsed >= _PUSH_NOT_READY_TIMEOUT_S:
-                            force_poll = True
-                        else:
-                            self._schedule_short_retry(
-                                min(5.0, effective_interval / 2.0)
-                            )
-                    else:
-                        self._schedule_short_retry(min(5.0, effective_interval / 2.0))
-                elif self._fcm_defer_started_mono:
-                    self._clear_fcm_deferral()
-
-                if fcm_ready or force_poll:
-                    if force_poll:
-                        if not self._degraded_mode_warned:
-                            _LOGGER.warning(
-                                "Push transport unavailable for %ds; forcing poll cycle.",
-                                _PUSH_NOT_READY_TIMEOUT_S,
-                            )
-                        else:
-                            _LOGGER.debug(
-                                "Push transport still unavailable; forcing poll cycle.",
-                            )
-                        # Nudge FCM supervisor to retry connection sooner
-                        self._nudge_fcm_supervisor()
-                    _LOGGER.debug(
-                        "Scheduling background polling cycle (devices=%d, interval=%ds)",
-                        len(devices_to_poll),
-                        effective_interval,
-                    )
-                    # Sequential requests and inter-device delays must not hold
-                    # up HA startup. Keep the handle for our teardown cleanup;
-                    # entry-managed background tasks also cancel on unload.
-                    poll_cycle = self._async_start_poll_cycle(
-                        devices_to_poll, force=force_poll
-                    )
-                    if self.config_entry is not None:
-                        self._poll_cycle_task = (
-                            self.config_entry.async_create_background_task(
-                                self.hass, poll_cycle, name=f"{DOMAIN}.poll_cycle"
-                            )
-                        )
-                    else:
-                        self._poll_cycle_task = self.hass.async_create_background_task(
-                            poll_cycle, name=f"{DOMAIN}.poll_cycle"
-                        )
-            else:
-                _LOGGER.debug(
-                    "Poll not due (elapsed=%.1fs/%ss) or already running=%s",
-                    now_mono - self._last_poll_mono,
-                    effective_interval,
-                    self._is_polling,
-                )
+            # Automatic requests start only at the wake-up time of this
+            # account (``_async_on_poll_wake``), never in this tick: the tick
+            # keeps the device list, the presence and the snapshot. The
+            # candidates are kept here; the wake-up filters them again by the
+            # switch and the ignore list and picks the trackers due by their
+            # own schedule.
+            self._poll_candidates = devices_to_poll
+            self._async_rearm_poll_wake()
 
             # 4) Build data snapshot for devices visible to the user (ignore-filter applied)
             visible_devices = [
@@ -1959,14 +1946,9 @@ class PollingOperations(_MixinBase):
             self._store_subentry_snapshots(snapshot)
 
             _LOGGER.debug(
-                "Returning %d device entries; next poll in ~%ds",
+                "Returning %d device entries; wake-up armed=%s",
                 len(snapshot),
-                int(
-                    max(
-                        0,
-                        effective_interval - (time.monotonic() - self._last_poll_mono),
-                    )
-                ),
+                getattr(self, "_poll_wake_cancel", None) is not None,
             )
             return snapshot
 
@@ -2046,45 +2028,611 @@ class PollingOperations(_MixinBase):
             _LOGGER.debug("Failed to start reauth flow from poll cycle: %s", reauth_err)
 
     # ---------------------------- Polling Cycle -----------------------------
-    def _phone_auto_poll_wait_s(self, dev: Mapping[str, Any]) -> float | None:
-        """Seconds a phone row still has to wait for its next automatic request.
+    def _poll_schedule_map(self, name: str) -> dict[str, float]:
+        """Return the schedule mapping ``name``, created if missing.
 
-        Applies only to rows whose automatic request is the phone locate action
-        (``locate_route == "phone"``), that is a phone listed without a
-        canonical ID. A phone listed with one is asked like a tracker and,
-        like every other row, returns ``None`` and follows the cycle
-        unchanged. Such a phone is asked at most every
-        ``max(max(location_poll_interval, min_poll_interval),
-        PHONE_MIN_AUTO_POLL_INTERVAL_S)`` seconds, measured from the POST stamp
-        in ``_locate_requested_mono``. A manual "Locate now" writes the same
-        stamp and therefore moves the next automatic request too. Without a
-        stamp (first cycle after a restart, the stamp lives in memory only) the
-        phone is due; one request per restart is accepted.
-
-        The baseline of the cycle (``_last_poll_mono``) is set at the END of a
-        cycle, so the stamp of the previous request is always at least one
-        account interval old when the next cycle starts: an account interval at
-        or above the floor is never stretched by this check.
-
-        Returns:
-            ``None`` when the row is due (or not a phone row), else the seconds
-            left until it is.
+        Created lazily for coordinators built via ``__new__`` in tests.
         """
-        if dev.get("locate_route") != "phone":
-            return None
-        stamps = getattr(self, "_locate_requested_mono", None)
-        if not isinstance(stamps, Mapping):
-            return None
-        last = stamps.get(dev.get("id"))
-        if not isinstance(last, (int, float)):
-            return None
-        interval = max(
-            int(self.location_poll_interval),
-            int(self.min_poll_interval),
-            PHONE_MIN_AUTO_POLL_INTERVAL_S,
+        mapping = getattr(self, name, None)
+        if not isinstance(mapping, dict):
+            mapping = {}
+            setattr(self, name, mapping)
+        return mapping
+
+    def _poll_candidate_schedules(
+        self, devices: list[dict[str, Any]], now: float, *, with_floor: bool = True
+    ) -> tuple[dict[str, dict[str, Any]], list[PollCandidate]]:
+        """Return the rows by id and the schedule of each device, in order.
+
+        A device listed twice is kept once, at its first position. With
+        ``with_floor=False`` the floor after the last attempt is left out.
+        """
+        anchors = self._poll_schedule_map("_poll_anchor_mono")
+        last_sent = self._poll_schedule_map("_poll_last_sent_mono")
+        # The floor runs from every POST stamp, a manual one included, as in
+        # ``_floor_blocks``; else a manual locate that brought no fix left its
+        # tracker due and the wake-up started empty cycles until the floor
+        # ended.
+        post_stamps = getattr(self, "_locate_requested_mono", None) or {}
+        blocks = self._predicted_poll_blocks(now)
+        by_id: dict[str, dict[str, Any]] = {}
+        candidates: list[PollCandidate] = []
+        for dev in devices:
+            dev_id = dev["id"]
+            if dev_id in by_id:
+                continue
+            by_id[dev_id] = dev
+            candidates.append(
+                PollCandidate(
+                    device_id=dev_id,
+                    anchor=anchors.get(dev_id),
+                    interval=float(self.effective_tracker_poll_interval(dev_id)),
+                    last_sent=(
+                        _latest(last_sent.get(dev_id), post_stamps.get(dev_id))
+                        if with_floor
+                        else None
+                    ),
+                    # The same floor the guarded request checks, so a tracker
+                    # within it is never due and no empty cycle is woken.
+                    floor=float(self.tracker_request_floor_s()) if with_floor else 0.0,
+                    blocked_until=blocks.get(dev_id),
+                    offset=self._poll_start_offset(),
+                    started=finite_or_none(
+                        getattr(self, "_poll_schedule_started_mono", None)
+                    ),
+                )
+            )
+        return by_id, candidates
+
+    def _poll_schedule_holds(
+        self, devices: list[dict[str, Any]], now: float
+    ) -> dict[str, float]:
+        """Return when each device's schedule lets it be asked, floor left out.
+
+        The same terms as ``_poll_candidate_schedules`` (due time, start term,
+        predicted block) without the floor after the last attempt: the poll
+        cycle compares this value at a tracker's turn with its value at the
+        start of the cycle, and the floor has its own check in the guarded
+        request.
+        """
+        _by_id, candidates = self._poll_candidate_schedules(
+            devices, now, with_floor=False
         )
-        remaining = float(interval) - (time.monotonic() - float(last))
-        return remaining if remaining > 0 else None
+        return {
+            candidate.device_id: candidate.eligible_at() for candidate in candidates
+        }
+
+    def _poll_start_offset(self) -> float:
+        """Return the start offset of this account in seconds, 0.0 without one."""
+        return finite_or_none(getattr(self, "_poll_start_offset_s", 0.0)) or 0.0
+
+    def _live_poll_candidates(self) -> list[dict[str, Any]]:
+        """Return the stored candidates still enabled and not ignored now.
+
+        The tick stores the candidates; a switch turned off or a device added
+        to the ignore list since then takes effect at once, not at the next
+        tick.
+        """
+        stored = getattr(self, "_poll_candidates", None) or []
+        if not stored:
+            return []
+        ignored = self._get_ignored_set()
+        return [
+            dev
+            for dev in stored
+            if dev.get("id") not in ignored
+            and self.is_automatic_polling_enabled(dev["id"])
+        ]
+
+    def _poll_wake_target(self, now: float) -> float | None:
+        """Return the next wake-up time on the monotonic clock, or ``None``.
+
+        The earliest moment any candidate may be asked, never before ``now``
+        and never sooner than ``device_poll_delay`` after the end of the last
+        cycle.
+        """
+        _by_id, candidates = self._poll_candidate_schedules(
+            self._live_poll_candidates(), now
+        )
+        # ``None`` without any candidate; the schedules skip only duplicates.
+        # A tracker whose device lock is held (a manual locate runs) is not
+        # due: the locate arms the wake-up again when it ends.
+        candidates = [
+            cand
+            for cand in candidates
+            if not self._get_device_lock(cand.device_id).locked()
+        ]
+        earliest = next_wake_at(candidates)
+        if earliest is None:
+            return None
+        wake_at = max(now, earliest)
+        last_end = finite_or_none(getattr(self, "_last_poll_mono", None))
+        if last_end:
+            wake_at = max(wake_at, last_end + float(self.device_poll_delay))
+        return wake_at
+
+    def _cancel_poll_wake(self) -> None:
+        """Remove a pending wake-up timer, if any."""
+        cancel = getattr(self, "_poll_wake_cancel", None)
+        self._poll_wake_cancel = None
+        if cancel is not None:
+            try:
+                cancel()
+            except Exception as err:  # noqa: BLE001 - a stale remover must not raise here
+                _LOGGER.debug(
+                    "Ignoring a failed poll wake-up remover: %s",
+                    describe_exception(err),
+                )
+
+    def _arm_poll_wake(self, delay: float) -> None:
+        """Arm the wake-up ``delay`` seconds from now, replacing a pending one.
+
+        The schedule runs on ``time.monotonic``; the timer takes the distance,
+        not a time of the event loop. ``_poll_call_later`` replaces
+        ``async_call_later`` in tests.
+        """
+        self._cancel_poll_wake()
+        call_later = getattr(self, "_poll_call_later", None) or async_call_later
+        self._poll_wake_cancel = call_later(
+            self.hass, max(0.0, float(delay)), self._async_on_poll_wake
+        )
+
+    def _async_rearm_poll_wake(self) -> None:
+        """Arm the wake-up time of this account after any change of state.
+
+        Runs on the event loop, like every caller.
+
+        Called after the tick, at the end of a cycle, after a push or manual
+        locate moved an anchor, after a change of a tracker's interval or
+        switch, after ``purge_device`` and ``force_poll_due``. Arms nothing
+        while the entry is torn down, while polling is disabled in the entry's
+        system options, or when no candidate is left.
+        """
+        self._cancel_poll_wake()
+        if getattr(self, "_poll_cycle_teardown", False):
+            return
+        entry = getattr(self, "config_entry", None)
+        if entry is not None and getattr(entry, "pref_disable_polling", False) is True:
+            return
+        now_mono = time.monotonic()
+        # The schedule starts with the first wake-up that has a candidate, not
+        # in the constructor: the setup may take longer than the start offset,
+        # and a start already past would leave the offset without effect.
+        stamp_start = getattr(self, "_poll_schedule_started_mono", None) is None
+        if stamp_start:
+            self._poll_schedule_started_mono = now_mono
+        wake_at = self._poll_wake_target(now_mono)
+        if wake_at is None:
+            if stamp_start:
+                self._poll_schedule_started_mono = None
+            return
+        self._arm_poll_wake(wake_at - now_mono)
+
+    # ``@callback``: Home Assistant runs a timer action without it in its
+    # executor, off the event loop (``get_hassjob_callable_job_type``).
+    @callback
+    def _async_on_poll_wake(self, _now: Any = None) -> None:
+        """Start the poll cycle for the trackers due now; the only start.
+
+        A wake-up during a cycle does nothing: the end of the cycle arms the
+        next one. While push transport is not ready the wake-up comes back
+        after ``min(5, interval / 2)`` seconds and forces the cycle after
+        ``_PUSH_NOT_READY_TIMEOUT_S``.
+        """
+        self._poll_wake_cancel = None
+        if getattr(self, "_poll_cycle_teardown", False) or self._is_polling:
+            return
+        running = getattr(self, "_poll_cycle_task", None)
+        if running is not None and not running.done():
+            return
+        now_mono = time.monotonic()
+        live = self._live_poll_candidates()
+        due = self._order_due_poll_devices(live, now_mono) if live else []
+        if not due:
+            self._async_rearm_poll_wake()
+            return
+        effective_interval = max(self.location_poll_interval, self.min_poll_interval)
+        force_poll = False
+        if not self._is_fcm_ready_soft():
+            # No anchor moves; come back shortly and escalate politely.
+            self._note_fcm_deferral(now_mono)
+            defer_started = self._fcm_defer_started_mono or 0.0
+            if defer_started and now_mono - defer_started >= _PUSH_NOT_READY_TIMEOUT_S:
+                force_poll = True
+            else:
+                self._arm_poll_wake(min(5.0, effective_interval / 2.0))
+                return
+        elif self._fcm_defer_started_mono:
+            self._clear_fcm_deferral()
+
+        if force_poll:
+            if not self._degraded_mode_warned:
+                _LOGGER.warning(
+                    "Push transport unavailable for %ds; forcing poll cycle.",
+                    _PUSH_NOT_READY_TIMEOUT_S,
+                )
+            else:
+                _LOGGER.debug(
+                    "Push transport still unavailable; forcing poll cycle.",
+                )
+            # Nudge FCM supervisor to retry connection sooner
+            self._nudge_fcm_supervisor()
+        _LOGGER.debug("Scheduling background polling cycle (devices=%d)", len(due))
+        # Sequential requests and inter-device delays must not hold up HA
+        # startup. Keep the handle for our teardown cleanup; entry-managed
+        # background tasks also cancel on unload.
+        poll_cycle = self._async_start_poll_cycle(due, force=force_poll)
+        if self.config_entry is not None:
+            self._poll_cycle_task = self.config_entry.async_create_background_task(
+                self.hass, poll_cycle, name=f"{DOMAIN}.poll_cycle"
+            )
+        else:
+            self._poll_cycle_task = self.hass.async_create_background_task(
+                poll_cycle, name=f"{DOMAIN}.poll_cycle"
+            )
+
+    def poll_schedule_diagnostics(self) -> dict[str, Any]:
+        """Return the wake-up and the schedule of each candidate, without ids.
+
+        ``trackers`` follows the order of the candidates: seconds until each
+        may be asked and the last measured distance between two attempts.
+        """
+        now_mono = time.monotonic()
+        wake_at = self._poll_wake_target(now_mono)
+        _by_id, candidates = self._poll_candidate_schedules(
+            self._live_poll_candidates(), now_mono
+        )
+        gaps = self._poll_schedule_map("_poll_last_gap_s")
+
+        def _seconds(value: float | None) -> float | None:
+            if value is None or not math.isfinite(value):
+                return 0.0 if value is not None and value < 0 else None
+            return round(max(0.0, value), 1)
+
+        last_cycle = finite_or_none(self.get_last_poll_duration_seconds())
+        return {
+            "next_wake_in_s": None if wake_at is None else _seconds(wake_at - now_mono),
+            "wake_armed": getattr(self, "_poll_wake_cancel", None) is not None,
+            "start_offset_s": round(self._poll_start_offset(), 1),
+            "last_cycle_s": None if last_cycle is None else round(last_cycle, 1),
+            "trackers": [
+                {
+                    "due_in_s": _seconds(candidate.eligible_at() - now_mono),
+                    "last_gap_s": _seconds(gaps.get(candidate.device_id)),
+                }
+                for candidate in candidates
+            ],
+        }
+
+    def _extend_transient_auth_round(self, rejecting_ids: set[str]) -> bool:
+        """Add ``rejecting_ids`` to the open round; False if a new round starts.
+
+        A cycle asks only the trackers due at its wake-up, often one. Raising
+        the streak per cycle would make three trackers rejected one after the
+        other worth three cycles, and an expired login would escalate within
+        minutes instead of after three requests of the same tracker. A round
+        therefore ends when a tracker that was already rejected in it is
+        rejected again; a cycle whose trackers are all new to the round only
+        joins it. With no streak (it was cleared) or no open round, every
+        rejection starts one. For one tracker, or for trackers asked in the
+        same cycle, a round is a cycle as before.
+        """
+        current = getattr(self, "_transient_auth_round", None)
+        if (
+            not isinstance(current, set)
+            or not current
+            or self._consecutive_transient_auth_failures <= 0
+            or current & rejecting_ids
+        ):
+            return False
+        current |= rejecting_ids
+        _LOGGER.debug(
+            "Poll cycle booked a credential rejection into the open round "
+            "(%d tracker(s) so far).",
+            len(current),
+        )
+        return True
+
+    def _weak_accept_breaks_round(self, weak_accept_ids: set[str]) -> bool:
+        """Return True if empty answers of ``weak_accept_ids`` break the streak.
+
+        With no open round every accepted request breaks it, as before the
+        rounds; with an open round only an answer of a tracker in it does
+        (``_extend_transient_auth_round``). Read through ``getattr`` like the
+        other round sites, so a coordinator without the field counts as one
+        without an open round.
+        """
+        current = getattr(self, "_transient_auth_round", None)
+        if not isinstance(current, set) or not current:
+            return True
+        return bool(current & weak_accept_ids)
+
+    def _book_latest_poll_verdicts(
+        self,
+        *,
+        asked_ids: set[str],
+        rejected_ids: set[str],
+        not_accepted_ids: set[str],
+        decrypted_ids: set[str],
+    ) -> _LatestPollVerdicts:
+        """Book each asked tracker's answer; judge the account on the latest ones.
+
+        A wake-up asks only the trackers due then, often one, so a cycle is no
+        longer the account. The account-wide verdicts after the loop (every
+        request refused, none accepted, no location decrypted) therefore read
+        the latest answer of every tracker that may be asked automatically:
+        the stored candidates still switched on and not ignored, plus the ones
+        this cycle asked (they were due). An asked tracker books
+        ``rejected``, ``not_accepted`` or ``decrypted``; any other outcome (an
+        empty answer, a timeout, a failed decryption) removes its entry. A
+        tracker not asked keeps its entry, one that may no longer be asked
+        loses it, and one never asked has none, so the refusal verdict waits
+        until each tracker has answered. When every tracker is asked in one
+        cycle, this is the cycle's own verdict, as before. Read through
+        ``getattr`` like the auth round, for coordinators built without
+        ``__init__``.
+        """
+        latest = getattr(self, "_poll_latest_verdicts", None)
+        if not isinstance(latest, dict):
+            latest = {}
+            self._poll_latest_verdicts = latest
+        for dev_id in asked_ids:
+            if dev_id in rejected_ids:
+                latest[dev_id] = "rejected"
+            elif dev_id in not_accepted_ids:
+                latest[dev_id] = "not_accepted"
+            elif dev_id in decrypted_ids:
+                latest[dev_id] = "decrypted"
+            else:
+                latest.pop(dev_id, None)
+        ignored = self._get_ignored_set()
+        eligible = {dev["id"] for dev in self._live_poll_candidates()}
+        eligible |= {
+            dev_id
+            for dev_id in asked_ids
+            if dev_id not in ignored and self.is_automatic_polling_enabled(dev_id)
+        }
+        for gone in set(latest) - eligible:
+            del latest[gone]
+        answers = [latest.get(dev_id) for dev_id in eligible]
+        rejected = answers.count("rejected")
+        not_accepted = answers.count("not_accepted")
+        return _LatestPollVerdicts(
+            every_refused=bool(eligible) and rejected + not_accepted == len(eligible),
+            rejected=rejected,
+            not_accepted=not_accepted,
+            decrypted="decrypted" in answers,
+        )
+
+    def next_automatic_poll_utc(self, device_id: str) -> datetime | None:
+        """Return when ``device_id`` may next be asked automatically, in UTC.
+
+        The time comes from the schedule the wake-up uses
+        (``_poll_candidate_schedules``), moved from the monotonic clock onto
+        the wall clock; a tracker without a schedule is due now. ``None`` while
+        automatic polling is off for the tracker or it is ignored.
+        """
+        if device_id in self._get_ignored_set():
+            return None
+        if not self.is_automatic_polling_enabled(device_id):
+            return None
+        now_mono = time.monotonic()
+        _by_id, candidates = self._poll_candidate_schedules(
+            [{"id": device_id}], now_mono
+        )
+        wait_s = max(0.0, candidates[0].eligible_at() - now_mono)
+        return datetime.fromtimestamp(time.time() + wait_s, tz=UTC)
+
+    def last_automatic_poll_gap_s(self, device_id: str) -> float | None:
+        """Return the last measured distance between two attempts of ``device_id``."""
+        return finite_or_none(
+            self._poll_schedule_map("_poll_last_gap_s").get(device_id)
+        )
+
+    def _order_due_poll_devices(
+        self, devices: list[dict[str, Any]], now: float
+    ) -> list[dict[str, Any]]:
+        """Return the devices that are due at ``now``, in due order.
+
+        Each device runs on its own schedule
+        (``coordinator/helpers/poll_schedule.py``): due one interval
+        (``effective_tracker_poll_interval``) after its anchor, never sooner
+        than ``tracker_request_floor_s()`` after its last attempt, and not before the
+        block from its predicted report ends (``_predicted_poll_blocks``). A
+        device without an anchor is due at once. Equal due times keep the
+        order of ``devices``.
+
+        A manual locate writes no cooldown: after it the new anchor and the
+        floor keep the distance.
+        """
+        by_id, candidates = self._poll_candidate_schedules(devices, now)
+        return [by_id[dev_id] for dev_id in order_due_devices(candidates, now)]
+
+    async def _async_guarded_request(
+        self,
+        device_id: str,
+        call: Callable[[], Awaitable[_T]],
+        *,
+        outer_timeout: float | None,
+        press: bool = False,
+    ) -> _T | RequestSkipped:
+        """Send one location request for ``device_id`` unless the floor forbids it.
+
+        The caller holds the device lock and wraps this call in
+        ``stamp_on_dispatch``. Under the lock and right before the request the
+        floor is checked once more (for a button press: the release time), so
+        a manual locate that ended in the pause before this tracker is not
+        followed by a second request. The ``finally`` only plans the release
+        of the locate button; notifying listeners and arming the wake-up
+        belong to the caller, after the lock is released.
+        """
+        assert self._get_device_lock(device_id).locked()
+        before = finite_or_none(
+            (getattr(self, "_locate_requested_mono", None) or {}).get(device_id)
+        )
+        try:
+            if not press:
+                if self._floor_blocks(device_id):
+                    return REQUEST_SKIPPED_FLOOR
+            elif self._press_blocks(device_id):
+                return REQUEST_SKIPPED_FLOOR
+            if outer_timeout is None:
+                return await call()
+            return await asyncio.wait_for(call(), timeout=outer_timeout)
+        finally:
+            self._schedule_button_release(device_id, before)
+
+    def _schedule_button_release(self, device_id: str, before: float | None) -> None:
+        """Plan the release of the locate button after a request with a POST stamp."""
+        if getattr(self, "_poll_cycle_teardown", False):
+            return
+        after = finite_or_none(
+            (getattr(self, "_locate_requested_mono", None) or {}).get(device_id)
+        )
+        if after is None or after == before:
+            return
+        self._arm_button_release(device_id)
+
+    def _arm_button_release(self, device_id: str) -> None:
+        """Arm one release timer for ``device_id``, replacing an older one."""
+        release_at = self._locate_release_at(device_id)
+        if release_at is None:
+            return
+        handles = getattr(self, "_button_release_cancel", None)
+        if handles is None:
+            handles = {}
+            self._button_release_cancel = handles
+        old = handles.pop(device_id, None)
+        if old is not None:
+            try:
+                old()
+            except Exception as err:  # noqa: BLE001 - a stale remover must not raise here
+                _LOGGER.debug(
+                    "Ignoring a failed button release remover: %s",
+                    describe_exception(err),
+                )
+        # Own seam, apart from ``_poll_call_later``: a test that records the
+        # wake-up keeps one timer and must not see the release timers.
+        call_later = getattr(self, "_release_call_later", None) or async_call_later
+        handle = call_later(
+            self.hass,
+            max(0.0, release_at - time.monotonic()),
+            functools.partial(self._async_on_button_release, device_id),
+        )
+        # The test stub of ``async_call_later`` returns ``None``.
+        if handle is not None:
+            handles[device_id] = handle
+
+    # ``@callback``: Home Assistant runs a timer action without it in its
+    # executor, off the event loop.
+    @callback
+    def _async_on_button_release(self, device_id: str, _now: Any = None) -> None:
+        """Notify listeners when the locate button of ``device_id`` is free again.
+
+        A report that arrived after the request can move the release time
+        later; then the timer is armed once more.
+        """
+        handles = getattr(self, "_button_release_cancel", None) or {}
+        handles.pop(device_id, None)
+        self.async_update_listeners()
+        if getattr(self, "_poll_cycle_teardown", False):
+            return
+        release_at = self._locate_release_at(device_id)
+        if release_at is not None and release_at > time.monotonic():
+            self._arm_button_release(device_id)
+
+    def _advance_poll_schedule(self, dev_id: str, prev: float | None) -> None:
+        """Move the schedule of ``dev_id`` to the attempt that just ended.
+
+        ``prev`` is the POST stamp read before the attempt. A new stamp means
+        the request left the host, and its moment is the attempt time; without
+        one (the attempt stopped before its POST, or was refused before it) the
+        attempt time is now. Either way the schedule moves: a tracker that
+        keeps failing is retried once per interval, not at every cycle.
+        ``_poll_last_sent_mono`` holds the attempt time, not a POST stamp.
+        """
+        stamps = getattr(self, "_locate_requested_mono", None) or {}
+        sent = finite_or_none(stamps.get(dev_id))
+        sent_at = sent if sent is not None and sent != prev else time.monotonic()
+        interval = float(self.effective_tracker_poll_interval(dev_id))
+        anchors = self._poll_schedule_map("_poll_anchor_mono")
+        last_sent = self._poll_schedule_map("_poll_last_sent_mono")
+        anchors[dev_id] = advance_anchor(
+            anchors.get(dev_id), sent_at, interval, self._poll_start_offset()
+        )
+        previous = finite_or_none(last_sent.get(dev_id))
+        if previous is not None:
+            self._poll_schedule_map("_poll_last_gap_s")[dev_id] = sent_at - previous
+        last_sent[dev_id] = sent_at
+
+    def _reanchor_poll_schedule(self, dev_id: str, at: float) -> None:
+        """Anchor the schedule of ``dev_id`` on a location report at ``at``.
+
+        A report (a push that carries a location, a successful manual
+        locate) answers what the next automatic request would ask, so the
+        next one is due one interval after the report. Only the anchor
+        moves: the time of the last attempt, from which the floor counts,
+        stays, because a report is not an attempt of the cycle. ``at`` is a
+        reading of the monotonic clock. The caller stores the anchors
+        (``_persist_poll_anchors``) once it has anchored every tracker of
+        the report.
+        """
+        interval = float(self.effective_tracker_poll_interval(dev_id))
+        anchors = self._poll_schedule_map("_poll_anchor_mono")
+        anchors[dev_id] = advance_anchor(
+            anchors.get(dev_id), at, interval, self._poll_start_offset()
+        )
+
+    def _persist_poll_anchors(self) -> None:
+        """Store the anchor of each tracker for the next start.
+
+        The monotonic clock starts again at boot, so each anchor is stored as a
+        wall-clock epoch: ``now_wall - (now_mono - anchor)``. The write runs as
+        a task of its own; this method never waits for the cache and never
+        raises, because it is called from the ``finally`` of the poll cycle.
+        """
+        try:
+            now_mono = time.monotonic()
+            now_wall = time.time()
+            record = {
+                dev_id: now_wall - (now_mono - anchor)
+                for dev_id, anchor in self._poll_schedule_map(
+                    "_poll_anchor_mono"
+                ).items()
+                if finite_or_none(anchor) is not None
+            }
+            create_task = getattr(
+                self.hass, "async_create_background_task", self.hass.async_create_task
+            )
+            save = self._async_save_poll_anchors(record)
+            try:
+                try:
+                    create_task(save, name=f"{DOMAIN}.save_poll_anchors")
+                except TypeError:
+                    # A scheduler may take only the coroutine (test doubles of
+                    # ``async_create_task``); hand it over without the name.
+                    create_task(save)
+            except BaseException:
+                # Nothing took the coroutine: close it, so it is not left
+                # behind un-awaited.
+                save.close()
+                raise
+        except Exception as err:  # noqa: BLE001 - must not break the cycle end
+            _LOGGER.debug(
+                "Failed to schedule saving poll anchors: %s", describe_exception(err)
+            )
+
+    async def _async_save_poll_anchors(self, record: dict[str, float]) -> None:
+        """Write the anchors built by ``_persist_poll_anchors`` to the cache."""
+        cache = getattr(self, "_cache", None)
+        if cache is None:
+            return
+        try:
+            await cache.async_set_cached_value("poll_anchor_at", record)
+        except Exception as err:  # noqa: BLE001 - a failed write keeps the old record
+            _LOGGER.debug(
+                "Failed to save poll anchors to cache: %s", describe_exception(err)
+            )
 
     async def _async_start_poll_cycle(
         self,
@@ -2238,6 +2786,17 @@ class PollingOperations(_MixinBase):
                 # never asked, so the post-loop guards judge the cycle on the
                 # trackers that were: ``len(devices)`` minus these.
                 cycle_skipped_devices = 0
+                # The same trackers by id, so the asked ones can be told apart
+                # from them after the loop (``_book_latest_poll_verdicts``).
+                cycle_skipped_ids: set[str] = set()
+                # The trackers refused, not accepted or decrypted this cycle,
+                # booked per tracker after the loop.
+                cycle_rejected_ids: set[str] = set()
+                cycle_unaccepted_ids: set[str] = set()
+                cycle_decrypted_ids: set[str] = set()
+                # Monotonic time of the last POST of this cycle; the pause
+                # between two trackers is measured from it.
+                cycle_last_post_mono: float | None = None
                 # True once ANY device in this cycle booked a transient auth
                 # failure. A cycle that books none zeroes
                 # `_consecutive_transient_auth_failures` after the loop: that is
@@ -2278,6 +2837,15 @@ class PollingOperations(_MixinBase):
                 # See the timeout branch below for why a rejection cannot simply
                 # be overwritten.
                 independent_error: Exception | None = None
+                # Trackers that booked a rejection in this cycle; the verdict
+                # after the loop compares them with the current round.
+                cycle_rejecting_ids: set[str] = set()
+                # Trackers whose request was accepted without content. Such an
+                # answer breaks the streak only for a tracker of the open round.
+                cycle_weak_accept_ids: set[str] = set()
+                # Each tracker's schedule hold when the cycle starts; at its
+                # turn a hold that moved later is a reason to skip it.
+                planned_holds = self._poll_schedule_holds(devices, time.monotonic())
                 for idx, dev in enumerate(devices):
                     dev_id = dev["id"]
                     dev_name = dev.get("name", dev_id)
@@ -2292,22 +2860,71 @@ class PollingOperations(_MixinBase):
                             len(devices),
                         )
                         cycle_skipped_devices += 1
+                        cycle_skipped_ids.add(dev_id)
                         continue
-                    # Phones listed without a canonical ID have their own floor.
-                    # The id is class (b) and may be logged; the name stays out
-                    # of this line like in the AUTOMATIC_POLLING_CHANGE line.
-                    phone_wait_s = self._phone_auto_poll_wait_s(dev)
-                    if phone_wait_s is not None:
+                    # The pause between two trackers comes at the turn of the
+                    # next one and follows the last POST of this cycle: a
+                    # tracker that sent nothing adds none, an empty answer
+                    # after a POST still gets one.
+                    if cycle_last_post_mono is not None:
+                        pause_s = (
+                            cycle_last_post_mono
+                            + self.device_poll_delay
+                            - time.monotonic()
+                        )
+                        if pause_s > 0:
+                            await asyncio.sleep(pause_s)
+                    # The list was chosen at the wake-up; every await since
+                    # (the pause, earlier trackers' requests) may have changed
+                    # this tracker's switch or schedule: a longer interval, a
+                    # push that moved its anchor, a predicted report. Read
+                    # both live at its turn and skip it without touching its
+                    # anchor when it may no longer be asked. The floor is not
+                    # part of this check: the guarded request below checks it.
+                    # No await between this check and taking the lock below.
+                    if not self.is_automatic_polling_enabled(dev_id):
                         _LOGGER.debug(
-                            "Sequential poll: skipping phone %s (%d/%d), next "
-                            "automatic request in %.0fs (floor %ds)",
-                            dev_id,
+                            "Sequential poll: skipping %s (%d/%d), automatic "
+                            "location requests were switched off during the cycle",
+                            dev_name,
                             idx + 1,
                             len(devices),
-                            phone_wait_s,
-                            PHONE_MIN_AUTO_POLL_INTERVAL_S,
                         )
                         cycle_skipped_devices += 1
+                        cycle_skipped_ids.add(dev_id)
+                        continue
+                    turn_mono = time.monotonic()
+                    hold_now = self._poll_schedule_holds([dev], turn_mono).get(
+                        dev_id, -math.inf
+                    )
+                    if (
+                        hold_now > turn_mono
+                        and hold_now
+                        > planned_holds.get(dev_id, -math.inf) + _HOLD_MOVE_TOLERANCE_S
+                    ):
+                        _LOGGER.debug(
+                            "Sequential poll: skipping %s (%d/%d), no longer "
+                            "due under its current schedule",
+                            dev_name,
+                            idx + 1,
+                            len(devices),
+                        )
+                        cycle_skipped_devices += 1
+                        cycle_skipped_ids.add(dev_id)
+                        continue
+                    # A manual locate of this tracker holds its device lock:
+                    # skip the tracker instead of waiting behind it.
+                    lock = self._get_device_lock(dev_id)
+                    if lock.locked():
+                        _LOGGER.debug(
+                            "Sequential poll: skipping %s (%d/%d), a manual "
+                            "locate of it is running",
+                            dev_name,
+                            idx + 1,
+                            len(devices),
+                        )
+                        cycle_skipped_devices += 1
+                        cycle_skipped_ids.add(dev_id)
                         continue
                     _LOGGER.debug(
                         "Sequential poll: requesting location for %s (%d/%d)",
@@ -2316,856 +2933,967 @@ class PollingOperations(_MixinBase):
                         len(devices),
                     )
 
+                    # POST stamp before the attempt; the ``finally`` below moves
+                    # the schedule from it, whatever the outcome.
+                    prev_post_stamp = finite_or_none(
+                        (getattr(self, "_locate_requested_mono", None) or {}).get(
+                            dev_id
+                        )
+                    )
+                    floor_skipped = False
                     try:
-                        # Protect API awaitable with an outer guard that is
-                        # strictly larger than the inner FCM wait
-                        # (LOCATION_REQUEST_TIMEOUT_S, see
-                        # NovaApi/.../location_request.py). Equal nested budgets
-                        # make this outer guard win the race and raise a spurious
-                        # TimeoutError before the inner request can return its
-                        # clean empty result (Nygard: stagger nested timeouts).
-                        # The transport stamps the device immediately before it
-                        # POSTs the request (helpers/locate_clock.py): an attempt
-                        # cut off or failing in its push or token phase leaves
-                        # no stamp. The observer is a context variable, and
-                        # ``wait_for`` awaits the call in this task (Python 3.12
-                        # and later), so it reaches the request. Created lazily
-                        # for coordinators built without __init__.
-                        self._locate_requested_mono = ensure_locate_stamps(
-                            getattr(self, "_locate_requested_mono", None)
-                        )
-                        # The same POST counts the request as automatic (#242).
-                        self._locate_request_counts = ensure_locate_counts(
-                            getattr(self, "_locate_request_counts", None)
-                        )
-                        with stamp_on_dispatch(
-                            self._locate_requested_mono,
-                            dev_id,
-                            counts=self._locate_request_counts,
-                            kind="auto",
-                        ):
-                            location = await asyncio.wait_for(
-                                self.api.async_get_device_location(dev_id, dev_name),
-                                timeout=POLL_DEVICE_OUTER_TIMEOUT_S,
-                            )
-
-                        if not location:
-                            # Expected for BLE tags with no reporter nearby: the
-                            # inner FCM wait returns an empty result rather than
-                            # raising. This is a healthy idle outcome, not a fault:
-                            # DEBUG per poll, INFO once for a device that stays
-                            # silent (see _note_empty_location_result).
-                            self._note_empty_location_result(dev_id, dev_name)
-                            self._log_idle_poll_diagnostics(
-                                dev_id, dev_name, source="empty-result"
-                            )
-                            # Weak evidence, and deliberately only counted as
-                            # such: the request was accepted, which is not the
-                            # same as the credentials being proven. It breaks a
-                            # streak of rejections; it does not clear the auth
-                            # state, and it does not zero the counter here.
-                            cycle_accepted_requests += 1
-                            continue
-
-                        self._note_location_content(dev_id, dev_name)
-
-                        # A location WITH content, and only that, proves on this
-                        # path that the credentials worked -- the same rule the
-                        # sound handlers state at their own sites ("only an
-                        # ACCEPTED submission proves the credentials worked").
-                        # An empty return proves only that nothing raised.
-                        #
-                        # The guard above therefore runs FIRST. It used not to,
-                        # and that was the defect: an empty dict is WEAK evidence
-                        # that the request was accepted, not proof of it. The 5xx,
-                        # the 429, the network error and the failed FCM
-                        # registration raise LocationRequestNotAcceptedError today
-                        # instead of flattening into {}, but four pre-accept
-                        # failures still arrive here as an empty dict (an
-                        # unregistered FCM receiver provider, a provider returning
-                        # None, a missing token cache, and a failure binding the
-                        # lazily imported decrypt / eid-info modules), because they
-                        # are raised before the handler that would convert them.
-                        #
-                        # The cost of getting this wrong is not cosmetic. The
-                        # counter exists to escalate a genuinely expired login
-                        # after _MAX_TRANSIENT_AUTH_FAILURES cycles; a fleet with
-                        # one idle BLE tag cleared it on every single pass, so the
-                        # threshold was never reached and the re-auth prompt this
-                        # mechanism was built for never appeared.
-                        self._set_auth_state(failed=False)
-                        cycle_content_proofs += 1
-                        # Behaviour-neutral today and kept as an invariant, not
-                        # as a live effect: a mutation that drops this line kills
-                        # no test, because the reset two lines down already zeroes
-                        # the counter at this very site. It is here so the tally
-                        # means what its name says -- every accepted request of
-                        # this cycle -- for the day that site-local reset moves or
-                        # goes away.
-                        cycle_accepted_requests += 1
-                        if self._consecutive_transient_auth_failures > 0:
-                            _LOGGER.info(
-                                "Location request succeeded; clearing %d transient auth failure(s).",
-                                self._consecutive_transient_auth_failures,
-                            )
-                            self._consecutive_transient_auth_failures = 0
-                            self._last_transient_auth_error = None
-
-                        # A device returned an authenticated coordinate report
-                        # without raising a DecryptionError: positive proof the
-                        # account-wide shared key still decrypts. Gate the crypto OK
-                        # state on this. Truthy-but-unauthenticated rows -- a
-                        # metadata_only sentinel (secrets-bundle key material) or a
-                        # SEMANTIC row (no decrypted coordinates) -- prove nothing, so
-                        # one report-less device must not mask another device's stale
-                        # key for the whole cycle.
-                        #
-                        # The proof is a property of the WHOLE response, but
-                        # api.async_get_device_location collapses it to a single
-                        # display record (newest last_seen) that can be a report-less
-                        # SEMANTIC row even when a sibling coordinate report decrypted.
-                        # It therefore carries the full-list verdict in the internal
-                        # _decrypt_proven hint; pop it here (leak-safe, like
-                        # _report_hint) and prefer it. Fall back to the collapsed
-                        # record only when the hint is absent (legacy/mocked stubs).
-                        decrypt_proven = location.pop("_decrypt_proven", None)
-                        if decrypt_proven is None:
-                            decrypt_proven = is_real_location_record(location)
-                        if decrypt_proven:
-                            cycle_had_successful_decrypt = True
-
-                        self._record_semantic_label(location, device_id=dev_id)
-                        raw_semantic_name = (
-                            location.get("semantic_name")
-                            if isinstance(location.get("semantic_name"), str)
-                            else None
-                        )
-                        semantic_replaced = False
-
-                        cached_loc = self._device_location_data.get(dev_id)
-                        is_replay = False
-                        if isinstance(cached_loc, Mapping):
-                            new_ts = _normalize_epoch_seconds(location.get("last_seen"))
-                            old_ts = _normalize_epoch_seconds(
-                                cached_loc.get("last_seen")
-                            )
-                            if (
-                                new_ts is not None
-                                and old_ts is not None
-                                and new_ts == old_ts
-                            ):
-                                is_replay = True
-
-                        location["is_replayed"] = is_replay
-
-                        # Tally the REPORTED accuracy class here (#216), which is
-                        # before the fusion AND before anything can substitute the
-                        # value. Before the fusion because the gate may reject and
-                        # this loop then skips to the next device, so a counter
-                        # after it would miss exactly the coarse fixes the
-                        # distribution is for. Before the substitutions because
-                        # ``_apply_semantic_mapping`` writes an anchor radius and
-                        # the two preserve-sites below reuse the CACHED accuracy
-                        # via ``carry_reused_accuracy``: counted after either, a
-                        # semantic-only response would enter the distribution as a
-                        # freshly reported measurement and pull it towards whatever
-                        # happened to be cached. This distribution answers "what do
-                        # incoming fixes report", so a response that reports no
-                        # accuracy of its own must not appear in it at all.
-                        #
-                        # A REPLAY is not an incoming fix. The poll returned a
-                        # report timestamp we already hold, so counting it would
-                        # let the distribution follow the poll interval instead
-                        # of the reports - a device that reports once an hour and
-                        # is polled every five minutes would enter its class
-                        # twelve times. The marker is set either way, so
-                        # ``update_device_cache`` does not tally it later: the
-                        # decision "not counted" belongs here.
-                        #
-                        # ``is_replayed_report`` rather than the ``is_replay``
-                        # flag above: that flag compares against the PUBLISHED
-                        # row only, and a fix the accuracy gate rejected leaves
-                        # that row untouched by design. Its report is stored
-                        # aside, so every later poll of it would look new - for
-                        # exactly the coarse fixes this distribution is for.
-                        if self.claim_report_for_tally(dev_id, location):
-                            self.count_accuracy_class(location)
-                        location["_accuracy_counted"] = True
-
-                        mapping_applied = self._apply_semantic_mapping(location)
-
-                        # --- Apply Google Home filter (keep parity with FCM push path) ---
-                        # Consume coordinate substitution from the filter when needed.
-                        semantic_name = location.get("semantic_name")
-                        if (
-                            not mapping_applied
-                            and not is_replay
-                            and semantic_name
-                            and google_home_filter is not None
-                        ):
+                        async with lock:
+                            self.async_update_listeners()
                             try:
-                                (
-                                    should_filter,
-                                    replacement_attrs,
-                                ) = google_home_filter.should_filter_detection(
-                                    dev_id, semantic_name
+                                # Protect API awaitable with an outer guard that is
+                                # strictly larger than the inner FCM wait
+                                # (LOCATION_REQUEST_TIMEOUT_S, see
+                                # NovaApi/.../location_request.py). Equal nested budgets
+                                # make this outer guard win the race and raise a spurious
+                                # TimeoutError before the inner request can return its
+                                # clean empty result (Nygard: stagger nested timeouts).
+                                # The transport stamps the device immediately before it
+                                # POSTs the request (helpers/locate_clock.py): an attempt
+                                # cut off or failing in its push or token phase leaves
+                                # no stamp. The observer is a context variable, and
+                                # ``wait_for`` awaits the call in this task (Python 3.12
+                                # and later), so it reaches the request. Created lazily
+                                # for coordinators built without __init__.
+                                self._locate_requested_mono = ensure_locate_stamps(
+                                    getattr(self, "_locate_requested_mono", None)
                                 )
-                            except Exception as gf_err:
-                                _LOGGER.debug(
-                                    "Google Home filter error for %s: %s",
-                                    dev_name,
-                                    gf_err,
+                                # The same POST counts the request as automatic (#242).
+                                self._locate_request_counts = ensure_locate_counts(
+                                    getattr(self, "_locate_request_counts", None)
                                 )
-                            else:
-                                if should_filter:
-                                    _LOGGER.warning(
-                                        "Filtering out Google Home spam detection for %s",
+                                with stamp_on_dispatch(
+                                    self._locate_requested_mono,
+                                    dev_id,
+                                    counts=self._locate_request_counts,
+                                    kind="auto",
+                                ):
+                                    location = await self._async_guarded_request(
                                         dev_id,
+                                        lambda: self.api.async_get_device_location(
+                                            dev_id, dev_name
+                                        ),
+                                        outer_timeout=POLL_DEVICE_OUTER_TIMEOUT_S,
+                                    )
+
+                                if location is REQUEST_SKIPPED_FLOOR:
+                                    # Requested within the floor since the cycle was
+                                    # planned (a manual locate ended in the pause): no
+                                    # request, no count, and the anchor stays where
+                                    # that locate put it.
+                                    _LOGGER.debug(
+                                        "Sequential poll: skipping %s (%d/%d), "
+                                        "requested within the floor",
+                                        dev_name,
+                                        idx + 1,
+                                        len(devices),
+                                    )
+                                    floor_skipped = True
+                                    cycle_skipped_devices += 1
+                                    cycle_skipped_ids.add(dev_id)
+                                    continue
+
+                                if not location:
+                                    # Expected for BLE tags with no reporter nearby: the
+                                    # inner FCM wait returns an empty result rather than
+                                    # raising. This is a healthy idle outcome, not a fault:
+                                    # DEBUG per poll, INFO once for a device that stays
+                                    # silent (see _note_empty_location_result).
+                                    self._note_empty_location_result(dev_id, dev_name)
+                                    self._log_idle_poll_diagnostics(
+                                        dev_id, dev_name, source="empty-result"
+                                    )
+                                    # Weak evidence, and deliberately only counted as
+                                    # such: the request was accepted, which is not the
+                                    # same as the credentials being proven. It breaks a
+                                    # streak of rejections; it does not clear the auth
+                                    # state, and it does not zero the counter here.
+                                    cycle_accepted_requests += 1
+                                    cycle_weak_accept_ids.add(dev_id)
+                                    continue
+
+                                self._note_location_content(dev_id, dev_name)
+
+                                # A location WITH content, and only that, proves on this
+                                # path that the credentials worked -- the same rule the
+                                # sound handlers state at their own sites ("only an
+                                # ACCEPTED submission proves the credentials worked").
+                                # An empty return proves only that nothing raised.
+                                #
+                                # The guard above therefore runs FIRST. It used not to,
+                                # and that was the defect: an empty dict is WEAK evidence
+                                # that the request was accepted, not proof of it. The 5xx,
+                                # the 429, the network error and the failed FCM
+                                # registration raise LocationRequestNotAcceptedError today
+                                # instead of flattening into {}, but four pre-accept
+                                # failures still arrive here as an empty dict (an
+                                # unregistered FCM receiver provider, a provider returning
+                                # None, a missing token cache, and a failure binding the
+                                # lazily imported decrypt / eid-info modules), because they
+                                # are raised before the handler that would convert them.
+                                #
+                                # The cost of getting this wrong is not cosmetic. The
+                                # counter exists to escalate a genuinely expired login
+                                # after _MAX_TRANSIENT_AUTH_FAILURES cycles; a fleet with
+                                # one idle BLE tag cleared it on every single pass, so the
+                                # threshold was never reached and the re-auth prompt this
+                                # mechanism was built for never appeared.
+                                self._set_auth_state(failed=False)
+                                cycle_content_proofs += 1
+                                # Behaviour-neutral today and kept as an invariant, not
+                                # as a live effect: a mutation that drops this line kills
+                                # no test, because the reset two lines down already zeroes
+                                # the counter at this very site. It is here so the tally
+                                # means what its name says -- every accepted request of
+                                # this cycle -- for the day that site-local reset moves or
+                                # goes away.
+                                cycle_accepted_requests += 1
+                                if self._consecutive_transient_auth_failures > 0:
+                                    _LOGGER.info(
+                                        "Location request succeeded; clearing %d transient auth failure(s).",
+                                        self._consecutive_transient_auth_failures,
+                                    )
+                                    self._consecutive_transient_auth_failures = 0
+                                    self._last_transient_auth_error = None
+
+                                # A device returned an authenticated coordinate report
+                                # without raising a DecryptionError: positive proof the
+                                # account-wide shared key still decrypts. Gate the crypto OK
+                                # state on this. Truthy-but-unauthenticated rows -- a
+                                # metadata_only sentinel (secrets-bundle key material) or a
+                                # SEMANTIC row (no decrypted coordinates) -- prove nothing, so
+                                # one report-less device must not mask another device's stale
+                                # key for the whole cycle.
+                                #
+                                # The proof is a property of the WHOLE response, but
+                                # api.async_get_device_location collapses it to a single
+                                # display record (newest last_seen) that can be a report-less
+                                # SEMANTIC row even when a sibling coordinate report decrypted.
+                                # It therefore carries the full-list verdict in the internal
+                                # _decrypt_proven hint; pop it here (leak-safe, like
+                                # _report_hint) and prefer it. Fall back to the collapsed
+                                # record only when the hint is absent (legacy/mocked stubs).
+                                decrypt_proven = location.pop("_decrypt_proven", None)
+                                if decrypt_proven is None:
+                                    decrypt_proven = is_real_location_record(location)
+                                if decrypt_proven:
+                                    cycle_had_successful_decrypt = True
+                                    cycle_decrypted_ids.add(dev_id)
+
+                                self._record_semantic_label(location, device_id=dev_id)
+                                raw_semantic_name = (
+                                    location.get("semantic_name")
+                                    if isinstance(location.get("semantic_name"), str)
+                                    else None
+                                )
+                                semantic_replaced = False
+
+                                cached_loc = self._device_location_data.get(dev_id)
+                                is_replay = False
+                                if isinstance(cached_loc, Mapping):
+                                    new_ts = _normalize_epoch_seconds(
+                                        location.get("last_seen")
+                                    )
+                                    old_ts = _normalize_epoch_seconds(
+                                        cached_loc.get("last_seen")
+                                    )
+                                    if (
+                                        new_ts is not None
+                                        and old_ts is not None
+                                        and new_ts == old_ts
+                                    ):
+                                        is_replay = True
+
+                                location["is_replayed"] = is_replay
+
+                                # Tally the REPORTED accuracy class here (#216), which is
+                                # before the fusion AND before anything can substitute the
+                                # value. Before the fusion because the gate may reject and
+                                # this loop then skips to the next device, so a counter
+                                # after it would miss exactly the coarse fixes the
+                                # distribution is for. Before the substitutions because
+                                # ``_apply_semantic_mapping`` writes an anchor radius and
+                                # the two preserve-sites below reuse the CACHED accuracy
+                                # via ``carry_reused_accuracy``: counted after either, a
+                                # semantic-only response would enter the distribution as a
+                                # freshly reported measurement and pull it towards whatever
+                                # happened to be cached. This distribution answers "what do
+                                # incoming fixes report", so a response that reports no
+                                # accuracy of its own must not appear in it at all.
+                                #
+                                # A REPLAY is not an incoming fix. The poll returned a
+                                # report timestamp we already hold, so counting it would
+                                # let the distribution follow the poll interval instead
+                                # of the reports - a device that reports once an hour and
+                                # is polled every five minutes would enter its class
+                                # twelve times. The marker is set either way, so
+                                # ``update_device_cache`` does not tally it later: the
+                                # decision "not counted" belongs here.
+                                #
+                                # ``is_replayed_report`` rather than the ``is_replay``
+                                # flag above: that flag compares against the PUBLISHED
+                                # row only, and a fix the accuracy gate rejected leaves
+                                # that row untouched by design. Its report is stored
+                                # aside, so every later poll of it would look new - for
+                                # exactly the coarse fixes this distribution is for.
+                                if self.claim_report_for_tally(dev_id, location):
+                                    self.count_accuracy_class(location)
+                                location["_accuracy_counted"] = True
+
+                                mapping_applied = self._apply_semantic_mapping(location)
+
+                                # --- Apply Google Home filter (keep parity with FCM push path) ---
+                                # Consume coordinate substitution from the filter when needed.
+                                semantic_name = location.get("semantic_name")
+                                if (
+                                    not mapping_applied
+                                    and not is_replay
+                                    and semantic_name
+                                    and google_home_filter is not None
+                                ):
+                                    try:
+                                        (
+                                            should_filter,
+                                            replacement_attrs,
+                                        ) = google_home_filter.should_filter_detection(
+                                            dev_id, semantic_name
+                                        )
+                                    except Exception as gf_err:
+                                        _LOGGER.debug(
+                                            "Google Home filter error for %s: %s",
+                                            dev_name,
+                                            gf_err,
+                                        )
+                                    else:
+                                        if should_filter:
+                                            _LOGGER.warning(
+                                                "Filtering out Google Home spam detection for %s",
+                                                dev_id,
+                                            )
+                                            _LOGGER.debug(
+                                                "Device %s is named %s",
+                                                dev_id,
+                                                dev_name,
+                                            )
+                                            continue
+                                        if replacement_attrs:
+                                            prev_location = (
+                                                self._device_location_data.get(dev_id)
+                                            )
+                                            keep_previous_precise = self._should_preserve_precise_home_coordinates(
+                                                prev_location, replacement_attrs
+                                            )
+
+                                            location = dict(location)
+                                            if (
+                                                keep_previous_precise
+                                                and prev_location is not None
+                                            ):
+                                                _LOGGER.debug(
+                                                    "Google Home filter: %s detected at '%s', preserving previous precise coordinates",
+                                                    dev_name,
+                                                    semantic_name,
+                                                )
+                                                location["latitude"] = prev_location[
+                                                    "latitude"
+                                                ]
+                                                location["longitude"] = prev_location[
+                                                    "longitude"
+                                                ]
+                                                # Carry the producer flag with the reused
+                                                # accuracy so a preserved estimated fallback
+                                                # is not reclassified as a real measurement.
+                                                carry_reused_accuracy(
+                                                    location, prev_location
+                                                )
+                                            else:
+                                                # Unattended poll path: this record names
+                                                # the device by its id; the display name
+                                                # and the Google Home label go to the DEBUG
+                                                # record below (AGENTS.md section 5 (b)).
+                                                _LOGGER.info(
+                                                    "Google Home filter: device %s detected at a Google Home location, substituting with Home coordinates",
+                                                    dev_id,
+                                                )
+                                                _LOGGER.debug(
+                                                    "Google Home filter: %s (device %s) detected at '%s', substituting with Home coordinates",
+                                                    dev_name,
+                                                    dev_id,
+                                                    semantic_name,
+                                                )
+                                                if (
+                                                    "latitude" in replacement_attrs
+                                                    and "longitude" in replacement_attrs
+                                                ):
+                                                    location["latitude"] = (
+                                                        replacement_attrs.get(
+                                                            "latitude"
+                                                        )
+                                                    )
+                                                    location["longitude"] = (
+                                                        replacement_attrs.get(
+                                                            "longitude"
+                                                        )
+                                                    )
+                                                if (
+                                                    "radius" in replacement_attrs
+                                                    and replacement_attrs.get("radius")
+                                                    is not None
+                                                ):
+                                                    substitute_zone_accuracy(
+                                                        location,
+                                                        replacement_attrs["radius"],
+                                                    )
+                                            # Clear semantic name so HA Core's zone engine determines the final state.
+                                            location["semantic_name"] = None
+                                            semantic_replaced = True
+                                location.pop("is_replayed", None)
+                                # ------------------------------------------------------------------
+
+                                if raw_semantic_name and not semantic_replaced:
+                                    location["semantic_name"] = raw_semantic_name
+
+                                # If we only got a semantic location, preserve previous coordinates.
+                                # Use Phase 11 helper for the check
+                                from .helpers.polling import (
+                                    calculate_location_age_hours,
+                                    get_age_log_level,
+                                    should_preserve_previous_coordinates,
+                                )
+
+                                if should_preserve_previous_coordinates(location):
+                                    prev = self._device_location_data.get(dev_id, {})
+                                    if prev:
+                                        location["latitude"] = prev.get("latitude")
+                                        location["longitude"] = prev.get("longitude")
+                                        # Carry the producer flag with the reused accuracy
+                                        # so a preserved estimated fallback keeps its dashed
+                                        # circle downstream instead of being treated as real.
+                                        carry_reused_accuracy(location, prev)
+                                        location["status"] = (
+                                            "Semantic location; preserving previous coordinates"
+                                        )
+
+                                # Validate/normalize coordinates (and accuracy if present).
+                                clear_metadata_only = (
+                                    location.get("latitude") is not None
+                                    or location.get("longitude") is not None
+                                ) and location.get("metadata_only") is not True
+                                self._persist_anchor_metadata(
+                                    dev_id,
+                                    location,
+                                    clear_metadata_only=clear_metadata_only,
+                                )
+                                coords_ok = self._normalize_coords(
+                                    location, device_label=dev_name
+                                )
+                                if coords_ok or location.get("semantic_name"):
+                                    self._clear_missing_location_data(dev_id)
+                                if not coords_ok:
+                                    if not location.get("semantic_name"):
+                                        self._note_missing_location_data(
+                                            dev_id, dev_name
+                                        )
+                                    # Nothing to commit/update in cache
+                                    # Strip any internal hint before dropping to avoid accidental exposure
+                                    location.pop("_report_hint", None)
+                                    continue
+
+                                # Sanitize invariants + enrich fields (label, utc-string)
+                                location = _sanitize_decoder_row(location)
+
+                                if not self._apply_weighted_location_fusion(
+                                    dev_id, location
+                                ):
+                                    continue
+
+                                # Skip redundant fusion inside update_device_cache when reusing this payload.
+                                location["_fusion_preapplied"] = True
+
+                                # Age diagnostics - use Phase 11 helpers. Both age
+                                # categories log at DEBUG: a stale location repeats on
+                                # every poll and the record carries the device name, so
+                                # it may not appear at INFO (AGENTS.md section 5 (b)).
+                                wall_now = time.time()
+                                last_seen = location.get("last_seen", 0)
+                                age_hours = calculate_location_age_hours(
+                                    last_seen, wall_now
+                                )
+                                if age_hours is not None:
+                                    log_level, should_log = get_age_log_level(age_hours)
+                                    if should_log and log_level == "info":
+                                        _LOGGER.debug(
+                                            "Using old location data for %s (age=%.1fh)",
+                                            dev_name,
+                                            age_hours,
+                                        )
+                                    elif should_log and log_level == "debug":
+                                        _LOGGER.debug(
+                                            "Using location data for %s (age=%.1fh)",
+                                            dev_name,
+                                            age_hours,
+                                        )
+
+                                # Commit via the shared cache helper when available;
+                                # test doubles may stub this method, so fall back to a
+                                # minimal cache write in that case.
+                                from .main import (
+                                    GoogleFindMyCoordinator as _CoordinatorClass,
+                                )
+
+                                helper = getattr(
+                                    self.update_device_cache, "__func__", None
+                                )
+                                if helper is _CoordinatorClass.update_device_cache:
+                                    self.update_device_cache(
+                                        dev_id, location, source="poll"
+                                    )
+                                else:
+                                    # Strip EVERY transient marker, not a list of the
+                                    # ones that exist today: F-1 (supersede), Fund A
+                                    # (the deferred anchor seed/consume) and the two
+                                    # accuracy markers all arrived one at a time, and
+                                    # each time the list here was correct until the next
+                                    # one was added. Semantic divergence vs. the real
+                                    # update_device_cache path stays as documented:
+                                    # production pops AND applies the anchor intents
+                                    # post-commit, this test-double fallback only strips
+                                    # them and intentionally performs no anchor mutation.
+                                    strip_transient_keys(location)
+                                    location.setdefault("last_updated", wall_now)
+                                    merged_location = (
+                                        self._merge_with_existing_cache_row(
+                                            dev_id, location
+                                        )
+                                    )
+                                    self._device_location_data[dev_id] = merged_location
+                                    # Third commit site, same rule: a newer position
+                                    # makes a retained coarse fix obsolete.
+                                    self._expire_coarse_fix(dev_id, merged_location)
+
+                                self.increment_stat("polled_updates")
+                                self._consecutive_timeouts = 0
+                                _any_device_got_data = True
+
+                                # Immediate per-device update for more responsive UI during long poll cycles.
+                                # The cycle anchors its own answer at the end of the
+                                # attempt (``_advance_poll_schedule``); anchoring it
+                                # here on the answer time would stretch every gap by
+                                # the duration of the request.
+                                self.push_updated([dev_id], reset_baseline=False)
+
+                            except TimeoutError as terr:
+                                if self.is_fcm_connected:
+                                    # The outer guard repeats unattended, so the INFO
+                                    # record names the device by its id; the idle
+                                    # diagnostics below carry the name at DEBUG
+                                    # (AGENTS.md section 5 (b)).
+                                    _LOGGER.info(
+                                        "Poll timed out for device %s (FCM connected); ignoring error to keep status healthy",
+                                        dev_id,
+                                    )
+                                    self._log_idle_poll_diagnostics(
+                                        dev_id, dev_name, source="outer-timeout"
+                                    )
+                                    self.increment_stat("timeouts")
+                                else:
+                                    _LOGGER.info(
+                                        "Location request timed out for device %s after %s seconds",
+                                        dev_id,
+                                        POLL_DEVICE_OUTER_TIMEOUT_S,
+                                    )
+                                    _LOGGER.debug(
+                                        "Location request timeout for %s (device %s)",
+                                        dev_name,
+                                        dev_id,
+                                    )
+                                    self.increment_stat("timeouts")
+                                    self._consecutive_timeouts += 1
+                                    cycle_failed = True
+                                    self.note_error(
+                                        terr, where="poll_timeout", device=dev_name
+                                    )
+                                    # `last_exception` is first-come, but a credential
+                                    # rejection holds it only PROVISIONALLY: the
+                                    # mixed-cycle branch after the loop withdraws that
+                                    # report once a sibling answers WITH CONTENT. Dropping
+                                    # this report because the slot is taken would then
+                                    # leave NOTHING: the coordinator update reports
+                                    # success and every tracker stays available, although
+                                    # `last_poll_result` says failed and this device never
+                                    # answered at all.
+                                    #
+                                    # Overwriting the rejection instead would be wrong the
+                                    # other way round, because whether the withdrawal
+                                    # happens is only known AFTER the loop
+                                    # (`cycle_content_proofs`). In a cycle without content
+                                    # the rejection is the more specific diagnosis and the
+                                    # cause of the running escalation, and it must stay.
+                                    # So it is kept in a SECOND slot and handed over only
+                                    # if the withdrawal really fires. Identity, not
+                                    # truthiness: only the rejection THIS cycle booked
+                                    # yields its place. The stale-owner-key and generic
+                                    # branches below carry the same rule; the rejection's
+                                    # own slot deliberately does not, because a rejection
+                                    # must not displace anything.
+                                    if last_exception is None:
+                                        last_exception = UpdateFailed(
+                                            f"Location request timed out for device {dev_id}",
+                                            translation_domain=DOMAIN,
+                                            translation_key="locate_timeout",
+                                            translation_placeholders={
+                                                "device_id": str(dev_id)
+                                            },
+                                        )
+                                        last_exception.__cause__ = terr
+                                    # INVARIANT, not a live condition: mutating
+                                    # `last_exception is first_rejection_error` to
+                                    # `first_rejection_error is not None` survives every
+                                    # test, and measurably so -- `independent_error` is
+                                    # only ever handed over by the withdrawal, and the
+                                    # withdrawal itself demands that identity. The check
+                                    # is kept because it states at the point of writing
+                                    # what the second slot is FOR, and a later change to
+                                    # the handover would otherwise silently widen it.
+                                    elif (
+                                        last_exception is first_rejection_error
+                                        and independent_error is None
+                                    ):
+                                        independent_error = UpdateFailed(
+                                            f"Location request timed out for device {dev_id}",
+                                            translation_domain=DOMAIN,
+                                            translation_key="locate_timeout",
+                                            translation_placeholders={
+                                                "device_id": str(dev_id)
+                                            },
+                                        )
+                                        independent_error.__cause__ = terr
+                            except SpotAuthPermanentError:
+                                _LOGGER.warning(
+                                    "Authentication failed for %s; triggering reauth flow.",
+                                    dev_id,
+                                )
+                                _LOGGER.debug("Device %s is named %s", dev_id, dev_name)
+                                self._set_auth_state(
+                                    failed=True,
+                                    reason=f"Auth failed during poll for {dev_name}: session invalid",
+                                )
+                                cycle_failed = True
+                                self._last_poll_result = "failed"
+                                self._consecutive_timeouts = 0
+                                reauth_exc = ConfigEntryAuthFailed(
+                                    "Google session invalid; re-authentication required"
+                                )
+                                reauth_exc.reauth_code = (
+                                    ReauthReasonCode.SPOT_AUTH_PERMANENT
+                                )
+                                last_exception = reauth_exc
+                                self._request_poll_reauth(reauth_exc)
+                                return
+                            except SpotApiEmptyResponseError:
+                                _LOGGER.warning(
+                                    "Authentication failed for %s; triggering reauth flow.",
+                                    dev_id,
+                                )
+                                _LOGGER.debug("Device %s is named %s", dev_id, dev_name)
+                                self._set_auth_state(
+                                    failed=True,
+                                    reason=f"Auth failed during poll for {dev_name}: session invalid",
+                                )
+                                cycle_failed = True
+                                self._last_poll_result = "failed"
+                                self._consecutive_timeouts = 0
+                                reauth_exc = ConfigEntryAuthFailed(
+                                    "Google session invalid; re-authentication required"
+                                )
+                                reauth_exc.reauth_code = (
+                                    ReauthReasonCode.OWNER_KEY_EMPTY_RESPONSE
+                                )
+                                last_exception = reauth_exc
+                                self._request_poll_reauth(reauth_exc)
+                                return
+                            except NovaAuthPermanentError as perm_err:
+                                # Permanent auth failure (AAS token invalid) - immediate reauth
+                                _LOGGER.error(
+                                    "Permanent authentication failure for %s: %s. Re-authentication required.",
+                                    dev_id,
+                                    perm_err,
+                                )
+                                _LOGGER.debug("Device %s is named %s", dev_id, dev_name)
+                                self._set_auth_state(
+                                    failed=True,
+                                    reason=f"Permanent auth failure for {dev_name}: credentials invalid",
+                                )
+                                cycle_failed = True
+                                self._last_poll_result = "failed"
+                                self._consecutive_timeouts = 0
+                                self._consecutive_transient_auth_failures = 0
+                                reauth_exc = ConfigEntryAuthFailed(
+                                    "Google credentials invalid; re-authentication required"
+                                )
+                                reauth_exc.reauth_code = (
+                                    ReauthReasonCode.NOVA_AUTH_PERMANENT
+                                )
+                                last_exception = reauth_exc
+                                self._request_poll_reauth(reauth_exc)
+                                return
+                            except NovaAuthError as transient_err:
+                                # Branch on the STATUS, never on the type. The transport
+                                # raises this class for every non-retryable 4xx, so a
+                                # device removed from the account fed the transient-auth
+                                # counter and produced a re-auth prompt after exactly
+                                # three cycles, with the sign-in intact the whole time.
+                                # api.async_get_device_location passes such a status
+                                # through rather than collapsing it to {}, precisely so
+                                # this branch is the one that runs. A non-raising return
+                                # would take the success path above, which used to clear
+                                # the auth state and reset the counter before it looked
+                                # at whether the result is empty; since that reset moved
+                                # behind the empty guard it would clear nothing, which
+                                # makes this branch the narrower of two guarantees rather
+                                # than the only one.
+                                if not is_credential_rejection(transient_err):
+                                    _LOGGER.warning(
+                                        "Client error (HTTP %s) for %s: %s. "
+                                        "Skipping this device; the sign-in is not in question.",
+                                        getattr(transient_err, "status", "unknown"),
+                                        dev_id,
+                                        transient_err,
                                     )
                                     _LOGGER.debug(
                                         "Device %s is named %s", dev_id, dev_name
                                     )
+                                    self.note_error(
+                                        transient_err,
+                                        where="poll_client_error",
+                                        device=dev_name,
+                                    )
+                                    # Recorded, but deliberately NOT account-wide.
+                                    # ``cycle_failed`` and ``last_exception`` drive two
+                                    # different things in the ``finally`` block:
+                                    # ``cycle_failed`` only writes the
+                                    # ``last_poll_result`` diagnostic attribute, while
+                                    # ``last_exception`` drives
+                                    # ``async_set_update_error`` -- and
+                                    # ``GoogleFindMyEntity.available`` follows the
+                                    # coordinator's ``last_update_success``. Setting it
+                                    # here made ONE rejected tracker mark EVERY tracker
+                                    # entity unavailable, and unlike a 5xx a device
+                                    # deleted from the account never recovers, so the
+                                    # outage repeated on every poll for as long as the
+                                    # tracker stayed in the cached list. Trading a
+                                    # spurious re-auth prompt for a permanent
+                                    # availability outage is not a fix. So: keep
+                                    # ``cycle_failed`` (the cycle really did not poll
+                                    # every device) and leave ``last_exception`` to the
+                                    # failures that are about the account. This and the
+                                    # owner-key version gap branch further down are the
+                                    # only branches here that set one without the other,
+                                    # deliberately: every other one reports a condition
+                                    # that says something about the account, these two
+                                    # do not.
+                                    cycle_failed = True
+                                    cycle_rejected_devices += 1
+                                    cycle_rejected_ids.add(dev_id)
+                                    # Deliberately NOT touched HERE: the transient-auth
+                                    # counter is neither raised nor reset. A client
+                                    # rejection says nothing about the credentials in
+                                    # either direction.
+                                    # The neighbouring success path no longer treats a
+                                    # non-raising return as proof that the credentials
+                                    # work: it resets this counter and clears the auth
+                                    # state only for a location WITH content, behind the
+                                    # empty guard. An idle BLE tag therefore clears
+                                    # nothing, and neither does a rejection that gets
+                                    # here -- the raise in api.py keeps it off that path
+                                    # entirely, which is one guarantee on top of the
+                                    # other, not the only one left.
+                                    # The all-rejected case is caught after the loop,
+                                    # not here: whether a rejection is per-device or
+                                    # account-wide is only knowable once every device
+                                    # has been tried. Same reasoning as
+                                    # _finalize_cycle_decrypt_state, which defers the
+                                    # decrypt verdict for exactly that reason.
                                     continue
-                                if replacement_attrs:
-                                    prev_location = self._device_location_data.get(
-                                        dev_id
-                                    )
-                                    keep_previous_precise = (
-                                        self._should_preserve_precise_home_coordinates(
-                                            prev_location, replacement_attrs
-                                        )
-                                    )
 
-                                    location = dict(location)
-                                    if (
-                                        keep_previous_precise
-                                        and prev_location is not None
-                                    ):
-                                        _LOGGER.debug(
-                                            "Google Home filter: %s detected at '%s', preserving previous precise coordinates",
-                                            dev_name,
-                                            semantic_name,
-                                        )
-                                        location["latitude"] = prev_location["latitude"]
-                                        location["longitude"] = prev_location[
-                                            "longitude"
-                                        ]
-                                        # Carry the producer flag with the reused
-                                        # accuracy so a preserved estimated fallback
-                                        # is not reclassified as a real measurement.
-                                        carry_reused_accuracy(location, prev_location)
-                                    else:
-                                        # Unattended poll path: this record names
-                                        # the device by its id; the display name
-                                        # and the Google Home label go to the DEBUG
-                                        # record below (AGENTS.md section 5 (b)).
-                                        _LOGGER.info(
-                                            "Google Home filter: device %s detected at a Google Home location, substituting with Home coordinates",
-                                            dev_id,
-                                        )
-                                        _LOGGER.debug(
-                                            "Google Home filter: %s (device %s) detected at '%s', substituting with Home coordinates",
-                                            dev_name,
-                                            dev_id,
-                                            semantic_name,
-                                        )
-                                        if (
-                                            "latitude" in replacement_attrs
-                                            and "longitude" in replacement_attrs
-                                        ):
-                                            location["latitude"] = (
-                                                replacement_attrs.get("latitude")
-                                            )
-                                            location["longitude"] = (
-                                                replacement_attrs.get("longitude")
-                                            )
-                                        if (
-                                            "radius" in replacement_attrs
-                                            and replacement_attrs.get("radius")
-                                            is not None
-                                        ):
-                                            substitute_zone_accuracy(
-                                                location,
-                                                replacement_attrs["radius"],
-                                            )
-                                    # Clear semantic name so HA Core's zone engine determines the final state.
-                                    location["semantic_name"] = None
-                                    semantic_replaced = True
-                        location.pop("is_replayed", None)
-                        # ------------------------------------------------------------------
+                                # Transient auth failure - may self-heal in subsequent poll cycles.
+                                # Only trigger reauth after multiple consecutive failures.
+                                #
+                                # NOTHING IS DECIDED HERE. The device records that it was
+                                # rejected; the cycle raises the streak and judges the
+                                # threshold once, after every sibling has been asked. Two
+                                # measured reasons, both from review:
+                                #
+                                # * Incrementing per device made two broken trackers worth
+                                #   two cycles, so the threshold of three was crossed in
+                                #   the middle of the second cycle and the number in the
+                                #   user-facing message was not a cycle count.
+                                # * Judging here returned from the cycle at once, so a
+                                #   sibling that would have answered WITH CONTENT was
+                                #   never asked. The same responses then produced opposite
+                                #   verdicts depending on the order the devices happened
+                                #   to sit in.
+                                #
+                                # The cause is recorded for every rejecting device, because
+                                # the newest one is the useful one to show.
+                                # Guarded on the ERROR, not on the name: `dev_name` comes
+                                # from `dev.get("name", dev_id)` and is `None` for a device
+                                # dict that carries an explicit `"name": None`. Guarding on
+                                # the name would let a second rejection overwrite
+                                # `first_rejection_error` while `last_exception` still holds
+                                # the first, and both the second slot above and the
+                                # withdrawal below compare by identity.
+                                if first_rejection_error is None:
+                                    first_rejecting_device = dev_name
+                                    first_rejection_error = transient_err
+                                self._last_transient_auth_error = str(transient_err)
+                                # Marks the cycle, not the device: the post-loop reset
+                                # only fires when NO device rejected, so an idle sibling
+                                # cannot clear what this device just booked.
+                                cycle_booked_transient_auth = True
+                                cycle_rejecting_ids.add(dev_id)
 
-                        if raw_semantic_name and not semantic_replaced:
-                            location["semantic_name"] = raw_semantic_name
-
-                        # If we only got a semantic location, preserve previous coordinates.
-                        # Use Phase 11 helper for the check
-                        from .helpers.polling import (
-                            calculate_location_age_hours,
-                            get_age_log_level,
-                            should_preserve_previous_coordinates,
-                        )
-
-                        if should_preserve_previous_coordinates(location):
-                            prev = self._device_location_data.get(dev_id, {})
-                            if prev:
-                                location["latitude"] = prev.get("latitude")
-                                location["longitude"] = prev.get("longitude")
-                                # Carry the producer flag with the reused accuracy
-                                # so a preserved estimated fallback keeps its dashed
-                                # circle downstream instead of being treated as real.
-                                carry_reused_accuracy(location, prev)
-                                location["status"] = (
-                                    "Semantic location; preserving previous coordinates"
+                                # No count in this message on purpose: the streak is
+                                # raised after the loop, so any number printed here would
+                                # be the previous cycle's.
+                                _LOGGER.warning(
+                                    "Transient auth failure for %s: %s. "
+                                    "Will retry in next poll cycle.",
+                                    dev_id,
+                                    transient_err,
                                 )
-
-                        # Validate/normalize coordinates (and accuracy if present).
-                        clear_metadata_only = (
-                            location.get("latitude") is not None
-                            or location.get("longitude") is not None
-                        ) and location.get("metadata_only") is not True
-                        self._persist_anchor_metadata(
-                            dev_id, location, clear_metadata_only=clear_metadata_only
-                        )
-                        coords_ok = self._normalize_coords(
-                            location, device_label=dev_name
-                        )
-                        if coords_ok or location.get("semantic_name"):
-                            self._clear_missing_location_data(dev_id)
-                        if not coords_ok:
-                            if not location.get("semantic_name"):
-                                self._note_missing_location_data(dev_id, dev_name)
-                            # Nothing to commit/update in cache
-                            # Strip any internal hint before dropping to avoid accidental exposure
-                            location.pop("_report_hint", None)
-                            continue
-
-                        # Sanitize invariants + enrich fields (label, utc-string)
-                        location = _sanitize_decoder_row(location)
-
-                        if not self._apply_weighted_location_fusion(dev_id, location):
-                            continue
-
-                        # Skip redundant fusion inside update_device_cache when reusing this payload.
-                        location["_fusion_preapplied"] = True
-
-                        # Age diagnostics - use Phase 11 helpers. Both age
-                        # categories log at DEBUG: a stale location repeats on
-                        # every poll and the record carries the device name, so
-                        # it may not appear at INFO (AGENTS.md section 5 (b)).
-                        wall_now = time.time()
-                        last_seen = location.get("last_seen", 0)
-                        age_hours = calculate_location_age_hours(last_seen, wall_now)
-                        if age_hours is not None:
-                            log_level, should_log = get_age_log_level(age_hours)
-                            if should_log and log_level == "info":
+                                _LOGGER.debug("Device %s is named %s", dev_id, dev_name)
+                                cycle_failed = True
+                                if last_exception is None:
+                                    last_exception = transient_err
+                                continue  # Try next device instead of aborting entire cycle
+                            except ConfigEntryAuthFailed as auth_exc:
+                                # A pre-converted ConfigEntryAuthFailed (e.g. raised directly
+                                # by api.async_get_device_location on HTTP 401/403 or a
+                                # permanent Nova auth failure) reaches here without going
+                                # through the typed SpotAuth/NovaAuth handlers above. Mark
+                                # auth failed and abort remaining devices. Start reauth
+                                # directly instead of re-raising: this poll cycle runs as a
+                                # fire-and-forget task, so a re-raise would never reach the
+                                # awaited coordinator refresh and HA's reauth would not fire.
+                                self._set_auth_state(
+                                    failed=True,
+                                    reason=f"Auth failed during poll for {dev_name}: {auth_exc}",
+                                )
+                                cycle_failed = True
+                                self._last_poll_result = "failed"
+                                self._consecutive_timeouts = 0
+                                last_exception = auth_exc
+                                self._request_poll_reauth(auth_exc)
+                                return
+                            except OwnerKeyVersionUnavailableError as gap_err:
+                                # Owner-key version gap (issue #246): per tracker, never
+                                # account-wide, possibly permanent. Keep cycle_failed (the
+                                # cycle did not poll every device) but leave
+                                # last_exception alone, exactly like the rejection branch
+                                # above -- see the house rule there: a permanent gap must
+                                # not mark every entity of the account unavailable on
+                                # every poll. Must precede the StaleOwnerKeyError and
+                                # DecryptionError handlers (it is a DecryptionError).
+                                self.note_decrypt_failure(
+                                    stale=False, error=gap_err, device=dev_name
+                                )
+                                cycle_had_owner_key_version_gap = True
+                                cycle_failed = True
+                                self._consecutive_timeouts = 0
+                                continue
+                            except StaleOwnerKeyError as stale_err:
+                                # Per-tracker owner-key version mismatch (D2): an account-wide
+                                # reauth would not help -- only this tracker is outdated. Log
+                                # and keep polling other devices; do NOT touch the
+                                # account-wide decrypt counter (no reauth storm).
+                                self.note_decrypt_failure(
+                                    stale=True, error=stale_err, device=dev_name
+                                )
+                                cycle_failed = True
+                                cycle_had_stale_key = True
+                                self._consecutive_timeouts = 0
+                                # Queues behind a provisional rejection -- see the
+                                # timeout branch above for the second slot.
+                                if last_exception is None:
+                                    last_exception = stale_err
+                                elif (
+                                    last_exception is first_rejection_error
+                                    and independent_error is None
+                                ):
+                                    independent_error = stale_err
+                                continue
+                            except OwnerKeyLookupTransientError as owner_transient_err:
+                                # Transient owner-key lookup miss (partial server response,
+                                # network/gRPC failure). NOT a credential defect and NOT a
+                                # DecryptionError, so it never reaches the account-wide
+                                # reauth verdict (_finalize_cycle_decrypt_state). Treat it as
+                                # an ordinary per-device skip: keep polling the other
+                                # devices, do NOT advance the decrypt-failure counter and do
+                                # NOT set cycle_decrypt_error. Must precede the
+                                # DecryptionError handler; the explicit catch keeps a
+                                # transient miss from aborting the whole cycle.
                                 _LOGGER.debug(
-                                    "Using old location data for %s (age=%.1fh)",
+                                    "Owner-key lookup for %s skipped (transient): %s",
                                     dev_name,
-                                    age_hours,
+                                    owner_transient_err,
                                 )
-                            elif should_log and log_level == "debug":
+                                self._consecutive_timeouts = 0
+                                continue
+                            except DecryptionError as dec_err:
+                                # Defer the cycle-failure bookkeeping (cycle_failed /
+                                # last_exception) to the post-loop verdict in
+                                # _finalize_cycle_decrypt_state. Whether this decrypt error
+                                # fails the whole coordinator update depends on the
+                                # cross-device outcome: a device-local own-report failure a
+                                # sibling success refutes is benign and must NOT mark the
+                                # cycle failed (otherwise a single offline device fails every
+                                # poll), while a genuinely account-wide failure does. Only
+                                # capture the representative error here -- a non-device-local
+                                # failure (shared-key subclass or plain identity-key
+                                # derivation failure) is kept over a co-occurring device-local
+                                # own-report failure so the resolver's sibling-success
+                                # downgrade cannot mask a genuine account-wide problem. The
+                                # account-wide failure counter is still advanced exactly once
+                                # after the loop, never per device, preserving the documented
+                                # consecutive-cycle budget that gives the in-decrypt self-heal
+                                # time to recover.
+                                self._consecutive_timeouts = 0
+                                cycle_decrypt_error = (
+                                    self._prefer_account_wide_decrypt_error(
+                                        cycle_decrypt_error, dec_err
+                                    )
+                                )
+                                continue
+                            except LocationRequestNotAcceptedError as not_accepted_err:
+                                # The request never got past this integration's accept point, so
+                                # this device produced no evidence in either direction --
+                                # neither that the account is healthy nor that it is
+                                # broken. It stays a PER-DEVICE skip: keep polling the
+                                # siblings, record the miss, and leave the account-wide
+                                # verdict to the post-loop guard. Recording
+                                # `last_exception` here instead would make a single 5xx on
+                                # a single tracker mark every entity of the account
+                                # unavailable.
+                                #
+                                # The shape below is taken from the client-rejection
+                                # branch above, deliberately and for the same reason:
+                                # `cycle_failed` and `last_exception` drive two different
+                                # things. `cycle_failed` only writes the
+                                # `last_poll_result` diagnostic attribute, so the cycle
+                                # stays honest about not having polled every device.
+                                # `last_exception` drives `async_set_update_error` and
+                                # with it entity availability, which is an account-wide
+                                # claim this branch has no evidence for.
+                                #
+                                # Deliberately absent, each for its own measured reason:
+                                #
+                                # * NO `last_exception`. See above. The count feeds the
+                                #   post-loop guard instead, which is the only place that
+                                #   can see whether ANY device got through.
+                                # * NO `_set_auth_state(failed=False)` and NO reset of
+                                #   `_consecutive_transient_auth_failures`. Those sit on
+                                #   the success path above and are skipped by construction
+                                #   now that the raise sites exist. That skip IS the fix for
+                                #   the counter being wiped by a 5xx on its way through;
+                                #   re-doing the reset here would hand it straight back.
+                                # * NO reset of `_consecutive_timeouts`. Measured before
+                                #   the raise sites were armed: a failed request reached
+                                #   the `if not location:` branch, which does NOT reset
+                                #   that counter -- so leaving it alone here is what
+                                #   preserves the behaviour, not what changes it. Resetting
+                                #   it here would therefore not preserve current
+                                #   behaviour but invent a health signal the request
+                                #   never earned -- the same false-success reasoning this
+                                #   change exists to remove. Nor is the counter a general
+                                #   liveness mark to be refreshed by anything that ran:
+                                #   it is incremented in exactly one place, the outer
+                                #   timeout branch, and a refused request is not a
+                                #   timeout. Its only consumer is the connectivity binary
+                                #   sensor's attribute dict, so it feeds no verdict.
+                                #   The sibling handlers here are NOT unanimous, which is
+                                #   why their shape is a weak argument either way: eight
+                                #   of the ten clear it unconditionally, `TimeoutError`
+                                #   never does (it increments), and `NovaAuthError`
+                                #   clears it on only one of its three exits.
                                 _LOGGER.debug(
-                                    "Using location data for %s (age=%.1fh)",
+                                    "Location request for %s was not accepted (%s); "
+                                    "skipping this device for this cycle",
                                     dev_name,
-                                    age_hours,
+                                    not_accepted_err,
                                 )
-
-                        # Commit via the shared cache helper when available;
-                        # test doubles may stub this method, so fall back to a
-                        # minimal cache write in that case.
-                        from .main import GoogleFindMyCoordinator as _CoordinatorClass
-
-                        helper = getattr(self.update_device_cache, "__func__", None)
-                        if helper is _CoordinatorClass.update_device_cache:
-                            self.update_device_cache(dev_id, location, source="poll")
-                        else:
-                            # Strip EVERY transient marker, not a list of the
-                            # ones that exist today: F-1 (supersede), Fund A
-                            # (the deferred anchor seed/consume) and the two
-                            # accuracy markers all arrived one at a time, and
-                            # each time the list here was correct until the next
-                            # one was added. Semantic divergence vs. the real
-                            # update_device_cache path stays as documented:
-                            # production pops AND applies the anchor intents
-                            # post-commit, this test-double fallback only strips
-                            # them and intentionally performs no anchor mutation.
-                            strip_transient_keys(location)
-                            location.setdefault("last_updated", wall_now)
-                            merged_location = self._merge_with_existing_cache_row(
-                                dev_id, location
-                            )
-                            self._device_location_data[dev_id] = merged_location
-                            # Third commit site, same rule: a newer position
-                            # makes a retained coarse fix obsolete.
-                            self._expire_coarse_fix(dev_id, merged_location)
-
-                        self.increment_stat("polled_updates")
-                        self._consecutive_timeouts = 0
-                        _any_device_got_data = True
-
-                        # Immediate per-device update for more responsive UI during long poll cycles.
-                        self.push_updated([dev_id])
-
-                    except TimeoutError as terr:
-                        if self.is_fcm_connected:
-                            # The outer guard repeats unattended, so the INFO
-                            # record names the device by its id; the idle
-                            # diagnostics below carry the name at DEBUG
-                            # (AGENTS.md section 5 (b)).
-                            _LOGGER.info(
-                                "Poll timed out for device %s (FCM connected); ignoring error to keep status healthy",
-                                dev_id,
-                            )
-                            self._log_idle_poll_diagnostics(
-                                dev_id, dev_name, source="outer-timeout"
-                            )
-                            self.increment_stat("timeouts")
-                        else:
-                            _LOGGER.info(
-                                "Location request timed out for device %s after %s seconds",
-                                dev_id,
-                                POLL_DEVICE_OUTER_TIMEOUT_S,
-                            )
-                            _LOGGER.debug(
-                                "Location request timeout for %s (device %s)",
-                                dev_name,
-                                dev_id,
-                            )
-                            self.increment_stat("timeouts")
-                            self._consecutive_timeouts += 1
-                            cycle_failed = True
-                            self.note_error(terr, where="poll_timeout", device=dev_name)
-                            # `last_exception` is first-come, but a credential
-                            # rejection holds it only PROVISIONALLY: the
-                            # mixed-cycle branch after the loop withdraws that
-                            # report once a sibling answers WITH CONTENT. Dropping
-                            # this report because the slot is taken would then
-                            # leave NOTHING: the coordinator update reports
-                            # success and every tracker stays available, although
-                            # `last_poll_result` says failed and this device never
-                            # answered at all.
-                            #
-                            # Overwriting the rejection instead would be wrong the
-                            # other way round, because whether the withdrawal
-                            # happens is only known AFTER the loop
-                            # (`cycle_content_proofs`). In a cycle without content
-                            # the rejection is the more specific diagnosis and the
-                            # cause of the running escalation, and it must stay.
-                            # So it is kept in a SECOND slot and handed over only
-                            # if the withdrawal really fires. Identity, not
-                            # truthiness: only the rejection THIS cycle booked
-                            # yields its place. The stale-owner-key and generic
-                            # branches below carry the same rule; the rejection's
-                            # own slot deliberately does not, because a rejection
-                            # must not displace anything.
-                            if last_exception is None:
-                                last_exception = UpdateFailed(
-                                    f"Location request timed out for device {dev_id}",
-                                    translation_domain=DOMAIN,
-                                    translation_key="locate_timeout",
-                                    translation_placeholders={"device_id": str(dev_id)},
+                                self._log_idle_poll_diagnostics(
+                                    dev_id, dev_name, source="not-accepted"
                                 )
-                                last_exception.__cause__ = terr
-                            # INVARIANT, not a live condition: mutating
-                            # `last_exception is first_rejection_error` to
-                            # `first_rejection_error is not None` survives every
-                            # test, and measurably so -- `independent_error` is
-                            # only ever handed over by the withdrawal, and the
-                            # withdrawal itself demands that identity. The check
-                            # is kept because it states at the point of writing
-                            # what the second slot is FOR, and a later change to
-                            # the handover would otherwise silently widen it.
-                            elif (
-                                last_exception is first_rejection_error
-                                and independent_error is None
-                            ):
-                                independent_error = UpdateFailed(
-                                    f"Location request timed out for device {dev_id}",
-                                    translation_domain=DOMAIN,
-                                    translation_key="locate_timeout",
-                                    translation_placeholders={"device_id": str(dev_id)},
+                                cycle_failed = True
+                                cycle_unaccepted_devices += 1
+                                cycle_unaccepted_ids.add(dev_id)
+                                continue
+                            except Exception as err:
+                                _LOGGER.error(
+                                    "Failed to get location for %s: %s", dev_id, err
                                 )
-                                independent_error.__cause__ = terr
-                    except SpotAuthPermanentError:
-                        _LOGGER.warning(
-                            "Authentication failed for %s; triggering reauth flow.",
-                            dev_id,
-                        )
-                        _LOGGER.debug("Device %s is named %s", dev_id, dev_name)
-                        self._set_auth_state(
-                            failed=True,
-                            reason=f"Auth failed during poll for {dev_name}: session invalid",
-                        )
-                        cycle_failed = True
-                        self._last_poll_result = "failed"
-                        self._consecutive_timeouts = 0
-                        reauth_exc = ConfigEntryAuthFailed(
-                            "Google session invalid; re-authentication required"
-                        )
-                        reauth_exc.reauth_code = ReauthReasonCode.SPOT_AUTH_PERMANENT
-                        last_exception = reauth_exc
-                        self._request_poll_reauth(reauth_exc)
-                        return
-                    except SpotApiEmptyResponseError:
-                        _LOGGER.warning(
-                            "Authentication failed for %s; triggering reauth flow.",
-                            dev_id,
-                        )
-                        _LOGGER.debug("Device %s is named %s", dev_id, dev_name)
-                        self._set_auth_state(
-                            failed=True,
-                            reason=f"Auth failed during poll for {dev_name}: session invalid",
-                        )
-                        cycle_failed = True
-                        self._last_poll_result = "failed"
-                        self._consecutive_timeouts = 0
-                        reauth_exc = ConfigEntryAuthFailed(
-                            "Google session invalid; re-authentication required"
-                        )
-                        reauth_exc.reauth_code = (
-                            ReauthReasonCode.OWNER_KEY_EMPTY_RESPONSE
-                        )
-                        last_exception = reauth_exc
-                        self._request_poll_reauth(reauth_exc)
-                        return
-                    except NovaAuthPermanentError as perm_err:
-                        # Permanent auth failure (AAS token invalid) - immediate reauth
-                        _LOGGER.error(
-                            "Permanent authentication failure for %s: %s. Re-authentication required.",
-                            dev_id,
-                            perm_err,
-                        )
-                        _LOGGER.debug("Device %s is named %s", dev_id, dev_name)
-                        self._set_auth_state(
-                            failed=True,
-                            reason=f"Permanent auth failure for {dev_name}: credentials invalid",
-                        )
-                        cycle_failed = True
-                        self._last_poll_result = "failed"
-                        self._consecutive_timeouts = 0
-                        self._consecutive_transient_auth_failures = 0
-                        reauth_exc = ConfigEntryAuthFailed(
-                            "Google credentials invalid; re-authentication required"
-                        )
-                        reauth_exc.reauth_code = ReauthReasonCode.NOVA_AUTH_PERMANENT
-                        last_exception = reauth_exc
-                        self._request_poll_reauth(reauth_exc)
-                        return
-                    except NovaAuthError as transient_err:
-                        # Branch on the STATUS, never on the type. The transport
-                        # raises this class for every non-retryable 4xx, so a
-                        # device removed from the account fed the transient-auth
-                        # counter and produced a re-auth prompt after exactly
-                        # three cycles, with the sign-in intact the whole time.
-                        # api.async_get_device_location passes such a status
-                        # through rather than collapsing it to {}, precisely so
-                        # this branch is the one that runs. A non-raising return
-                        # would take the success path above, which used to clear
-                        # the auth state and reset the counter before it looked
-                        # at whether the result is empty; since that reset moved
-                        # behind the empty guard it would clear nothing, which
-                        # makes this branch the narrower of two guarantees rather
-                        # than the only one.
-                        if not is_credential_rejection(transient_err):
-                            _LOGGER.warning(
-                                "Client error (HTTP %s) for %s: %s. "
-                                "Skipping this device; the sign-in is not in question.",
-                                getattr(transient_err, "status", "unknown"),
-                                dev_id,
-                                transient_err,
+                                _LOGGER.debug("Device %s is named %s", dev_id, dev_name)
+                                cycle_failed = True
+                                self._consecutive_timeouts = 0
+                                self.note_error(
+                                    err, where="poll_exception", device=dev_name
+                                )
+                                # Queues behind a provisional rejection -- see the
+                                # timeout branch above for the second slot.
+                                if last_exception is None:
+                                    last_exception = err
+                                elif (
+                                    last_exception is first_rejection_error
+                                    and independent_error is None
+                                ):
+                                    independent_error = err
+                            finally:
+                                # Every tracker that got its turn moves its schedule,
+                                # also after a failure or a refusal before the POST.
+                                # A tracker skipped before its turn, or within the
+                                # floor, keeps it.
+                                if not floor_skipped:
+                                    self._advance_poll_schedule(dev_id, prev_post_stamp)
+                    finally:
+                        self.async_update_listeners()
+                        # After releasing the device lock: the locate button of
+                        # this tracker reads a free lock. A new POST stamp starts
+                        # the pause before the next tracker; ``purge_device`` may
+                        # have removed the stamp meanwhile.
+                        post_stamp = finite_or_none(
+                            (getattr(self, "_locate_requested_mono", None) or {}).get(
+                                dev_id
                             )
-                            _LOGGER.debug("Device %s is named %s", dev_id, dev_name)
-                            self.note_error(
-                                transient_err,
-                                where="poll_client_error",
-                                device=dev_name,
-                            )
-                            # Recorded, but deliberately NOT account-wide.
-                            # ``cycle_failed`` and ``last_exception`` drive two
-                            # different things in the ``finally`` block:
-                            # ``cycle_failed`` only writes the
-                            # ``last_poll_result`` diagnostic attribute, while
-                            # ``last_exception`` drives
-                            # ``async_set_update_error`` -- and
-                            # ``GoogleFindMyEntity.available`` follows the
-                            # coordinator's ``last_update_success``. Setting it
-                            # here made ONE rejected tracker mark EVERY tracker
-                            # entity unavailable, and unlike a 5xx a device
-                            # deleted from the account never recovers, so the
-                            # outage repeated on every poll for as long as the
-                            # tracker stayed in the cached list. Trading a
-                            # spurious re-auth prompt for a permanent
-                            # availability outage is not a fix. So: keep
-                            # ``cycle_failed`` (the cycle really did not poll
-                            # every device) and leave ``last_exception`` to the
-                            # failures that are about the account. This and the
-                            # owner-key version gap branch further down are the
-                            # only branches here that set one without the other,
-                            # deliberately: every other one reports a condition
-                            # that says something about the account, these two
-                            # do not.
-                            cycle_failed = True
-                            cycle_rejected_devices += 1
-                            # Deliberately NOT touched HERE: the transient-auth
-                            # counter is neither raised nor reset. A client
-                            # rejection says nothing about the credentials in
-                            # either direction.
-                            # The neighbouring success path no longer treats a
-                            # non-raising return as proof that the credentials
-                            # work: it resets this counter and clears the auth
-                            # state only for a location WITH content, behind the
-                            # empty guard. An idle BLE tag therefore clears
-                            # nothing, and neither does a rejection that gets
-                            # here -- the raise in api.py keeps it off that path
-                            # entirely, which is one guarantee on top of the
-                            # other, not the only one left.
-                            # The all-rejected case is caught after the loop,
-                            # not here: whether a rejection is per-device or
-                            # account-wide is only knowable once every device
-                            # has been tried. Same reasoning as
-                            # _finalize_cycle_decrypt_state, which defers the
-                            # decrypt verdict for exactly that reason.
-                            continue
-
-                        # Transient auth failure - may self-heal in subsequent poll cycles.
-                        # Only trigger reauth after multiple consecutive failures.
-                        #
-                        # NOTHING IS DECIDED HERE. The device records that it was
-                        # rejected; the cycle raises the streak and judges the
-                        # threshold once, after every sibling has been asked. Two
-                        # measured reasons, both from review:
-                        #
-                        # * Incrementing per device made two broken trackers worth
-                        #   two cycles, so the threshold of three was crossed in
-                        #   the middle of the second cycle and the number in the
-                        #   user-facing message was not a cycle count.
-                        # * Judging here returned from the cycle at once, so a
-                        #   sibling that would have answered WITH CONTENT was
-                        #   never asked. The same responses then produced opposite
-                        #   verdicts depending on the order the devices happened
-                        #   to sit in.
-                        #
-                        # The cause is recorded for every rejecting device, because
-                        # the newest one is the useful one to show.
-                        # Guarded on the ERROR, not on the name: `dev_name` comes
-                        # from `dev.get("name", dev_id)` and is `None` for a device
-                        # dict that carries an explicit `"name": None`. Guarding on
-                        # the name would let a second rejection overwrite
-                        # `first_rejection_error` while `last_exception` still holds
-                        # the first, and both the second slot above and the
-                        # withdrawal below compare by identity.
-                        if first_rejection_error is None:
-                            first_rejecting_device = dev_name
-                            first_rejection_error = transient_err
-                        self._last_transient_auth_error = str(transient_err)
-                        # Marks the cycle, not the device: the post-loop reset
-                        # only fires when NO device rejected, so an idle sibling
-                        # cannot clear what this device just booked.
-                        cycle_booked_transient_auth = True
-
-                        # No count in this message on purpose: the streak is
-                        # raised after the loop, so any number printed here would
-                        # be the previous cycle's.
-                        _LOGGER.warning(
-                            "Transient auth failure for %s: %s. "
-                            "Will retry in next poll cycle.",
-                            dev_id,
-                            transient_err,
                         )
-                        _LOGGER.debug("Device %s is named %s", dev_id, dev_name)
-                        cycle_failed = True
-                        if last_exception is None:
-                            last_exception = transient_err
-                        continue  # Try next device instead of aborting entire cycle
-                    except ConfigEntryAuthFailed as auth_exc:
-                        # A pre-converted ConfigEntryAuthFailed (e.g. raised directly
-                        # by api.async_get_device_location on HTTP 401/403 or a
-                        # permanent Nova auth failure) reaches here without going
-                        # through the typed SpotAuth/NovaAuth handlers above. Mark
-                        # auth failed and abort remaining devices. Start reauth
-                        # directly instead of re-raising: this poll cycle runs as a
-                        # fire-and-forget task, so a re-raise would never reach the
-                        # awaited coordinator refresh and HA's reauth would not fire.
-                        self._set_auth_state(
-                            failed=True,
-                            reason=f"Auth failed during poll for {dev_name}: {auth_exc}",
-                        )
-                        cycle_failed = True
-                        self._last_poll_result = "failed"
-                        self._consecutive_timeouts = 0
-                        last_exception = auth_exc
-                        self._request_poll_reauth(auth_exc)
-                        return
-                    except OwnerKeyVersionUnavailableError as gap_err:
-                        # Owner-key version gap (issue #246): per tracker, never
-                        # account-wide, possibly permanent. Keep cycle_failed (the
-                        # cycle did not poll every device) but leave
-                        # last_exception alone, exactly like the rejection branch
-                        # above -- see the house rule there: a permanent gap must
-                        # not mark every entity of the account unavailable on
-                        # every poll. Must precede the StaleOwnerKeyError and
-                        # DecryptionError handlers (it is a DecryptionError).
-                        self.note_decrypt_failure(
-                            stale=False, error=gap_err, device=dev_name
-                        )
-                        cycle_had_owner_key_version_gap = True
-                        cycle_failed = True
-                        self._consecutive_timeouts = 0
-                        continue
-                    except StaleOwnerKeyError as stale_err:
-                        # Per-tracker owner-key version mismatch (D2): an account-wide
-                        # reauth would not help -- only this tracker is outdated. Log
-                        # and keep polling other devices; do NOT touch the
-                        # account-wide decrypt counter (no reauth storm).
-                        self.note_decrypt_failure(
-                            stale=True, error=stale_err, device=dev_name
-                        )
-                        cycle_failed = True
-                        cycle_had_stale_key = True
-                        self._consecutive_timeouts = 0
-                        # Queues behind a provisional rejection -- see the
-                        # timeout branch above for the second slot.
-                        if last_exception is None:
-                            last_exception = stale_err
-                        elif (
-                            last_exception is first_rejection_error
-                            and independent_error is None
-                        ):
-                            independent_error = stale_err
-                        continue
-                    except OwnerKeyLookupTransientError as owner_transient_err:
-                        # Transient owner-key lookup miss (partial server response,
-                        # network/gRPC failure). NOT a credential defect and NOT a
-                        # DecryptionError, so it never reaches the account-wide
-                        # reauth verdict (_finalize_cycle_decrypt_state). Treat it as
-                        # an ordinary per-device skip: keep polling the other
-                        # devices, do NOT advance the decrypt-failure counter and do
-                        # NOT set cycle_decrypt_error. Must precede the
-                        # DecryptionError handler; the explicit catch keeps a
-                        # transient miss from aborting the whole cycle.
-                        _LOGGER.debug(
-                            "Owner-key lookup for %s skipped (transient): %s",
-                            dev_name,
-                            owner_transient_err,
-                        )
-                        self._consecutive_timeouts = 0
-                        continue
-                    except DecryptionError as dec_err:
-                        # Defer the cycle-failure bookkeeping (cycle_failed /
-                        # last_exception) to the post-loop verdict in
-                        # _finalize_cycle_decrypt_state. Whether this decrypt error
-                        # fails the whole coordinator update depends on the
-                        # cross-device outcome: a device-local own-report failure a
-                        # sibling success refutes is benign and must NOT mark the
-                        # cycle failed (otherwise a single offline device fails every
-                        # poll), while a genuinely account-wide failure does. Only
-                        # capture the representative error here -- a non-device-local
-                        # failure (shared-key subclass or plain identity-key
-                        # derivation failure) is kept over a co-occurring device-local
-                        # own-report failure so the resolver's sibling-success
-                        # downgrade cannot mask a genuine account-wide problem. The
-                        # account-wide failure counter is still advanced exactly once
-                        # after the loop, never per device, preserving the documented
-                        # consecutive-cycle budget that gives the in-decrypt self-heal
-                        # time to recover.
-                        self._consecutive_timeouts = 0
-                        cycle_decrypt_error = self._prefer_account_wide_decrypt_error(
-                            cycle_decrypt_error, dec_err
-                        )
-                        continue
-                    except LocationRequestNotAcceptedError as not_accepted_err:
-                        # The request never got past this integration's accept point, so
-                        # this device produced no evidence in either direction --
-                        # neither that the account is healthy nor that it is
-                        # broken. It stays a PER-DEVICE skip: keep polling the
-                        # siblings, record the miss, and leave the account-wide
-                        # verdict to the post-loop guard. Recording
-                        # `last_exception` here instead would make a single 5xx on
-                        # a single tracker mark every entity of the account
-                        # unavailable.
-                        #
-                        # The shape below is taken from the client-rejection
-                        # branch above, deliberately and for the same reason:
-                        # `cycle_failed` and `last_exception` drive two different
-                        # things. `cycle_failed` only writes the
-                        # `last_poll_result` diagnostic attribute, so the cycle
-                        # stays honest about not having polled every device.
-                        # `last_exception` drives `async_set_update_error` and
-                        # with it entity availability, which is an account-wide
-                        # claim this branch has no evidence for.
-                        #
-                        # Deliberately absent, each for its own measured reason:
-                        #
-                        # * NO `last_exception`. See above. The count feeds the
-                        #   post-loop guard instead, which is the only place that
-                        #   can see whether ANY device got through.
-                        # * NO `_set_auth_state(failed=False)` and NO reset of
-                        #   `_consecutive_transient_auth_failures`. Those sit on
-                        #   the success path above and are skipped by construction
-                        #   now that the raise sites exist. That skip IS the fix for
-                        #   the counter being wiped by a 5xx on its way through;
-                        #   re-doing the reset here would hand it straight back.
-                        # * NO reset of `_consecutive_timeouts`. Measured before
-                        #   the raise sites were armed: a failed request reached
-                        #   the `if not location:` branch, which does NOT reset
-                        #   that counter -- so leaving it alone here is what
-                        #   preserves the behaviour, not what changes it. Resetting
-                        #   it here would therefore not preserve current
-                        #   behaviour but invent a health signal the request
-                        #   never earned -- the same false-success reasoning this
-                        #   change exists to remove. Nor is the counter a general
-                        #   liveness mark to be refreshed by anything that ran:
-                        #   it is incremented in exactly one place, the outer
-                        #   timeout branch, and a refused request is not a
-                        #   timeout. Its only consumer is the connectivity binary
-                        #   sensor's attribute dict, so it feeds no verdict.
-                        #   The sibling handlers here are NOT unanimous, which is
-                        #   why their shape is a weak argument either way: eight
-                        #   of the ten clear it unconditionally, `TimeoutError`
-                        #   never does (it increments), and `NovaAuthError`
-                        #   clears it on only one of its three exits.
-                        _LOGGER.debug(
-                            "Location request for %s was not accepted (%s); "
-                            "skipping this device for this cycle",
-                            dev_name,
-                            not_accepted_err,
-                        )
-                        self._log_idle_poll_diagnostics(
-                            dev_id, dev_name, source="not-accepted"
-                        )
-                        cycle_failed = True
-                        cycle_unaccepted_devices += 1
-                        continue
-                    except Exception as err:
-                        _LOGGER.error("Failed to get location for %s: %s", dev_id, err)
-                        _LOGGER.debug("Device %s is named %s", dev_id, dev_name)
-                        cycle_failed = True
-                        self._consecutive_timeouts = 0
-                        self.note_error(err, where="poll_exception", device=dev_name)
-                        # Queues behind a provisional rejection -- see the
-                        # timeout branch above for the second slot.
-                        if last_exception is None:
-                            last_exception = err
-                        elif (
-                            last_exception is first_rejection_error
-                            and independent_error is None
-                        ):
-                            independent_error = err
-
-                    # Inter-device delay (except after the last one)
-                    if idx < len(devices) - 1 and self.device_poll_delay > 0:
-                        await asyncio.sleep(self.device_poll_delay)
+                        if post_stamp is not None and post_stamp != prev_post_stamp:
+                            cycle_last_post_mono = post_stamp
 
                 cycle_polled_devices = len(devices) - cycle_skipped_devices
+                latest_verdicts = self._book_latest_poll_verdicts(
+                    asked_ids={dev["id"] for dev in devices} - cycle_skipped_ids,
+                    rejected_ids=cycle_rejected_ids,
+                    not_accepted_ids=cycle_unaccepted_ids,
+                    decrypted_ids=cycle_decrypted_ids,
+                )
                 _LOGGER.debug(
                     "Completed polling cycle for %d devices (%d skipped)",
                     cycle_polled_devices,
                     cycle_skipped_devices,
                 )
-                if cycle_booked_transient_auth and not cycle_content_proofs:
-                    # The cycle rejected and held no proof to the contrary, so the
-                    # streak grows by exactly one and the threshold is judged once,
-                    # with every sibling already asked.
+                if (
+                    cycle_booked_transient_auth
+                    and not cycle_content_proofs
+                    and not self._extend_transient_auth_round(cycle_rejecting_ids)
+                ):
+                    # The cycle rejected and held no proof to the contrary, and
+                    # it starts a new round (``_extend_transient_auth_round``), so
+                    # the streak grows by exactly one and the threshold is judged
+                    # once, with every sibling already asked.
                     #
                     # `not cycle_content_proofs` is the part that makes the verdict
                     # independent of device order. A location WITH content clears
@@ -3174,6 +3902,7 @@ class PollingOperations(_MixinBase):
                     # cycle actually holds, and whether it did would depend on
                     # which device answered first.
                     self._consecutive_transient_auth_failures += 1
+                    self._transient_auth_round = set(cycle_rejecting_ids)
                     if (
                         self._consecutive_transient_auth_failures
                         >= _MAX_TRANSIENT_AUTH_FAILURES
@@ -3206,7 +3935,25 @@ class PollingOperations(_MixinBase):
                         self._consecutive_transient_auth_failures,
                         _MAX_TRANSIENT_AUTH_FAILURES,
                     )
-                elif cycle_accepted_requests:
+                elif cycle_accepted_requests and (
+                    cycle_content_proofs
+                    or self._consecutive_transient_auth_failures <= 0
+                    or self._weak_accept_breaks_round(cycle_weak_accept_ids)
+                ):
+                    # `cycle_content_proofs` is behaviour-neutral today and kept
+                    # as an invariant: the content site zeroes the counter inside
+                    # the loop and a rejection raises it only after the loop, so
+                    # `<= 0` already holds whenever a location with content came
+                    # in, and a mutation that drops the term kills no test. It
+                    # states the rule for the day that site-local reset moves.
+                    #
+                    # A cycle asks only the trackers due at its wake-up. An empty
+                    # answer of a tracker outside the open round says nothing
+                    # about the rejected ones: when one cycle asked them all, the
+                    # same answer stood next to the rejection and did not break
+                    # the streak. Only an answer of a tracker in the round, or a
+                    # location with content, breaks it.
+                    #
                     # The cycle is not counted as a failing one -- either nothing
                     # rejected, or something rejected and a sibling answered WITH
                     # content, which the branch above lets win -- and at least one
@@ -3306,11 +4053,10 @@ class PollingOperations(_MixinBase):
                 #
                 # Do NOT lean on the device list to catch this one layer up -- it
                 # is a different RPC (`nbe_list_devices`) on its own clock:
-                # DEVICE_LIST_POLL_INTERVAL is a fixed 300 s while the poll
-                # interval is configurable between 60 and 3600 s. Below 300 s most
-                # cycles reuse the cached list without calling it at all; at the
-                # default of 300 s it is refreshed in nearly every cycle. The
-                # first reason stands on its own either way.
+                # DEVICE_LIST_POLL_INTERVAL is a fixed 300 s, checked on the
+                # coordinator tick, while a cycle starts at the wake-up of a due
+                # tracker (300 s to 86400 s per tracker), so most cycles reuse
+                # the cached list. The first reason stands on its own either way.
                 #
                 # Read the check for exactly what it tests. The equality is over
                 # the SUM, so a cycle in which one tracker was rejected and every
@@ -3386,41 +4132,49 @@ class PollingOperations(_MixinBase):
                 # obvious next edit is a branch that both counts and reports, and
                 # then it is the difference between reporting the expired
                 # credential and reporting the outage that hid it.
+                # "Every device" means every tracker that may be asked, judged
+                # on its latest answer (``_book_latest_poll_verdicts``), not the
+                # trackers of this wake-up: those are often one, and a single
+                # refused tracker must not take its healthy siblings unavailable.
+                # The verdict surfaces only in a cycle that itself refused one.
+                cycle_refused = bool(cycle_unaccepted_devices or cycle_rejected_devices)
                 if (
-                    cycle_unaccepted_devices
-                    and (cycle_unaccepted_devices + cycle_rejected_devices)
-                    == cycle_polled_devices
+                    cycle_refused
+                    and latest_verdicts.every_refused
+                    and latest_verdicts.not_accepted
                     and last_exception is None
                 ):
                     last_exception = UpdateFailed(
-                        f"No device's locate request was accepted this cycle "
-                        f"({cycle_unaccepted_devices} not accepted, "
-                        f"{cycle_rejected_devices} rejected)",
+                        f"No device's latest locate request was accepted "
+                        f"({latest_verdicts.not_accepted} not accepted, "
+                        f"{latest_verdicts.rejected} rejected)",
                         translation_domain=DOMAIN,
                         translation_key="locate_not_accepted",
                         translation_placeholders={
-                            "not_accepted": str(cycle_unaccepted_devices),
-                            "rejected": str(cycle_rejected_devices),
+                            "not_accepted": str(latest_verdicts.not_accepted),
+                            "rejected": str(latest_verdicts.rejected),
                         },
                     )
-                # Every device was refused by name: on the rejections' own
-                # terms that is account-wide, so the cycle must surface. Kept as
+                # Every tracker was refused by name at its latest request: on the
+                # rejections' own terms that is account-wide, so the cycle must
+                # surface. Kept as
                 # its own guard rather than folded into the sum above so the
                 # reported message names the condition; the two are mutually
                 # exclusive by construction, because this one requires the
-                # unaccepted count to be zero for the equality to hold.
+                # unaccepted count to be zero.
                 if (
-                    cycle_rejected_devices
-                    and cycle_rejected_devices == cycle_polled_devices
+                    cycle_refused
+                    and latest_verdicts.every_refused
+                    and not latest_verdicts.not_accepted
                     and last_exception is None
                 ):
                     last_exception = UpdateFailed(
-                        f"Every device ({cycle_rejected_devices}) was rejected by "
-                        "the server this cycle",
+                        f"The latest locate request of every device "
+                        f"({latest_verdicts.rejected}) was rejected by the server",
                         translation_domain=DOMAIN,
                         translation_key="locate_all_rejected",
                         translation_placeholders={
-                            "rejected": str(cycle_rejected_devices)
+                            "rejected": str(latest_verdicts.rejected)
                         },
                     )
                 # Resolve the cycle's decrypt verdict AND reconcile the cycle's
@@ -3436,6 +4190,7 @@ class PollingOperations(_MixinBase):
                     self._finalize_cycle_decrypt_state(
                         cycle_decrypt_error=cycle_decrypt_error,
                         cycle_had_successful_decrypt=cycle_had_successful_decrypt,
+                        sibling_decrypted=latest_verdicts.decrypted,
                         cycle_had_stale_key=cycle_had_stale_key,
                         cycle_failed=cycle_failed,
                         last_exception=last_exception,
@@ -3451,9 +4206,9 @@ class PollingOperations(_MixinBase):
             finally:
                 # Update scheduling baseline and clear flag, then push end snapshot.
                 # Always advance the poll baseline to prevent high-frequency
-                # forced-poll loops that bypass min_poll_interval.  When push
-                # transport reconnects, push_updated() resets the baseline so
-                # there is no "dead zone" risk.
+                # forced-poll loops that bypass min_poll_interval. The baseline
+                # is the end of the last cycle; the wake-up keeps
+                # device_poll_delay after it.
                 if force and not _any_device_got_data:
                     _LOGGER.debug(
                         "Forced poll returned no data; scheduling retry "
@@ -3462,7 +4217,9 @@ class PollingOperations(_MixinBase):
                     )
                     self._schedule_short_retry(self.min_poll_interval)
                 self._last_poll_mono = time.monotonic()
+                self._persist_poll_anchors()
                 self._is_polling = False
+                self._async_rearm_poll_wake()
                 self.safe_update_metric("last_poll_end_mono", time.monotonic())
                 if cycle_failed:
                     self._last_poll_result = "failed"
@@ -3479,7 +4236,24 @@ class PollingOperations(_MixinBase):
                 end_snapshot = self._build_snapshot_from_cache(
                     visible_devices, wall_now=time.time()
                 )
-                self.async_set_updated_data(end_snapshot)
+                # Not ``async_set_updated_data``: it cancels the 60 s tick and
+                # schedules it from now. Cycles that end less than a tick apart
+                # would then hold the tick off for good, and with it the device
+                # list, the presence and the button release.
+                # ``getattr``: coordinators built in tests may have no data yet.
+                # Like that method (and ``push_updated``), a cycle without an
+                # error marks the data as current again after a failed tick;
+                # a cycle with one leaves that to ``async_set_update_error``.
+                # The end notifies even with an unchanged snapshot: the
+                # notifications inside the cycle ran while ``_is_polling`` was
+                # still set, and the polling sensor reads that flag.
+                if end_snapshot != getattr(self, "data", None):
+                    self.data = end_snapshot
+                if not last_exception and not getattr(
+                    self, "last_update_success", True
+                ):
+                    self.last_update_success = True
+                self.async_update_listeners()
                 self._schedule_eid_resolver_refresh()
                 if last_exception:
                     self.async_set_update_error(last_exception)

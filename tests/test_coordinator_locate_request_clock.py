@@ -251,7 +251,8 @@ async def test_poll_cycle_stamps_only_at_the_hand_over(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("previous", [None, 900.0], ids=["first", "earlier"])
+# The earlier stamp lies beyond the floor (300 s), or the locate is refused.
+@pytest.mark.parametrize("previous", [None, 600.0], ids=["first", "earlier"])
 @pytest.mark.parametrize(
     ("hand_over", "outcome"),
     [case[1:] for case in _ENDINGS],

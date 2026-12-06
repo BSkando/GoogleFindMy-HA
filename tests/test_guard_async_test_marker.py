@@ -8,6 +8,12 @@ The repository runs ``asyncio_mode = "auto"``, which still *collects* unmarked
 surfaces in review. This guard fails loudly instead, mirroring the sibling
 ``test_no_asyncio_run_in_tests`` guard: the legacy files below are frozen as a
 documented backlog, and no new violations may be added outside the allowlist.
+
+The converse is guarded too, without an allowlist: a plain ``def test_*`` must
+not carry the marker, neither directly nor through a class or module
+``pytestmark``. pytest-asyncio only warns about it, and the warning sat in the
+CI summary of PR #1515 for two tests that ran synchronously under a module
+marker.
 """
 
 from __future__ import annotations
@@ -123,3 +129,91 @@ def test_async_tests_declare_asyncio_marker() -> None:
             "------------------------------------------------------------\n"
         )
         pytest.fail(message)
+
+
+def _is_asyncio_pytestmark(stmt: ast.stmt) -> bool:
+    return (
+        isinstance(stmt, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "pytestmark"
+            for target in stmt.targets
+        )
+        and _references_asyncio_marker(stmt.value)
+    )
+
+
+def _sync_tests_under_asyncio_marker(path: Path) -> list[tuple[int, str]]:
+    """Plain ``def test_*`` functions an asyncio marker reaches.
+
+    The marker reaches a test from its own decorators, from a decorator or a
+    ``pytestmark`` of an enclosing class, or from the module ``pytestmark``.
+    """
+
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    offenders: list[tuple[int, str]] = []
+
+    def _visit(body: list[ast.stmt], marked: bool) -> None:
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                _visit(
+                    node.body,
+                    marked
+                    or any(_references_asyncio_marker(d) for d in node.decorator_list)
+                    or any(_is_asyncio_pytestmark(stmt) for stmt in node.body),
+                )
+            elif isinstance(node, ast.FunctionDef) and node.name.startswith("test"):
+                if marked or any(
+                    _references_asyncio_marker(d) for d in node.decorator_list
+                ):
+                    offenders.append((node.lineno, node.name))
+
+    _visit(tree.body, any(_is_asyncio_pytestmark(stmt) for stmt in tree.body))
+    return offenders
+
+
+def test_sync_tests_carry_no_asyncio_marker() -> None:
+    """Fail if an asyncio marker reaches a test that is not a coroutine."""
+
+    tests_root = Path(__file__).parent
+    repo_root = tests_root.parent
+    offenses = [
+        f"{path.relative_to(repo_root).as_posix()}:{lineno}: {name}"
+        for path in sorted(tests_root.rglob("*.py"))
+        for lineno, name in _sync_tests_under_asyncio_marker(path)
+    ]
+    assert not offenses, (
+        "An asyncio marker reaches these synchronous tests; pytest-asyncio "
+        "only warns. Make each one 'async def' (tests/AGENTS.md, Async tests), "
+        "or move a test that must stay synchronous out of the marker's reach:\n"
+        + "\n".join(offenses)
+    )
+
+
+def test_the_converse_guard_sees_every_way_the_marker_reaches(
+    tmp_path: Path,
+) -> None:
+    """Decorator, class marker and module marker each count; coroutines do not."""
+
+    direct = tmp_path / "test_direct.py"
+    direct.write_text(
+        "import pytest\n\n@pytest.mark.asyncio\ndef test_a():\n    pass\n",
+        encoding="utf-8",
+    )
+    in_class = tmp_path / "test_in_class.py"
+    in_class.write_text(
+        "import pytest\n\nclass TestX:\n    pytestmark = pytest.mark.asyncio\n\n"
+        "    def test_b(self):\n        pass\n\n"
+        "    async def test_c(self):\n        pass\n",
+        encoding="utf-8",
+    )
+    module = tmp_path / "test_module.py"
+    module.write_text(
+        "import pytest\n\npytestmark = [pytest.mark.asyncio]\n\n"
+        "def test_d():\n    pass\n\nasync def test_e():\n    pass\n\n"
+        "def helper():\n    pass\n",
+        encoding="utf-8",
+    )
+
+    assert _sync_tests_under_asyncio_marker(direct) == [(4, "test_a")]
+    assert _sync_tests_under_asyncio_marker(in_class) == [(6, "test_b")]
+    assert _sync_tests_under_asyncio_marker(module) == [(5, "test_d")]

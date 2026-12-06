@@ -1797,7 +1797,7 @@ async def test_the_surfaced_error_names_which_counter_fired() -> None:
 
     assert recorded
     message = str(recorded[-1])
-    assert "was accepted this cycle" in message, message
+    assert "latest locate request was accepted" in message, message
     assert "1 not accepted" in message, message
     # Not the rejection wording: that guard must not have claimed this cycle.
     assert "was rejected by" not in message, message
@@ -1952,7 +1952,9 @@ async def test_an_unaccepted_device_does_not_touch_the_transient_auth_counter() 
     # branch outright. The guard's own wording is the one observable that only
     # this path produces.
     assert coordinator.api.calls == 1
-    assert recorded and "was accepted this cycle" in str(recorded[-1]), recorded
+    assert recorded and "latest locate request was accepted" in str(recorded[-1]), (
+        recorded
+    )
 
 
 @pytest.mark.asyncio
@@ -1985,7 +1987,9 @@ async def test_an_unaccepted_request_no_longer_clears_the_counter() -> None:
     assert not [kw for kw in auth_calls if kw.get("failed") is False]
     assert coordinator._consecutive_transient_auth_failures == 2
     # See the sibling above: without this the broad neighbour satisfies the test.
-    assert recorded and "was accepted this cycle" in str(recorded[-1]), recorded
+    assert recorded and "latest locate request was accepted" in str(recorded[-1]), (
+        recorded
+    )
 
 
 @pytest.mark.asyncio
@@ -2015,7 +2019,7 @@ async def test_an_all_rejected_cycle_still_uses_the_rejection_wording() -> None:
 
     assert recorded
     message = str(recorded[-1])
-    assert "Every device (2) was rejected by" in message, message
+    assert "of every device (2) was rejected by" in message, message
     assert "not accepted" not in message, message
     assert recorded[-1].translation_domain == DOMAIN
     assert recorded[-1].translation_key == "locate_all_rejected"
@@ -2213,3 +2217,171 @@ async def test_manual_locate_does_not_count_a_replay() -> None:
 
     assert result is not None, "the locate must have run, or this proves nothing"
     assert counted == [], f"a replayed locate was counted: {counted}"
+
+
+# --- Cycle branches that moved under the per-tracker request guard --------
+
+
+@pytest.mark.asyncio
+async def test_poll_cycle_home_filter_error_keeps_the_report() -> None:
+    class _BrokenFilter:
+        called = 0
+
+        def should_filter_detection(self, *_args: Any, **_kwargs: Any) -> Any:
+            type(self).called += 1
+            raise RuntimeError("filter broke")
+
+    coordinator = _polling_coordinator(
+        {},
+        _BrokenFilter(),
+        {"latitude": 50.0, "longitude": 12.0, "semantic_name": "Office"},
+    )
+
+    await coordinator._async_start_poll_cycle([{"id": "dev-1", "name": "Tag"}])
+
+    assert _BrokenFilter.called == 1
+    assert coordinator._device_location_data["dev-1"]["latitude"] == pytest.approx(50.0)
+
+
+@pytest.mark.asyncio
+async def test_poll_cycle_home_filter_keeps_previous_precise_coordinates() -> None:
+    coordinator = _polling_coordinator(
+        {},
+        _TrackingFilter(replacement={"latitude": 1.0, "longitude": 2.0}),
+        {
+            "latitude": 1.0,
+            "longitude": 2.0,
+            "semantic_name": "Living room speaker",
+            "last_seen": 2000,
+        },
+    )
+    coordinator._should_preserve_precise_home_coordinates = lambda *_a, **_k: True
+    coordinator._device_location_data["dev-1"] = {
+        "latitude": 48.1,
+        "longitude": 11.5,
+        "accuracy": 8.0,
+        "last_seen": 1000,
+    }
+
+    await coordinator._async_start_poll_cycle([{"id": "dev-1", "name": "Tag"}])
+
+    cached = coordinator._device_location_data["dev-1"]
+    assert cached["latitude"] == pytest.approx(48.1)
+    assert cached["longitude"] == pytest.approx(11.5)
+    assert cached["last_seen"] == pytest.approx(2000)
+
+
+@pytest.mark.asyncio
+async def test_poll_cycle_home_filter_radius_only_keeps_coordinates() -> None:
+    coordinator = _polling_coordinator(
+        {},
+        _TrackingFilter(replacement={"radius": 40.0}),
+        {
+            "latitude": 9.0,
+            "longitude": 8.0,
+            "accuracy": 500.0,
+            "semantic_name": "Living room speaker",
+        },
+    )
+
+    await coordinator._async_start_poll_cycle([{"id": "dev-1", "name": "Tag"}])
+
+    cached = coordinator._device_location_data["dev-1"]
+    assert cached["latitude"] == pytest.approx(9.0)
+    assert cached["longitude"] == pytest.approx(8.0)
+    assert cached["accuracy"] == pytest.approx(40.0)
+
+
+@pytest.mark.asyncio
+async def test_poll_cycle_semantic_only_report_is_not_missing_data() -> None:
+    coordinator = _polling_coordinator(
+        {}, _TrackingFilter(), {"semantic_name": "Garage", "last_seen": 2000}
+    )
+    coordinator._normalize_coords = lambda *_a, **_k: False
+    missing = MagicMock()
+    coordinator._note_missing_location_data = missing
+
+    await coordinator._async_start_poll_cycle([{"id": "dev-1", "name": "Tag"}])
+
+    missing.assert_not_called()
+    assert "dev-1" not in coordinator._device_location_data
+
+
+@pytest.mark.asyncio
+async def test_poll_cycle_refused_fix_is_not_committed() -> None:
+    coordinator = _polling_coordinator(
+        {}, _TrackingFilter(), {"latitude": 50.0, "longitude": 12.0}
+    )
+    refused: list[str] = []
+    coordinator._apply_weighted_location_fusion = lambda dev_id, _loc: (
+        refused.append(dev_id) or False
+    )
+
+    await coordinator._async_start_poll_cycle([{"id": "dev-1", "name": "Tag"}])
+
+    assert refused == ["dev-1"]
+    assert "dev-1" not in coordinator._device_location_data
+
+
+@pytest.mark.asyncio
+async def test_poll_cycle_logs_an_hours_old_location_at_debug(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import time as time_module
+
+    coordinator = _polling_coordinator(
+        {},
+        _TrackingFilter(),
+        {
+            "latitude": 50.0,
+            "longitude": 12.0,
+            "last_seen": time_module.time() - 2 * 3600,
+        },
+    )
+
+    with caplog.at_level(
+        logging.DEBUG, logger="custom_components.googlefindmy.coordinator.polling"
+    ):
+        await coordinator._async_start_poll_cycle([{"id": "dev-1", "name": "Tag"}])
+
+    assert any(
+        record.levelno == logging.DEBUG
+        and record.getMessage().startswith("Using location data for Tag")
+        for record in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pair",
+    [
+        (RuntimeError("first"), StaleOwnerKeyError("tracker v1 < v2")),
+        (StaleOwnerKeyError("tracker v1 < v2"), RuntimeError("second")),
+    ],
+    ids=["stale-owner-key-second", "unexpected-second"],
+)
+async def test_a_later_failure_does_not_replace_the_first_one(
+    pair: tuple[Exception, Exception],
+) -> None:
+    """A second failure after an ordinary first failure keeps the first one.
+
+    The queue slot behind a provisional rejection is only for an error that
+    follows such a rejection; after an ordinary first failure both branches
+    must leave ``last_exception`` alone.
+    """
+    first, second = pair
+    coordinator = _polling_coordinator({}, _TrackingFilter(), {})
+    coordinator.api = _PerDeviceAPI({"dev-1": first, "dev-2": second})
+    coordinator._set_auth_state = lambda **kwargs: None
+    coordinator.config_entry.async_start_reauth = MagicMock()
+    coordinator.note_decrypt_failure = lambda **_kwargs: False
+    recorded: list[Exception] = []
+    coordinator.async_set_update_error = recorded.append
+
+    await coordinator._async_start_poll_cycle(
+        [{"id": "dev-1", "name": "Hub"}, {"id": "dev-2", "name": "Other"}]
+    )
+
+    assert coordinator.api.calls == 2
+    assert recorded, "the cycle reported no error at all"
+    assert recorded[-1] is first

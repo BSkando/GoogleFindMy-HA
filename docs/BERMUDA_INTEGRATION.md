@@ -211,7 +211,7 @@ pipeline, not as a way to contribute to Google's Find Hub network.
 | :------ | :----------- | :--------- |
 | Bermuda entity appears as a separate HA device next to GoogleFindMy. | Pairing happened before the EID resolver had populated the cache, so Bermuda could not congeal. | Reload Bermuda, or in stubborn cases manually merge the two devices via Settings → Devices → "merge". |
 | No `FMDN Finder upload is disabled` log entry after enabling the feature. | Either `FEATURE_FMDN_FINDER_ENABLED` is still `False` in `const.py`, or no Bermuda area change has stabilized for 30 s. | Re-check the flag and the Bermuda entity state; trigger a clear area transition (e.g. move tag from `Office` to `Hallway`). Note: the listener never produces a *successful* upload entry today — the uploader short-circuits because DroidGuard attestation is unavailable. See [FMDN_UPLOAD_LIMITATION.md](FMDN_UPLOAD_LIMITATION.md). |
-| EID resolver returns no match. | Identity keys not yet computed for the device, or the device is in a fresh-pair state. | Wait for the next coordinator refresh cycle (`location_poll_interval`, default 300 s) and try again. |
+| EID resolver returns no match. | Identity keys not yet computed for the device, or the device is in a fresh-pair state. | Wait for the next device list refresh (every 300 s, independent of `location_poll_interval`) and try again. |
 | Multiple Google devices match one EID. | Account contains duplicate paired trackers (e.g. test entries). | Resolve duplicates in the Find Hub app on your phone first. |
 
 ## References

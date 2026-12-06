@@ -1165,7 +1165,15 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
             )
         try:
             runtime, canonical_id = await _resolve_runtime_for_device_id(raw_device_id)
-            await runtime.coordinator.async_locate_device(canonical_id)
+            # The locate button sets ``origin``; it counts as a press only with
+            # a user in the context. An automation or script without a user
+            # keeps the floor.
+            if call.data.get("origin") == "button" and call.context.user_id:
+                await runtime.coordinator.async_locate_device(
+                    canonical_id, button_press=True
+                )
+            else:
+                await runtime.coordinator.async_locate_device(canonical_id)
         except ServiceValidationError:
             raise
         except Exception as err:

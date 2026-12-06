@@ -541,6 +541,7 @@ TRACKER_FEATURE_PLATFORMS: tuple[str, ...] = (
     "button",
     "device_tracker",
     "event",
+    "number",
     "sensor",
     "switch",
 )
@@ -620,6 +621,18 @@ OPT_AUTOMATIC_POLLING_ENABLED: str = "automatic_polling_enabled"
 # Canonical device id -> UTC time of the last change of that switch
 # (``YYYY-MM-DDTHH:MM:SSZ``), kept so a comparison window survives a restart.
 OPT_AUTOMATIC_POLLING_CHANGED_AT: str = "automatic_polling_changed_at"
+# Canonical device id -> own automatic location request interval in seconds.
+# A device without an entry follows its class default (phones without a
+# canonical ID) or the account interval. Writers build a new mapping
+# (copy-on-write); never mutate the stored one.
+OPT_TRACKER_POLL_INTERVALS: str = "tracker_poll_intervals"
+# Marker (bool) that the account interval is stored as the exact spacing of the
+# automatic location requests. Without it the setup converts the stored value
+# once to the spacing it produced before this marker existed; see
+# ``_async_soft_migrate_poll_interval`` in ``__init__.py``. The key is absent
+# from OPTION_KEYS and DEFAULT_OPTIONS on purpose: its absence marks an entry
+# from before the conversion.
+OPT_POLL_INTERVAL_EXACT: str = "poll_interval_exact"
 # Legacy option key - kept for reading old configurations, no longer used
 OPT_STALE_THRESHOLD_ENABLED: str = "stale_threshold_enabled"
 
@@ -647,6 +660,7 @@ OPTION_KEYS: tuple[str, ...] = (
     OPT_AUTOMATIC_POLLING_DISABLED,
     OPT_AUTOMATIC_POLLING_ENABLED,
     OPT_AUTOMATIC_POLLING_CHANGED_AT,
+    OPT_TRACKER_POLL_INTERVALS,
 )
 
 # Keys which may exist historically in entry.data and should be soft-copied to entry.options
@@ -661,26 +675,35 @@ UPDATE_INTERVAL: int = 60  # seconds; DataUpdateCoordinator "tick" (lightweight)
 DEVICE_LIST_POLL_INTERVAL: int = 300
 
 # Polling cadence
-DEFAULT_LOCATION_POLL_INTERVAL: int = 300  # seconds; start a new polling cycle
+# Account interval for new accounts and accounts without a stored value:
+# 7200 s (120 min). A multiple of 60 s, so it is shown in whole minutes.
+DEFAULT_LOCATION_POLL_INTERVAL: int = 7200  # seconds; start a new polling cycle
 DEFAULT_DEVICE_POLL_DELAY: int = 5  # seconds; inter-device delay within one cycle
 DEFAULT_MIN_POLL_INTERVAL: int = 60  # seconds; hard lower bound between cycles
-# Floor for automatic location requests to a row whose automatic request is the
-# phone locate action (`locate_route == "phone"`), that is a phone listed without
-# a canonical ID. Each such request showed a notification from Google Play
-# services on the phone, from the owner's own account as from an account the
-# phone is shared into (one phone, n = 3, 2026-11-18). A phone listed with a
-# canonical ID is asked automatically with the tracker request, which showed no
-# notification (n = 2), and is not bound by this floor. Until per-device
-# intervals are supported such a phone is asked at most every
-# max(effective account interval, this floor). The manual "Locate now" button is
-# not bound by it; its request stamps the phone and so moves the next automatic
-# one. Trackers and every other device keep DEFAULT_MIN_POLL_INTERVAL and the
-# account interval unchanged.
-PHONE_MIN_AUTO_POLL_INTERVAL_S: int = 900
+# Upper bound of the start offset of an account (seconds). Each coordinator
+# draws one value in [0, POLL_START_OFFSET_MAX_S] at start and adds it to the
+# due time of each tracker, so two accounts started together do not ask in
+# lockstep. Two device delays at the default of 5 s.
+POLL_START_OFFSET_MAX_S: float = 10.0
+
+# Bounds of an automatic location request interval, for the account interval
+# and for the own interval of a single device alike (seconds). Stored values
+# outside the bounds are clamped when read, not dropped.
+TRACKER_POLL_INTERVAL_MIN_S: int = 300
+TRACKER_POLL_INTERVAL_MAX_S: int = 86400
+# Class default of a phone row without a canonical ID (``is_phone_id``) that has
+# no own interval: its automatic request is the phone locate action, which shows
+# a notification on the phone, so it does not follow the account interval.
+PHONE_DEFAULT_POLL_INTERVAL_S: int = 900
 
 # Manual locate policy (button/service)
 LOCATE_COOLDOWN_S: int = DEFAULT_MIN_POLL_INTERVAL
 """Cooldown window (seconds) applied after a manual locate trigger."""
+
+# The locate button of a tracker on the tracker route is free again at the
+# earliest this long after its last request, and only while that request
+# brought no newer report (``can_press_locate``).
+LOCATE_BUTTON_MIN_AFTER_SEND_S: int = 60
 
 # Token regeneration policy (buttons)
 TOKEN_REFRESH_COOLDOWN_S: int = 180
@@ -703,7 +726,7 @@ bursts to a single scheduled task.
 
 The value (3.0 s, sensible band 2-5 s) is deliberately small relative to the
 device poll delay (``device_poll_delay`` 5-15 s) and the location poll interval
-(``location_poll_interval`` 300-600 s), so a legitimate change is still picked
+of a tracker (at least ``TRACKER_POLL_INTERVAL_MIN_S``, 300 s), so a legitimate change is still picked
 up promptly while same-burst triggers within 3 s coalesce. The debounce only
 delays *task creation*; the actual rebuild-vs-skip decision stays with the
 AP-B1 skip guard inside the resolver, so a genuine change is never dropped.
@@ -857,6 +880,7 @@ DEFAULT_OPTIONS: dict[str, object] = {
     # Writers build a new list/mapping (copy-on-write); never mutate these.
     OPT_AUTOMATIC_POLLING_DISABLED: [],
     OPT_AUTOMATIC_POLLING_CHANGED_AT: {},
+    OPT_TRACKER_POLL_INTERVALS: {},
 }
 
 # -------------------- Options schema versioning (lightweight) --------------------
@@ -995,6 +1019,22 @@ def coerce_device_id_list(raw: object) -> list[str]:
     return sorted({item for item in raw if isinstance(item, str) and item})
 
 
+def automatic_polling_enabled_ids(options: Mapping[str, object]) -> list[str]:
+    """Return the ids whose automatic location requests are on in ``options``.
+
+    The rule of ``is_automatic_polling_enabled`` for code that runs before the
+    coordinator exists (the setup migration): a tracker without a stored
+    choice is off, and an id in both lists is off. Sorted like
+    ``coerce_device_id_list``. A parity test holds both to the same answer.
+    """
+    disabled = set(coerce_device_id_list(options.get(OPT_AUTOMATIC_POLLING_DISABLED)))
+    return [
+        dev
+        for dev in coerce_device_id_list(options.get(OPT_AUTOMATIC_POLLING_ENABLED))
+        if dev not in disabled
+    ]
+
+
 _UTC_STAMP_LENGTH = len("YYYY-MM-DDTHH:MM:SSZ")
 
 
@@ -1026,6 +1066,45 @@ def coerce_changed_at_map(raw: object) -> dict[str, str]:
     }
 
 
+def coerce_tracker_poll_interval_mapping(raw: object) -> dict[str, int]:
+    """Return the own poll intervals of ``raw``, clamped to the allowed range.
+
+    Keys must be non-empty strings. Values must be finite numbers that are not
+    ``bool`` (a float is truncated to ``int``); they are clamped to
+    ``TRACKER_POLL_INTERVAL_MIN_S`` .. ``TRACKER_POLL_INTERVAL_MAX_S`` instead
+    of being dropped. Every other key or value is dropped, and anything that
+    is not a mapping yields an empty dict, so a corrupt stored option never
+    raises. A custom mapping whose methods raise is not covered.
+    """
+    if not isinstance(raw, Mapping):
+        return {}
+    result: dict[str, int] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not key:
+            continue
+        seconds = _finite_int_or_none(value)
+        if seconds is None:
+            continue
+        result[key] = min(
+            TRACKER_POLL_INTERVAL_MAX_S, max(TRACKER_POLL_INTERVAL_MIN_S, seconds)
+        )
+    return result
+
+
+def poll_interval_s_to_min(seconds: int) -> int:
+    """Return a stored poll interval in whole minutes for a form, rounded up.
+
+    Stored values are multiples of 60 s except old ones; rounding up shows a
+    value that is never shorter than the stored spacing (301 s -> 6 min).
+    """
+    return -(-int(seconds) // 60)
+
+
+def poll_interval_min_to_s(minutes: int) -> int:
+    """Return the stored form (seconds) of a poll interval entered in minutes."""
+    return int(minutes) * 60
+
+
 def ignored_choices_for_ui(
     ignored_map: Mapping[str, Mapping[str, object]],
 ) -> dict[str, str]:
@@ -1040,13 +1119,15 @@ def ignored_choices_for_ui(
 # CONFIG_FIELDS — server-side validation contract for config/options flows
 # --------------------------------------------------------------------------------------
 # Used by config_flow.py to apply strong validators (type/min/max/step) for known keys.
-# Keep keys in sync with OPTION_KEYS and default ranges used in schemas.
+# Keep keys in sync with OPTION_KEYS and default ranges used in schemas. Ranges
+# are in the stored form (seconds); the forms show the poll interval in minutes
+# and convert with ``poll_interval_s_to_min`` / ``poll_interval_min_to_s``.
 CONFIG_FIELDS: dict[str, dict[str, object]] = {
     OPT_LOCATION_POLL_INTERVAL: {
         "type": "int",
-        "min": 60,
-        "max": 3600,
-        "step": 1,
+        "min": TRACKER_POLL_INTERVAL_MIN_S,
+        "max": TRACKER_POLL_INTERVAL_MAX_S,
+        "step": 60,
     },
     OPT_DEVICE_POLL_DELAY: {
         "type": "int",
@@ -1183,8 +1264,8 @@ FCM_ABORT_ON_SEQ_ERROR_COUNT: int = 3
 # Calibration (live DEBUG capture 2026-07-04, 2h23m healthy window): normal gaps
 # between data messages reach ~349s (they grow with the observation window; only
 # ~305s over a 71-min window), so the threshold must be a *generous* multiple of
-# the poll cycle, well above 349s, never a value near it. 900s ≈ 3 default poll
-# cycles (300s) and ≈ 30× the 30s locate timeout — conservatively large so the
+# the poll cycle, well above 349s, never a value near it. 900s ≈ 3 poll cycles
+# at the former 300s default and ≈ 30× the 30s locate timeout — conservatively large so the
 # watchdog reacts later, never more aggressively (storm-safe by construction).
 # The MCS session lifetime is ~2h, so 15-minute detection is fast enough.
 FCM_DATA_STARVATION_S: int = 900
@@ -1463,6 +1544,8 @@ __all__ = [
     "OPT_AUTOMATIC_POLLING_DISABLED",
     "OPT_AUTOMATIC_POLLING_ENABLED",
     "OPT_AUTOMATIC_POLLING_CHANGED_AT",
+    "OPT_TRACKER_POLL_INTERVALS",
+    "OPT_POLL_INTERVAL_EXACT",
     "OPT_STALE_THRESHOLD_ENABLED",
     "MIGRATE_DATA_KEYS_TO_OPTIONS",
     "UPDATE_INTERVAL",
@@ -1476,8 +1559,11 @@ __all__ = [
     "DEFAULT_LOCATION_POLL_INTERVAL",
     "DEFAULT_DEVICE_POLL_DELAY",
     "DEFAULT_MIN_POLL_INTERVAL",
-    "PHONE_MIN_AUTO_POLL_INTERVAL_S",
+    "LOCATE_BUTTON_MIN_AFTER_SEND_S",
     "LOCATE_COOLDOWN_S",
+    "TRACKER_POLL_INTERVAL_MIN_S",
+    "TRACKER_POLL_INTERVAL_MAX_S",
+    "PHONE_DEFAULT_POLL_INTERVAL_S",
     "DEFAULT_ALLOW_HISTORY_FALLBACK",
     "DEFAULT_ENABLE_STATS_ENTITIES",
     "DEFAULT_GOOGLE_HOME_FILTER_ENABLED",
@@ -1550,6 +1636,9 @@ __all__ = [
     "coerce_ignored_mapping",
     "coerce_device_id_list",
     "coerce_changed_at_map",
+    "coerce_tracker_poll_interval_mapping",
+    "poll_interval_s_to_min",
+    "poll_interval_min_to_s",
     "ignored_choices_for_ui",
     "WEEK_SECONDS",
     "map_token_secret_seed",

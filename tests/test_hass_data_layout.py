@@ -645,8 +645,13 @@ async def test_async_setup_entry_leaves_modern_entries_intact(
     entry = harness.entry
     hass = harness.hass
 
-    # A modern entry already carries the list of trackers turned on.
-    entry.options = {"tracked_devices": ["existing"], "automatic_polling_enabled": []}
+    # A modern entry already carries the list of trackers turned on and the
+    # marker of the poll interval conversion, so setup has nothing to write.
+    entry.options = {
+        "tracked_devices": ["existing"],
+        "automatic_polling_enabled": [],
+        "poll_interval_exact": True,
+    }
     entry.data[DATA_SECRET_BUNDLE] = {"username": "cached@example.com"}
     harness.cache.values = {integration.username_string: "cached@example.com"}
 
@@ -657,6 +662,7 @@ async def test_async_setup_entry_leaves_modern_entries_intact(
     assert entry.options == {
         "tracked_devices": ["existing"],
         "automatic_polling_enabled": [],
+        "poll_interval_exact": True,
     }
     assert (
         harness.cache.values.get(integration.username_string)

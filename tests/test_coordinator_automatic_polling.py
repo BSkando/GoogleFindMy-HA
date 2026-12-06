@@ -23,6 +23,7 @@ calling the stub alone would pass without polling anything.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 import inspect
@@ -32,7 +33,7 @@ import re
 import time
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -51,6 +52,7 @@ from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.location
 from custom_components.googlefindmy.NovaApi.nova_request import NovaAuthError
 from tests.helpers.config_entries_stub import make_config_entry
 from tests.helpers.locate_mixin_stub import LocateStub
+from tests.helpers.poll_wake import install_wake_recorder
 from tests.test_diagnostics_p1_per_device import (
     _EXPECTED_DEVICE_KEYS,
     _make_entry_and_hass,
@@ -58,6 +60,11 @@ from tests.test_diagnostics_p1_per_device import (
     _PerDeviceCoordinator,
     _run,
 )
+
+if TYPE_CHECKING:
+    from tests.helpers.uptime_clock import UptimeClock
+
+pytest_plugins = ("tests.helpers.uptime_clock",)
 
 # The option keys are spelled out here on purpose: the stored option is a
 # contract with existing installations, so the string itself is under test.
@@ -165,6 +172,7 @@ def _make_coordinator(
     options: dict[str, Any],
     api: _DispatchingAPI,
     devices: list[dict[str, str]] | None = None,
+    clock: UptimeClock | None = None,
 ) -> GoogleFindMyCoordinator:
     # A tracker without a stored choice is not polled automatically; the
     # tracker these tests expect to be polled carries the choice "on".
@@ -185,6 +193,9 @@ def _make_coordinator(
         min_poll_interval=60,
         device_poll_delay=0,
     )
+    # The schedule is measured without the random start offset of the
+    # account; ``tests/test_poll_start_offset.py`` covers the offset.
+    coord._poll_start_offset_s = 0.0
     entry = make_config_entry(entry_id=_ENTRY_ID, options=options, data={})
     # Not part of the canonical factory (tests/AGENTS.md): the refresh hands
     # its poll cycle to the entry, which hands it to hass.
@@ -198,7 +209,11 @@ def _make_coordinator(
     coord._get_google_home_filter = lambda: None
     coord._is_fcm_ready_soft = lambda: True
     coord._last_device_list = [dict(dev) for dev in devices or _DEVICES]
-    coord._last_list_poll_mono = time.monotonic()
+    # Stamped on the clock the coordinator reads (``tests/AGENTS.md``,
+    # uptime clock fixture).
+    coord._last_list_poll_mono = (
+        clock.monotonic() if clock is not None else time.monotonic()
+    )
     monkeypatch.setattr(coord, "_ensure_service_device_exists", lambda: None)
     monkeypatch.setattr(coord, "_ensure_registry_for_devices", lambda *_a, **_k: 0)
     monkeypatch.setattr(coord, "_refresh_subentry_index", lambda *_a, **_k: None)
@@ -208,11 +223,13 @@ def _make_coordinator(
         AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(coord, "_store_subentry_snapshots", lambda _snap: None)
+    # A refresh arms the wake-up time; the recorder fires it when due.
+    install_wake_recorder(coord)
     return coord
 
 
 async def _drain(coord: GoogleFindMyCoordinator) -> None:
-    """Await the poll cycles a refresh started, then the stats save task."""
+    """Await the poll cycles a wake-up started, then the stats save task."""
     tasks = list(coord.hass.background)
     if tasks:
         await asyncio.gather(*tasks)
@@ -283,6 +300,9 @@ async def _refresh(
             await _core_request_refresh(coord)
         else:
             await coord._async_update_data()
+        # The refresh only arms the wake-up time; the cycle starts there, on
+        # the clock of this trigger.
+        coord._poll_call_later.fire_due()
     await _drain(coord)
 
 
@@ -450,6 +470,167 @@ async def test_counter_auto_zero_when_switched_off_during_cycle(
     assert _auto_count(coord, _DEV_OFF["id"]) == 0
 
 
+# ---------------------------------------------------------------------------
+# (q) At its turn the cycle reads the switch and the schedule of a tracker
+# again: the list was chosen at the wake-up, and every await since may have
+# changed either.
+# ---------------------------------------------------------------------------
+
+_BOTH_ON = {_OPT_ENABLED: [_DEV_ON["id"], _DEV_OFF["id"]]}
+
+
+_REAL_SLEEP = asyncio.sleep
+
+
+class _AsyncioWithSleep:
+    """The ``asyncio`` module with ``sleep`` replaced, for one module attribute."""
+
+    def __init__(self, sleep: Any) -> None:
+        self.sleep = sleep
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio, name)
+
+
+def _set_option(coord: GoogleFindMyCoordinator, key: str, value: Any) -> None:
+    options = dict(coord.config_entry.options)
+    options[key] = value
+    coord.config_entry.options = options
+
+
+@pytest.mark.asyncio
+async def test_switch_off_during_the_pause_skips_the_next_tracker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(q1) Switched off while the cycle waits the delay before its turn."""
+    api = _DispatchingAPI()
+    coord = _make_coordinator(monkeypatch, options=dict(_BOTH_ON), api=api)
+    coord.device_poll_delay = 60
+    pauses: list[float] = []
+
+    async def _pause(delay: float) -> None:
+        # The switch flips inside the pause, after the check before it.
+        pauses.append(delay)
+        _set_option(coord, _OPT_ENABLED, [_DEV_ON["id"]])
+        _set_option(coord, _OPT_DISABLED, [_DEV_OFF["id"]])
+        await _REAL_SLEEP(0)
+
+    monkeypatch.setattr(polling_module, "asyncio", _AsyncioWithSleep(_pause))
+
+    await coord._async_start_poll_cycle([dict(d) for d in _DEVICES], force=True)
+    await _drain(coord)
+
+    assert len(pauses) == 1
+    assert api.calls == [_DEV_ON["id"]]
+    assert _auto_count(coord, _DEV_OFF["id"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_interval_raised_during_the_cycle_skips_the_later_tracker(
+    monkeypatch: pytest.MonkeyPatch,
+    uptime_clock: UptimeClock,
+) -> None:
+    """(q2) Due at the wake-up; its interval is raised while the first is asked."""
+    api = _DispatchingAPI()
+    coord = _make_coordinator(
+        monkeypatch, options=dict(_BOTH_ON), api=api, clock=uptime_clock
+    )
+    anchors = coord._poll_schedule_map("_poll_anchor_mono")
+    # Due at the account interval of 200 s, not at 7200 s.
+    anchors[_DEV_OFF["id"]] = uptime_clock.monotonic() - 300.0
+    anchor_before = anchors[_DEV_OFF["id"]]
+
+    def _on_call(dev_id: str) -> None:
+        if dev_id == _DEV_ON["id"]:
+            _set_option(coord, const.OPT_TRACKER_POLL_INTERVALS, {_DEV_OFF["id"]: 7200})
+
+    api.on_call = _on_call
+
+    await coord._async_start_poll_cycle([dict(d) for d in _DEVICES], force=True)
+    await _drain(coord)
+
+    assert api.calls == [_DEV_ON["id"]]
+    # Skipped, not attempted: the anchor stays where it was.
+    assert coord._poll_schedule_map("_poll_anchor_mono")[_DEV_OFF["id"]] == (
+        anchor_before
+    )
+
+
+@pytest.mark.asyncio
+async def test_report_during_the_cycle_skips_the_later_tracker(
+    monkeypatch: pytest.MonkeyPatch,
+    uptime_clock: UptimeClock,
+) -> None:
+    """(q3) A report anchors the later tracker while the first is asked."""
+    api = _DispatchingAPI()
+    coord = _make_coordinator(
+        monkeypatch, options=dict(_BOTH_ON), api=api, clock=uptime_clock
+    )
+    reported_at: list[float] = []
+
+    def _on_call(dev_id: str) -> None:
+        if dev_id == _DEV_ON["id"]:
+            reported_at.append(uptime_clock.monotonic())
+            coord._reanchor_poll_schedule(_DEV_OFF["id"], reported_at[0])
+
+    api.on_call = _on_call
+
+    await coord._async_start_poll_cycle([dict(d) for d in _DEVICES], force=True)
+    await _drain(coord)
+
+    assert api.calls == [_DEV_ON["id"]]
+    # The anchor is the one the report set, not one moved by an attempt.
+    assert (
+        coord._poll_schedule_map("_poll_anchor_mono")[_DEV_OFF["id"]]
+        == (reported_at[0])
+    )
+
+
+@pytest.mark.asyncio
+async def test_later_but_still_due_tracker_is_still_asked(
+    monkeypatch: pytest.MonkeyPatch,
+    uptime_clock: UptimeClock,
+) -> None:
+    """(q5) Its interval grows during the cycle, but it is still due: asked."""
+    api = _DispatchingAPI()
+    coord = _make_coordinator(
+        monkeypatch, options=dict(_BOTH_ON), api=api, clock=uptime_clock
+    )
+    anchors = coord._poll_schedule_map("_poll_anchor_mono")
+    # Due 100 s ago at 200 s; at 300 s still due, 0 s ago at the latest.
+    anchors[_DEV_OFF["id"]] = uptime_clock.monotonic() - 300.0
+
+    def _on_call(dev_id: str) -> None:
+        if dev_id == _DEV_ON["id"]:
+            _set_option(coord, const.OPT_TRACKER_POLL_INTERVALS, {_DEV_OFF["id"]: 300})
+
+    api.on_call = _on_call
+
+    await coord._async_start_poll_cycle([dict(d) for d in _DEVICES], force=True)
+    await _drain(coord)
+
+    assert api.calls == [_DEV_ON["id"], _DEV_OFF["id"]]
+
+
+@pytest.mark.asyncio
+async def test_unchanged_schedule_still_asks_the_later_tracker(
+    monkeypatch: pytest.MonkeyPatch,
+    uptime_clock: UptimeClock,
+) -> None:
+    """(q4) Control: nothing changes during the cycle, both trackers are asked."""
+    api = _DispatchingAPI()
+    coord = _make_coordinator(
+        monkeypatch, options=dict(_BOTH_ON), api=api, clock=uptime_clock
+    )
+    anchors = coord._poll_schedule_map("_poll_anchor_mono")
+    anchors[_DEV_OFF["id"]] = uptime_clock.monotonic() - 300.0
+
+    await coord._async_start_poll_cycle([dict(d) for d in _DEVICES], force=True)
+    await _drain(coord)
+
+    assert api.calls == [_DEV_ON["id"], _DEV_OFF["id"]]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("error", "key", "placeholders"),
@@ -560,12 +741,12 @@ async def test_prediction_ignores_switched_off_and_ignored_histories(
     # A tracker without a stored choice is off and must not steer it either.
     coord._device_update_history["dev-no-choice"] = _regular_history(now)
 
-    assert coord._get_predicted_poll_time() is None
+    assert coord._get_predicted_poll_times() == {}
 
     # Control: the same history on a tracker that is on does predict, so the
     # assertion above is not met by a history the predictor rejects anyway.
     coord._device_update_history["dev-on"] = _regular_history(now)
-    assert coord._get_predicted_poll_time() == pytest.approx(now + 30.0)
+    assert coord._get_predicted_poll_times() == {"dev-on": pytest.approx(now + 30.0)}
 
 
 # ---------------------------------------------------------------------------
@@ -771,21 +952,50 @@ def test_collapsing_keys_keep_the_later_change_time(namespaced_first: bool) -> N
 # ---------------------------------------------------------------------------
 
 
-def test_location_requests_leave_only_through_two_send_sites() -> None:
-    """(l) Every call of ``async_get_device_location`` outside ``api.py``.
+_SEND_METHOD = "async_get_device_location"
 
-    The switch filters at the poll cycle; a third call site would bypass it.
-    Same reading as the plan's grep: definitions are not calls.
+
+def _is_send_name(node: ast.AST) -> bool:
+    """True for ``x.async_get_device_location`` and a bare ``async_get_device_location``."""
+    return (isinstance(node, ast.Attribute) and node.attr == _SEND_METHOD) or (
+        isinstance(node, ast.Name) and node.id == _SEND_METHOD
+    )
+
+
+def test_location_requests_leave_only_through_two_send_sites() -> None:
+    """(l) Count every call of ``async_get_device_location`` outside ``api.py``.
+
+    The switch filters at the poll cycle; a third call would bypass it. The
+    modules are read with ``ast``, so the test counts calls, not files: a second
+    call inside ``polling.py`` fails it just like a call in a new module.
+
+    Any other use of the name is a finding of its own, reported with file and
+    line: an attribute or name that is not the function of a call (an alias, an
+    argument of ``functools.partial``) and a string that is exactly the method
+    name (``getattr``). Docstrings and comments that merely mention the name do
+    not count; a definition of a method with that name is not a use either.
     """
-    found: set[str] = set()
-    for path in _INTEGRATION_ROOT.rglob("*.py"):
+    calls: dict[str, int] = {}
+    findings: list[str] = []
+    for path in sorted(_INTEGRATION_ROOT.rglob("*.py")):
         relative = path.relative_to(_INTEGRATION_ROOT).as_posix()
         if relative == "api.py":
             continue
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if "async_get_device_location(" in line and "def " not in line:
-                found.add(relative)
-    assert found == {"coordinator/polling.py", "coordinator/locate.py"}
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        call_funcs: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _is_send_name(node.func):
+                calls[relative] = calls.get(relative, 0) + 1
+                call_funcs.add(id(node.func))
+        for node in ast.walk(tree):
+            if id(node) in call_funcs:
+                continue
+            if _is_send_name(node):
+                findings.append(f"{relative}:{node.lineno} reference without a call")
+            elif isinstance(node, ast.Constant) and node.value == _SEND_METHOD:
+                findings.append(f"{relative}:{node.lineno} string naming the method")
+    assert not findings, findings
+    assert calls == {"coordinator/polling.py": 1, "coordinator/locate.py": 1}
 
 
 # ---------------------------------------------------------------------------
@@ -796,7 +1006,7 @@ def test_location_requests_leave_only_through_two_send_sites() -> None:
 def _switch_coordinator(
     monkeypatch: pytest.MonkeyPatch, hass: Any, entry: MockConfigEntry
 ) -> GoogleFindMyCoordinator:
-    """Coordinator on the real core manager, so its ``!=`` decides (RV-6)."""
+    """Coordinator on the real core manager, so the core's own ``!=`` decides."""
     monkeypatch.setattr(
         "custom_components.googlefindmy.coordinator.GoogleFindMyCoordinator._async_load_stats",
         AsyncMock(return_value=None),
@@ -967,7 +1177,7 @@ def test_rows_link_to_uwt_events_and_request_age() -> None:
 
 
 class _ResolverStub:
-    """Counts snapshot reads; one read must feed both blocks (A16)."""
+    """Counts snapshot reads; one read must feed both blocks."""
 
     def __init__(self, canonical_ids: list[str]) -> None:
         self.reads = 0
@@ -1271,3 +1481,73 @@ def test_dump_reports_no_counter_start_when_the_reader_fails(
     assert error is None
     assert payload is not None
     assert payload["coordinator"].get("locate_requests_counted_since", "absent") is None
+
+
+@pytest.mark.asyncio
+async def test_locate_button_stays_available_while_cycle_polls_other_tracker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cycle asking one tracker leaves the locate button of another one on.
+
+    The button belongs to the tracker that is switched off for the cycle; the
+    cycle asks only the other tracker, which answers with a location, so the
+    cycle notifies the listeners while its request runs. Every notification
+    must see the button of the quiet tracker available.
+    """
+    from custom_components.googlefindmy.button import GoogleFindMyLocateButton
+    from custom_components.googlefindmy.const import TRACKER_SUBENTRY_KEY
+
+    class _AnsweringAPI(_DispatchingAPI):
+        async def async_get_device_location(self, dev_id: str, _dev_name: str) -> Any:
+            await super().async_get_device_location(dev_id, _dev_name)
+            now = time.time()
+            return {
+                "latitude": 49.8663,
+                "longitude": 10.839,
+                "accuracy": 50.0,
+                "last_seen": now - 30.0,
+                "status": "coordinate",
+            }
+
+    api = _AnsweringAPI()
+    coord = _make_coordinator(
+        monkeypatch, options={_OPT_DISABLED: [_DEV_OFF["id"]]}, api=api
+    )
+    coord.increment_stat = lambda _name: None
+
+    def _set_updated_data(data: Any) -> None:
+        # What core does, without moving the tick.
+        coord.data = data
+        coord.async_update_listeners()
+
+    coord.async_set_updated_data = _set_updated_data
+    coord.is_device_present = lambda _dev_id: True
+    coord.is_device_visible_in_subentry = lambda *_args: True
+    button_a = GoogleFindMyLocateButton(
+        coord,
+        dict(_DEV_OFF),
+        None,
+        subentry_key=TRACKER_SUBENTRY_KEY,
+        subentry_identifier=f"{TRACKER_SUBENTRY_KEY}-identifier",
+    )
+    seen: list[tuple[bool, bool]] = []
+    real = getattr(coord, "async_update_listeners", None)
+
+    def _record() -> None:
+        seen.append((bool(coord._is_polling), bool(button_a.available)))
+        if real is not None:
+            real()
+
+    coord.async_update_listeners = _record
+
+    assert button_a.available is True, "button unavailable before the cycle"
+    await asyncio.wait_for(coord._async_start_poll_cycle([dict(_DEV_ON)]), 5.0)
+    await _drain(coord)
+
+    assert any(polling for polling, _ in seen), (
+        "no notification while the cycle ran, so the button was never looked at"
+    )
+    assert all(available for _, available in seen), (
+        "locate button of a tracker outside the cycle went unavailable during the cycle"
+    )
+    assert api.calls == [_DEV_ON["id"]]

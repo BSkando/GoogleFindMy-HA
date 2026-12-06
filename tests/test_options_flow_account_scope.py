@@ -416,6 +416,7 @@ _SETTINGS_DESCRIPTIONS = {
     "accuracy_gate_enabled",
     "contributor_mode",
     "delete_caches_on_remove",
+    "location_poll_interval",
     "map_view_enabled",
     "map_view_token_expiration",
     "outlier_hold_enabled",

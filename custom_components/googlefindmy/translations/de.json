@@ -47,15 +47,18 @@
       },
       "device_selection": {
         "title": "Abfrageeinstellungen",
-        "description": "Neu erkannte Geräte erscheinen deaktiviert und können in den Geräteeinstellungen aktiviert werden. Konfiguriere hier die allgemeinen Abfrageparameter:\n• Positionsabfrage-Intervall: Wie oft ein neuer Abfragezyklus startet (60–3600 Sekunden)\n• Verzögerung zwischen Geräteabfragen: Abstand zwischen den Abfragen einzelner Geräte innerhalb eines Zyklus (1–60 Sekunden)\n\nGoogle-Home-Filter: Standardmäßig aktiviert mit den Schlüsselwörtern nest/google/home/mini/hub/display/chromecast/speaker. Für Google-/Nest-/Chromecast-Erkennungen werden die Koordinaten der Home-Zone eingesetzt und wiederholte \"home\"-Meldungen 15 Minuten lang entprellt. Passe die Schlüsselwörter hier an, wenn deine Geräte andere Namen verwenden.",
+        "description": "Neu erkannte Geräte erscheinen deaktiviert und können in den Geräteeinstellungen aktiviert werden. Konfiguriere hier die allgemeinen Abfrageparameter:\n• Vorgabe-Abfrageintervall: Gilt für jeden Tracker ohne eigenes Intervall (5–1440 Minuten)\n• Verzögerung zwischen Geräteabfragen: Abstand zwischen den Abfragen einzelner Geräte innerhalb eines Zyklus (1–60 Sekunden)\n\nGoogle-Home-Filter: Standardmäßig aktiviert mit den Schlüsselwörtern nest/google/home/mini/hub/display/chromecast/speaker. Für Google-/Nest-/Chromecast-Erkennungen werden die Koordinaten der Home-Zone eingesetzt und wiederholte \"home\"-Meldungen 15 Minuten lang entprellt. Passe die Schlüsselwörter hier an, wenn deine Geräte andere Namen verwenden.",
         "data": {
-          "location_poll_interval": "Positionsabfrage-Intervall (s)",
+          "location_poll_interval": "Vorgabe-Abfrageintervall für Tracker (min)",
           "device_poll_delay": "Verzögerung zwischen Geräteabfragen (s)",
           "google_home_filter_enabled": "Google-Home-Geräte filtern",
           "google_home_filter_keywords": "Filter-Schlüsselwörter (kommagetrennt)",
           "enable_stats_entities": "Statistik-Entitäten erstellen",
           "map_view_token_expiration": "Ablauf von Kartenansicht-Tokens aktivieren",
           "map_view_enabled": "Kartenansicht aktivieren"
+        },
+        "data_description": {
+          "location_poll_interval": "Gilt für jeden Tracker ohne eigenes Intervall; auf der Geräteseite kannst du je Tracker mit „Standort-Abfrageintervall“ einen eigenen Wert setzen. Der kleinste Wert ist 5 Minuten: Fern vom eigenen Telefon bringt eine häufigere Anfrage selten Neues, weil Google die Berichte von Findern für einen Tracker auf einen alle 5 oder 10 Minuten drosselt. Berichte fremder Telefone (Finder-Netzwerk) kommen fast nur als Antwort auf eine Anfrage; ein langes Intervall verzögert sie bis zur nächsten Anfrage. Kein Abstand ist kürzer als eingestellt; jede Abfrage kann sich um die Zeit verspäten, die das Konto für die vor ihr fälligen Tracker braucht: je Tracker bis zu 65 s für die Antwort von Google (rund 30 s, wenn kein Finder in der Nähe ist) plus den Geräteabstand. Eine Standortmeldung zwischendurch (Push oder manuelle Ortung) startet den Abstand neu. Der Knopf „Jetzt orten“ ist nur gesperrt, solange für diesen Tracker eine Anfrage läuft, bis zu 5 Minuten, nachdem seine letzte Anfrage Google erreicht hat, und solange der Tracker als abwesend gilt. Bringt das Konto nicht alle Tracker unter, werden die Abstände länger; das Attribut „Letzter automatischer Abstand“ zeigt den gemessenen Wert."
         }
       },
       "select_hub_for_visibility": {
@@ -272,9 +275,9 @@
       },
       "settings": {
         "title": "Optionen",
-        "description": "Standorteinstellungen anpassen:\n• Standort-Abfrageintervall: Wie oft Standorte abgefragt werden (60–3600 Sekunden)\n• Geräte-Abfrageverzögerung: Verzögerung zwischen Geräteabfragen (1–60 Sekunden)\n• Standort-Timeout: Nach dieser Zeit ohne Update wird der Tracker-Status unbekannt\n\nGoogle Home-Filter:\n• Aktivieren, um Erkennungen von Google Home-Geräten mit der Heimzone zu verknüpfen\n• Schlüsselwörter unterstützen Teilübereinstimmungen (kommagetrennt)\n• Beispiel: 'nest' stimmt mit 'Küche Nest Mini' überein",
+        "description": "Standorteinstellungen anpassen:\n• Vorgabe-Abfrageintervall: Gilt für jeden Tracker ohne eigenes Intervall (5–1440 Minuten)\n• Geräte-Abfrageverzögerung: Verzögerung zwischen Geräteabfragen (1–60 Sekunden)\n• Standort-Timeout: Nach dieser Zeit ohne Update wird der Tracker-Status unbekannt\n\nGoogle Home-Filter:\n• Aktivieren, um Erkennungen von Google Home-Geräten mit der Heimzone zu verknüpfen\n• Schlüsselwörter unterstützen Teilübereinstimmungen (kommagetrennt)\n• Beispiel: 'nest' stimmt mit 'Küche Nest Mini' überein",
         "data": {
-          "location_poll_interval": "Positionsabfrage-Intervall (s)",
+          "location_poll_interval": "Vorgabe-Abfrageintervall für Tracker (min)",
           "device_poll_delay": "Verzögerung zwischen Geräteabfragen (s)",
           "stale_threshold": "Standort-Timeout (s)",
           "show_location_age": "Attribut für Standortalter anzeigen",
@@ -302,7 +305,8 @@
           "map_view_token_expiration": "Wenn aktiviert, laufen die Token für die Kartenansicht nach 1 Woche ab. Wenn deaktiviert (Standard), laufen die Token nicht ab.",
           "map_view_enabled": "Standardmäßig aktiviert. Wenn deaktiviert, werden Kartenansicht-Anfragen wie mit einem ungültigen Token abgelehnt und Geräte-Links gelöscht. Bestehende Freigabelinks werden nicht erneuert; könnte ein Link geleakt sein, nutze 'Ablauf von Kartenansicht-Tokens aktivieren' (bis zu zwei Wochen, falls bereits aktiviert).",
           "contributor_mode": "Lege fest, wie dein Gerät zum Google-Netzwerk beiträgt (standardmäßig Alle Bereiche für Crowdsourcing oder nur stark frequentierte Bereiche).",
-          "secrets_extra_watch_paths": "Optional. Zusätzliche absolute Pfade zu secrets.json-Dateien, die die Integration zur automatischen Übernahme überwachen soll, einer pro Zeile. Leer lassen, um nur die Standardorte zu überwachen."
+          "secrets_extra_watch_paths": "Optional. Zusätzliche absolute Pfade zu secrets.json-Dateien, die die Integration zur automatischen Übernahme überwachen soll, einer pro Zeile. Leer lassen, um nur die Standardorte zu überwachen.",
+          "location_poll_interval": "Gilt für jeden Tracker ohne eigenes Intervall; auf der Geräteseite kannst du je Tracker mit „Standort-Abfrageintervall“ einen eigenen Wert setzen. Der kleinste Wert ist 5 Minuten: Fern vom eigenen Telefon bringt eine häufigere Anfrage selten Neues, weil Google die Berichte von Findern für einen Tracker auf einen alle 5 oder 10 Minuten drosselt. Berichte fremder Telefone (Finder-Netzwerk) kommen fast nur als Antwort auf eine Anfrage; ein langes Intervall verzögert sie bis zur nächsten Anfrage. Kein Abstand ist kürzer als eingestellt; jede Abfrage kann sich um die Zeit verspäten, die das Konto für die vor ihr fälligen Tracker braucht: je Tracker bis zu 65 s für die Antwort von Google (rund 30 s, wenn kein Finder in der Nähe ist) plus den Geräteabstand. Eine Standortmeldung zwischendurch (Push oder manuelle Ortung) startet den Abstand neu. Der Knopf „Jetzt orten“ ist nur gesperrt, solange für diesen Tracker eine Anfrage läuft, bis zu 5 Minuten, nachdem seine letzte Anfrage Google erreicht hat, und solange der Tracker als abwesend gilt. Bringt das Konto nicht alle Tracker unter, werden die Abstände länger; das Attribut „Letzter automatischer Abstand“ zeigt den gemessenen Wert."
         }
       },
       "visibility": {
@@ -822,6 +826,19 @@
         "name": "Fusionierte Standort-Updates"
       }
     },
+    "number": {
+      "location_poll_interval": {
+        "name": "Standort-Abfrageintervall",
+        "state_attributes": {
+          "next_automatic_poll": {
+            "name": "Nächste automatische Abfrage"
+          },
+          "last_automatic_interval_s": {
+            "name": "Letzter automatischer Abstand"
+          }
+        }
+      }
+    },
     "switch": {
       "automatic_location_polling": {
         "name": "Automatische Standortabfragen"
@@ -994,10 +1011,10 @@
       "message": "Bei der Ortungsanfrage für Gerät {device_id} wurde das Zeitlimit überschritten."
     },
     "locate_not_accepted": {
-      "message": "In diesem Durchlauf wurde die Ortungsanfrage keines Geräts angenommen ({not_accepted} nicht angenommen, {rejected} abgelehnt)."
+      "message": "Bei keinem Gerät wurde die letzte Ortungsanfrage angenommen ({not_accepted} nicht angenommen, {rejected} abgelehnt)."
     },
     "locate_all_rejected": {
-      "message": "Der Server hat die Ortungsanfrage in diesem Durchlauf für alle Geräte ({rejected}) abgelehnt."
+      "message": "Der Server hat die letzte Ortungsanfrage aller Geräte ({rejected}) abgelehnt."
     },
     "beacon_keys_unavailable": {
       "message": "Für dieses Gerät ist kein Schlüsselmaterial verfügbar."
@@ -1013,6 +1030,9 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Eine andere Beacon-Diagnose läuft bereits. Bitte nach ihrem Ende erneut versuchen."
+    },
+    "poll_interval_not_whole_minutes": {
+      "message": "Das Standort-Abfrageintervall muss eine ganze Zahl von Minuten sein; {value} ist es nicht."
     }
   },
   "system_health": {

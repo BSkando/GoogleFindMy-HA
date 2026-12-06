@@ -275,7 +275,7 @@ ignore = ["E501"]
 "tests/helpers/homeassistant.py" = ["PLR0911"]
 "tests/helpers/homeassistant_stub.py" = ["UP047"]
 "custom_components/googlefindmy/button.py" = ["PLR0912", "PLR0915", "PLC0415"]
-"custom_components/googlefindmy/switch.py" = ["PLR0915"]
+"custom_components/googlefindmy/tracker_config_entities.py" = ["PLR0913", "PLR0915"]
 "custom_components/googlefindmy/event.py" = ["PLR0915"]
 "custom_components/googlefindmy/Auth/token_refresh.py" = ["PLC0415"]
 "custom_components/googlefindmy/coordinator_cache.py" = ["PLR0911"]
@@ -318,6 +318,10 @@ filterwarnings = [
     # that may be GC'd immediately. Cannot be fixed in this project.
     # Remove when trio addresses this (see trio issue tracker).
     "ignore:It looks like `register_random` was passed an object:hypothesis.errors.HypothesisWarning:trio",
+    # A synchronous test under an asyncio marker: pytest-asyncio only warns,
+    # and the warning went unread in a CI summary (PR #1515). An error instead;
+    # tests/test_guard_async_test_marker.py finds the same statically.
+    "error:The test <.*> is marked with '@pytest\\.mark\\.asyncio' but it is not an async function:pytest.PytestWarning",
 ]
 markers = [
     "hypothesis: Property-based tests using Hypothesis (can be run in isolation with -m hypothesis)",

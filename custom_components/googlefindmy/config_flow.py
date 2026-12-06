@@ -159,6 +159,7 @@ from .const import (
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_OPTIONS_SCHEMA_VERSION,
     OPT_OUTLIER_HOLD_ENABLED,
+    OPT_POLL_INTERVAL_EXACT,
     OPT_ROUNDTRIP_CONFIRM,
     OPT_SEMANTIC_LOCATIONS,
     OPT_SHOW_LOCATION_AGE,
@@ -174,9 +175,13 @@ from .const import (
     SUBENTRY_TYPE_SERVICE,
     SUBENTRY_TYPE_TRACKER,
     TRACKER_FEATURE_PLATFORMS,
+    TRACKER_POLL_INTERVAL_MAX_S,
+    TRACKER_POLL_INTERVAL_MIN_S,
     TRACKER_SUBENTRY_KEY,
     TRACKER_SUBENTRY_TRANSLATION_KEY,
     coerce_ignored_mapping,
+    poll_interval_min_to_s,
+    poll_interval_s_to_min,
     service_device_identifier,
 )
 from .email_utils import normalize_email, normalize_email_or_default, unique_account_id
@@ -3746,6 +3751,37 @@ async def _async_coalesce_account_entries(
         return None
 
 
+# The poll interval is stored in seconds but entered in whole minutes.
+_POLL_INTERVAL_FORM_MIN_MIN: int = TRACKER_POLL_INTERVAL_MIN_S // 60
+_POLL_INTERVAL_FORM_MAX_MIN: int = TRACKER_POLL_INTERVAL_MAX_S // 60
+
+
+def _poll_interval_minutes_validator() -> Any:
+    """Return the form validator of the poll interval, in whole minutes."""
+    return vol.All(
+        vol.Coerce(int),
+        vol.Range(min=_POLL_INTERVAL_FORM_MIN_MIN, max=_POLL_INTERVAL_FORM_MAX_MIN),
+    )
+
+
+def _poll_interval_form_minutes(stored: object) -> int:
+    """Return the minute prefill of a poll interval stored in seconds.
+
+    A stored value that is not a finite number shows the default. Any other
+    value is rounded up to whole minutes and clamped to the range of the form,
+    so the prefill always passes the form's own validator. The prefill is only
+    shown; a field submitted without input keeps the stored seconds.
+    """
+    if (
+        isinstance(stored, bool)
+        or not isinstance(stored, (int, float))
+        or (isinstance(stored, float) and not math.isfinite(stored))
+    ):
+        stored = DEFAULT_LOCATION_POLL_INTERVAL
+    minutes = poll_interval_s_to_min(int(stored))
+    return min(_POLL_INTERVAL_FORM_MAX_MIN, max(_POLL_INTERVAL_FORM_MIN_MIN, minutes))
+
+
 def _ensure_optional_entry_attributes(entry: ConfigEntry) -> None:
     """Ensure optional ConfigEntry attributes exist before flow helpers access them."""
 
@@ -6438,9 +6474,9 @@ class ConfigFlow(
 
         # Build options schema dynamically
         schema_fields: dict[Any, Any] = {
-            vol.Optional(OPT_LOCATION_POLL_INTERVAL): vol.All(
-                vol.Coerce(int), vol.Range(min=60, max=3600)
-            ),
+            vol.Optional(
+                OPT_LOCATION_POLL_INTERVAL
+            ): _poll_interval_minutes_validator(),
             vol.Optional(OPT_DEVICE_POLL_DELAY): vol.All(
                 vol.Coerce(int), vol.Range(min=1, max=60)
             ),
@@ -6492,8 +6528,14 @@ class ConfigFlow(
                 if value is not None:
                     defaults[key] = value
 
+        # ``defaults`` stays in seconds: it is the fallback for a field
+        # submitted without input. Only the prefill shows minutes.
+        form_defaults = dict(defaults)
+        form_defaults[OPT_LOCATION_POLL_INTERVAL] = _poll_interval_form_minutes(
+            defaults.get(OPT_LOCATION_POLL_INTERVAL)
+        )
         schema_with_defaults = self.add_suggested_values_to_schema(
-            base_schema, defaults
+            base_schema, form_defaults
         )
 
         if user_input is not None:
@@ -6546,12 +6588,20 @@ class ConfigFlow(
                 else:
                     real_key = cast(str, schema_attr)
                 managed_option_keys.add(real_key)
+                if real_key == OPT_LOCATION_POLL_INTERVAL and real_key in user_input:
+                    options_payload[real_key] = poll_interval_min_to_s(
+                        user_input[real_key]
+                    )
+                    continue
                 options_payload[real_key] = user_input.get(
                     real_key, defaults.get(real_key)
                 )
             options_payload[OPT_OPTIONS_SCHEMA_VERSION] = (
                 2  # bump schema version at creation
             )
+            # The value entered here is the exact spacing; the setup-time
+            # conversion of older entries must not raise it.
+            options_payload[OPT_POLL_INTERVAL_EXACT] = True
 
             entry_for_update: ConfigEntry | None = None
             entry_id = self.context.get("entry_id")
@@ -6945,6 +6995,9 @@ class ConfigFlow(
         except OperationNotAllowed:
             _schedule_reload_via_manager("operation_not_allowed")
 
+            # ``@callback``: Home Assistant runs a timer action without it in
+            # its executor, off the event loop.
+            @_typed_callback
             def _schedule_reload(_: Any) -> None:
                 try:
                     reload_result_inner = self.hass.config_entries.async_reload(
@@ -9702,7 +9755,7 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
 
         _register(
             vol.Optional(OPT_LOCATION_POLL_INTERVAL),
-            vol.All(vol.Coerce(int), vol.Range(min=60, max=3600)),
+            _poll_interval_minutes_validator(),
         )
         _register(
             vol.Optional(OPT_DEVICE_POLL_DELAY),
@@ -9756,11 +9809,27 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             _register(vol.Optional(SECRETS_EXTRA_WATCH_PATHS), str)
 
         base_schema = vol.Schema(fields)
+        # The form shows the poll interval in minutes. From here on ``current``
+        # holds that prefill, so the submit branch reads the stored seconds.
+        current[OPT_LOCATION_POLL_INTERVAL] = _poll_interval_form_minutes(
+            current.get(OPT_LOCATION_POLL_INTERVAL)
+        )
         schema_with_defaults = self.add_suggested_values_to_schema(base_schema, current)
 
         if user_input is not None:
             new_options = dict(entry.options)
             for real_key in option_markers:
+                if real_key == OPT_LOCATION_POLL_INTERVAL:
+                    if real_key in user_input:
+                        new_options[real_key] = poll_interval_min_to_s(
+                            user_input[real_key]
+                        )
+                    else:
+                        # The stored seconds, never the minute prefill.
+                        new_options[real_key] = _get(
+                            real_key, DEFAULT_LOCATION_POLL_INTERVAL
+                        )
+                    continue
                 if real_key in user_input:
                     new_options[real_key] = user_input[real_key]
                 else:

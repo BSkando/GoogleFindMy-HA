@@ -251,7 +251,7 @@ async def test_trigger_cloud_discovery_forwards_the_bundle_mtime(
     assert data["discovery_bundle_mtime"] == 1234.5
 
 
-def test_the_discovery_queue_forwards_the_bundle_mtime(
+async def test_the_discovery_queue_forwards_the_bundle_mtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A queued payload hands its bundle mtime on to the flow trigger."""
@@ -286,7 +286,9 @@ def test_the_discovery_queue_forwards_the_bundle_mtime(
         (None, None),
     ],
 )
-def test_only_a_finite_bundle_mtime_is_kept(raw: object, expected: object) -> None:
+async def test_only_a_finite_bundle_mtime_is_kept(
+    raw: object, expected: object
+) -> None:
     """Only a finite number is a boundary; anything else falls back to the clock."""
 
     normalized = config_flow._normalize_and_validate_discovery_payload(

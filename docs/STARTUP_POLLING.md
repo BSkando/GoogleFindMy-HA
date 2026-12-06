@@ -6,9 +6,10 @@ Home Assistant waits for before reaching `RUNNING`.
 
 ## Cause
 
-`PollingOperations._async_update_data` in
-[`coordinator/polling.py`](../custom_components/googlefindmy/coordinator/polling.py)
-starts a separate sequential location-poll cycle. Scheduling it with
+The wake-up time of the account (`_async_rearm_poll_wake` in
+[`coordinator/polling.py`](../custom_components/googlefindmy/coordinator/polling.py))
+starts a separate sequential location-poll cycle for the trackers that are due.
+Scheduling it with
 `hass.async_create_task` makes it an ordinary task tracked by Home Assistant's
 startup barrier, even though the coordinator does not await it.
 
@@ -31,6 +32,18 @@ delays, timeouts, location updates, and background reauthentication remain the
 same. Tracker entities continue to use the coordinator's existing dynamic
 discovery listener. This change removes the long location cycle from startup;
 it does not defer all discovery or authentication work.
+
+## Schedule across a restart
+
+Each tracker runs on its own schedule: its next automatic request is due one
+location poll interval after its last attempt or location report. The schedule
+of every tracker is stored as a wall-clock time and restored at the next start,
+so a restart neither moves a tracker forward nor asks every tracker at once. A
+tracker without a stored time, or one whose time has passed, is due at the
+first wake-up; each account adds a random start offset of up to 10 seconds, so
+accounts started together do not send their first requests at the same moment.
+An overdue tracker is asked once and then runs one interval after that request,
+without catching up.
 
 ## Regression coverage
 

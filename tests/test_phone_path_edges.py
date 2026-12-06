@@ -214,11 +214,6 @@ def test_phone_status_without_store_is_none() -> None:
     assert _bare_coordinator().get_phone_status(_PHONE) is None
 
 
-def test_phone_wait_without_stamps_is_none() -> None:
-    row = {"id": _PHONE, "locate_route": "phone"}
-    assert _bare_coordinator()._phone_auto_poll_wait_s(row) is None
-
-
 def test_status_from_another_thread_hops_onto_the_loop() -> None:
     coordinator = _bare_coordinator()
     hops: list[tuple[Any, ...]] = []

@@ -139,11 +139,13 @@ def test_process_background_update_uses_thread(
     schedule_calls: list[tuple[str, str]] = []
     decode_calls: list[tuple[str, str]] = []
 
-    async def decode_stub(entry_id: str, payload_hex: str) -> dict[str, Any]:
+    async def decode_stub(
+        entry_id: str, payload_hex: str
+    ) -> tuple[dict[str, Any], bool]:
         decode_calls.append((entry_id, payload_hex))
-        return {"latitude": 1.0, "payload": payload_hex, "entry_id": entry_id}
+        return {"latitude": 1.0, "payload": payload_hex, "entry_id": entry_id}, True
 
-    monkeypatch.setattr(receiver, "_decode_background_location_async", decode_stub)
+    monkeypatch.setattr(receiver, "_decode_background_update_async", decode_stub)
     monkeypatch.setattr(receiver, "_schedule_flush", schedule_calls.append)
 
     async def _run() -> None:
@@ -159,6 +161,7 @@ def test_process_background_update_uses_thread(
     assert receiver._pending_targets[key] == {"entry-1", "entry-2"}
     assert schedule_calls == [key]
     assert decode_calls == [("entry-1", "c0ffee")]
+    assert receiver._pending_anchor_map() == {key: True}
 
 
 # ---------------------------------------------------------------------------
