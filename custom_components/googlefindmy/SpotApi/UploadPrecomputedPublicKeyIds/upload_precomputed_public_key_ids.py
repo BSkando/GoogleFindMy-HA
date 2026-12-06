@@ -3,9 +3,13 @@
 #  GoogleFindMyTools - A set of tools to interact with the Google Find My API
 #  Copyright © 2024 Leon Böttger. All rights reserved.
 #
+from __future__ import annotations
+
 import time
+from typing import TYPE_CHECKING
 
 from custom_components.googlefindmy.const import MICRO
+from custom_components.googlefindmy.exceptions import MissingTokenCacheError
 from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
     ROTATION_PERIOD,
     EidVariant,
@@ -13,7 +17,12 @@ from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
 )
 from custom_components.googlefindmy.FMDNCrypto.mcu_utils import is_mcu_tracker
 from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
-    retrieve_identity_key,
+    DecryptionError,
+    OwnerKeyLookupTransientError,
+    OwnerKeyVersionUnavailableError,
+    OwnReportIdentityMismatchError,
+    StaleOwnerKeyError,
+    async_retrieve_identity_key,
 )
 from custom_components.googlefindmy.ProtoDecoders.DeviceUpdate_pb2 import (
     DevicesList,
@@ -24,7 +33,16 @@ from custom_components.googlefindmy.SpotApi.CreateBleDevice.config import (
     max_truncated_eid_seconds_server,
 )
 from custom_components.googlefindmy.SpotApi.CreateBleDevice.util import hours_to_seconds
-from custom_components.googlefindmy.SpotApi.spot_request import spot_request
+from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices.get_eid_info_request import (
+    SpotApiEmptyResponseError,
+)
+from custom_components.googlefindmy.SpotApi.spot_request import (
+    SpotAuthPermanentError,
+    async_spot_request,
+)
+
+if TYPE_CHECKING:
+    from custom_components.googlefindmy.Auth.token_cache import TokenCache
 
 # Google's server rejects UploadPrecomputedPublicKeyIds requests containing
 # more than 40 devices with "Invalid GRPC payload".  Split into batches.
@@ -32,50 +50,103 @@ from custom_components.googlefindmy.SpotApi.spot_request import spot_request
 _MAX_DEVICES_PER_BATCH = 40
 
 
-def refresh_custom_trackers(device_list: DevicesList) -> None:
+_LOG_PREFIX = "[UploadPrecomputedPublicKeyIds]"
+
+# Failures that concern one tracker only, as the coordinator reads them
+# (coordinator/polling.py, _decrypt_failure_is_account_wide): the tracker is
+# skipped and the others go on.
+_PER_TRACKER_ERRORS: tuple[type[Exception], ...] = (
+    StaleOwnerKeyError,
+    OwnerKeyVersionUnavailableError,
+    OwnReportIdentityMismatchError,
+)
+# Failures of the account's keys or session. Every further tracker would run the
+# same failing network chain again, so the run stops at the first one.
+_ACCOUNT_WIDE_ERRORS: tuple[type[Exception], ...] = (
+    DecryptionError,
+    OwnerKeyLookupTransientError,
+    SpotApiEmptyResponseError,
+    SpotAuthPermanentError,
+    MissingTokenCacheError,
+)
+
+
+def _is_account_wide(error: Exception) -> bool:
+    """Return whether ``error`` stops the lookup for every tracker of the account."""
+
+    if isinstance(error, _PER_TRACKER_ERRORS):
+        return False
+    return isinstance(error, _ACCOUNT_WIDE_ERRORS)
+
+
+def refresh_custom_trackers(*_args: object, **_kwargs: object) -> None:
+    """Deprecated sync shim: the key lookup and the upload are async only."""
+
+    raise RuntimeError(
+        "refresh_custom_trackers is no longer synchronous; use "
+        "await async_refresh_custom_trackers(device_list, cache=cache)"
+    )
+
+
+async def async_refresh_custom_trackers(
+    device_list: DevicesList, *, cache: TokenCache
+) -> None:
+    """Upload precomputed EIDs for the DIY (MCU) trackers in ``device_list``.
+
+    Only trackers ``is_mcu_tracker`` accepts are sent; Google and vendor trackers
+    never are. A failure that concerns one tracker skips it; a failure of the
+    account's keys stops the lookup before anything is sent. Batches go out one
+    after the other, each through ``async_spot_request`` with its own bounded
+    retries. Messages name the exception type and a counter, never its text: a
+    foreign error text may carry key or payload bytes.
+    """
+
     all_device_eids: list[UploadPrecomputedPublicKeyIdsRequest.DevicePublicKeyIds] = []
+    tracker_number = 0
 
     for device in device_list.deviceMetadata:
-        # This is a microcontroller
-        if is_mcu_tracker(device.information.deviceRegistration):
-            new_truncated_ids = (
-                UploadPrecomputedPublicKeyIdsRequest.DevicePublicKeyIds()
+        registration = device.information.deviceRegistration
+        if not is_mcu_tracker(registration):
+            continue
+        tracker_number += 1
+        try:
+            canonic_id = device.identifierInformation.canonicIds.canonicId[0].id
+            identity_keys = await async_retrieve_identity_key(
+                registration, cache=cache, device_id=canonic_id
             )
-            new_truncated_ids.pairDate = device.information.deviceRegistration.pairDate
-            new_truncated_ids.canonicId.id = (
-                device.identifierInformation.canonicIds.canonicId[0].id
-            )
-
-            try:
-                identity_keys = retrieve_identity_key(
-                    device.information.deviceRegistration
-                )
-            except RuntimeError as exc:
+        except Exception as exc:  # noqa: BLE001 - sorted below; CancelledError passes
+            if _is_account_wide(exc):
                 print(
-                    "[UploadPrecomputedPublicKeyIds] Identity key refresh requires the async "
-                    "API. "
-                    f"{exc}"
+                    f"{_LOG_PREFIX} Stopped at DIY tracker {tracker_number}: the "
+                    f"account's keys are not usable ({type(exc).__name__}). "
+                    "Nothing was uploaded."
                 )
                 return
-            if not identity_keys:
-                print(
-                    "[UploadPrecomputedPublicKeyIds] No identity key candidates derived; "
-                    "skipping upload."
-                )
-                continue
-            start_timestamp = int(time.time() - hours_to_seconds(3))
-
-            next_eids = get_next_eids(
-                identity_keys[0],
-                new_truncated_ids.pairDate,
-                start_timestamp,
-                duration_seconds=max_truncated_eid_seconds_server,
+            print(
+                f"{_LOG_PREFIX} Skipping DIY tracker {tracker_number}: its identity "
+                f"key is not available ({type(exc).__name__})."
             )
+            continue
+        if not identity_keys:
+            print(
+                f"{_LOG_PREFIX} Skipping DIY tracker {tracker_number}: no identity "
+                "key candidates derived."
+            )
+            continue
 
-            for next_eid in next_eids:
-                new_truncated_ids.clientList.publicKeyIdInfo.append(next_eid)
-
-            all_device_eids.append(new_truncated_ids)
+        new_truncated_ids = UploadPrecomputedPublicKeyIdsRequest.DevicePublicKeyIds()
+        new_truncated_ids.pairDate = registration.pairDate
+        new_truncated_ids.canonicId.id = canonic_id
+        start_timestamp = int(time.time() - hours_to_seconds(3))
+        next_eids = get_next_eids(
+            identity_keys[0],
+            new_truncated_ids.pairDate,
+            start_timestamp,
+            duration_seconds=max_truncated_eid_seconds_server,
+        )
+        for next_eid in next_eids:
+            new_truncated_ids.clientList.publicKeyIdInfo.append(next_eid)
+        all_device_eids.append(new_truncated_ids)
 
     if not all_device_eids:
         return
@@ -88,7 +159,7 @@ def refresh_custom_trackers(device_list: DevicesList) -> None:
     num_batches = len(batches)
 
     print(
-        "[UploadPrecomputedPublicKeyIds] Updating your registered "
+        f"{_LOG_PREFIX} Updating your registered "
         f"{MICRO}C devices ({total} device(s) in {num_batches} batch(es))..."
     )
 
@@ -97,13 +168,16 @@ def refresh_custom_trackers(device_list: DevicesList) -> None:
         for device_eids in batch:
             request.deviceEids.append(device_eids)
         try:
-            bytes_data = request.SerializeToString()
-            spot_request("UploadPrecomputedPublicKeyIds", bytes_data)
-        except Exception as e:
+            await async_spot_request(
+                "UploadPrecomputedPublicKeyIds",
+                request.SerializeToString(),
+                cache=cache,
+            )
+        except Exception as exc:  # noqa: BLE001 - one batch must not stop the next
             print(
-                f"[UploadPrecomputedPublicKeyIds] Failed to refresh custom trackers "
-                f"(batch {batch_idx}/{num_batches}). "
-                f"Please file a bug report. Continuing... {str(e)}"
+                f"{_LOG_PREFIX} Failed to refresh custom trackers "
+                f"(batch {batch_idx}/{num_batches}, {type(exc).__name__}). "
+                "Please file a bug report. Continuing..."
             )
 
 
