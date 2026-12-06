@@ -1,0 +1,28 @@
+configuration:
+  google_email:
+    name: Google account
+    description: >-
+      The Google account you sign in with. Enter it the way Google shows it.
+      Without "Sign in again", signing in with a different account stops the
+      login without saving anything.
+  reauth:
+    name: Sign in again
+    description: >-
+      Remove the stored tokens and sign in again, for example after a password
+      change. To switch the account, also set "Google account" to the new
+      account before the next start.
+  debug:
+    name: Debug output
+    description: More detailed output of the login helper in the add-on log.
+  novnc_host:
+    name: noVNC host
+    description: >-
+      Optional. The address of your Home Assistant host as you open it in the
+      browser, for example 192.168.1.10. With it the viewer is encrypted (TLS)
+      and the log shows a ready-to-open link. A loopback address is rejected.
+  keyboard_layout:
+    name: Keyboard layout
+    description: Optional. Keyboard layout inside the viewer, for example de or us.
+  locale:
+    name: Language of the Google page
+    description: Optional. Language of the Google sign-in page, for example de-DE.
