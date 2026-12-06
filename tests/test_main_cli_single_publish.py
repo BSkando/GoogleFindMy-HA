@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -919,6 +919,113 @@ def test_write_end_a_stop_taken_by_another_thread_wakes_the_wait(
     assert "fcm_credentials" not in final
     assert _STOP_LINE_SIGN_IN_TWO in err
     _assert_no_process_kill(cli_sandbox)
+
+
+@pytest.fixture
+def _no_wakeup_fd() -> Any:
+    """Run with no signal wakeup fd set, and put the previous one back after."""
+    import signal
+
+    saved = signal.set_wakeup_fd(-1)
+    yield
+    signal.set_wakeup_fd(saved)
+
+
+def _current_wakeup_fd() -> int:
+    import signal
+
+    current = signal.set_wakeup_fd(-1)
+    signal.set_wakeup_fd(current)
+    return current
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_wakeup_fd")
+async def test_the_wakeup_socket_wakes_the_loop_and_goes_away(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Set while the block runs, emptied by the loop, cleared after it."""
+    import os
+    import select
+
+    from custom_components.googlefindmy import main as cli_main
+
+    loop = asyncio.get_running_loop()
+    watched: list[int] = []
+    real_add_reader = loop.add_reader
+
+    def _add_reader(fd: Any, callback: Any, *args: Any) -> None:
+        watched.append(fd)
+        real_add_reader(fd, callback, *args)
+
+    monkeypatch.setattr(loop, "add_reader", _add_reader)
+    undo = cli_main._wake_loop_on_signals(loop)
+    ours = _current_wakeup_fd()
+    assert ours != -1
+    assert len(watched) == 1
+    woken = loop.create_future()
+    # What the C-level handler does for a caught signal: one byte per signal.
+    loop.call_soon(os.write, ours, b"\x0f\x0f")
+    loop.call_later(0.05, woken.set_result, None)
+    await woken
+
+    assert select.select(watched, [], [], 0)[0] == [], "the loop left the bytes"
+    undo()
+
+    assert _current_wakeup_fd() == -1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_wakeup_fd")
+async def test_a_wakeup_socket_set_before_or_inside_the_block_is_kept() -> None:
+    """Another owner's wakeup socket survives the block, set before it or in it."""
+    import signal
+    import socket
+
+    from custom_components.googlefindmy import main as cli_main
+
+    loop = asyncio.get_running_loop()
+    theirs, theirs_writer = socket.socketpair()
+    theirs_writer.setblocking(False)
+    try:
+        signal.set_wakeup_fd(theirs_writer.fileno())
+        undo = cli_main._wake_loop_on_signals(loop)
+        assert _current_wakeup_fd() == theirs_writer.fileno()
+        undo()
+        assert _current_wakeup_fd() == theirs_writer.fileno()
+
+        signal.set_wakeup_fd(-1)
+        undo = cli_main._wake_loop_on_signals(loop)
+        signal.set_wakeup_fd(theirs_writer.fileno())  # set inside the block
+        undo()
+        assert _current_wakeup_fd() == theirs_writer.fileno()
+    finally:
+        signal.set_wakeup_fd(-1)
+        theirs.close()
+        theirs_writer.close()
+
+
+def test_outside_the_main_thread_the_wakeup_socket_is_left_alone() -> None:
+    """``set_wakeup_fd`` refuses outside the main thread; nothing is set."""
+    import threading
+
+    from custom_components.googlefindmy import main as cli_main
+
+    before = _current_wakeup_fd()
+    outcome: list[object] = []
+
+    def _in_a_thread() -> None:
+        # The loop is not touched on this path.
+        undo = cli_main._wake_loop_on_signals(cast("asyncio.AbstractEventLoop", None))
+        undo()
+        outcome.append("done")
+
+    worker = threading.Thread(target=_in_a_thread)
+    worker.start()
+    worker.join(timeout=10)
+
+    assert outcome == ["done"]
+    assert _current_wakeup_fd() == before
 
 
 _STOP_IN_BROWSER_WORKER = (

@@ -1627,10 +1627,10 @@ def _wake_loop_on_signals(loop: asyncio.AbstractEventLoop) -> Callable[[], None]
         return lambda: None
 
     def _drain() -> None:
-        # The bytes only wake the loop; the Python handler does the work.
+        # The bytes only wake the loop; the Python handler does the work. What
+        # one read leaves keeps the socket readable for the next iteration.
         with contextlib.suppress(OSError):
-            while reader.recv(4096):
-                pass
+            reader.recv(4096)
 
     loop.add_reader(reader.fileno(), _drain)
 
