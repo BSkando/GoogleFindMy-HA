@@ -196,6 +196,50 @@ def enable_real_sockets() -> Iterable[None]:
     yield
 
 
+#: Both refusals pytest-socket raises.  They are separate classes that each
+#: derive directly from ``RuntimeError``, so neither covers the other.
+_BLOCKED_SOCKET_ERRORS: tuple[type[RuntimeError], ...] = (
+    pytest_socket.SocketBlockedError,
+    pytest_socket.SocketConnectBlockedError,
+)
+
+
+@pytest.fixture(autouse=True)
+def fail_on_blocked_socket(monkeypatch: pytest.MonkeyPatch) -> Iterable[None]:
+    """Fail the test when it tried to reach anything but loopback.
+
+    pytest-socket refuses the connection by raising, and it only warns besides.
+    Code under test often swallows the refusal: Home Assistant's
+    ``network.util.async_get_source_ip`` catches every exception, so the test
+    stays green and the only trace is a warning.  The guard therefore records
+    each refusal where it is created, in the constructor, before anyone can
+    catch it, and fails the test after it ran.  Fix the cause (a missing mock
+    or a lost patch); do not widen the allowed hosts.
+    """
+
+    refusals: list[str] = []
+    for error_class in _BLOCKED_SOCKET_ERRORS:
+        original_init = error_class.__init__
+
+        def recording_init(
+            self: RuntimeError,
+            *args: Any,
+            __original: Callable[..., None] = original_init,
+            **kwargs: Any,
+        ) -> None:
+            __original(self, *args, **kwargs)
+            refusals.append(str(self))
+
+        monkeypatch.setattr(error_class, "__init__", recording_init)
+    yield
+    if refusals:
+        pytest.fail(
+            "fail_on_blocked_socket: the test tried to reach the network "
+            f"{len(refusals)} time(s); pytest-socket refused: " + " | ".join(refusals),
+            pytrace=False,
+        )
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _prime_leaflet_asset_cache() -> Iterable[None]:
     """Fill ``map_view``'s Leaflet cache once per session.
@@ -2830,8 +2874,18 @@ gf_pkg = importlib.import_module("custom_components.googlefindmy")
 setattr(components_pkg, "googlefindmy", gf_pkg)
 
 
+#: Session patches of pytest-homeassistant-custom-component that keep tests off
+#: the network and target a ``homeassistant.*`` module.  They are started once
+#: per session against the module objects of that moment, so a fresh import
+#: does not carry them; :func:`use_real_homeassistant_modules` re-applies them.
+#: ``mock_network`` needs no entry: it patches ``ifaddr``, which stays loaded.
+_NETWORK_SESSION_PATCHES: tuple[str, ...] = ("mock_get_source_ip",)
+
+
 @pytest.fixture
-def use_real_homeassistant_modules() -> Iterable[None]:
+def use_real_homeassistant_modules(
+    request: pytest.FixtureRequest,
+) -> Iterable[None]:
     """Temporarily replace the stubbed Home Assistant modules with the real ones.
 
     Use this fixture in tests that require the real Home Assistant implementation
@@ -2880,9 +2934,23 @@ def use_real_homeassistant_modules() -> Iterable[None]:
     # like "no deprecation".  See tests/helpers/deprecation_recorder.py.
     _deprecation_recorder.rebind_active()
 
+    # The session patch on ``network.util.async_get_source_ip`` lives on the
+    # module object deleted above.  Without a copy on the fresh module, setting
+    # up ``http`` calls the real function, which opens UDP sockets to 8.8.8.8
+    # and 224.0.0.251.  ``copy()`` resolves the target again, so the copy
+    # lands on the module that is current now.
+    reapplied = []
+    for fixture_name in _NETWORK_SESSION_PATCHES:
+        if fixture_name in request.fixturenames:
+            reapplied.append(request.getfixturevalue(fixture_name).copy())
+    for patcher in reapplied:
+        patcher.start()
+
     try:
         yield
     finally:
+        for patcher in reversed(reapplied):
+            patcher.stop()
         for name in list(sys.modules):
             if name.startswith("homeassistant"):
                 del sys.modules[name]

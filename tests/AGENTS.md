@@ -493,6 +493,25 @@ pytest-asyncio only warns about it, and that warning sat unread in a CI summary
 (no allowlist), and `filterwarnings` in `pyproject.toml` turns the warning into
 an error for any marker the scan cannot see.
 
+### Network access in tests
+
+Tests reach nothing but loopback (`127.0.0.1`, `::1`, `localhost`, set in
+`tests/conftest.py`). pytest-socket refuses everything else by raising, but
+code under test may swallow the refusal: Home Assistant's
+`network.util.async_get_source_ip` catches every exception, so such a test
+stayed green and the only trace was a warning in the Python 3.14 job. The
+autouse fixture `fail_on_blocked_socket` records each refusal in the
+constructor of both pytest-socket errors and fails the test afterwards;
+`tests/test_guard_socket_blocked_fails.py` proves that with an inner run.
+When it fires, fix the cause (a missing mock, or a session patch lost because
+modules were imported again); never widen the allowed hosts.
+
+`use_real_homeassistant_modules` imports every `homeassistant.*` module again,
+which drops the session patches pytest-homeassistant-custom-component started
+on the old module objects. It re-applies those that keep tests off the network
+(`_NETWORK_SESSION_PATCHES`); a new fixture that purges modules must do the
+same.
+
 ### Async setup entry harness expectations
 
 The shared ``AsyncSetupEntryHarness`` in
