@@ -9,7 +9,6 @@ import time
 from typing import TYPE_CHECKING
 
 from custom_components.googlefindmy.const import MICRO
-from custom_components.googlefindmy.exceptions import MissingTokenCacheError
 from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
     ROTATION_PERIOD,
     EidVariant,
@@ -17,8 +16,6 @@ from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
 )
 from custom_components.googlefindmy.FMDNCrypto.mcu_utils import is_mcu_tracker
 from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
-    DecryptionError,
-    OwnerKeyLookupTransientError,
     OwnerKeyVersionUnavailableError,
     OwnReportIdentityMismatchError,
     StaleOwnerKeyError,
@@ -33,11 +30,11 @@ from custom_components.googlefindmy.SpotApi.CreateBleDevice.config import (
     max_truncated_eid_seconds_server,
 )
 from custom_components.googlefindmy.SpotApi.CreateBleDevice.util import hours_to_seconds
-from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices.get_eid_info_request import (
-    SpotApiEmptyResponseError,
-)
 from custom_components.googlefindmy.SpotApi.spot_request import (
-    SpotAuthPermanentError,
+    SpotGrpcStatusError,
+    SpotNetworkError,
+    SpotRequestFailedAfterRetries,
+    SpotTrailersOnlyError,
     async_spot_request,
 )
 
@@ -54,29 +51,25 @@ _LOG_PREFIX = "[UploadPrecomputedPublicKeyIds]"
 
 # Failures that concern one tracker only, as the coordinator reads them
 # (coordinator/polling.py, _decrypt_failure_is_account_wide): the tracker is
-# skipped and the others go on.
+# skipped and the others go on. Any other failure stops the lookup. It may
+# concern the account's session or keys (an invalid session arrives as
+# ConfigEntryAuthFailed), and every further tracker would then run the same
+# failing network chain against Google again.
 _PER_TRACKER_ERRORS: tuple[type[Exception], ...] = (
     StaleOwnerKeyError,
     OwnerKeyVersionUnavailableError,
     OwnReportIdentityMismatchError,
 )
-# Failures of the account's keys or session. Every further tracker would run the
-# same failing network chain again, so the run stops at the first one.
-_ACCOUNT_WIDE_ERRORS: tuple[type[Exception], ...] = (
-    DecryptionError,
-    OwnerKeyLookupTransientError,
-    SpotApiEmptyResponseError,
-    SpotAuthPermanentError,
-    MissingTokenCacheError,
+
+# Upload failures that concern one batch: transport and gRPC failures left
+# after the bounded retries of async_spot_request. Any other failure (session,
+# rate limit, token cache) stops the remaining batches for the same reason.
+_PER_BATCH_ERRORS: tuple[type[Exception], ...] = (
+    SpotGrpcStatusError,
+    SpotNetworkError,
+    SpotRequestFailedAfterRetries,
+    SpotTrailersOnlyError,
 )
-
-
-def _is_account_wide(error: Exception) -> bool:
-    """Return whether ``error`` stops the lookup for every tracker of the account."""
-
-    if isinstance(error, _PER_TRACKER_ERRORS):
-        return False
-    return isinstance(error, _ACCOUNT_WIDE_ERRORS)
 
 
 def refresh_custom_trackers(*_args: object, **_kwargs: object) -> None:
@@ -94,10 +87,11 @@ async def async_refresh_custom_trackers(
     """Upload precomputed EIDs for the DIY (MCU) trackers in ``device_list``.
 
     Only trackers ``is_mcu_tracker`` accepts are sent; Google and vendor trackers
-    never are. A failure that concerns one tracker skips it; a failure of the
-    account's keys stops the lookup before anything is sent. Batches go out one
-    after the other, each through ``async_spot_request`` with its own bounded
-    retries. Messages name the exception type and a counter, never its text: a
+    never are. A failure known to concern one tracker skips it; any other
+    failure of the key lookup stops it before anything is sent. Batches go out
+    one after the other, each through ``async_spot_request`` with its own
+    bounded retries; a transport failure skips the batch, any other failure
+    stops the rest. Messages name the exception type and a counter, never its text: a
     foreign error text may carry key or payload bytes.
     """
 
@@ -109,24 +103,31 @@ async def async_refresh_custom_trackers(
         if not is_mcu_tracker(registration):
             continue
         tracker_number += 1
+        canonic_ids = device.identifierInformation.canonicIds.canonicId
+        if not canonic_ids:
+            print(
+                f"{_LOG_PREFIX} Skipping DIY tracker {tracker_number}: it has no "
+                "canonic ID."
+            )
+            continue
+        canonic_id = canonic_ids[0].id
         try:
-            canonic_id = device.identifierInformation.canonicIds.canonicId[0].id
             identity_keys = await async_retrieve_identity_key(
                 registration, cache=cache, device_id=canonic_id
             )
-        except Exception as exc:  # noqa: BLE001 - sorted below; CancelledError passes
-            if _is_account_wide(exc):
-                print(
-                    f"{_LOG_PREFIX} Stopped at DIY tracker {tracker_number}: the "
-                    f"account's keys are not usable ({type(exc).__name__}). "
-                    "Nothing was uploaded."
-                )
-                return
+        except _PER_TRACKER_ERRORS as exc:
             print(
                 f"{_LOG_PREFIX} Skipping DIY tracker {tracker_number}: its identity "
                 f"key is not available ({type(exc).__name__})."
             )
             continue
+        except Exception as exc:  # noqa: BLE001 - CancelledError passes
+            print(
+                f"{_LOG_PREFIX} Stopped at DIY tracker {tracker_number}: the key "
+                f"lookup failed ({type(exc).__name__}). The other trackers were "
+                "not tried and nothing was uploaded."
+            )
+            return
         if not identity_keys:
             print(
                 f"{_LOG_PREFIX} Skipping DIY tracker {tracker_number}: no identity "
@@ -173,12 +174,18 @@ async def async_refresh_custom_trackers(
                 request.SerializeToString(),
                 cache=cache,
             )
-        except Exception as exc:  # noqa: BLE001 - one batch must not stop the next
+        except _PER_BATCH_ERRORS as exc:
             print(
                 f"{_LOG_PREFIX} Failed to refresh custom trackers "
                 f"(batch {batch_idx}/{num_batches}, {type(exc).__name__}). "
                 "Please file a bug report. Continuing..."
             )
+        except Exception as exc:  # noqa: BLE001 - CancelledError passes
+            print(
+                f"{_LOG_PREFIX} Stopped at batch {batch_idx}/{num_batches} "
+                f"({type(exc).__name__}). The remaining batches were not sent."
+            )
+            return
 
 
 def get_next_eids(

@@ -17,17 +17,26 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+from homeassistant.exceptions import ConfigEntryAuthFailed
 
+from custom_components.googlefindmy.exceptions import MissingTokenCacheError
 from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
     EidVariant,
     generate_eid_variant,
 )
 from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
+    OwnerKeyLookupTransientError,
+    OwnReportIdentityMismatchError,
     SharedKeyMismatchError,
     StaleOwnerKeyError,
 )
 from custom_components.googlefindmy.NovaApi.ListDevices import nbe_list_devices
 from custom_components.googlefindmy.ProtoDecoders import DeviceUpdate_pb2
+from custom_components.googlefindmy.SpotApi.spot_request import (
+    SpotAuthPermanentError,
+    SpotNetworkError,
+    SpotRateLimitError,
+)
 from custom_components.googlefindmy.SpotApi.UploadPrecomputedPublicKeyIds import (
     upload_precomputed_public_key_ids as upload_module,
 )
@@ -180,8 +189,8 @@ async def test_a_broken_device_does_not_stop_the_others(
     async def keys(device_id: str | None) -> list[bytes]:
         if device_id == "stale":
             raise StaleOwnerKeyError("tracker needs re-pairing")
-        if device_id == "odd":
-            raise ValueError("unexpected")
+        if device_id == "foreign":
+            raise OwnReportIdentityMismatchError("report of another tracker")
         if device_id == "empty":
             return []
         return [_EIK]
@@ -189,22 +198,36 @@ async def test_a_broken_device_does_not_stop_the_others(
     fakes = _Fakes(keys)
     fakes.install(monkeypatch)
     device_list = DeviceUpdate_pb2.DevicesList()
-    for canonic_id in ("stale", "odd", "empty", None, "good"):
+    for canonic_id in ("stale", "foreign", "empty", None, "good"):
         _add_device(device_list, canonic_id)
 
     await upload_module.async_refresh_custom_trackers(device_list, cache=fakes.cache)
 
     assert fakes.uploaded_ids() == [["good"]]
+    assert fakes.key_calls == ["stale", "foreign", "empty", "good"]
 
 
 @pytest.mark.asyncio
-async def test_an_account_wide_failure_stops_after_the_first_device(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "error",
+    [
+        SharedKeyMismatchError("shared key cannot open the owner key"),
+        ConfigEntryAuthFailed("Google session invalid"),
+        OwnerKeyLookupTransientError("transport failure"),
+        MissingTokenCacheError(),
+        ValueError("not known to concern one tracker"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+async def test_any_other_lookup_failure_stops_after_the_first_device(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
 ) -> None:
-    """The shared key of the account is wrong: one lookup, no upload."""
+    """A failure not known to concern one tracker: one lookup, no upload."""
 
     async def keys(_device_id: str | None) -> list[bytes]:
-        raise SharedKeyMismatchError("shared key cannot open the owner key")
+        raise error
 
     fakes = _Fakes(keys)
     fakes.install(monkeypatch)
@@ -216,7 +239,7 @@ async def test_an_account_wide_failure_stops_after_the_first_device(
 
     assert fakes.key_calls == ["first"]
     assert fakes.payloads == []
-    assert "SharedKeyMismatchError" in capsys.readouterr().out
+    assert type(error).__name__ in capsys.readouterr().out
 
 
 @pytest.mark.asyncio
@@ -270,9 +293,9 @@ async def test_forty_one_trackers_go_out_in_two_batches(
 async def test_a_failed_batch_does_not_stop_the_next(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Batch 1 of 2 fails; batch 2 is still sent and nothing is raised."""
+    """Batch 1 of 2 fails in transport; batch 2 is still sent, nothing raised."""
 
-    fakes = _Fakes(upload_error=lambda n: RuntimeError("503") if n == 1 else None)
+    fakes = _Fakes(upload_error=lambda n: SpotNetworkError("503") if n == 1 else None)
     fakes.install(monkeypatch)
     device_list = DeviceUpdate_pb2.DevicesList()
     for index in range(41):
@@ -282,6 +305,31 @@ async def test_a_failed_batch_does_not_stop_the_next(
 
     assert len(fakes.payloads) == 2
     assert "batch 1/2" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [SpotAuthPermanentError("session"), SpotRateLimitError("quota")],
+    ids=lambda error: type(error).__name__,
+)
+async def test_a_session_failure_stops_the_remaining_batches(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+) -> None:
+    """Batch 1 of 3 fails for the whole account; batches 2 and 3 stay unsent."""
+
+    fakes = _Fakes(upload_error=lambda n: error if n == 1 else None)
+    fakes.install(monkeypatch)
+    device_list = DeviceUpdate_pb2.DevicesList()
+    for index in range(81):
+        _add_device(device_list, f"diy-{index}")
+
+    await upload_module.async_refresh_custom_trackers(device_list, cache=fakes.cache)
+
+    assert len(fakes.payloads) == 1
+    assert "batch 1/3" in capsys.readouterr().out
 
 
 @pytest.mark.asyncio
