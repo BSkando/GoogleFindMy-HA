@@ -458,7 +458,7 @@ def request_oauth_account_token_flow(
         if not headless:
             print("[AuthFlow] Retrieved Account Token successfully.")
             if email:
-                print(f"[AuthFlow] Detected account: {email}")
+                print(f"[AuthFlow] Detected account: {mask_account(email)}")
             # The program closes this window itself in the ``finally`` below.
             # Say so first: a window that vanishes without a word looks like a
             # failure, and the user might close the next one in reaction.
@@ -491,6 +491,30 @@ def request_oauth_account_token_flow(
     finally:
         # Close the browser (safe_quit handles WinError 6 on Windows)
         safe_quit_driver(driver)
+
+
+def mask_account(account: str | None) -> str:
+    """Return the masked form of one account address for terminal output.
+
+    Only a single address-shaped value is masked (exactly one ``@``, no
+    whitespace); anything else becomes ``<unknown>``. The session scan can
+    return cookie values that merely contain an ``@``, and the shared masker
+    keeps everything after the first ``@`` in clear text.
+    """
+
+    if (
+        not account
+        or account.count("@") != 1
+        or any(char.isspace() for char in account)
+    ):
+        return "<unknown>"
+    # Imported here so this module keeps its module-level import set: the
+    # browser boundary test crawls those imports from this file.
+    from custom_components.googlefindmy.Auth.aas_token_retrieval import (  # noqa: PLC0415
+        _mask_email_for_logs,
+    )
+
+    return _mask_email_for_logs(account)
 
 
 def _extract_email_from_session(driver: WebDriver) -> str | None:

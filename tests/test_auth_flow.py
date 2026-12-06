@@ -280,6 +280,7 @@ def test_desktop_gate_refuses_a_pipe_without_consuming_it(
 
 def test_request_oauth_flow_prints_on_the_attended_desktop_path(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The attended desktop path (``headless=False``) walks print and input."""
 
@@ -296,11 +297,17 @@ def test_request_oauth_flow_prints_on_the_attended_desktop_path(
     token, email = request_oauth_account_token_flow(headless=False)
 
     assert token == "tok"
+    # The caller stores the full address as ``username``; only the terminal
+    # line is masked.
     assert email == "user@example.com"
+    out = capsys.readouterr().out
+    assert "[AuthFlow] Detected account: u***@example.com" in out
+    assert "user@example.com" not in out
 
 
 def test_request_oauth_flow_without_email_skips_account_line(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The attended path with no detected email skips the 'Detected account' print."""
 
@@ -315,6 +322,29 @@ def test_request_oauth_flow_without_email_skips_account_line(
 
     assert token == "tok"
     assert email is None
+    assert "Detected account" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("user@example.com", "u***@example.com"),
+        ("sid=1; tok@x y", "<unknown>"),
+        ("a@b@c", "<unknown>"),
+        ("", "<unknown>"),
+        (None, "<unknown>"),
+    ],
+)
+def test_mask_account_rejects_non_address_values(
+    value: str | None, expected: str
+) -> None:
+    """Only one address-shaped value is masked; anything else prints nothing of it.
+
+    The session scan also returns cookie values that merely contain an ``@``,
+    and the shared masker prints everything after the first ``@`` verbatim.
+    """
+
+    assert auth_flow.mask_account(value) == expected
 
 
 def test_request_oauth_flow_headless_skips_prompts(
