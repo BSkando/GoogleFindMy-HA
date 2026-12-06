@@ -3,7 +3,7 @@
 
 The root ``AGENTS.md`` explains why each entry of ``filterwarnings`` in
 ``pyproject.toml`` exists and when it may go.  That list had fallen behind
-(one entry described, four configured), so this guard reads the
+(one entry described, three configured), so this guard reads the
 configuration and requires each entry verbatim in the contract.
 """
 

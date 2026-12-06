@@ -4,9 +4,9 @@
 pytest-socket refuses a connection to anything but loopback by raising, and
 code under test may catch that (Home Assistant's ``async_get_source_ip`` does).
 The guard ``fail_on_blocked_socket`` in ``tests/conftest.py`` records the
-refusal where it is created.  This test runs an inner pytest session in the
-repository, so the real ``tests/conftest.py`` loads, and checks that the inner
-case fails and names the refused host.
+refusal where it is created and fails the test phase it happened in.  This
+test runs an inner pytest session in the repository, so the real
+``tests/conftest.py`` loads, and counts the guard's reports per phase.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tests.helpers.socket_guard_probe_case import PROBE_HOST
+from tests.helpers.socket_guard_probe_case import EXPECTED_REPORTS, PROBE_HOST
 
 _REPO = Path(__file__).resolve().parents[1]
 _INNER_CASE = "tests/helpers/socket_guard_probe_case.py"
@@ -33,6 +33,7 @@ def _run_inner_case() -> subprocess.CompletedProcess[str]:
             "-p",
             "no:cacheprovider",
             "-q",
+            "-rN",
             "-o",
             "addopts=",
             _INNER_CASE,
@@ -46,13 +47,20 @@ def _run_inner_case() -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_a_swallowed_refusal_fails_the_test_and_names_the_host() -> None:
-    """The inner case swallows the refusal; the guard must fail it anyway."""
+def test_every_swallowed_refusal_is_reported_in_its_phase() -> None:
+    """The inner cases swallow their refusals; the guard must report each one."""
 
     result = _run_inner_case()
     output = result.stdout + result.stderr
 
     assert result.returncode == 1, output
-    # The fixture's name proves the real tests/conftest.py was loaded.
-    assert "fail_on_blocked_socket" in output, output
+    # Only the guard in the real tests/conftest.py writes this message.
+    reports = {
+        phase: output.count(
+            "fail_on_blocked_socket: the test tried to reach the network "
+            f"1 time(s) during {phase};"
+        )
+        for phase in EXPECTED_REPORTS
+    }
+    assert reports == EXPECTED_REPORTS, output
     assert f'"{PROBE_HOST}"' in output, output

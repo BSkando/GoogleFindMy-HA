@@ -495,14 +495,19 @@ an error for any marker the scan cannot see.
 
 ### Network access in tests
 
-Tests reach nothing but loopback (`127.0.0.1`, `::1`, `localhost`, set in
-`tests/conftest.py`). pytest-socket refuses everything else by raising, but
-code under test may swallow the refusal: Home Assistant's
+Test setup and test bodies may connect to loopback only (`127.0.0.1`, `::1`,
+`localhost`, set in `tests/conftest.py`); pytest-socket lifts its restrictions
+before fixture finalizers run. It refuses `connect()` to anything else by
+raising, but code under test may swallow the refusal: Home Assistant's
 `network.util.async_get_source_ip` catches every exception, so such a test
 stayed green and the only trace was a warning in the Python 3.14 job. The
-autouse fixture `fail_on_blocked_socket` records each refusal in the
-constructor of both pytest-socket errors and fails the test afterwards;
-`tests/test_guard_socket_blocked_fails.py` proves that with an inner run.
+guard `fail_on_blocked_socket` (a plugin registered in `pytest_configure`)
+records each refusal in the constructor of both pytest-socket errors and fails
+the setup or call phase it happened in (a phase that ends badly anyway, by an
+error, a skip or an expected failure, still reports it);
+`tests/test_guard_socket_blocked_fails.py` proves that with an inner run. It
+does not see fixture finalizers, `sendto()`, `connect_ex()`, refused host lookups (the Home
+Assistant plugin raises a plain `RuntimeError` for those) or subprocesses.
 When it fires, fix the cause (a missing mock, or a session patch lost because
 modules were imported again); never widen the allowed hosts.
 
