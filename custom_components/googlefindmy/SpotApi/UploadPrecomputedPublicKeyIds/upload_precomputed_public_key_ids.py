@@ -17,7 +17,6 @@ from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
 from custom_components.googlefindmy.FMDNCrypto.mcu_utils import is_mcu_tracker
 from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
     OwnerKeyVersionUnavailableError,
-    OwnReportIdentityMismatchError,
     StaleOwnerKeyError,
     async_retrieve_identity_key,
 )
@@ -32,9 +31,6 @@ from custom_components.googlefindmy.SpotApi.CreateBleDevice.config import (
 from custom_components.googlefindmy.SpotApi.CreateBleDevice.util import hours_to_seconds
 from custom_components.googlefindmy.SpotApi.spot_request import (
     SpotGrpcStatusError,
-    SpotNetworkError,
-    SpotRequestFailedAfterRetries,
-    SpotTrailersOnlyError,
     async_spot_request,
 )
 
@@ -49,27 +45,25 @@ _MAX_DEVICES_PER_BATCH = 40
 
 _LOG_PREFIX = "[UploadPrecomputedPublicKeyIds]"
 
-# Failures that concern one tracker only, as the coordinator reads them
-# (coordinator/polling.py, _decrypt_failure_is_account_wide): the tracker is
-# skipped and the others go on. Any other failure stops the lookup. It may
-# concern the account's session or keys (an invalid session arrives as
-# ConfigEntryAuthFailed), and every further tracker would then run the same
-# failing network chain against Google again.
+# Failures of the key lookup that concern one tracker only, as the coordinator
+# reads them (coordinator/polling.py, _decrypt_failure_is_account_wide): the
+# tracker is skipped and the others go on. Any other failure stops the lookup.
+# It may concern the account's session or keys (an invalid session arrives as
+# ConfigEntryAuthFailed), and every further tracker would run the same failing
+# chain again. A lookup that succeeds can still make Spot calls of its own: when
+# some decrypt attempts fail, async_retrieve_identity_key fetches the E2EE
+# metadata for diagnostics and swallows that call's errors. That is the same
+# per-tracker cost the coordinator pays on every poll; it is not changed here.
 _PER_TRACKER_ERRORS: tuple[type[Exception], ...] = (
     StaleOwnerKeyError,
     OwnerKeyVersionUnavailableError,
-    OwnReportIdentityMismatchError,
 )
 
-# Upload failures that concern one batch: transport and gRPC failures left
-# after the bounded retries of async_spot_request. Any other failure (session,
-# rate limit, token cache) stops the remaining batches for the same reason.
-_PER_BATCH_ERRORS: tuple[type[Exception], ...] = (
-    SpotGrpcStatusError,
-    SpotNetworkError,
-    SpotRequestFailedAfterRetries,
-    SpotTrailersOnlyError,
-)
+# Upload failures that concern one batch: a gRPC status Spot returns for this
+# request without retries (for example INVALID_ARGUMENT for one bad payload).
+# Any other failure (session, rate limit, token cache, transport after its
+# retries) would hit the next batch the same way, so it stops the rest.
+_PER_BATCH_ERRORS: tuple[type[Exception], ...] = (SpotGrpcStatusError,)
 
 
 def refresh_custom_trackers(*_args: object, **_kwargs: object) -> None:
@@ -88,10 +82,12 @@ async def async_refresh_custom_trackers(
 
     Only trackers ``is_mcu_tracker`` accepts are sent; Google and vendor trackers
     never are. A failure known to concern one tracker skips it; any other
-    failure of the key lookup stops it before anything is sent. Batches go out
+    failure of the key lookup stops it before anything is sent. A tracker is
+    only sent with exactly one key candidate: with several, the right one is
+    unknown and a wrong one would upload EIDs that never match. Batches go out
     one after the other, each through ``async_spot_request`` with its own
-    bounded retries; a transport failure skips the batch, any other failure
-    stops the rest. Messages name the exception type and a counter, never its text: a
+    bounded retries; an empty reply is the method's success. A gRPC status
+    error skips the batch, any other failure stops the rest. Messages name the exception type and a counter, never its text: a
     foreign error text may carry key or payload bytes.
     """
 
@@ -128,10 +124,10 @@ async def async_refresh_custom_trackers(
                 "not tried and nothing was uploaded."
             )
             return
-        if not identity_keys:
+        if len(identity_keys) != 1:
             print(
-                f"{_LOG_PREFIX} Skipping DIY tracker {tracker_number}: no identity "
-                "key candidates derived."
+                f"{_LOG_PREFIX} Skipping DIY tracker {tracker_number}: "
+                f"{len(identity_keys)} identity key candidates, exactly one needed."
             )
             continue
 
@@ -173,6 +169,7 @@ async def async_refresh_custom_trackers(
                 "UploadPrecomputedPublicKeyIds",
                 request.SerializeToString(),
                 cache=cache,
+                empty_reply_ok=True,
             )
         except _PER_BATCH_ERRORS as exc:
             print(

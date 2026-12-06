@@ -12,6 +12,7 @@ fakes for the key lookup and the Spot request; nothing here reaches Google.
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -26,7 +27,7 @@ from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
 )
 from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
     OwnerKeyLookupTransientError,
-    OwnReportIdentityMismatchError,
+    OwnerKeyVersionUnavailableError,
     SharedKeyMismatchError,
     StaleOwnerKeyError,
 )
@@ -34,6 +35,7 @@ from custom_components.googlefindmy.NovaApi.ListDevices import nbe_list_devices
 from custom_components.googlefindmy.ProtoDecoders import DeviceUpdate_pb2
 from custom_components.googlefindmy.SpotApi.spot_request import (
     SpotAuthPermanentError,
+    SpotGrpcStatusError,
     SpotNetworkError,
     SpotRateLimitError,
 )
@@ -98,9 +100,14 @@ class _Fakes:
             return await self._keys(device_id)
         return [_EIK]
 
-    async def spot_request(self, scope: str, payload: bytes, *, cache: Any) -> bytes:
+    async def spot_request(
+        self, scope: str, payload: bytes, *, cache: Any, empty_reply_ok: bool = False
+    ) -> bytes:
         assert scope == _SCOPE
         assert cache is self.cache
+        # Google's reply to this write is an empty message; without the flag
+        # async_spot_request would resend it and report a failure.
+        assert empty_reply_ok is True
         self.payloads.append(payload)
         if self._upload_error is not None:
             error = self._upload_error(len(self.payloads))
@@ -189,22 +196,29 @@ async def test_a_broken_device_does_not_stop_the_others(
     async def keys(device_id: str | None) -> list[bytes]:
         if device_id == "stale":
             raise StaleOwnerKeyError("tracker needs re-pairing")
-        if device_id == "foreign":
-            raise OwnReportIdentityMismatchError("report of another tracker")
+        if device_id == "gap":
+            raise OwnerKeyVersionUnavailableError(
+                required_version=2,
+                current_version=1,
+                bundle_versions=(),
+                remedy="login",
+            )
         if device_id == "empty":
             return []
+        if device_id == "ambiguous":
+            return [_EIK, bytes(32)]
         return [_EIK]
 
     fakes = _Fakes(keys)
     fakes.install(monkeypatch)
     device_list = DeviceUpdate_pb2.DevicesList()
-    for canonic_id in ("stale", "foreign", "empty", None, "good"):
+    for canonic_id in ("stale", "gap", "empty", "ambiguous", None, "good"):
         _add_device(device_list, canonic_id)
 
     await upload_module.async_refresh_custom_trackers(device_list, cache=fakes.cache)
 
     assert fakes.uploaded_ids() == [["good"]]
-    assert fakes.key_calls == ["stale", "foreign", "empty", "good"]
+    assert fakes.key_calls == ["stale", "gap", "empty", "ambiguous", "good"]
 
 
 @pytest.mark.asyncio
@@ -315,9 +329,11 @@ async def test_forty_one_trackers_go_out_in_two_batches(
 async def test_a_failed_batch_does_not_stop_the_next(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Batch 1 of 2 fails in transport; batch 2 is still sent, nothing raised."""
+    """Spot rejects batch 1 of 2; batch 2 is still sent, nothing raised."""
 
-    fakes = _Fakes(upload_error=lambda n: SpotNetworkError("503") if n == 1 else None)
+    fakes = _Fakes(
+        upload_error=lambda n: SpotGrpcStatusError("rejected") if n == 1 else None
+    )
     fakes.install(monkeypatch)
     device_list = DeviceUpdate_pb2.DevicesList()
     for index in range(41):
@@ -332,7 +348,11 @@ async def test_a_failed_batch_does_not_stop_the_next(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error",
-    [SpotAuthPermanentError("session"), SpotRateLimitError("quota")],
+    [
+        SpotAuthPermanentError("session"),
+        SpotRateLimitError("quota"),
+        SpotNetworkError("transport after retries"),
+    ],
     ids=lambda error: type(error).__name__,
 )
 async def test_a_session_failure_stops_the_remaining_batches(
@@ -388,3 +408,29 @@ def test_the_sync_entry_point_names_the_async_one() -> None:
 
     with pytest.raises(RuntimeError, match="async_refresh_custom_trackers"):
         upload_module.refresh_custom_trackers(DeviceUpdate_pb2.DevicesList())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["key", "upload"])
+async def test_cancellation_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Shutting the CLI down cancels the run instead of being reported away."""
+
+    async def keys(_device_id: str | None) -> list[bytes]:
+        raise asyncio.CancelledError
+
+    fakes = _Fakes(
+        keys if where == "key" else None,
+        upload_error=(lambda _n: asyncio.CancelledError())
+        if where == "upload"
+        else None,
+    )
+    fakes.install(monkeypatch)
+    device_list = DeviceUpdate_pb2.DevicesList()
+    _add_device(device_list, "diy")
+
+    with pytest.raises(asyncio.CancelledError):
+        await upload_module.async_refresh_custom_trackers(
+            device_list, cache=fakes.cache
+        )
