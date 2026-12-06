@@ -169,6 +169,8 @@ Generate the `secrets.json` bundle with **this repository's own login tooling**.
 
 **No Docker host (for example Home Assistant OS)?** Neither option has to run on the Home Assistant machine itself. Any Windows, macOS or Linux computer with a desktop will do, as long as it uses the same internet connection (same public IP) as Home Assistant (see the note above). If that computer has Docker (for example Docker Desktop), use Option A there; otherwise use Option B with Google Chrome and Python 3.13 or newer.
 
+**Option C — Home Assistant add-on (HA OS / Supervised, experimental).** Add `https://github.com/jleinenbach/GoogleFindMy-HA` as an add-on repository (**Settings → Add-ons → Add-on store → ⋮ → Repositories**) and install **Google Find My Device login** (`googlefindmy_login`). It runs Option A's login on the Home Assistant host itself and writes `/share/googlefindmy/secrets.json`. Your browser must reach the host on port 7900. Steps, options and limits: [`googlefindmy_login/DOCS.md`](googlefindmy_login/DOCS.md).
+
 When either option finishes, copy the entire contents of the generated `secrets.json` (open it in a text editor, select all, copy) for Part 2.
 
 <details>
