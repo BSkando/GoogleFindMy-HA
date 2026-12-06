@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# googlefindmy_login/run.sh
+#
+# Start wrapper of the Home Assistant add-on "Google Find My Device login".
+#
+# The add-on is a thin wrapper: the login logic (noVNC hardening, password, TLS,
+# signal relay, handoff) lives in the installed integration. This script
+#   1. reads the add-on options,
+#   2. copies the installed integration to /app/gfmy (without stored credentials),
+#   3. installs the integration's start-novnc.sh,
+#   4. pre-fills the account address in /share/googlefindmy/secrets.json,
+#   5. runs the integration's docker-login/entrypoint.sh and passes its exit status on.
+#
+# The roots below default to the add-on container paths. The GFMY_ADDON_*
+# variables exist for the tests in tests/test_addon_login_run_sh.py; the
+# Supervisor does not set them.
+set -euo pipefail
+
+OPTIONS="${GFMY_ADDON_OPTIONS:-/data/options.json}"
+HA_ROOT="${GFMY_ADDON_HA_ROOT:-/homeassistant}"
+SHARE="${GFMY_ADDON_SHARE:-/share}"
+APP_DIR="${GFMY_ADDON_APP_DIR:-/app/gfmy}"
+NOVNC_TARGET="${GFMY_ADDON_NOVNC_TARGET:-/opt/bin/start-novnc.sh}"
+BUILD_REQUIREMENTS="${GFMY_ADDON_BUILD_REQUIREMENTS:-/app/requirements.txt}"
+RUN_USER="${GFMY_ADDON_USER:-seluser}"
+RUN_GROUP="${GFMY_ADDON_GROUP:-seluser}"
+SUDO="${GFMY_ADDON_SUDO:-sudo}"
+
+SOURCE="${HA_ROOT}/custom_components/googlefindmy"
+TARGET_DIR="${SHARE}/googlefindmy"
+SECRETS="${TARGET_DIR}/secrets.json"
+
+info() { printf '[addon] %s\n' "$*"; }
+fail() { printf '[addon] ERROR: %s\n' "$*" >&2; }
+
+# --- 1. Options ---------------------------------------------------------------
+# options.json belongs to root with mode 0600; this script runs as seluser. The
+# values are printed as shell assignments quoted by shlex, so eval cannot run them.
+options_json="$("${SUDO}" cat "${OPTIONS}")"
+assignments="$(GFMY_ADDON_OPTIONS_JSON="${options_json}" python3 -I -c '
+import json, os, shlex, sys
+
+data = json.loads(os.environ["GFMY_ADDON_OPTIONS_JSON"])
+
+def text(key):
+    value = data.get(key) or ""
+    if not isinstance(value, str) or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        sys.exit(f"[addon] ERROR: option {key} must be a single line of text")
+    return value.strip()
+
+email = text("google_email")
+if "@" not in email:
+    sys.exit("[addon] ERROR: set the option google_email to your Google account address")
+values = {
+    "opt_email": email,
+    "opt_reauth": "1" if data.get("reauth") is True else "",
+    "opt_debug": "1" if data.get("debug") is True else "",
+    "opt_novnc_host": text("novnc_host"),
+    "opt_keyboard_layout": text("keyboard_layout"),
+    "opt_locale": text("locale"),
+}
+for name, value in values.items():
+    print(f"{name}={shlex.quote(value)}")
+')"
+eval "${assignments}"
+
+# A loopback bind makes entrypoint.sh skip the noVNC hardening, while the
+# Supervisor still publishes port 7900 on the network. Refuse it.
+host_bare="${opt_novnc_host#[}"
+host_bare="${host_bare%]}"
+case "${host_bare,,}" in
+  127.* | ::1 | localhost)
+    fail "novnc_host must not be a loopback address; leave it empty or set the Home Assistant host's LAN address"
+    exit 1
+    ;;
+esac
+
+# --- 2. Installed integration -------------------------------------------------
+if [ ! -f "${SOURCE}/main.py" ] || [ ! -f "${SOURCE}/docker-login/entrypoint.sh" ]; then
+  fail "Google Find My Device integration not found under ${SOURCE}; install the integration first (HACS), then start the add-on again"
+  exit 1
+fi
+
+# --- 3. Flat copy without stored credentials -----------------------------------
+# main.py recognises the stand-alone run by its parent folder, and entrypoint.sh
+# changes to /app/gfmy. A symlink would resolve back into custom_components.
+mkdir -p "${APP_DIR}"
+tar -C "${SOURCE}" --anchored \
+  --exclude=./Auth/secrets.json \
+  --exclude=./docker-login/data \
+  -cf - . | tar -C "${APP_DIR}" -xf -
+
+if ! cmp -s "${APP_DIR}/requirements.txt" "${BUILD_REQUIREMENTS}"; then
+  info "The integration needs other Python packages than this add-on image has; rebuild/update the add-on if the login fails."
+fi
+
+# --- 4. noVNC launcher ----------------------------------------------------------
+"${SUDO}" install -m 0755 "${APP_DIR}/docker-login/start-novnc.sh" "${NOVNC_TARGET}"
+
+# --- 5. Output folder and account address -------------------------------------
+"${SUDO}" install -d -o "${RUN_USER}" -g "${RUN_GROUP}" -m 0700 "${TARGET_DIR}"
+
+prefill_rc=0
+GFMY_ADDON_EMAIL="${opt_email}" python3 -I -c '
+import json, os, sys, tempfile
+
+path = sys.argv[1]
+email = os.environ["GFMY_ADDON_EMAIL"]
+try:
+    with open(path, encoding="utf-8") as handle:
+        raw = handle.read()
+except FileNotFoundError:
+    data = {}
+else:
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        sys.exit(f"[addon] ERROR: {path} is not valid JSON; repair or delete it")
+    if not isinstance(data, dict):
+        sys.exit(f"[addon] ERROR: {path} is not a JSON object; repair or delete it")
+
+current = data.get("username")
+if isinstance(current, str) and current.strip():
+    if current.strip().casefold() == email.casefold():
+        sys.exit(0)
+    sys.exit(2)
+
+data["username"] = email
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".secrets.", suffix=".tmp")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+except BaseException:
+    os.unlink(tmp)
+    raise
+' "${SECRETS}" || prefill_rc=$?
+if [ "${prefill_rc}" -eq 2 ]; then
+  fail "${SECRETS} belongs to another Google account than the option google_email."
+  fail "Set google_email to the signed-in account, or delete ${SECRETS} to start over."
+  exit 2
+elif [ "${prefill_rc}" -ne 0 ]; then
+  exit "${prefill_rc}"
+fi
+
+# --- 6. Environment for entrypoint.sh -----------------------------------------
+gfmy_args=""
+[ -n "${opt_reauth}" ] && gfmy_args="--reauth"
+[ -n "${opt_debug}" ] && gfmy_args="${gfmy_args:+${gfmy_args} }--debug"
+
+case "${opt_novnc_host}" in
+  "") url_host="<home-assistant-host>" ;;
+  *:*) url_host="[${host_bare}]" ;;
+  *) url_host="${opt_novnc_host}" ;;
+esac
+
+export GOOGLEFINDMY_SECRETS_PATH="${SECRETS}"
+export GOOGLEFINDMY_CONTAINER_LOGIN=1
+export PYTHONUNBUFFERED=1
+export GFMY_NOVNC_BIND="${opt_novnc_host:-0.0.0.0}"
+export GOOGLEFINDMY_NOVNC_URL="http://${url_host}:7900"
+export GFMY_ARGS="${gfmy_args}"
+export GOOGLEFINDMY_LOGIN_LOCALE="${opt_locale}"
+export GFMY_KEYBOARD_LAYOUT="${opt_keyboard_layout}"
+export GFMY_KEYBOARD_FIX=1
+# Never print the bundle, never hand ownership to a host user, and let
+# entrypoint.sh derive the noVNC hardening from the bind itself.
+unset GFMY_CLEARTEXT GFMY_NOVNC_HARDEN GFMY_NOVNC_TLS GFMY_NOVNC_URL_HOST \
+  GFMY_HOST_UID GFMY_HOST_GID GOOGLEFINDMY_NOVNC_PASSWORD
+unset options_json assignments opt_email
+
+# --- 7. Run the integration's entrypoint.sh -----------------------------------
+info "Open the noVNC URL from the log below and sign in to Google."
+info "When the log shows 'Goodbye!', the sign-in is complete and the add-on stops; stop it yourself if it keeps running."
+
+# entrypoint.sh comes from a HACS ZIP without the executable bit, so it runs
+# through bash. It runs as a child (not exec) so that this script can report
+# main.py's account check (exit 3); TERM and INT from the Supervisor are relayed
+# as TERM, which entrypoint.sh traps (an async child ignores INT).
+# stdin "q" answers main.py's device-list prompt after the sign-in.
+child=""
+relay() { [ -n "${child}" ] && kill -TERM "${child}" 2>/dev/null || true; }
+trap relay TERM INT
+
+bash "${APP_DIR}/docker-login/entrypoint.sh" <<<'q' &
+child=$!
+rc=0
+wait "${child}" || rc=$?
+# A relayed signal interrupts wait; wait again until the child has ended.
+while kill -0 "${child}" 2>/dev/null; do
+  rc=0
+  wait "${child}" || rc=$?
+done
+
+if [ "${rc}" -eq 3 ]; then
+  fail "The Google account signed in to Chrome differs from google_email; nothing was saved."
+  fail "Check the option google_email, or enable reauth to switch to the signed-in account."
+fi
+exit "${rc}"

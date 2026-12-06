@@ -1,0 +1,490 @@
+# tests/test_addon_login_run_sh.py
+"""Behaviour and contract tests for ``googlefindmy_login/run.sh``.
+
+``run.sh`` is the start wrapper of the Home Assistant add-on. It reads the add-on
+options, copies the installed integration to ``/app/gfmy``, pre-fills the account
+address in ``/share/googlefindmy/secrets.json`` and starts the integration's own
+``docker-login/entrypoint.sh``. The tests run it against a fake integration under
+``tmp_path``; every root it touches is overridable through ``GFMY_ADDON_*``
+variables, and ``GFMY_ADDON_SUDO`` points at a stub that runs the command as the
+test user. The fake ``entrypoint.sh`` records its path, environment and stdin.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import stat
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+RUN_SH = ROOT / "googlefindmy_login" / "run.sh"
+INTEGRATION = ROOT / "custom_components" / "googlefindmy"
+DOCKER_LOGIN = INTEGRATION / "docker-login"
+
+EMAIL = "owner@example.com"
+OTHER_EMAIL = "other@example.com"
+
+STUB_ENTRYPOINT = """#!/usr/bin/env bash
+out="$GFMY_TEST_RECORD"
+printf '%s' "${BASH_SOURCE[0]}" > "$out.script"
+env -0 > "$out.env"
+cat > "$out.stdin"
+if [ -n "${GFMY_TEST_SLEEP:-}" ]; then
+  trap 'echo term > "$out.signal"; exit 143' TERM
+  sleep 30 &
+  wait "$!"
+fi
+exit "${GFMY_TEST_EXIT:-0}"
+"""
+
+# Runs the command as the test user. ``cat`` of the options file works only through
+# this stub: the file is mode 000, like the root-owned 0600 file in the add-on.
+STUB_SUDO = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$GFMY_TEST_SUDO_LOG"
+if [ "$1" = cat ]; then
+  chmod u+r "$2"
+  rc=0
+  cat "$2" || rc=$?
+  chmod 000 "$2"
+  exit "$rc"
+fi
+exec "$@"
+"""
+
+LOOPBACK_HOSTS = ("127.0.0.1", "127.1.2.3", "::1", "[::1]", "localhost", "LocalHost")
+
+
+@dataclass
+class AddonFixture:
+    """Paths of one fake add-on container."""
+
+    tmp: Path
+    options: Path
+    integration: Path
+    share: Path
+    app_dir: Path
+    novnc_target: Path
+    build_requirements: Path
+    record: Path
+    sudo_log: Path
+
+    @property
+    def secrets(self) -> Path:
+        return self.share / "googlefindmy" / "secrets.json"
+
+    def write_options(self, **overrides: object) -> None:
+        options: dict[str, object] = {
+            "google_email": EMAIL,
+            "reauth": False,
+            "debug": False,
+        }
+        options.update(overrides)
+        self.options.chmod(0o600)
+        self.options.write_text(json.dumps(options), encoding="utf-8")
+        self.options.chmod(0)
+
+    def env(self, **extra: str) -> dict[str, str]:
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(self.tmp),
+            "GFMY_ADDON_OPTIONS": str(self.options),
+            "GFMY_ADDON_HA_ROOT": str(self.tmp / "homeassistant"),
+            "GFMY_ADDON_SHARE": str(self.share),
+            "GFMY_ADDON_APP_DIR": str(self.app_dir),
+            "GFMY_ADDON_NOVNC_TARGET": str(self.novnc_target),
+            "GFMY_ADDON_BUILD_REQUIREMENTS": str(self.build_requirements),
+            "GFMY_ADDON_USER": _run(["id", "-un"]),
+            "GFMY_ADDON_GROUP": _run(["id", "-gn"]),
+            "GFMY_ADDON_SUDO": str(self.tmp / "sudo-stub"),
+            "GFMY_TEST_RECORD": str(self.record),
+            "GFMY_TEST_SUDO_LOG": str(self.sudo_log),
+            # Inherited values that run.sh must clear before entrypoint.sh starts.
+            "GFMY_CLEARTEXT": "1",
+            "GFMY_NOVNC_HARDEN": "1",
+            "GFMY_NOVNC_TLS": "1",
+            "GFMY_HOST_UID": "4242",
+            "GFMY_HOST_GID": "4242",
+        }
+        env.update(extra)
+        return env
+
+    def run(self, **extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(RUN_SH)],
+            env=self.env(**extra),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+
+    def entrypoint_env(self) -> dict[str, str]:
+        raw = (self.record.parent / (self.record.name + ".env")).read_bytes()
+        pairs = [item.split(b"=", 1) for item in raw.split(b"\0") if item]
+        return {key.decode(): value.decode() for key, value in pairs}
+
+    def recorded(self, suffix: str) -> Path:
+        return self.record.parent / (self.record.name + suffix)
+
+
+def _run(cmd: list[str]) -> str:
+    return subprocess.run(
+        cmd, capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def addon(tmp_path: Path) -> AddonFixture:
+    integration = tmp_path / "homeassistant" / "custom_components" / "googlefindmy"
+    (integration / "Auth").mkdir(parents=True)
+    (integration / "docker-login" / "data").mkdir(parents=True)
+    (integration / "main.py").write_text("print('main')\n", encoding="utf-8")
+    (integration / "requirements.txt").write_text("aiohttp\n", encoding="utf-8")
+    (integration / "Auth" / "secrets.json").write_text('{"x": 1}\n', encoding="utf-8")
+    (integration / "Auth" / "token_cache.py").write_text("# kept\n", encoding="utf-8")
+    (integration / "docker-login" / "data" / "secrets.json").write_text(
+        '{"y": 2}\n', encoding="utf-8"
+    )
+    entrypoint = integration / "docker-login" / "entrypoint.sh"
+    entrypoint.write_text(STUB_ENTRYPOINT, encoding="utf-8")
+    # The HACS ZIP does not restore the executable bit (F1).
+    entrypoint.chmod(0o644)
+    novnc = integration / "docker-login" / "start-novnc.sh"
+    novnc.write_text("#!/usr/bin/env bash\necho novnc\n", encoding="utf-8")
+    novnc.chmod(0o644)
+
+    sudo = tmp_path / "sudo-stub"
+    sudo.write_text(STUB_SUDO, encoding="utf-8")
+    sudo.chmod(0o755)
+
+    build_requirements = tmp_path / "app" / "requirements.txt"
+    build_requirements.parent.mkdir(parents=True)
+    build_requirements.write_text("aiohttp\n", encoding="utf-8")
+    (tmp_path / "opt").mkdir()
+    share = tmp_path / "share"
+    share.mkdir()
+
+    fixture = AddonFixture(
+        tmp=tmp_path,
+        options=tmp_path / "options.json",
+        integration=integration,
+        share=share,
+        app_dir=tmp_path / "app" / "gfmy",
+        novnc_target=tmp_path / "opt" / "start-novnc.sh",
+        build_requirements=build_requirements,
+        record=tmp_path / "record",
+        sudo_log=tmp_path / "sudo.log",
+    )
+    fixture.options.write_text("{}", encoding="utf-8")
+    fixture.write_options()
+    return fixture
+
+
+# --- behaviour ----------------------------------------------------------------
+
+
+def test_entrypoint_runs_from_the_copy_outside_custom_components(
+    addon: AddonFixture,
+) -> None:
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    script = Path(addon.recorded(".script").read_text(encoding="utf-8"))
+    assert script == addon.app_dir / "docker-login" / "entrypoint.sh"
+    # main.py detects the standalone case by its parent folder (EE-17).
+    assert addon.app_dir.parent.name != "custom_components"
+    assert (addon.app_dir / "main.py").is_file()
+
+
+def test_entrypoint_without_executable_bit_still_starts(addon: AddonFixture) -> None:
+    source = addon.integration / "docker-login" / "entrypoint.sh"
+    assert stat.S_IMODE(source.stat().st_mode) == 0o644
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    assert addon.recorded(".script").is_file()
+
+
+def test_environment_for_entrypoint(addon: AddonFixture) -> None:
+    addon.write_options(keyboard_layout="de", locale="de-DE")
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    env = addon.entrypoint_env()
+    assert env["GOOGLEFINDMY_SECRETS_PATH"] == str(addon.secrets)
+    assert env["GOOGLEFINDMY_CONTAINER_LOGIN"] == "1"
+    assert env["PYTHONUNBUFFERED"] == "1"
+    assert env["GFMY_KEYBOARD_FIX"] == "1"
+    assert env["GFMY_KEYBOARD_LAYOUT"] == "de"
+    assert env["GOOGLEFINDMY_LOGIN_LOCALE"] == "de-DE"
+    assert env["GFMY_ARGS"] == ""
+    for name in (
+        "GFMY_CLEARTEXT",
+        "GFMY_NOVNC_HARDEN",
+        "GFMY_NOVNC_TLS",
+        "GFMY_HOST_UID",
+        "GFMY_HOST_GID",
+    ):
+        assert env.get(name, "") == "", name
+
+
+def test_reauth_and_debug_become_flags(addon: AddonFixture) -> None:
+    addon.write_options(reauth=True, debug=True)
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    args = addon.entrypoint_env()["GFMY_ARGS"].split()
+    assert sorted(args) == ["--debug", "--reauth"]
+    # V-12: the add-on never switches the account check off.
+    assert "--no-account-check" not in args
+
+
+def test_stdin_answers_the_device_prompt_with_q(addon: AddonFixture) -> None:
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    assert addon.recorded(".stdin").read_text(encoding="utf-8") == "q\n"
+
+
+def test_options_are_read_through_sudo(addon: AddonFixture) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root reads a mode 000 file directly")
+    with pytest.raises(PermissionError):
+        addon.options.read_text(encoding="utf-8")
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    calls = addon.sudo_log.read_text(encoding="utf-8").splitlines()
+    assert f"cat {addon.options}" in calls
+
+
+def test_prefill_creates_the_bundle(addon: AddonFixture) -> None:
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    assert json.loads(addon.secrets.read_text(encoding="utf-8")) == {"username": EMAIL}
+    assert stat.S_IMODE(addon.secrets.stat().st_mode) == 0o600
+    assert stat.S_IMODE(addon.secrets.parent.stat().st_mode) == 0o700
+
+
+def test_prefill_adds_a_missing_username_and_keeps_other_keys(
+    addon: AddonFixture,
+) -> None:
+    addon.secrets.parent.mkdir(mode=0o700)
+    addon.secrets.write_text(json.dumps({"aas_token": "t", "fcm": {"a": 1}}))
+    addon.secrets.chmod(0o600)
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    data = json.loads(addon.secrets.read_text(encoding="utf-8"))
+    assert data == {"aas_token": "t", "fcm": {"a": 1}, "username": EMAIL}
+    assert stat.S_IMODE(addon.secrets.stat().st_mode) == 0o600
+
+
+def test_prefill_leaves_the_same_username_untouched(addon: AddonFixture) -> None:
+    addon.secrets.parent.mkdir(mode=0o700)
+    addon.secrets.write_text(json.dumps({"username": EMAIL.upper(), "aas_token": "t"}))
+    before = addon.secrets.read_bytes()
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    assert addon.secrets.read_bytes() == before
+
+
+def test_prefill_stops_on_another_account(addon: AddonFixture) -> None:
+    addon.secrets.parent.mkdir(mode=0o700)
+    addon.secrets.write_text(json.dumps({"username": OTHER_EMAIL, "aas_token": "t"}))
+    before = addon.secrets.read_bytes()
+    result = addon.run()
+    assert result.returncode == 2
+    assert addon.secrets.read_bytes() == before
+    output = result.stdout + result.stderr
+    assert "another Google account" in output
+    assert EMAIL not in output and OTHER_EMAIL not in output
+    assert not addon.recorded(".script").exists()
+
+
+def test_prefill_stops_on_a_broken_bundle(addon: AddonFixture) -> None:
+    addon.secrets.parent.mkdir(mode=0o700)
+    addon.secrets.write_text("{not json")
+    before = addon.secrets.read_bytes()
+    result = addon.run()
+    assert result.returncode == 1
+    assert addon.secrets.read_bytes() == before
+    assert not addon.recorded(".script").exists()
+
+
+def test_missing_integration_stops_without_writing(addon: AddonFixture) -> None:
+    (addon.integration / "main.py").unlink()
+    result = addon.run()
+    assert result.returncode == 1
+    assert "install the integration first" in result.stdout + result.stderr
+    assert list(addon.share.iterdir()) == []
+    assert not addon.app_dir.exists()
+    assert not addon.recorded(".script").exists()
+
+
+def test_changed_requirements_print_a_hint_and_continue(addon: AddonFixture) -> None:
+    (addon.integration / "requirements.txt").write_text("aiohttp>=4\n")
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    assert "rebuild/update the add-on" in result.stdout + result.stderr
+
+
+def test_matching_requirements_print_no_hint(addon: AddonFixture) -> None:
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    assert "rebuild/update the add-on" not in result.stdout + result.stderr
+
+
+def test_start_novnc_is_installed_executable(addon: AddonFixture) -> None:
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    source = addon.integration / "docker-login" / "start-novnc.sh"
+    assert addon.novnc_target.read_bytes() == source.read_bytes()
+    assert stat.S_IMODE(addon.novnc_target.stat().st_mode) == 0o755
+
+
+def test_copy_skips_credentials(addon: AddonFixture) -> None:
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    assert not (addon.app_dir / "Auth" / "secrets.json").exists()
+    assert not (addon.app_dir / "docker-login" / "data").exists()
+    assert (addon.app_dir / "Auth" / "token_cache.py").is_file()
+
+
+def test_novnc_host_sets_bind_and_url(addon: AddonFixture) -> None:
+    addon.write_options(novnc_host="192.168.1.50")
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    env = addon.entrypoint_env()
+    assert env["GFMY_NOVNC_BIND"] == "192.168.1.50"
+    assert env["GOOGLEFINDMY_NOVNC_URL"] == "http://192.168.1.50:7900"
+
+
+def test_empty_novnc_host_binds_all_interfaces(addon: AddonFixture) -> None:
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    env = addon.entrypoint_env()
+    assert env["GFMY_NOVNC_BIND"] == "0.0.0.0"
+    assert env["GOOGLEFINDMY_NOVNC_URL"].endswith(":7900")
+
+
+@pytest.mark.parametrize("host", LOOPBACK_HOSTS)
+def test_loopback_novnc_host_is_rejected(addon: AddonFixture, host: str) -> None:
+    # A loopback bind switches the hardening off in entrypoint.sh, while the
+    # Supervisor still publishes 7900 on the LAN (F3).
+    addon.write_options(novnc_host=host)
+    result = addon.run()
+    assert result.returncode == 1
+    assert "loopback" in result.stdout + result.stderr
+    assert list(addon.share.iterdir()) == []
+    assert not addon.recorded(".script").exists()
+
+
+def test_account_mismatch_exit_gets_its_own_line(addon: AddonFixture) -> None:
+    result = addon.run(GFMY_TEST_EXIT="3")
+    assert result.returncode == 3
+    output = result.stdout + result.stderr
+    assert "differs from google_email" in output
+    assert EMAIL not in output
+
+
+def test_other_exit_codes_pass_through(addon: AddonFixture) -> None:
+    result = addon.run(GFMY_TEST_EXIT="1")
+    assert result.returncode == 1
+    assert "differs from google_email" not in result.stdout + result.stderr
+
+
+def test_sigterm_reaches_the_entrypoint(addon: AddonFixture) -> None:
+    proc = subprocess.Popen(
+        ["bash", str(RUN_SH)],
+        env=addon.env(GFMY_TEST_SLEEP="1"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while not addon.recorded(".stdin").exists():
+            assert time.monotonic() < deadline, "entrypoint stub did not start"
+            time.sleep(0.05)
+        time.sleep(0.2)
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+    assert proc.returncode == 143
+    assert addon.recorded(".signal").read_text(encoding="utf-8").strip() == "term"
+
+
+# --- contracts ----------------------------------------------------------------
+
+
+def _run_sh_text() -> str:
+    return RUN_SH.read_text(encoding="utf-8")
+
+
+def test_exported_names_exist_in_the_integration() -> None:
+    exported = set(
+        re.findall(r"^\s*export\s+([A-Z][A-Z0-9_]*)", _run_sh_text(), re.MULTILINE)
+    )
+    names = {name for name in exported if name.startswith(("GFMY_", "GOOGLEFINDMY_"))}
+    assert names, "run.sh exports no GFMY_/GOOGLEFINDMY_ variable"
+    known = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (
+            DOCKER_LOGIN / "entrypoint.sh",
+            DOCKER_LOGIN / "docker-compose.yml",
+            INTEGRATION / "main.py",
+        )
+    )
+    unknown = sorted(name for name in names if name not in known)
+    assert not unknown, f"run.sh exports names the integration does not read: {unknown}"
+
+
+def test_login_logic_stays_in_the_integration() -> None:
+    text = _run_sh_text()
+    for pattern in (
+        "x11vnc",
+        "openssl",
+        "secrets.choice",
+        "supervisord",
+        "storepasswd",
+    ):
+        assert pattern not in text, pattern
+    assert "--no-account-check" not in text
+
+
+def test_device_listing_accepts_q() -> None:
+    source = (
+        INTEGRATION / "NovaApi" / "ListDevices" / "nbe_list_devices.py"
+    ).read_text(encoding="utf-8")
+    assert '.strip().lower() == "q"' in source
+
+
+def test_main_asks_for_the_email_only_without_username() -> None:
+    lines = (INTEGRATION / "main.py").read_text(encoding="utf-8").splitlines()
+    prompts = [
+        index
+        for index, line in enumerate(lines)
+        if "input(" in line and "Google account email" in line
+    ]
+    assert prompts, "main.py has no e-mail prompt any more"
+    for index in prompts:
+        indent = len(lines[index]) - len(lines[index].lstrip())
+        guard = None
+        for back in range(index - 1, -1, -1):
+            line = lines[back]
+            if line.strip() and len(line) - len(line.lstrip()) < indent:
+                if line.strip().startswith(("if ", "else:", "elif ")):
+                    if line.strip() == "if not has_user:":
+                        guard = back
+                        break
+                    indent = len(line) - len(line.lstrip())
+                    continue
+                break
+        assert guard is not None, (
+            f"e-mail prompt at line {index + 1} is not under 'if not has_user:'"
+        )

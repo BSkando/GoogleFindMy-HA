@@ -59,12 +59,12 @@ FORBIDDEN_KEYS = {
 
 # Build inputs covered by the digest pin, in a fixed order.
 DIGEST_INPUTS = ("Dockerfile", "run.sh", "requirements.txt", "config.yaml")
-# Placeholder until ``run.sh`` exists; it turns red as soon as ``run.sh`` is added.
+# Placeholder for a version paired before ``run.sh`` existed (not used any more).
 DIGEST_PLACEHOLDER = "armed-together-with-run.sh"
 # Version -> sha256 of the build inputs. Pair a new entry for every change; the
 # maintainer assigns the version.
 PINNED_BUILD_DIGESTS = {
-    "0.1.0": DIGEST_PLACEHOLDER,
+    "0.1.0": "0091f3a3881d0a6f5b181ae99b551899069651e3df590e0a18f034475b1270ea",
 }
 
 # Build steps of docker-login/Dockerfile that the add-on Dockerfile repeats verbatim.
