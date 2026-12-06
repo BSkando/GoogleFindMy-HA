@@ -458,3 +458,50 @@ async def test_no_account_check_reaches_sign_in_two(
 
     assert len(calls) == 1
     assert calls[0]["expected_account"] == expected
+
+
+_SIGN_IN_ONE_LEAD = (
+    "If sign-in 1 of 2 uses another account than the file names and the run has "
+    "no `--reauth`, the login stops with exit status `3` before it saves anything "
+    "and prints:"
+)
+_SIGN_IN_TWO_LEAD = (
+    "If sign-in 2 of 2 uses another account than the file names, the login "
+    "stops with exit status `3` before it saves the key and prints:"
+)
+
+
+async def test_the_guide_quotes_each_account_mismatch_message(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``## Forcing a fresh login`` quotes both messages, each after its own lead-in.
+
+    Both are rendered through the real path in the container form the guide is
+    written for (AGENTS.md: a quoted message is guarded by its code path), and
+    the status comes from the code, not the prose.
+    """
+    from tests.test_auth_flow import _documented_quotes  # noqa: PLC0415
+
+    _setup(monkeypatch, tmp_path, {"username": "alice@example.com"}, "bob@example.com")
+    monkeypatch.setenv("GOOGLEFINDMY_CONTAINER_LOGIN", "1")
+    with pytest.raises(SystemExit) as ended:
+        cli_main._main([])
+    sign_in_one = " ".join(capsys.readouterr().err.split())
+    sign_in_one_code = ended.value.code
+
+    _step_two(monkeypatch, [_AccountStepTwoDriver([_SET_KEYS], "bob@example.com")])
+    sign_in_two_code = await _run(_CountingCache(_file()))
+    sign_in_two = " ".join(capsys.readouterr().err.split())
+
+    quotes = _documented_quotes("Forcing a fresh login")
+    for lead, message, code in (
+        (_SIGN_IN_ONE_LEAD, sign_in_one, sign_in_one_code),
+        (_SIGN_IN_TWO_LEAD, sign_in_two, sign_in_two_code),
+    ):
+        after = [(prose, block) for prose, block in quotes if prose.endswith(lead)]
+        assert [block for _, block in after] == [message], (lead, after, message)
+        assert code == _EXIT_ACCOUNT_MISMATCH
+        assert f"exit status `{code}`" in after[0][0]
+    _assert_masked_only(sign_in_one + sign_in_two)
