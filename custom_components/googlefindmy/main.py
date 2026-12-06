@@ -783,10 +783,10 @@ def _ensure_authenticated(
     the OAuth token and username are persisted to ``Auth/secrets.json``.
 
     When the file already names an account and the browser signed in with
-    another one, nothing is written: without ``--reauth`` the run ends with
-    ``_EXIT_ACCOUNT_MISMATCH`` (3); with ``--reauth`` the signed-in account
-    replaces ``username``. ``--no-account-check`` skips the comparison. The
-    switches come from ``_RUN_OPTIONS`` unless passed here.
+    another one, the run ends with ``_EXIT_ACCOUNT_MISMATCH`` (3) before anything
+    is written, unless ``--reauth`` is set outside the read-only diagnosis; then
+    the signed-in account replaces ``username``. ``--no-account-check`` skips the
+    comparison. The switches come from ``_RUN_OPTIONS`` unless passed here.
     """
     import json  # noqa: PLC0415
 
@@ -859,7 +859,7 @@ def _ensure_authenticated(
     #    Prefer the email extracted from the Chrome session; fall back to
     #    a CLI prompt only when extraction failed.
     if not has_user:
-        if detected_email:
+        if detected_email and _is_account_address(detected_email):
             data["username"] = detected_email
         else:
             email = input("\nEnter your Google account email: ").strip()
@@ -2286,12 +2286,12 @@ def _configure_cli_logging(*, debug_flag: bool, env: Mapping[str, str]) -> None:
         level=logging.DEBUG if debug_enabled else logging.WARNING,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    # Selenium logs every command and every response body at DEBUG: session
-    # cookies, the OAuth token, the shared key read from the page. The CLI's
-    # --debug is for this package's own records, so that logger stays at INFO.
-    logging.getLogger("selenium.webdriver.remote.remote_connection").setLevel(
-        logging.INFO
-    )
+    # Selenium logs every command and every response body at DEBUG (its
+    # remote_connection, and the BiDi websocket the same way): session cookies,
+    # the OAuth token, the shared key read from the page. The CLI's --debug is
+    # for this package's own records, so Selenium's package logger stays at
+    # INFO; its modules inherit that level.
+    logging.getLogger("selenium").setLevel(logging.INFO)
     if not debug_enabled:
         # Selenium talks to the local ChromeDriver through urllib3, which warns
         # once per retry when that process is gone. Ctrl+C ends it together

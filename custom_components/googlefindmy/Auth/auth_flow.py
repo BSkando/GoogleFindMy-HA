@@ -494,10 +494,12 @@ def request_oauth_account_token_flow(
         safe_quit_driver(driver)
 
 
-# One address: a local part, one "@", a domain of at least two labels. Cookie
-# values never hold spaces (RFC 6265, cookie-octet) but may hold an "@" next to
-# "&", "=" or "/", so the whole value has to fit, not just its "@" count.
-_ACCOUNT_SHAPE = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+# One address: a local part of RFC 5322 atext and dots, one "@", a domain of at
+# least two labels; letters outside ASCII count, as in internationalised
+# addresses. Cookie values never hold spaces (RFC 6265, cookie-octet) but may
+# hold an "@" followed by "&", "=" or "/", which no domain label contains, so the
+# whole value has to fit, not just its "@" count.
+_ACCOUNT_SHAPE = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+")
 
 
 def is_account_address(value: str | None) -> bool:
@@ -577,16 +579,17 @@ def _extract_email_from_session(driver: WebDriver) -> str | None:
                 "if (!el) return null;"
                 "return el.dataset.email || el.textContent || null;"
             )
-            if isinstance(result, str) and "@" in result:
+            if isinstance(result, str) and is_account_address(result):
                 return result.strip()
         except Exception:  # noqa: BLE001
             continue
 
-    # Strategy 2: scan all cookies for one that looks like an email
+    # Strategy 2: scan all cookies for one that is an address as a whole; a
+    # value that merely holds an "@" is skipped, not taken.
     try:
         for c in driver.get_cookies():
             val = c.get("value", "")
-            if isinstance(val, str) and "@" in val and "." in val.split("@")[-1]:
+            if isinstance(val, str) and is_account_address(val):
                 return val.strip()
     except Exception:  # noqa: BLE001
         pass

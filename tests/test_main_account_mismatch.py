@@ -263,6 +263,19 @@ def test_a_detected_value_that_is_no_address_keeps_the_file_account(
     assert "SECRETVALUE" not in captured.out + captured.err
 
 
+def test_a_first_run_never_saves_a_value_that_is_no_address(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No ``username`` yet and no address detected: ask, as before."""
+
+    path, _ = _setup(monkeypatch, tmp_path, {}, "AKx9@mail.example&sig=SECRETVALUE")
+    monkeypatch.setattr("builtins.input", lambda prompt="": "carol@example.com")
+
+    cli_main._main([])
+
+    assert _stored(path)["username"] == "carol@example.com"
+
+
 @pytest.mark.parametrize("stored", ["", 123])
 def test_an_empty_or_odd_username_counts_as_no_account(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stored: object

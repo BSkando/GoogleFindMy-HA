@@ -336,6 +336,12 @@ def test_request_oauth_flow_without_email_skips_account_line(
         ("AKx9@mail.example&sig=SECRETVALUE", "<unknown>"),
         ("tok@nodot", "<unknown>"),
         ("first.last+tag@sub.example.co", "f***@sub.example.co"),
+        # Addresses outside ASCII and with rarer atext characters are accounts
+        # too; refusing them would switch the check off without a word.
+        ("bob@café.fr", "b***@café.fr"),
+        ("josé@example.com", "j***@example.com"),
+        ("o&m@example.com", "o***@example.com"),
+        ("bob@xn--bcher-kva.de", "b***@xn--bcher-kva.de"),
         ("", "<unknown>"),
         (None, "<unknown>"),
     ],
@@ -609,6 +615,22 @@ def test_extract_email_from_cookie_scan() -> None:
         cookies=[
             {"value": 123},
             {"value": "plain"},
+            {"value": "found@example.com"},
+        ],
+    )
+    assert (
+        auth_flow._extract_email_from_session(driver)  # type: ignore[arg-type]
+        == "found@example.com"
+    )
+
+
+def test_extract_email_skips_values_that_only_contain_an_at_sign() -> None:
+    """A cookie value with an "@" is skipped; the address behind it is found."""
+
+    driver = _ScriptDriver(
+        script_results=["sid=1; tok@x.y z", None],
+        cookies=[
+            {"value": "AKx9@mail.example&sig=SECRETVALUE"},
             {"value": "found@example.com"},
         ],
     )

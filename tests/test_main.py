@@ -1148,15 +1148,29 @@ class TestConfigureCliLogging:
         self, monkeypatch: pytest.MonkeyPatch, debug_flag: bool
     ) -> None:
         """Selenium logs each command and response body at DEBUG: cookies, keys."""
-        logger = logging.getLogger("selenium.webdriver.remote.remote_connection")
-        level = logger.level
+        names = (
+            "selenium",
+            "selenium.webdriver.remote.remote_connection",
+            "selenium.webdriver.remote.websocket_connection",
+        )
+        loggers = [logging.getLogger(name) for name in names]
+        levels = [logger.level for logger in loggers]
         try:
-            logger.setLevel(logging.NOTSET)
+            for logger in loggers:
+                logger.setLevel(logging.NOTSET)
             self._captured_level(monkeypatch, debug_flag=debug_flag, env={})
-            # Its own level, not the effective one: pytest's root sits at WARNING.
-            assert logger.level >= logging.INFO
+            # Each logger's own chain up to "selenium", not the root: pytest's
+            # root sits at WARNING and would hide a missing setting.
+            for logger in loggers[1:]:
+                chain = logger
+                while chain.level == logging.NOTSET and chain.parent is not None:
+                    if chain.name == "selenium":
+                        break
+                    chain = chain.parent
+                assert chain.level >= logging.INFO, logger.name
         finally:
-            logger.setLevel(level)
+            for logger, level in zip(loggers, levels, strict=True):
+                logger.setLevel(level)
 
     def test_debug_run_keeps_urllib3_retry_warnings(
         self, monkeypatch: pytest.MonkeyPatch
