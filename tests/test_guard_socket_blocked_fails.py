@@ -34,6 +34,10 @@ def _run_inner_case() -> subprocess.CompletedProcess[str]:
             "no:cacheprovider",
             "-q",
             "-rN",
+            # In CI this plugin repeats every failure as a ``::error``
+            # annotation, which would double the reports counted below.
+            "-p",
+            "no:pytest_github_actions_annotate_failures",
             "-o",
             "addopts=",
             _INNER_CASE,
