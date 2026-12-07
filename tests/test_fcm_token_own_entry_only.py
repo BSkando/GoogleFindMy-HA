@@ -22,6 +22,7 @@ from custom_components.googlefindmy.api import GoogleFindMyAPI
 from custom_components.googlefindmy.Auth.fcm_receiver_ha import FcmReceiverHA
 from custom_components.googlefindmy.Auth.token_cache import TokenCache
 from custom_components.googlefindmy.const import SoundDispatchOutcome
+from tests.helpers.config_entries_stub import make_config_entry
 
 _ENTRY_A = "entry-a"
 _ENTRY_B = "entry-b"
@@ -137,14 +138,11 @@ async def test_register_coordinator_without_own_token_keeps_the_route_of_the_oth
 ) -> None:
     rx = _receiver_with_a_routed()
 
-    @dataclass
-    class _Entry:
-        entry_id: str
-        options: dict[str, object]
-
     class _Coordinator:
         def __init__(self, entry_id: str) -> None:
-            self.config_entry = _Entry(entry_id, {})
+            self.config_entry = make_config_entry(
+                entry_id=entry_id, data={}, options={}
+            )
             self._cache = _Cache(entry_id)
             self.performance_metrics: dict[str, int] = {}
             self.google_home_filter = None
