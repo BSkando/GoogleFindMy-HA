@@ -219,8 +219,9 @@ def test_credentials_update_routes_only_own_entry_token(
 
     Regression (Codex #1150 follow-up, same leak class as the forced-reconnect
     refresh): ``_on_credentials_updated_for_entry`` writes ``self.creds[entry_id]``
-    and then routes that entry's token.  Reading via ``get_fcm_token`` would fall
-    back to the first token across *all* entries, so a tokenless update for one
+    and then routes that entry's token.  A cross-entry lookup (``get_fcm_token``
+    had one before it became entry-scoped) would fall back to the first token
+    across *all* entries, so a tokenless update for one
     account while another account holds a token would route the foreign token
     under the wrong entry.  The strict entry-scoped read must route nothing.
     """

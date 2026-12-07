@@ -944,7 +944,7 @@ async def test_no_entry_token_means_no_post_even_if_another_entry_has_one(
 ) -> None:
     """No fallback to a foreign entry's token."""
     rx = _receiver({_ENTRY_B: _TOKEN_B})  # A has none, B has one
-    assert rx.get_fcm_token(_ENTRY_A) == _TOKEN_B  # the legacy getter would fall back
+    assert rx.get_fcm_token(_ENTRY_A) is None  # no getter falls back to B
     assert _require(rx, "get_entry_fcm_token")(_ENTRY_A) is None
     nova = _Nova()
     _install_nova(monkeypatch, nova)

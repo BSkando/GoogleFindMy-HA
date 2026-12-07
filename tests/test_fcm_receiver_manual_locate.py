@@ -1051,15 +1051,15 @@ async def test_manual_locate_refresh_stays_entry_scoped_across_accounts(
 ) -> None:
     """Multi-account: the post-reconnect refresh stays strictly entry-scoped.
 
-    Regression (Codex #1150 follow-up): ``get_fcm_token``'s cross-entry fallback
-    returns the first token across all accounts.  If the forced reconnect leaves
-    *this* entry momentarily tokenless while a *different* entry still holds a
-    token, reading via ``get_fcm_token`` would hand the foreign account's token to
-    this entry (routed and returned).  The refresh must read strictly entry-scoped
-    and fail closed instead.
+    Regression (Codex #1150 follow-up): a cross-entry lookup (``get_fcm_token``
+    had one before it became entry-scoped) returns the first token across all
+    accounts.  If the forced reconnect leaves *this* entry momentarily tokenless
+    while a *different* entry still holds a token, such a lookup would hand the
+    foreign account's token to this entry (routed and returned).  The refresh
+    must read strictly entry-scoped and fail closed instead.
 
     Uses real creds and the real ``_entry_scoped_fcm_token`` (unstubbed), so a
-    revert to ``get_fcm_token`` turns this test red.
+    revert to a cross-entry lookup turns this test red.
     """
     receiver = FcmReceiverHA()
     entry_id = "entry-1"
