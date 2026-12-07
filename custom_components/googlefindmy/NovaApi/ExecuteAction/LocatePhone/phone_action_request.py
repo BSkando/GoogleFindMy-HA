@@ -7,9 +7,12 @@ with a canonical ID that offers action 4 and whose Android ID comes from the
 entry's own device list (``owned_phone_target``).
 
 The request addresses the phone by its Android ID in scope field 1
-(``ExecuteActionScope.phone.phoneInformationField1``) with type ``ANDROID_DEVICE``;
-the request metadata is the one ``create_action_request`` writes for trackers, with
-type ``ANDROID_DEVICE``. Observed form (n=1 phone, 2026-11-14 and 2026-11-15): scope
+(``ExecuteActionScope.phone.phoneInformationField1``) with type ``ANDROID_DEVICE``.
+The request metadata is written here, not by ``create_action_request``: it carries
+the same fields that function writes for trackers, but with type ``ANDROID_DEVICE``
+for every phone action. ``create_action_request`` defaults to ``SPOT_DEVICE``; only
+``create_location_request`` overrides that with ``ANDROID_DEVICE`` for a tracker
+locate. Observed form (n=1 phone, 2026-11-14 and 2026-11-15): scope
 ``{1: {1: android_id}, 2: 1}``; action 4 carries a fresh 16-byte key in field 1, the
 phone answers with its location encrypted under that key; actions 1 and 5 are empty
 and start and stop ringing.

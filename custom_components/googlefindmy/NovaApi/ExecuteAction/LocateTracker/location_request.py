@@ -414,6 +414,14 @@ def create_location_request(
         canonic_device_id, fcm_registration_id, request_uuid=request_uuid
     )
 
+    # Since ~2026-12-01 Google only serves crowdsourced (FMDN network) reports
+    # to requesters whose requestMetadata.type is ANDROID_DEVICE, which is the
+    # shape the Find Hub web app uses. A SPOT_DEVICE requester gets only the
+    # tracker's own stale LAST_KNOWN report. scope.type stays SPOT_DEVICE: that
+    # identifies the tracker; requestMetadata.type identifies who is asking.
+    # See leonboe1/GoogleFindMyTools#127 and PR #128.
+    action_request.requestMetadata.type = device_update_pb2.DeviceType.ANDROID_DEVICE
+
     action_request.action.locateTracker.lastHighTrafficEnablingTime.seconds = int(
         last_mode_switch
     )

@@ -95,7 +95,9 @@ def create_action_request(
     action_request.scope.type = proto_module.DeviceType.SPOT_DEVICE
     action_request.scope.device.canonicId.id = canonic_device_id
 
-    # Request metadata (types mirror scope)
+    # Request metadata. SPOT_DEVICE is only the default requester type:
+    # create_location_request overrides it with ANDROID_DEVICE, because Google
+    # serves crowdsourced reports only to Android requesters (BSkando#255).
     action_request.requestMetadata.type = proto_module.DeviceType.SPOT_DEVICE
     action_request.requestMetadata.requestUuid = req_uuid
     action_request.requestMetadata.fmdClientUuid = client_uuid
