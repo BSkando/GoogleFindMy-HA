@@ -729,13 +729,8 @@ class LocateOperations(_MixinBase):
 
                     # Report-type cooldown removed: location_poll_interval already
                     # regulates polling frequency; the 600s cooldown caused stale updates.
-                    report_hint = slot.get("_report_hint")
-
-                    # Track crowd-sourced updates when hint is present
-                    if report_hint:
-                        self.increment_stat("crowd_sourced_updates")
-
-                    slot.pop("_report_hint", None)
+                    # Popped here: update_device_cache counts a hint it still sees.
+                    report_hint = slot.pop("_report_hint", None)
 
                     # Sanitize invariants + derive labels before significance gating
                     slot = _sanitize_decoder_row(slot)
@@ -745,8 +740,11 @@ class LocateOperations(_MixinBase):
 
                     slot["_fusion_preapplied"] = True
 
-                    # Increment crowdsourced stats for manual locate as well (if applicable)
-                    if slot.get("source_label") == "crowdsourced":
+                    # One count per accepted crowd report, after the fusion like the
+                    # poll and push paths. The hint and the label used to be counted
+                    # separately, so a CROWDSOURCED report (which always carries a
+                    # hint) counted twice, and a report the fusion rejected once.
+                    if report_hint or slot.get("source_label") == "crowdsourced":
                         self.increment_stat("crowd_sourced_updates")
 
                     # Commit to cache (update_device_cache ensures last_updated and stats)

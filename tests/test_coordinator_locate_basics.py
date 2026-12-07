@@ -67,6 +67,14 @@ def _fixed_stop_uuid(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(locate_module, "generate_random_uuid", lambda: _STOP)
 
 
+def _crowd_counts(coord: LocateStub) -> int:
+    return sum(
+        1
+        for call in coord.increment_stat.call_args_list
+        if call.args == ("crowd_sourced_updates",)
+    )
+
+
 @pytest.fixture
 def coord() -> LocateStub:
     """Return a default :class:`LocateStub` bound to a synthetic config entry."""
@@ -1669,9 +1677,30 @@ class TestAsyncLocateDeviceResultBranches:
         result = await coord.async_locate_device("dev-1")
 
         assert result["latitude"] == pytest.approx(50.0)
-        coord.increment_stat.assert_any_call("crowd_sourced_updates")
+        assert _crowd_counts(coord) == 1
         committed = coord.update_device_cache.call_args.args[1]
         assert "_report_hint" not in committed
+
+    async def test_crowd_report_the_fusion_rejects_is_not_counted(
+        self, coord: LocateStub
+    ) -> None:
+        """Counted after the fusion, like the poll and push paths: a rejected
+        report changes nothing, so it is no update."""
+        coord.increment_stat = MagicMock()
+        coord._apply_weighted_location_fusion.return_value = False
+        coord.api.async_get_device_location.return_value = {
+            "latitude": 50.0,
+            "longitude": 12.0,
+            "last_seen": 2000,
+            "status": "CROWDSOURCED",
+            "_report_hint": "in_all_areas",
+        }
+
+        result = await coord.async_locate_device("dev-1")
+
+        assert result == {}
+        coord.update_device_cache.assert_not_called()
+        assert _crowd_counts(coord) == 0
 
     async def test_home_filter_without_replacement_keeps_the_label(
         self, coord: LocateStub
@@ -1754,7 +1783,25 @@ class TestAsyncLocateDeviceResultBranches:
         assert coord.update_device_cache.call_args.args[1]["source_label"] == (
             "crowdsourced"
         )
-        coord.increment_stat.assert_any_call("crowd_sourced_updates")
+        assert _crowd_counts(coord) == 1
+
+    async def test_crowdsourced_status_with_hint_counts_once(
+        self, coord: LocateStub
+    ) -> None:
+        """The decoder gives every CROWDSOURCED report a hint; hint and label
+        used to be counted separately, two counts for one report."""
+        coord.increment_stat = MagicMock()
+        coord.api.async_get_device_location.return_value = {
+            "latitude": 50.0,
+            "longitude": 12.0,
+            "last_seen": 2000,
+            "status": "CROWDSOURCED",
+            "_report_hint": "in_all_areas",
+        }
+
+        await coord.async_locate_device("dev-1")
+
+        assert _crowd_counts(coord) == 1
 
     async def test_spot_auth_failure_without_entry_asks_for_reauth(
         self, coord: LocateStub

@@ -913,4 +913,4 @@ privacy semantics remain aligned with Google's contribution settings.
 | --- | --- | --- |
 | `Status.CROWDSOURCED = 2` | `'crowdsourced'` | Location report from a finder contributing with network in **all areas** ("Contribution Settings: With network in all areas"). |
 | `Status.AGGREGATED = 3` | `'aggregated'` | Location report from a finder contributing with network in **high-traffic areas only** ("Contribution Settings: With network in high-traffic areas only"). |
-| `EncryptedReport.isOwnReport = true` or `Status.LAST_KNOWN = 1` | `'owner'` | Owner-sourced location report from the device itself. |
+| `is_own_report` after `WrappedLocation` (`NovaApi/ExecuteAction/LocateTracker/decrypted_location.py`) | `'owner'` | Owner-sourced location report from the device itself. The server flag `EncryptedReport.isOwnReport` alone is not trusted: the constructor clears it for a network report (non-empty `publicKeyRandom`) and for `Status.AGGREGATED`, which Google re-encrypts with the owner key and may still flag as own. `row_source_label` checks this flag first; a `Status.LAST_KNOWN` row without it falls through to `'semantic/unknown'`. |
