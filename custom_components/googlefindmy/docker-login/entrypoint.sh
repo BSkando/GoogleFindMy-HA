@@ -335,7 +335,12 @@ function notice_partial_bundle {
     return 0
   fi
   echo "[entrypoint] The sign-in stopped before it finished. It left an incomplete credential file:" >&2
-  echo "[entrypoint]   data/secrets.json next to the launcher (${path} inside the container)." >&2
+  # The Home Assistant add-on has no launcher; its own lines name the file by path.
+  if [ "${GOOGLEFINDMY_ADDON_LOGIN:-}" = 1 ]; then
+    echo "[entrypoint]   ${path}" >&2
+  else
+    echo "[entrypoint]   data/secrets.json next to the launcher (${path} inside the container)." >&2
+  fi
   echo "[entrypoint] Home Assistant does not offer this file. Run the login again to complete it, or delete the file." >&2
 }
 function cleanup {

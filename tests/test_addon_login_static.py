@@ -64,7 +64,7 @@ DIGEST_PLACEHOLDER = "armed-together-with-run.sh"
 # Version -> sha256 of the build inputs. Pair a new entry for every change; the
 # maintainer assigns the version.
 PINNED_BUILD_DIGESTS = {
-    "0.1.0": "0091f3a3881d0a6f5b181ae99b551899069651e3df590e0a18f034475b1270ea",
+    "0.1.0": "eeeb662d30578345b44fe0be0112fcfe0f5568bdfc8f02fc8eeeb677ef042119",
 }
 
 # Build steps of docker-login/Dockerfile that the add-on Dockerfile repeats verbatim.

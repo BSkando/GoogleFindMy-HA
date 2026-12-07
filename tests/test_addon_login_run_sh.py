@@ -198,7 +198,7 @@ def test_entrypoint_runs_from_the_copy_outside_custom_components(
     assert result.returncode == 0, result.stderr
     script = Path(addon.recorded(".script").read_text(encoding="utf-8"))
     assert script == addon.app_dir / "docker-login" / "entrypoint.sh"
-    # main.py detects the standalone case by its parent folder (EE-17).
+    # main.py detects the standalone case by its parent folder.
     assert addon.app_dir.parent.name != "custom_components"
     assert (addon.app_dir / "main.py").is_file()
 
@@ -239,7 +239,7 @@ def test_reauth_and_debug_become_flags(addon: AddonFixture) -> None:
     assert result.returncode == 0, result.stderr
     args = addon.entrypoint_env()["GFMY_ARGS"].split()
     assert sorted(args) == ["--debug", "--reauth"]
-    # V-12: the add-on never switches the account check off.
+    # The add-on never switches the account check off.
     assert "--no-account-check" not in args
 
 
@@ -458,6 +458,86 @@ def test_both_sign_in_gates_admit_the_add_on(
 
     assert auth_flow.in_container_login(), "sign-in 1 of 2 would ask for a desktop"
     skr._require_attended_cli_session()
+
+
+# Remedies that only exist on a command line or in the Docker login helper.
+_NOT_IN_THE_ADD_ON = (
+    "--reauth",
+    "--no-account-check",
+    "GFMY_ARGS",
+    "echo '{}'",
+    "next to the launcher",
+    "--diagnose-owner-key-versions",
+)
+
+
+def test_the_add_on_log_offers_only_add_on_remedies(
+    addon: AddonFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Contract: with run.sh's environment, the integration's texts fit the add-on.
+
+    The add-on has no command line and no `GFMY_ARGS`; its own `[addon]` lines
+    name the options to change. Measured on the device 2026-12-07 (run L5):
+    the account check printed `--reauth`, `GFMY_ARGS=--reauth` and
+    `echo '{}' > data/secrets.json` above them, and a cut-short run named
+    "data/secrets.json next to the launcher". Each text that can reach the
+    add-on log runs here with exactly the environment run.sh exports.
+    """
+    from custom_components.googlefindmy import main as cli_main  # noqa: PLC0415
+    from tests.test_docker_login_partial_bundle_notice import (  # noqa: PLC0415
+        _NOTICE_NEEDLES,
+        _function,
+    )
+
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    env = {
+        name: value
+        for name, value in addon.entrypoint_env().items()
+        if name.startswith(("GFMY_", "GOOGLEFINDMY_"))
+    }
+    for name in list(os.environ):
+        if name.startswith(("GFMY_", "GOOGLEFINDMY_")):
+            monkeypatch.delenv(name)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    secrets = Path(env["GOOGLEFINDMY_SECRETS_PATH"])
+    capsys.readouterr()
+
+    texts: dict[str, str] = {}
+    cli_main._report_sign_in_one_mismatch(
+        "a@example.com", "b@example.com", secrets, diagnosis=False
+    )
+    texts["sign-in 1 of 2"] = capsys.readouterr().err
+    cli_main._report_sign_in_two_mismatch(
+        RuntimeError("Sign-in 2 of 2 used another Google account."), "a@example.com"
+    )
+    texts["sign-in 2 of 2"] = capsys.readouterr().err
+
+    partial = tmp_path / "partial.json"
+    partial.write_text('{"aas_token": "aas_et/X"}', encoding="utf-8")
+    block = _function("notice_partial_bundle", _NOTICE_NEEDLES, 25)
+    notice = subprocess.run(
+        ["bash", "-c", f"_login_ran=1\n{block}\nnotice_partial_bundle 1\n"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+        env={**env, "PATH": "/usr/bin:/bin", "GOOGLEFINDMY_SECRETS_PATH": str(partial)},
+    )
+    assert notice.returncode == 0, notice.stderr
+    texts["partial bundle"] = notice.stderr
+
+    assert "Nothing was saved." in texts["sign-in 1 of 2"]
+    assert "The key was not saved" in texts["sign-in 2 of 2"]
+    assert str(secrets) in texts["sign-in 1 of 2"]
+    assert str(partial) in texts["partial bundle"]
+    for where, text in texts.items():
+        for needle in _NOT_IN_THE_ADD_ON:
+            assert needle not in text, f"{where}: {needle!r} in {text!r}"
 
 
 def _run_sh_text() -> str:

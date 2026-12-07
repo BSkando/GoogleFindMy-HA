@@ -84,7 +84,9 @@ To let the integration pick up a renewed file by itself later, add
   `/share/googlefindmy/`. Set `google_email` to the account you want, or delete
   the file to start over. The add-on never mixes two accounts in one file.
 - *The Google account signed in to Chrome differs from `google_email`:* you
-  signed in with another account than the option names; nothing was saved.
+  signed in with another account than the option names. In sign-in 1 of 2
+  nothing was saved; in sign-in 2 of 2 the key was not saved, and the result of
+  sign-in 1 of 2 is kept.
   Check `google_email`, or enable `reauth` to switch to the signed-in account.
   After such a switch, set `google_email` to the new account before the next
   start.

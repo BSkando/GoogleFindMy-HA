@@ -159,6 +159,8 @@ esac
 
 export GOOGLEFINDMY_SECRETS_PATH="${SECRETS}"
 export GOOGLEFINDMY_CONTAINER_LOGIN=1
+# main.py and entrypoint.sh leave out the command-line and Docker remedies.
+export GOOGLEFINDMY_ADDON_LOGIN=1
 export PYTHONUNBUFFERED=1
 export GFMY_NOVNC_BIND="${opt_novnc_host:-0.0.0.0}"
 export GOOGLEFINDMY_NOVNC_URL="http://${url_host}:7900"
@@ -196,7 +198,7 @@ while kill -0 "${child}" 2>/dev/null; do
 done
 
 if [ "${rc}" -eq 3 ]; then
-  fail "The Google account signed in to Chrome differs from google_email; nothing was saved."
+  fail "The Google account signed in to Chrome differs from google_email; the sign-in was not completed."
   fail "Check the option google_email, or enable reauth to switch to the signed-in account."
 fi
 exit "${rc}"

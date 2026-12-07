@@ -840,6 +840,80 @@ class TestEnsureVaultKeysExit:
         assert "vault key retrieval failed" in capsys.readouterr().err
 
     @pytest.mark.asyncio
+    async def test_an_own_refusal_names_its_reason(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A refusal raised by the integration reaches the user word for word.
+
+        Measured on the device 2026-12-07: sign-in 2 of 2 was refused before
+        Chrome opened, and the only line was "vault key retrieval failed". The
+        refusal names its own remedy; the generic re-run advice cannot fix it.
+        """
+        from custom_components.googlefindmy import main as cli_main
+        from custom_components.googlefindmy.KeyBackup import (
+            shared_key_retrieval as skr,
+        )
+
+        monkeypatch.delenv("GOOGLEFINDMY_CONTAINER_LOGIN", raising=False)
+        monkeypatch.delenv(skr._ENV_ASSUME_INTERACTIVE, raising=False)
+        monkeypatch.setenv(skr._ENV_CLI_PROCESS, "1")
+        monkeypatch.setattr(skr, "_attended_session", lambda: False)
+        cache = _AsyncDictCache({"username": "u@example.com"})
+
+        async def _refuse(_cache, **_kwargs):  # type: ignore[no-untyped-def]
+            skr._require_attended_cli_session()
+
+        monkeypatch.setattr(cli_main, "_ensure_shared_key", _refuse)
+
+        with pytest.raises(SystemExit) as excinfo:
+            await cli_main._ensure_vault_keys(cache)
+
+        assert excinfo.value.code == 1
+        err = capsys.readouterr().err
+        assert "vault key retrieval failed" in err
+        assert "no terminal is attached" in err
+        assert "complete the Google sign-in" not in err
+
+    @pytest.mark.asyncio
+    async def test_a_foreign_error_names_only_its_type(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Text from outside the integration is not echoed, its type is.
+
+        Only the integration's own messages are known to carry no address and
+        no token; anything else could, so the user sees the type and the way
+        to the details.
+        """
+        from custom_components.googlefindmy import main as cli_main
+
+        cache = _AsyncDictCache({"username": "u@example.com"})
+
+        async def _raise(_cache, **_kwargs):  # type: ignore[no-untyped-def]
+            raise ConnectionError("token=aas_et/SECRET for u@example.com")
+
+        monkeypatch.setattr(cli_main, "_ensure_shared_key", _raise)
+
+        with pytest.raises(SystemExit):
+            await cli_main._ensure_vault_keys(cache)
+
+        err = capsys.readouterr().err
+        assert "vault key retrieval failed" in err
+        assert "ConnectionError" in err
+        assert "--debug" in err
+        assert "SECRET" not in err
+        assert "u@example.com" not in err
+        assert "complete the Google sign-in" in err
+
+    def test_an_error_that_was_never_raised_names_only_its_type(self) -> None:
+        """Without a traceback the origin is unknown, so the text stays out."""
+        from custom_components.googlefindmy import main as cli_main
+
+        reason = cli_main._vault_failure_reason(RuntimeError("aas_et/SECRET"))
+
+        assert reason.startswith("Reason: RuntimeError")
+        assert "SECRET" not in reason
+
+    @pytest.mark.asyncio
     async def test_keyboard_interrupt_propagates(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

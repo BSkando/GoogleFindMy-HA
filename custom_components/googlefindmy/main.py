@@ -519,6 +519,58 @@ _EXIT_LOGIN_ABORTED = 130
 # on its own failures, and nothing in the login chain uses 3.
 _EXIT_ACCOUNT_MISMATCH: Final = 3
 
+# Set by the Home Assistant login add-on (googlefindmy_login/run.sh). The add-on
+# has no command line and no GFMY_ARGS; its own "[addon]" lines name the options
+# to change, so the remedies below that only work in a terminal or in the Docker
+# login helper are left out. Only the exact string "1" opts in, like
+# GOOGLEFINDMY_CONTAINER_LOGIN.
+_ENV_ADDON_LOGIN: Final = "GOOGLEFINDMY_ADDON_LOGIN"
+
+
+def _is_addon_login() -> bool:
+    """Return True when the Home Assistant login add-on runs this tool."""
+
+    return os.environ.get(_ENV_ADDON_LOGIN) == "1"
+
+
+def _raised_by_this_tool(err: BaseException) -> bool:
+    """Return True when the innermost frame that raised ``err`` is our own code.
+
+    Our own messages are fixed sentences with masked addresses at most; text
+    from a library may carry an address or a token, so it is not echoed.
+    """
+
+    tb = err.__traceback__
+    if tb is None:
+        return False
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    origin = Path(tb.tb_frame.f_code.co_filename).resolve()
+    return origin.is_relative_to(_this_dir)
+
+
+def _is_sign_in_refusal(err: BaseException) -> bool:
+    """Return True when the vault step refused to open a browser here.
+
+    Looked up in ``sys.modules`` instead of imported: an instance of the class
+    means its module is loaded, and the caller runs on the event loop, where an
+    import would be file-system work.
+    """
+
+    module = sys.modules.get(
+        "custom_components.googlefindmy.KeyBackup.shared_key_retrieval"
+    )
+    refusal = getattr(module, "SharedKeyUnavailableError", None)
+    return isinstance(refusal, type) and isinstance(err, refusal)
+
+
+def _vault_failure_reason(err: BaseException) -> str:
+    """Name why the vault step failed without echoing foreign text."""
+
+    if _raised_by_this_tool(err) and str(err).strip():
+        return f"Reason: {err}"
+    return f"Reason: {type(err).__name__} (run with --debug for details)."
+
 
 @dataclass(frozen=True, slots=True)
 class _RunOptions:
@@ -697,6 +749,14 @@ def _report_sign_in_two_mismatch(err: Exception, file_account: object) -> None:
         _is_container_login,
     )
 
+    if _is_addon_login():
+        # The add-on's own lines name the option to check.
+        print(
+            f"\n{err} The key was not saved; the result of sign-in 1 of 2 is kept.\n",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
     file_mask = mask_account(file_account if isinstance(file_account, str) else None)
     way_out = "add --no-account-check" + (
         " (Docker login helper: GFMY_ARGS=--no-account-check)"
@@ -719,8 +779,9 @@ def _credential_file_location(bundle_path: Path) -> str:
         _is_container_login,
     )
 
-    # The launcher's own wording for the same file (entrypoint.sh).
-    if _is_container_login():
+    # The launcher's own wording for the same file (entrypoint.sh). The add-on
+    # has no launcher; its log names the file by its path, like its own lines.
+    if _is_container_login() and not _is_addon_login():
         return "data/secrets.json next to the launcher"
     return str(bundle_path)
 
@@ -742,6 +803,16 @@ def _report_sign_in_one_mismatch(
     )
     container = _is_container_login()
     location = _credential_file_location(bundle_path)
+    if _is_addon_login() and not diagnosis:
+        # The add-on's own lines name the options to change.
+        print(
+            f"\nSign-in 1 of 2 used the Google account {signed_in_mask}, but the "
+            f"credential file ({location}) is for {file_mask}{note}. Nothing was "
+            "saved.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
     if diagnosis:
         switch = (
             f"To switch to {signed_in_mask}, run the login without "
@@ -1333,12 +1404,20 @@ async def _ensure_vault_keys(cache: object) -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
+        # Say why: on its own, the generic sentence hid that sign-in 2 of 2 was
+        # refused before Chrome opened (add-on probe, 2026-12-07). A refusal
+        # names its own remedy, and re-running cannot help against it.
+        advice = (
+            ""
+            if _is_sign_in_refusal(err)
+            else "\nPlease re-run the tool and complete the Google sign-in when "
+            "the browser opens.\n"
+        )
         print(
             "\nError: vault key retrieval failed.\n"
             "Could not obtain the encryption key from Google's vault.\n"
-            "\n"
-            "Please re-run the tool and complete the Google sign-in when the "
-            "browser opens.\n",
+            f"{_vault_failure_reason(err)}\n"
+            f"{advice}",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -1509,18 +1588,10 @@ def _warn_before_replacing_unconsumed_bundle() -> None:
     from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
         _stdin_is_attended,
     )
-    from custom_components.googlefindmy.chrome_driver import (  # noqa: PLC0415
-        _is_container_login,
-    )
 
     username = stored.get("username")
     account = _mask_email_for_logs(username if isinstance(username, str) else None)
-    # The launcher's own wording for the same file (entrypoint.sh).
-    location = (
-        "data/secrets.json next to the launcher"
-        if _is_container_login()
-        else str(bundle_path)
-    )
+    location = _credential_file_location(bundle_path)
     print(
         f"\nThe credential file ({location}) still holds a bundle for {account}.\n"
         "If Home Assistant has not imported it yet, this run replaces it: "
