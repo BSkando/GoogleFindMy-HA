@@ -422,6 +422,44 @@ def test_sigterm_reaches_the_entrypoint(addon: AddonFixture) -> None:
 # --- contracts ----------------------------------------------------------------
 
 
+def test_both_sign_in_gates_admit_the_add_on(
+    addon: AddonFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Contract: what run.sh hands entrypoint.sh passes both browser gates.
+
+    The add-on has no terminal; stdin is the here-string that answers the
+    device prompt. Sign-in 1 of 2 (`Auth/auth_flow.py`) and sign-in 2 of 2
+    (`KeyBackup/shared_key_retrieval.py`) each decide on their own whether
+    someone is there. Measured on the device 2026-12-07: sign-in 1 passed,
+    sign-in 2 was refused before Chrome opened, and main.py printed only
+    "vault key retrieval failed".
+    """
+    import io  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+
+    from custom_components.googlefindmy.Auth import auth_flow  # noqa: PLC0415
+    from custom_components.googlefindmy.KeyBackup import (  # noqa: PLC0415
+        shared_key_retrieval as skr,
+    )
+
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    for name in list(os.environ):
+        if name.startswith(("GFMY_", "GOOGLEFINDMY_")):
+            monkeypatch.delenv(name)
+    for name, value in addon.entrypoint_env().items():
+        if name.startswith(("GFMY_", "GOOGLEFINDMY_")):
+            monkeypatch.setenv(name, value)
+    # main.py marks its own process before the sign-in starts.
+    monkeypatch.setenv(skr._ENV_CLI_PROCESS, "1")
+    stdin = io.StringIO(addon.recorded(".stdin").read_text(encoding="utf-8"))
+    assert not stdin.isatty()
+    monkeypatch.setattr(sys, "stdin", stdin)
+
+    assert auth_flow.in_container_login(), "sign-in 1 of 2 would ask for a desktop"
+    skr._require_attended_cli_session()
+
+
 def _run_sh_text() -> str:
     return RUN_SH.read_text(encoding="utf-8")
 
