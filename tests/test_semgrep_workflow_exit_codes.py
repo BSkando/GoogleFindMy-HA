@@ -17,7 +17,8 @@ failed step therefore removes the file, so the upload step, which runs only
 when ``semgrep.sarif`` exists, is skipped.
 
 The tests run each ``run:`` block verbatim with ``bash -e`` (the runner's form
-for a step without ``shell:``) and a stub ``semgrep`` first on ``PATH``.
+for a step without ``shell:``) and the stub ``semgrep`` from
+``tests/fixtures/semgrep_stub/`` first on ``PATH``.
 """
 
 from __future__ import annotations
@@ -41,20 +42,8 @@ SCAN_STEPS = (
 )
 BASE_SHA = "0123456789abcdef0123456789abcdef01234567"
 
-# Writes STUB_CONTENT to the --output file when set, records its arguments and
-# exits with STUB_RC.
-_STUB = """#!/usr/bin/env bash
-printf '%s\\n' "$@" > "$STUB_ARGS"
-for arg in "$@"; do
-  case "$arg" in
-    --output=*) out="${arg#--output=}" ;;
-  esac
-done
-if [ -n "${STUB_CONTENT:-}" ] && [ -n "${out:-}" ]; then
-  printf '%s' "$STUB_CONTENT" > "$out"
-fi
-exit "$STUB_RC"
-"""
+# Stand-in for the scanner, see tests/fixtures/semgrep_stub/__init__.py.
+STUB_SOURCE = REPO_ROOT / "tests" / "fixtures" / "semgrep_stub" / "semgrep.py"
 
 
 def _job() -> dict[str, Any]:
@@ -100,7 +89,7 @@ def _stub_env(
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     stub = bin_dir / "semgrep"
-    stub.write_text(_STUB, encoding="utf-8")
+    shutil.copyfile(STUB_SOURCE, stub)
     stub.chmod(0o755)
     env = {
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
