@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_docker_login_hardening import _extract_shell_block
+
 ROOT = Path(__file__).resolve().parents[1]
 RUN_SH = ROOT / "googlefindmy_login" / "run.sh"
 INTEGRATION = ROOT / "custom_components" / "googlefindmy"
@@ -392,14 +394,29 @@ def test_empty_novnc_host_binds_all_interfaces(addon: AddonFixture) -> None:
 
 
 def _entrypoint_hardening_block() -> str:
+    """Return the noVNC hardening block of ``entrypoint.sh``, or raise.
+
+    The block is executed, so it goes through the braked extractor that
+    ``tests/AGENTS.md`` requires (if/fi balance, ``must_contain``,
+    ``max_lines``): a mis-grab must raise, never run (Codex on #1521).
+    """
     text = (DOCKER_LOGIN / "entrypoint.sh").read_text(encoding="utf-8")
-    match = re.search(
-        r'^if \[ "\$\{GFMY_NOVNC_HARDEN:-\}" != "1" \]; then\n.*?^fi\n',
-        text,
-        re.MULTILINE | re.DOTALL,
+    guard = 'if [ "${GFMY_NOVNC_HARDEN:-}" != "1" ]; then'
+    return (
+        _extract_shell_block(
+            text,
+            banner=guard,
+            opener=guard,
+            must_contain=(
+                "_gfmy_bind=",
+                "GFMY_NOVNC_URL_HOST",
+                'GOOGLEFINDMY_NOVNC_URL="http://${_gfmy_bind}:7900"',
+            ),
+            max_lines=60,
+            label="the noVNC hardening block",
+        )
+        + "\n"
     )
-    assert match, "noVNC hardening block not found in entrypoint.sh"
-    return match.group(0)
 
 
 @pytest.mark.parametrize(
