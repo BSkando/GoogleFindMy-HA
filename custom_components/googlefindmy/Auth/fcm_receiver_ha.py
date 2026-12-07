@@ -3725,8 +3725,8 @@ class FcmReceiverHA:
 
         # Update token routing from fresh creds if possible.  Read strictly
         # entry-scoped: the creds for this entry were just written above, so
-        # ``get_fcm_token``'s cross-entry fallback could only route a *foreign*
-        # account's token under this entry when the update is tokenless -- the
+        # a cross-entry lookup could only route a *foreign* account's token
+        # under this entry when the update is tokenless -- the
         # same leak class as the forced first-locate reconnect refresh (Codex
         # #1150 follow-ups).  A tokenless update must route nothing here.
         token = self._entry_scoped_fcm_token(entry_id)
@@ -4377,8 +4377,9 @@ class FcmReceiverHA:
         """Return the FCM token that belongs strictly to ``entry_id``.
 
         Reads the entry's persisted creds first, then the live client's
-        credentials.  Unlike :meth:`get_fcm_token`, this never falls back to
-        another entry's token, so a caller that requires per-entry correctness
+        credentials.  It never falls back to another entry's token (neither does
+        :meth:`get_fcm_token` given an ``entry_id``), so a caller that requires
+        per-entry correctness
         (the forced first-locate reconnect in a multi-account setup) can fail
         closed instead of routing a foreign account's token to the wrong entry.
         """
@@ -4401,32 +4402,44 @@ class FcmReceiverHA:
         return None
 
     def get_fcm_token(self, entry_id: str | None = None) -> str | None:
-        """Return current FCM token (best-effort).
+        """Return the push token for ``entry_id``, or ``None``.
 
-        If `entry_id` is provided, returns the token for that entry's client when available.
-        Otherwise returns the token for the receiver's default entry when set,
-        falling back to the first available token across clients.
+        With ``entry_id`` (also an empty string) the token comes from that entry
+        alone; an entry without its own token gets ``None``, never another
+        account's token. Taking a foreign token made the entry skip its own
+        registration and replaced the other account's push route.
+
+        Without ``entry_id`` (legacy single-account callers) the receiver's
+        default entry is used first, then the first entry that has a token, as
+        a last resort.
         """
-        target_entry = entry_id if entry_id is not None else self._default_entry_id
+        if entry_id is not None:
+            return self._entry_scoped_fcm_token(entry_id)
 
+        target_entry = self._default_entry_id
         if target_entry:
             scoped = self._entry_scoped_fcm_token(target_entry)
             if scoped:
                 return scoped
-        # Fallback: first available token across entries
-        for c in self.creds.values():
+        # Last resort without an entry: the first entry that has a token.
+        for other_id, c in self.creds.items():
             if isinstance(c, dict):
                 tok = (c.get("fcm") or {}).get("registration", {}).get("token")
                 if isinstance(tok, str) and tok:
+                    _LOGGER.debug(
+                        "No entry given; using the push channel of entry %s as a last resort",
+                        other_id,
+                    )
                     return tok
         return None
 
     def get_entry_fcm_token(self, entry_id: str) -> str | None:
         """Return the push token that belongs to ``entry_id`` alone, or ``None``.
 
-        Unlike :meth:`get_fcm_token` this never falls back to another entry's
-        token. The phone locate path requires it: a request for a phone of one
-        account must name that account's push channel, or it is not sent.
+        Like :meth:`get_fcm_token` given an ``entry_id``, this never falls back
+        to another entry's token. The phone locate path requires it: a request
+        for a phone of one account must name that account's push channel, or it
+        is not sent.
         """
         if not isinstance(entry_id, str) or not entry_id.strip():
             return None
@@ -4569,8 +4582,8 @@ class FcmReceiverHA:
     async def _ensure_entry_scoped_token(self, entry_id: str) -> str | None:
         """Return ``entry_id``'s own token, registering one when it is missing.
 
-        Same as :meth:`_ensure_token_for_entry` without the cross-entry fallback
-        of :meth:`get_fcm_token`, before and after the registration.
+        Same as :meth:`_ensure_token_for_entry`: both read only this entry's
+        token, before and after the registration.
         """
         token = self._entry_scoped_fcm_token(entry_id)
         if token:
@@ -4961,9 +4974,9 @@ class FcmReceiverHA:
 
         The refreshed token is read strictly entry-scoped
         (:meth:`_entry_scoped_fcm_token`, not :meth:`get_fcm_token`): in a
-        multi-account setup ``get_fcm_token``'s cross-entry fallback could return
-        another account's token when this entry is momentarily tokenless after the
-        rebuild, which would route a foreign token for this entry.  Failing closed
+        multi-account setup a cross-entry lookup could return another account's
+        token when this entry is momentarily tokenless after the rebuild, which
+        would route a foreign token for this entry.  Failing closed
         is correct there (Codex #1150 follow-up).
         """
         fresh_pc = await self._reconnect_for_first_locate(entry_id, max_wait_s)
@@ -5015,10 +5028,10 @@ class FcmReceiverHA:
         tracker path alone. ``purpose`` only names the caller in the log.
 
         ``strict_token`` (the phone gate) takes the token only from this entry
-        (``_entry_scoped_fcm_token``), registering one when it is missing, and
-        never through ``get_fcm_token``: that falls back to another entry's
-        token, and the routing written below would then hand that entry's pushes
-        to this one. The tracker registration keeps its historical lookup.
+        (``_entry_scoped_fcm_token``), registering one when it is missing. The
+        tracker registration goes through ``_ensure_token_for_entry``; since
+        ``get_fcm_token`` given an ``entry_id`` stays inside that entry too,
+        neither path routes another account's token under this entry.
         """
         client = await self._ensure_client_for_entry(entry_id, cache)
         if client is None:

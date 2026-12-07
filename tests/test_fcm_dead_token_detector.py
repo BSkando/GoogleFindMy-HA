@@ -540,7 +540,7 @@ async def test_t_t3_a_failing_signal_keeps_the_empty_result(
 
 
 # ---------------------------------------------------------------------------
-# Characterisation: the cross-account fallback of ``get_fcm_token`` (V-T3)
+# ``get_fcm_token`` with an entry stays inside that entry
 # ---------------------------------------------------------------------------
 
 
@@ -548,20 +548,18 @@ def _creds(token: str) -> dict[str, Any]:
     return {"fcm": {"registration": {"token": token}}}
 
 
-def test_get_fcm_token_falls_back_to_another_entry_token() -> None:
-    """Pinned as it is: an entry without a token gets another entry's token.
+def test_get_fcm_token_never_returns_a_foreign_entry_token() -> None:
+    """An entry without a token gets ``None``, never another entry's token.
 
-    The fallback was meant as an emergency path, not the regular one. The
-    locate path reaches it too (``_ensure_token_for_entry`` calls
-    ``get_fcm_token``), as does the sound path; changing it belongs in its own
-    change. Only the entry-scoped variant, used by the first-locate reconnect,
-    never falls back.
+    The cross-account fallback used to hand entry B the token of entry A; the
+    locate path then skipped B's own registration and replaced A's push route.
     """
 
     rx = FcmReceiverHA()
     rx.creds["entry-a"] = _creds("token-of-a")
     rx.creds["entry-b"] = None
 
-    assert rx.get_fcm_token("entry-b") == "token-of-a"
+    assert rx.get_fcm_token("entry-b") is None
+    assert rx.get_fcm_token("") is None
     assert rx._entry_scoped_fcm_token("entry-b") is None
     assert rx.get_fcm_token("entry-a") == "token-of-a"
