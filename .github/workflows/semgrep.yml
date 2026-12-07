@@ -33,7 +33,10 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.x'
+          # Pinned like the other workflows. '3.x' moved to 3.15 in late October
+          # 2026; Semgrep wheels declare cp310-cp314 only, and semgrep-core then
+          # crashed (exit -11) in the runs we checked while the job stayed green.
+          python-version: "3.14"
 
       - name: Install Semgrep CE
         run: |
@@ -61,6 +64,8 @@ jobs:
           IGNORE
 
       - name: Run Semgrep scan (JSON)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           # Semgrep does not diff against this commit literally: it resolves
           # the baseline to `git merge-base <base> HEAD` (Semgrep CE, `git.py`,
@@ -68,20 +73,22 @@ jobs:
           # `pull_request` merge ref checked out here, that merge base is
           # `base.sha` itself, so commits that reached the base branch after
           # this PR branched are not attributed to the PR.
-          baseline_commit="--baseline-commit ${{ github.event.pull_request.base.sha }}"
-
           set +e
-          semgrep scan --config auto --json $baseline_commit --output=semgrep.json
+          semgrep scan --config auto --json --baseline-commit "$BASE_SHA" --output=semgrep.json
           semgrep_exit=$?
           set -e
 
-          if [ "$semgrep_exit" -eq 2 ]; then
-            echo "::notice::Semgrep returned exit code 2 for the JSON scan; uploading an empty fallback artifact."
-            echo '{"results": []}' > semgrep.json
-            exit 0
-          fi
-
+          # Exit codes 0 and 1 mean the scan completed (without `--error`, Semgrep
+          # exits 0 even with findings). Anything above 1 is a failed scan, for
+          # example 2 (fatal error such as a crash), 3 (target parse failure) or
+          # 7 (config could not be loaded, e.g. registry unreachable).
+          # Semgrep writes an empty result file even when it fails, so remove it
+          # and fail the job: an empty file would read as "no findings". The
+          # SARIF step is skipped after this, so remove a semgrep.sarif from the
+          # checkout as well; the upload step would otherwise publish it.
           if [ "$semgrep_exit" -gt 1 ]; then
+            rm -f semgrep.json semgrep.sarif
+            echo "::error::Semgrep exited with code $semgrep_exit for the JSON scan (scan failed, e.g. crash or registry unreachable); no result was produced. Re-run the job; if it fails again, check the Semgrep and Python versions in this log."
             exit "$semgrep_exit"
           fi
 
@@ -90,43 +97,22 @@ jobs:
           fi
 
       - name: Run Semgrep scan (SARIF)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           # Baseline semantics: see the JSON step above.
-          baseline_commit="--baseline-commit ${{ github.event.pull_request.base.sha }}"
-
           set +e
-          semgrep scan --config auto --sarif $baseline_commit --output=semgrep.sarif
+          semgrep scan --config auto --sarif --baseline-commit "$BASE_SHA" --output=semgrep.sarif
           semgrep_exit=$?
           set -e
 
-          if [ "$semgrep_exit" -eq 2 ]; then
-            echo "::notice::Semgrep returned exit code 2 for the SARIF scan; uploading an empty fallback artifact."
-            # Exit code 2 is a failed scan, not an empty one. This artifact keeps the
-            # distinct driver name "Semgrep" on purpose: GitHub closes an alert when a
-            # later analysis of the same tool and category on the same ref no longer
-            # reports it, and a failed scan must not carry the identity that closes
-            # alerts ("Semgrep OSS", see the empty-result branch below).
-            printf '%s\n' \
-              '{' \
-              '  "version": "2.1.0",' \
-              '  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",' \
-              '  "runs": [' \
-              '    {' \
-              '      "tool": {' \
-              '        "driver": {' \
-              '          "name": "Semgrep",' \
-              '          "informationUri": "https://semgrep.dev/",' \
-              '          "rules": []' \
-              '        }' \
-              '      },' \
-              '      "results": []' \
-              '    }' \
-              '  ]' \
-              '}' > semgrep.sarif
-            exit 0
-          fi
-
+          # Exit codes: see the JSON step above. The SARIF Semgrep writes on a
+          # failed scan is empty but carries the real driver name "Semgrep OSS";
+          # uploaded, it could close open Semgrep alerts. Remove it, so the
+          # upload step below finds no file and is skipped.
           if [ "$semgrep_exit" -gt 1 ]; then
+            rm -f semgrep.sarif
+            echo "::error::Semgrep exited with code $semgrep_exit for the SARIF scan (scan failed, e.g. crash or registry unreachable); no result was produced. Re-run the job; if it fails again, check the Semgrep and Python versions in this log."
             exit "$semgrep_exit"
           fi
 
@@ -155,6 +141,9 @@ jobs:
           fi
 
       - name: Fail on error, high or critical findings
+        # Runs whenever the JSON scan left a result, also when only the SARIF
+        # scan failed afterwards: its findings must still be listed here.
+        if: ${{ !cancelled() && hashFiles('semgrep.json') != '' }}
         run: |
           # Semgrep rules carry one of two severity scales (semgrep_output_v1
           # `match_severity`): the classic ERROR/WARNING/INFO and the newer
@@ -185,8 +174,9 @@ jobs:
       - name: Upload Semgrep SARIF results
         # Runs after a red gate as well: the SARIF is complete before the gate
         # step, and a blocked PR is exactly the one whose findings must reach
-        # the Security tab. Skipped only when no SARIF was written (scan step
-        # itself failed with an exit code above 2).
+        # the Security tab. Skipped when no SARIF exists: a scan step failed
+        # (exit code above 1) and removed it, or the JSON scan failed and the
+        # SARIF scan never ran.
         if: ${{ !cancelled() && hashFiles('semgrep.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:

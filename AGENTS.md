@@ -1132,9 +1132,16 @@ artifacts remain exempt when explicitly flagged by repo configuration).
     (next bullet). Its gate step fails the job on any new finding of severity
     `ERROR`, `HIGH` or `CRITICAL` (both Semgrep severity scales); `WARNING`,
     `MEDIUM` and below are uploaded to the Security tab but do not fail the job.
-    The gate only counts what the scan produced: a scan that itself fails
-    (Semgrep exit code 2, e.g. registry unreachable) uploads an empty artifact
-    with a `::notice` and leaves the job green. The workflow writes its own
+    The gate only counts what the scan produced, so a scan that itself fails
+    (Semgrep exit code 2 or above, e.g. a crash or an unreachable registry)
+    fails the job with an `::error` and removes the partial result file that
+    Semgrep writes even then, so no empty artifact is uploaded; one could
+    close open alerts. Semgrep is not a required check, so a red run does not
+    block a merge by itself; re-run the job. Python is pinned (`"3.14"`):
+    `'3.x'` moved to 3.15 in late October 2026, `semgrep-core` crashed in the
+    runs checked and the job stayed green until 2026-12
+    (`tests/test_workflow_python_pins.py`,
+    `tests/test_semgrep_workflow_exit_codes.py`). The workflow writes its own
     `.semgrepignore` at run time (a committed one would be overwritten); it
     excludes `custom_components/googlefindmy/vendor/leaflet/`, an unmodified
     third-party copy pinned by the hashes in its `VERSION` file.
