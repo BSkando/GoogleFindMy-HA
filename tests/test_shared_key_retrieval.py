@@ -535,6 +535,7 @@ async def test_an_unattended_cli_run_is_refused(
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
     monkeypatch.setenv(skr._ENV_CLI_PROCESS, "1")
     monkeypatch.delenv(skr._ENV_ASSUME_INTERACTIVE, raising=False)
+    monkeypatch.delenv(skr._ENV_CONTAINER_LOGIN, raising=False)
     skr._browser_flow_attempted = False
 
     async def must_not_run(**_kwargs: Any) -> str:
@@ -562,6 +563,68 @@ async def test_the_assume_interactive_opt_in_admits_a_tty_less_console(
     monkeypatch.setattr(skr, "_interactive_flow_hex", fake_flow)
 
     assert await skr._retrieve_shared_key_hex() == _HEX_KEY
+
+
+async def test_the_container_login_opens_sign_in_two_without_a_tty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sign-in 2 of 2 follows the container rule of sign-in 1 of 2.
+
+    In the docker-login container Chrome runs inside the container and the user
+    drives it through noVNC, so `Auth/auth_flow.py` has no stdin gate there. A
+    launcher without a terminal (the Home Assistant add-on feeds stdin from a
+    here-string) passed sign-in 1 and was refused at sign-in 2 before Chrome
+    opened.
+    """
+
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    monkeypatch.setenv(skr._ENV_CLI_PROCESS, "1")
+    monkeypatch.delenv(skr._ENV_ASSUME_INTERACTIVE, raising=False)
+    monkeypatch.setenv(skr._ENV_CONTAINER_LOGIN, "1")
+    skr._browser_flow_attempted = False
+
+    async def fake_flow(**_kwargs: Any) -> str:
+        return _HEX_KEY
+
+    monkeypatch.setattr(skr, "_interactive_flow_hex", fake_flow)
+
+    assert await skr._retrieve_shared_key_hex() == _HEX_KEY
+
+
+def test_the_container_marker_does_not_open_the_flow_outside_the_cli(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The container rule only answers "is someone there", never "is this the CLI"."""
+
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    monkeypatch.delenv(skr._ENV_CLI_PROCESS, raising=False)
+    monkeypatch.delenv(skr._ENV_ASSUME_INTERACTIVE, raising=False)
+    monkeypatch.setenv(skr._ENV_CONTAINER_LOGIN, "1")
+
+    with pytest.raises(skr.SharedKeyUnavailableError) as excinfo:
+        skr._require_attended_cli_session()
+
+    # No terminal is attached here, so the refusal must not claim one.
+    assert "a terminal is attached" not in str(excinfo.value)
+    assert skr._ENV_CONTAINER_LOGIN in str(excinfo.value)
+
+
+@pytest.mark.parametrize("value", [None, "1", "0", "true"])
+def test_the_container_signal_matches_sign_in_one(
+    monkeypatch: pytest.MonkeyPatch, value: str | None
+) -> None:
+    """Both sign-in steps read the container signal the same way."""
+
+    from custom_components.googlefindmy.Auth import auth_flow
+
+    if value is None:
+        monkeypatch.delenv(skr._ENV_CONTAINER_LOGIN, raising=False)
+    else:
+        monkeypatch.setenv(skr._ENV_CONTAINER_LOGIN, value)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    monkeypatch.delenv(skr._ENV_ASSUME_INTERACTIVE, raising=False)
+
+    assert skr._attended_session() is auth_flow.in_container_login()
 
 
 def test_the_cli_entry_point_sets_the_marker(monkeypatch: pytest.MonkeyPatch) -> None:

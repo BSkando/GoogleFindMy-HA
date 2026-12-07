@@ -1,0 +1,110 @@
+# .github/workflows/addon-build.yml
+#
+# Builds the Home Assistant add-on image (googlefindmy_login/) for amd64 and
+# aarch64 and runs a start smoke test against the integration in this checkout.
+# Build only: the image is never pushed and the job uses no secret. The
+# Supervisor builds the add-on locally on the user's host; this workflow checks
+# that the same build still works. tests/test_addon_build_workflow.py pins the
+# shape of this file.
+name: Add-on build
+
+on:
+  pull_request:
+    paths:
+      - "googlefindmy_login/**"
+      - "repository.yaml"
+      - "custom_components/googlefindmy/requirements.txt"
+      - "custom_components/googlefindmy/docker-login/**"
+      - ".github/workflows/addon-build.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "googlefindmy_login/**"
+      - "repository.yaml"
+      - "custom_components/googlefindmy/requirements.txt"
+      - "custom_components/googlefindmy/docker-login/**"
+      - ".github/workflows/addon-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: addon-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and smoke test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+      IMAGE: local/gfmy-addon-login:ci-${{ matrix.arch }}
+      CONTAINER: gfmy-addon-ci-${{ matrix.arch }}
+      # Heading printed by Auth/auth_flow.py when the container login starts.
+      SMOKE_LINE: "Action required to sign in to Google:"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the add-on image
+        run: docker build --pull --build-arg BUILD_ARCH="$ARCH" --tag "$IMAGE" googlefindmy_login
+
+      - name: Check the image contents
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint python3 "$IMAGE" -c "import selenium, undetected_chromedriver, gpsoauth, distutils"
+          docker run --rm --entrypoint test "$IMAGE" -x /opt/bin/start-novnc.base.sh
+
+      - name: Smoke test the start
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          mkdir -p "$work/share" "$work/data"
+          # The Supervisor writes options.json as root with mode 0600.
+          printf '%s\n' '{"google_email": "ci@example.invalid", "reauth": false, "debug": false}' >"$work/data/options.json"
+          sudo chown 0:0 "$work/data/options.json"
+          sudo chmod 600 "$work/data/options.json"
+          docker run -d --name "$CONTAINER" \
+            -v "$GITHUB_WORKSPACE:/homeassistant:ro" \
+            -v "$work/share:/share" \
+            -v "$work/data:/data" \
+            "$IMAGE"
+          seen=""
+          for _ in $(seq 1 90); do
+            # grep without -q reads all input, so docker logs never sees SIGPIPE.
+            if docker logs "$CONTAINER" 2>&1 | grep -F "$SMOKE_LINE" >/dev/null; then
+              seen=1
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER")" != "true" ]; then
+              break
+            fi
+            sleep 2
+          done
+          docker stop -t 30 "$CONTAINER" >/dev/null || true
+          docker logs "$CONTAINER" >"$work/container.log" 2>&1 || true
+          docker rm "$CONTAINER" >/dev/null || true
+          if [ -z "$seen" ]; then
+            cat "$work/container.log"
+            echo "::error::the add-on did not reach the sign-in step within 180 seconds"
+            exit 1
+          fi
+          # Only the pre-filled account address may be in the bundle, no token.
+          keys="$(sudo python3 -c 'import json, sys; print(sorted(json.load(open(sys.argv[1]))))' "$work/share/googlefindmy/secrets.json")"
+          if [ "$keys" != "['username']" ]; then
+            echo "::error::unexpected keys in secrets.json after the smoke test: $keys"
+            exit 1
+          fi

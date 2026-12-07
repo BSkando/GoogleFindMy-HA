@@ -236,6 +236,10 @@ _ENV_CLI_PROCESS = "GOOGLEFINDMY_CLI_PROCESS"
 # report no tty (IDE run windows).
 _ENV_ASSUME_INTERACTIVE = "GOOGLEFINDMY_ASSUME_INTERACTIVE"
 
+# Set by docker-login/entrypoint.sh for the login process in the container; the
+# same signal as `Auth/auth_flow.in_container_login`.
+_ENV_CONTAINER_LOGIN = "GOOGLEFINDMY_CONTAINER_LOGIN"
+
 
 def _cli_process() -> bool:
     """Return True when this process identified itself as the CLI tool."""
@@ -249,10 +253,20 @@ def _attended_session() -> bool:
     The browser flow waits for a human to sign in. A command-line run is a
     necessary condition, not a sufficient one: `main.py` sets its marker
     unconditionally, so an unattended run with redirected stdin (cron, a
-    container entrypoint) would otherwise open Chrome and wait forever.
+    container entrypoint) would otherwise open Chrome and wait forever. The
+    docker-login container is the exception: there the user signs in through
+    the noVNC viewer, not the terminal.
     """
 
     if os.environ.get(_ENV_ASSUME_INTERACTIVE) == "1":
+        return True
+    # Same rule as sign-in 1 of 2 (`Auth/auth_flow.py`): in the docker-login
+    # container Chrome runs inside the container and the user drives it through
+    # noVNC, so the terminal is not where they answer. A launcher without a
+    # terminal (the Home Assistant add-on) would otherwise pass sign-in 1 and be
+    # refused here, before Chrome opens. Read directly: importing auth_flow would
+    # pull the browser packages into a module Home Assistant reaches.
+    if os.environ.get(_ENV_CONTAINER_LOGIN) == "1":
         return True
     return bool(sys.stdin and sys.stdin.isatty())
 
@@ -348,6 +362,16 @@ def _require_attended_cli_session() -> None:
     """
     is_attended = _attended_session()
     is_cli = _cli_process()
+
+    if is_attended and not is_cli and os.environ.get(_ENV_CONTAINER_LOGIN) == "1":
+        # The container signal says "someone signs in through noVNC", but this
+        # process is not the tool the container starts; no terminal is involved.
+        raise SharedKeyUnavailableError(
+            "Refusing to open the interactive browser flow: "
+            f"{_ENV_CONTAINER_LOGIN}=1 is set, but this process is not the Google "
+            "Find My command-line tool. Only `main.py` in the login container may "
+            "open the browser."
+        )
 
     if is_attended and not is_cli:
         # A terminal is not a command line. Home Assistant started in the

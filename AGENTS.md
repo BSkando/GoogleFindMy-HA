@@ -21,6 +21,7 @@
   - [1) What must be in **every** PR (lean checklist)](#1-what-must-be-in-every-pr-lean-checklist)
   - [Home Assistant version & dependencies](#home-assistant-version--dependencies)
     - [Poetry lock file management](#poetry-lock-file-management)
+  - [Home Assistant add-on (`googlefindmy_login/`)](#home-assistant-add-on-googlefindmy_login)
   - [Maintenance mode](#maintenance-mode)
     - [Config subentry maintenance helper](#config-subentry-maintenance-helper)
   - [Key material and resolver hypotheses](#key-material-and-resolver-hypotheses)
@@ -634,6 +635,15 @@ Run `poetry lock` to fix the lock file.
 
 * **Manifest compatibility (Jan 2025):** The shared CI still ships a `script.hassfest` build that rejects the `homeassistant` manifest key. Until upstream relaxes the schema for custom integrations, do **not** add `"homeassistant": "<version>"` to `custom_components/googlefindmy/manifest.json` or `hacs.json`. Track the minimum supported Home Assistant core release in documentation/tests instead.
 
+## Home Assistant add-on (`googlefindmy_login/`)
+
+The repository root is also a Home Assistant add-on repository (`repository.yaml`) with one add-on, `googlefindmy_login/`. It is a thin wrapper around `custom_components/googlefindmy/docker-login/` for Home Assistant OS and Supervised installations, where no Docker CLI is at hand. The Supervisor builds the image locally from `googlefindmy_login/Dockerfile`; nothing is published.
+
+* **Mirror:** `googlefindmy_login/requirements.txt` is a byte-identical copy of `custom_components/googlefindmy/requirements.txt`, and the add-on `Dockerfile` repeats the build steps of `docker-login/Dockerfile`. After a change to either source, copy it again; `tests/test_addon_login_static.py` fails until both match.
+* **Version pin:** The same test pairs the add-on `version` with a SHA-256 digest of the build inputs (`Dockerfile`, `run.sh`, `requirements.txt`, `config.yaml` without its `version:` line). Without a new version the Supervisor offers no update, so a changed input under the old version never reaches an installed add-on. The maintainer assigns the version; the test prints the digest to pair with it.
+* **Scripts load at run time:** `run.sh` copies the installed integration to `/app/gfmy` and runs its `docker-login/entrypoint.sh` and `start-novnc.sh`. Login logic (noVNC hardening, password, TLS, signal relay) belongs in `docker-login/`, never in `run.sh`; `tests/test_addon_login_run_sh.py` checks that and that every variable `run.sh` exports is read by the integration.
+* **Build check:** `.github/workflows/addon-build.yml` builds both architectures and runs a start smoke test; `tests/test_addon_build_workflow.py` pins its shape.
+
 ## Maintenance mode
 
 * **Activation:** Maintenance mode is triggered explicitly through a maintainer request, an issue label, or a direct user request. Confirm in your response or PR description that maintenance mode is active.
@@ -1092,10 +1102,11 @@ artifacts remain exempt when explicitly flagged by repo configuration).
     token can be write-scoped and repository secrets are available, and the
     test jobs would check out the pull request's code there. The other pull
     request workflows are not gated: CodeQL, Semgrep (SAST), pip-audit,
-    hassfest (auto-fix), Semantic PR and the Home Assistant Dependency
+    hassfest (auto-fix), Semantic PR, the Home Assistant Dependency
     Compatibility Check
     (`.github/workflows/ha-dependency-check.yml`, which installs
-    `homeassistant` on every pull request). `tests/test_ci_approval_gate.py`
+    `homeassistant` on every pull request) and Add-on build
+    (`addon-build.yml`, path-filtered, build only, never pushes). `tests/test_ci_approval_gate.py`
     locks the shape of `ci.yml`.
     `tests/test_guard_workflow_environments.py` pins every `environment:` in
     `.github/workflows/` to an English allowlist; a new name is added there
