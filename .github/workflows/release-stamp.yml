@@ -1,0 +1,251 @@
+name: Release Stamp
+
+# Workflow B of the "manual release -> code stamp" handshake.
+#
+# Fires AFTER a GitHub release is published (whether from the Release workflow's
+# draft or a hand-made releases/new release). It checks out the *published tag*,
+# writes that exact tag into the three version literals (script/stamp_version.py),
+# commits with [skip ci], and pushes the stamp to the branch that owns the tag.
+# The delivered HACS ZIP is rebuilt from this stamped tag tree, so the installed
+# artifact always matches the released commit.
+#
+# Tag vs. branch: we check out github.event.release.tag_name, NOT target_commitish.
+# GitHub documents target_commitish as unused once the git tag already exists (it
+# then defaults to the repo default branch), so trusting it would stamp and package
+# the wrong branch on a maintenance line. The branch that receives the stamp push
+# is resolved from the tag commit itself (git branch -r --contains) and pushed
+# fast-forward only; if the tag is behind the branch tip, the branch stamp is
+# skipped -- the ZIP asset already carries the correct version.
+#
+# Security: values derived from the release event (tag_name, target branch) reach
+# shell exclusively via env: indirection and quoted "$VARS" -- never interpolated
+# as ${{ ... }} inside run: blocks (shell-injection hardening).
+#
+# Loop safety: the stamp commit carries [skip ci], and this workflow triggers only
+# on `release: published`, never on `push`. A push made with GITHUB_TOKEN does not,
+# by GitHub design, trigger further workflow runs either. The fallback PR below is
+# different: GitHub creates the pull_request runs for a GITHUB_TOKEN-created PR in
+# an approval-required state (docs: actions/concepts/security/github_token), so
+# they wait for a maintainer instead of running on their own.
+
+on:
+  release:
+    types: [published]
+
+# Least-privilege: contents for the ZIP upload + stamp push; pull-requests only
+# for the branch-rules fallback leg (see "Resolve the owning branch").
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  stamp:
+    name: Stamp published version into code
+    runs-on: ubuntu-latest
+    # Only run on the maintainer forks, not on downstream forks.
+    if: github.repository_owner == 'jleinenbach' || github.repository_owner == 'BSkando'
+    concurrency:
+      group: release-stamp
+      cancel-in-progress: false
+
+    env:
+      TAG_NAME: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Check out the published tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Pin the exact published commit. target_commitish is unreliable once
+          # the tag already exists (see header); the tag ref always points at the
+          # released commit, so the stamped tree and the HACS ZIP match the release.
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Validate published tag
+        # Early, human-readable abort. The published git tag may carry a leading
+        # `v` (BSkando tags `vX.Y.Z`) or not (jleinenbach tags `X.Y.Z[.N]`) -- the
+        # shared release tooling must honour both fork conventions. The code
+        # literals, however, are ALWAYS PEP 440 versions with no `v`, so we strip
+        # an optional single leading `v` here and validate/stamp that VERSION.
+        # The canonical regex (SSOT) lives in script/stamp_version.py (VERSION_RE);
+        # this guard mirrors it byte-for-byte (locked by tests/test_stamp_version.py)
+        # and is applied to the stripped VERSION. The shape is deliberately PEP
+        # 440-broad (bN/aN betas, four-segment .N) so hand-picked maintenance tags
+        # stamp cleanly. semantic-release cannot *propose* for those lines (see
+        # release.yml Workflow A, which opens a hand-tag draft there instead); this
+        # step stamps the exact published tag regardless. Keep both regexes in sync.
+        # The next step is narrower than this shape: it refuses a four-segment
+        # or `v`-prefixed version and any number not greater than every tag of
+        # this repository, which includes a release on an older maintenance line.
+        run: |
+          set -euo pipefail
+          # Strip at most one leading `v` (POSIX ${VAR#v}); a no-op for v-less
+          # tags. VERSION is the v-less value written into the code literals; the
+          # full TAG_NAME (with any `v`) still addresses the git tag / release asset.
+          VERSION="${TAG_NAME#v}"
+          if ! printf '%s' "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?([ab][0-9]+)?$'; then
+            echo "::error::tag_name '$TAG_NAME' (version '$VERSION') violates tag_format; expected X.Y.Z[.N][bN] with an optional leading 'v'"
+            exit 1
+          fi
+          echo "validated tag=$TAG_NAME version=$VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Check the version against the existing tags
+        # Refuses a version that is not X.Y.Z (no `v`, no fourth segment), not
+        # greater than every tag of this repository (so also a release on an
+        # older maintenance line), outside the fork's release line, or (upstream)
+        # a number the fork line already used. HACS compares 1.7.15.34 > 1.15.33
+        # as false, so such a release would never be offered.
+        # All of this runs only after the release is published: a refusal stops
+        # the stamp and the HACS ZIP, and the maintainer deletes the release and
+        # its tag. There is no switch for a deliberate exception; it needs a
+        # change of this step. Upstream, a failure to read the fork tags (network,
+        # missing or private fork, API error) only warns and skips that one
+        # comparison, so a read error never costs a release its ZIP; only a real
+        # collision stops the job. The fork line moves when both lines meet;
+        # change `--line` then.
+        run: |
+          set -euo pipefail
+          git tag --list > "$RUNNER_TEMP/tags.txt"
+          CHECK_ARGS=(--version "$VERSION" --tag "$TAG_NAME" --check-against-tags "$RUNNER_TEMP/tags.txt")
+          if [ "$GITHUB_REPOSITORY" = "jleinenbach/GoogleFindMy-HA" ]; then
+            CHECK_ARGS+=(--line 1.15)
+          else
+            if gh api --paginate repos/jleinenbach/GoogleFindMy-HA/tags --jq '.[].name' > "$RUNNER_TEMP/fork_tags.txt" 2> "$RUNNER_TEMP/fork_tags.err"; then
+              CHECK_ARGS+=(--reserved-tags "$RUNNER_TEMP/fork_tags.txt")
+            else
+              REASON="$(tr '\n' ' ' < "$RUNNER_TEMP/fork_tags.err" | cut -c1-200)"
+              echo "::warning::could not read the fork tags (${REASON//%/%25}); the check against numbers used by the fork is skipped"
+            fi
+          fi
+          if ! python script/stamp_version.py "${CHECK_ARGS[@]}"; then
+            echo "::error::version '$VERSION' fails the tag check above; delete the release and its tag '$TAG_NAME', then publish again with a valid number"
+            exit 1
+          fi
+
+      - name: Stamp version into the three literals
+        run: |
+          set -euo pipefail
+          python script/stamp_version.py --version "$VERSION"
+
+      - name: Commit the stamp
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet; then
+            echo "nothing to stamp (version already current); skipping commit"
+            echo "STAMP_COMMITTED=false" >> "$GITHUB_ENV"
+          else
+            git add -A
+            git commit -m "chore(release): ${TAG_NAME} [skip ci]"
+            echo "STAMP_COMMITTED=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Rebuild and upload the HACS ZIP from the stamped tree
+        # Runs BEFORE the branch push on purpose: the working tree is already
+        # stamped (script/stamp_version.py above; committing does not change it),
+        # and the asset must not depend on whether the push is accepted by the
+        # branch rules. A rejected push must never cost the release its HACS ZIP.
+        run: |
+          set -euo pipefail
+          # hacs.json sets zip_release=true + filename=googlefindmy.zip, so HACS
+          # installs THIS asset and extracts it directly into
+          # custom_components/googlefindmy/. manifest.json MUST therefore sit at
+          # the ZIP root -- zip the domain *contents* (`.` from inside the domain
+          # dir), never the googlefindmy/ directory from its parent (that would
+          # nest one level too deep and hide the integration -> broken installs).
+          # Locked by tests/test_hacs_validation.py (ZIP-structure guard).
+          cd custom_components/googlefindmy
+          zip -r ../../googlefindmy.zip .
+          cd ../..
+          gh release upload "$TAG_NAME" googlefindmy.zip --clobber
+
+      - name: Resolve the owning branch and push the stamp
+        if: env.STAMP_COMMITTED == 'true'
+        run: |
+          set -euo pipefail
+          # The stamp commit sits on top of the *published tag* (we checked the tag
+          # out, not a branch). It is pushed to the branch that owns the tag.
+          #
+          # target_commitish is an unreliable hint: GitHub documents it as unused
+          # once the git tag already exists, defaulting to the repo default branch
+          # (which only coincidentally equals the maintenance line on some forks).
+          # So resolve the branch solely from the tag commit itself and never trust
+          # the event hint as a tiebreaker: stamp only when exactly one branch owns
+          # the tag, and fast-forward only.
+          git fetch origin '+refs/heads/*:refs/remotes/origin/*' --quiet
+          TAG_SHA="$(git rev-list -n1 "refs/tags/${TAG_NAME}")"
+          mapfile -t CANDIDATES < <(
+            git branch -r --contains "$TAG_SHA" --format='%(refname:short)' \
+              | grep -vE '(^|/)HEAD$' \
+              | sed 's#^origin/##'
+          )
+          if [ "${#CANDIDATES[@]}" -eq 0 ]; then
+            STAMP_BRANCH=""
+          elif [ "${#CANDIDATES[@]}" -eq 1 ]; then
+            STAMP_BRANCH="${CANDIDATES[0]}"        # unambiguous single owner
+          else
+            STAMP_BRANCH=""                        # multiple owners; do not guess
+          fi
+          if [ -z "$STAMP_BRANCH" ]; then
+            echo "::notice::could not unambiguously resolve the branch owning tag ${TAG_NAME} (candidates: ${CANDIDATES[*]:-none}); the HACS ZIP asset is already stamped and uploaded, so the branch stamp is skipped"
+            exit 0
+          fi
+          echo "stamping onto branch: ${STAMP_BRANCH}"
+          # Push order of the error classification matters: protection rejections
+          # ("remote rejected", GH006 for classic branch protection, GH013
+          # "Repository rule violations found" for repository rulesets; the
+          # ruleset text was measured on 2026-09-17 with a dry-run ruleset) also
+          # contain the word "rejected", so the branch-rules check MUST precede
+          # the non-fast-forward check.
+          if git push origin "HEAD:${STAMP_BRANCH}" 2> push_err.log; then
+            echo "direct push to ${STAMP_BRANCH} succeeded"
+          elif grep -qiE 'protected branch|\b403\b|GH006|GH013|repository rule' push_err.log; then
+            # Branch rules reject the direct push: open a stamp PR that a
+            # maintainer merges by hand (admin bypass). Auto-merge is deliberately
+            # NOT requested, because it can never complete here: (a) the repo has
+            # allow_auto_merge=false; (b) the stamp commit carries [skip ci], so
+            # ci.yml never reports the required "CI Success" check for it; (c) the
+            # pull_request runs of a GITHUB_TOKEN-created PR wait in an
+            # approval-required state anyway (docs: github_token).
+            echo "direct push to ${STAMP_BRANCH} rejected by branch rules; opening the stamp PR"
+            FB_BRANCH="release-stamp/${TAG_NAME}"
+            # HEAD is the detached tag checkout, so git cannot infer that a new
+            # destination is meant to be a branch and stops with "not a full
+            # refname". Spell out the full ref (git-push, <refspec>).
+            git push origin "HEAD:refs/heads/${FB_BRANCH}"
+            PR_URL="$(gh pr create --base "${STAMP_BRANCH}" --head "${FB_BRANCH}" \
+              --title "chore(release): ${TAG_NAME}" \
+              --body "Automated version stamp for release ${TAG_NAME}. [skip ci]")" || {
+              # The stamp branch now exists, so a rerun finds two branches that
+              # contain the tag and skips the branch stamp with a notice. It does
+              # not retry the PR; name the one command that completes the stamp.
+              # The line is meant to be pasted into a shell, and git allows ' ; $ & %
+              # in branch names, so both names are quoted with printf %q. The runner
+              # decodes %25, %0A and %0D in the message, so % is escaped as %25 on
+              # top. TAG_NAME is restricted by "Validate published tag" and fits in
+              # single quotes.
+              base_q="$(printf '%q' "${STAMP_BRANCH}")"
+              head_q="$(printf '%q' "${FB_BRANCH}")"
+              echo "::error::pushed ${FB_BRANCH}, but opening the stamp PR failed; open it by hand: gh pr create --base ${base_q//%/%25} --head ${head_q//%/%25} --title 'chore(release): ${TAG_NAME}'"
+              exit 1
+            }
+            echo "::notice::stamp PR opened: ${PR_URL}; a maintainer merges it (admin bypass; the stamp commit carries [skip ci] and workflow runs for a GITHUB_TOKEN-created PR wait in an approval-required state, so CI Success is not reported)"
+          elif grep -qiE 'non-fast-forward|fetch first|tip of your current branch is behind' push_err.log; then
+            # The tag is behind the branch tip; the stamp would rewrite history.
+            # Skip it -- the HACS asset already carries the version, and we never
+            # force-push a maintenance branch.
+            echo "::notice::tag ${TAG_NAME} is behind ${STAMP_BRANCH}; branch stamp skipped (HACS asset already carries the version)"
+          else
+            echo "::error::push failed for a non-protection reason:"
+            cat push_err.log
+            exit 1
+          fi

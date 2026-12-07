@@ -1,0 +1,720 @@
+# custom_components/googlefindmy/AGENTS.md
+
+This directory now exposes focused AGENT files grouped by topic so contributors can jump directly to the guidance they need.
+Each linked file below applies to **every** module under `custom_components/googlefindmy/` unless a more specific AGENT in a
+child directory overrides it.
+
+## Topical index
+
+| Topic | File |
+| --- | --- |
+| Config flows, reconfigure hooks, service validation, and service permission checks | [`agents/config_flow/AGENTS.md`](agents/config_flow/AGENTS.md) (permissions: section *Service permission checks*) |
+| Runtime lifecycle patterns, platform forwarding, and subentry helpers (**entity lifecycle requirements live here**) | [`agents/runtime_patterns/AGENTS.md`](agents/runtime_patterns/AGENTS.md) |
+| Typing reminders, stub imports, and strict mypy expectations | [`agents/typing_guidance/AGENTS.md`](agents/typing_guidance/AGENTS.md) |
+
+### FHNA frame slicing reminder
+
+BLE FHNA service data places the frame type at octet 7 with the EID starting at octet 8. Resolver updates must keep these offsets authoritative and only fall back to the 1-byte header layout when the service-data pattern does not apply.
+
+The frame byte does not carry the EID length. Per the [Find Hub Network Accessory Specification](https://developers.google.com/nearby/fast-pair/specifications/extensions/fmdn) (retrieved 2026-08-05) it tracks unwanted tracking protection mode: `0x41` while the mode is active, `0x40` otherwise. Field data in [`docs/UWT_FIELD_DATA.md`](../../docs/UWT_FIELD_DATA.md) show frame byte and hashed-flags bit 7 agreeing on every logged probe line (only 20-byte EIDs have been observed so far; no 32-byte EID observed), so never read the frame byte as a curve or length selector: a legacy beacon in tracking-protection mode and a modern beacon outside it are both conformant. Derive the slice length primarily from the payload length (`_framed_eid_lengths`, shared by both framed geometries), and probe the 32-byte reading first: the first 20 bytes of a 32-byte EID are a precomputed lookup entry of their own (`SPEC_P256_X20_TRUNC_BE`, `MODERN_P256_X20_TRUNC_*`), so the shorter reading otherwise matches first and puts the hashed-flags byte on EID material. The frame byte still decides exactly two documented asymmetries, both spelled out in that function's docstring; read it before changing a band.
+
+"Does not apply" is decided by the lookup result, not by byte 7 alone: byte 7 of a raw-header payload is EID material and matches 0x40/0x41 once in 256 rotation windows. Probe both geometries and let the successful candidate define the geometry, including the position of the optional hashed-flags byte (`EidCandidate.offset + len(eid)`). Do not re-derive that position from the payload afterwards — the match already answered it, and re-deriving it guesses a second time. `EidCandidate.layout` is the discriminator for whether the position is known at all: `"framed"` and `"bare"` know it (for `"bare"` the answer is "there is no flags byte"), `"window"` does not, because a sliding-window offset is a find position rather than a parsed layout.
+
+### SPOT/gRPC client reminder
+
+When reusing the shared grpclib transport (`SpotGrpcTransport`), keep SSL context creation lazy and ensure ALPN includes `h2`. The transport helper already sets the protocol list and should be closed on unload so new channels negotiate HTTP/2 cleanly. Its `Channel` subclass overrides grpclib's private `_create_connection` to add Happy Eyeballs; `tests/test_spot_grpc_happy_eyeballs.py` fails when the upstream method body changes, and a change belongs in both the subclass and that test's literal.
+
+## Cross-reference index
+
+* [`tests/AGENTS.md`](../../tests/AGENTS.md) — Discovery and reconfigure test stubs, including the lightweight `ConfigEntry` doubles referenced across the topical guides above.
+  * Tests often monkeypatch `hass.async_create_task` and `hass.async_create_background_task` (or the config-entry variant) with lightweight stand-ins; the expected background-task signature is in the runtime-patterns guide (*Background-task stub signatures*). When authoring platform code, either guard direct calls (for example, verify the attribute exists before invoking it) or update the runtime-patterns guide with the expected stub signature so regressions like the coordinator listener crash do not resurface.
+  * Keep the coordinator stub in `tests/conftest.py` aligned with new runtime helpers (for example, visibility-wait utilities) to avoid missing-attribute regressions during setup.
+  * The `_async_create_task` helper in `custom_components/googlefindmy/__init__.py` intentionally delegates directly to `hass.async_create_task` with the optional `name` argument. Avoid reintroducing alternate scheduling paths that enqueue coroutines multiple times; update tests instead if new task semantics are required.
+* [`docs/CONFIG_SUBENTRIES_HANDBOOK.md`](../../docs/CONFIG_SUBENTRIES_HANDBOOK.md) — Canonical reference for config subentry setup/unload flows.
+* [`docs/AI_DEPRECATIONS_GUIDE.md`](../../docs/AI_DEPRECATIONS_GUIDE.md), section VI — Single reference for device-registry ownership from Core 2026.8 on: one config entry and one config subentry per device, why `add_config_entry_id` no longer attaches anything and `remove_config_entry_id` can delete, and which replacement API exists at which core version. Read it before changing any `async_update_device` or device-lookup call; the topical guides point here instead of repeating the reasoning. The short form, so that this file states the rule and not only where to find it: express the intent with `new_config_entry_id` and/or `new_config_subentry_id`, or remove the device with `async_remove_device`. Never combine those with the legacy `add_`/`remove_` quadruple; on Core 2026.8+ that raises. And never split the legacy pair: below 2026.8 `add_` plus `remove_` together are a working move, a lone `remove_config_entry_id` on the owning entry deletes the device, and a lone `add_config_entry_id` attaches nothing on 2026.8+.
+  * When changing config entry or subentry behavior (flows, platform forwarding, `runtime_data` layout), cross-check the handbook and cite the relevant sections in PR descriptions or code comments that rely on guarantees such as data-only `ConfigSubentry` objects or the absence of `config_subentry_id` in `async_forward_entry_setups`.
+
+When adding new guidance, prefer creating another `agents/<topic>/AGENTS.md` file instead of expanding this index. This keeps
+updates like the subentry unload reminder easy to place without scrolling through unrelated instructions.
+
+### Version bump touches three files (manifest.json + const.py + pyproject.toml)
+
+The integration version lives in **three** places that MUST be bumped together on every release:
+`manifest.json` `"version"`, `const.py` `INTEGRATION_VERSION` (the latter feeds diagnostics,
+device `sw_version`, and logs), and `pyproject.toml` `[tool.poetry] version` (the distribution
+version). `semantic-release` now rewrites **all three** automatically on any release line
+(`main` and every `X.Y` maintenance branch, e.g. `1.7`) via `[tool.semantic_release] version_toml`
+(pyproject) plus `version_variables` (`const.py` + `manifest.json`); a manual three-file bump is
+only a fallback for out-of-band edits. Historically, before `version_variables` was wired up,
+`pyproject.toml` silently drifted to `1.7.1` while the integration shipped `1.7.4`. `manifest.json`
+is strict JSON validated by hassfest, so it cannot carry an inline cross-reference comment or an
+extra key; this note is the canonical anchor for the manifest side. `const.py` and `pyproject.toml`
+carry reciprocal cross-reference comments naming the other two files. Note: `const.py`'s
+`INTEGRATION_VERSION` deliberately has **no** `: str` annotation, because the `version_variables`
+regex matches `NAME = "x"` but not `NAME: str = "x"`; do not re-add the annotation.
+A release that bumps only some files ships an inconsistent version string.
+Before tagging a release, grep all three:
+`git grep -nE '"version"|INTEGRATION_VERSION|^version = ' custom_components/googlefindmy/manifest.json custom_components/googlefindmy/const.py pyproject.toml`.
+
+### Quick-start reminder: a new tracker is an entity, not a discovery
+
+A tracker that appears in the account is added silently: no discovery flow, no card, no user click. There is no cloud
+discovery trigger in `device_tracker.py` any more, and no "X devices found" notification for trackers. Discovery is reserved
+for a new account and for refreshed credentials of an existing one. The registry check **after** entities are scheduled is
+still there, but it serves a different purpose: it is the input to a single self-healing reload for what is missing **and**
+the moment the trackers that did register are re-derived into the polling set, and it is only judged once a
+grace period has passed, because scheduling an entity and registering it are not the same instant. Cross-link:
+[`agents/runtime_patterns/AGENTS.md`](agents/runtime_patterns/AGENTS.md#tracker-registry-gating)
+carries the canonical contract; that file wins if the two ever drift.
+
+### Async test execution contract
+
+Within `tests/`, **never** call `asyncio.run()` to drive coroutines. Home Assistant’s
+test harness already provides a managed event loop via `pytest-asyncio`; starting a
+new loop inside a test causes fixture clashes and resource leaks. Mark coroutine tests
+with `@pytest.mark.asyncio` (or set `pytestmark = pytest.mark.asyncio` in the module)
+and `await` the coroutine directly.
+
+### Nova API cache provider registration
+
+When decrypting FCM background location payloads, **always** register the active entry cache with
+`nova_request.register_cache_provider` immediately before calling the Nova async decryptor and **always**
+unregister it in a `finally` block. The decryptor resolves credentials via this provider, so skipping registration or
+running decryption in an executor without the surrounding context will cause multi-account setups to fail silently.
+Handle `StaleOwnerKeyError` from the decryptor by logging and skipping the update instead of crashing the pipeline so key
+rotation can proceed without interrupting other accounts.
+
+### EID curve lookup for the decryption path
+
+The EID resolver registers `locked_curve_name` with `FOREIGN_READING_TRACKER.set_curve_provider` in `__post_init__` and
+removes it with `clear_curve_provider` in `stop()`. This is a deliberate exception to "avoid module-global singletons":
+the decryption path has no public route to `hass`, exactly as for the Nova cache provider above. Keep the lookup
+read-only on the current locks, keep `stop()` unregistering it, and let `FOREIGN_READING_TRACKER.reset()` drop it so
+tests stay isolated. Any failure of the lookup must fall back to `None`, which restores the behaviour without a lock.
+
+Normalize FCM canonic IDs before validation (for example, compare `response_canonic_id.lower()` to
+`canonic_device_id.lower()` and store the lowercase string on decrypted payloads) so tracker updates are not discarded due
+to server-provided hex casing differences.
+
+### Semantic-only responses and coarse fixes
+
+Two situations look alike in the poll loop and must not be merged.
+
+*Semantic-only responses* (no coordinates, but a `semantic_name`) preserve the previous coordinates and accuracy via
+`should_preserve_previous_coordinates` and `carry_reused_accuracy`, and they do commit the new `last_seen`. This keeps map pins
+stable while reflecting that the device recently reported. Because the reused value is indistinguishable from a fresh one
+downstream, `count_accuracy_class` must run BEFORE this and before every other accuracy substitution (`_apply_semantic_mapping`,
+the Google-Home filter on both the poll and the push path); its distribution answers "what do incoming fixes report", and a
+response reporting no accuracy of its own does not belong in it. All **three** entry points count for themselves and set
+`_accuracy_counted`; `update_device_cache` counts only when that marker is absent and pops it, so it never reaches entity state.
+The marker is deliberately not derived from `_fusion_preapplied`: on the push path the accuracy is substituted in
+`FcmReceiverHA._prepare_coordinator_payload`, i.e. before the coordinator is entered at all, so "was fused" and "was counted" are
+not the same question. Order pinned by
+`tests/test_cache_accuracy_gate.py::test_the_tally_runs_before_any_accuracy_substitution`.
+
+Every site that counts claims first, through `claim_report_for_tally`, which counts a
+report once and then recognises its retries. What makes a report a retry is the ring of
+identities this coordinator has actually tallied - not the published row and not the
+retained coarse fix. Both were surrogates: a semantic-only response commits its timestamp
+after copying the previous coordinates and accuracy, so a cache row proves a timestamp was
+seen, not that a bucket was counted for it, and the same report arriving later with its
+real accuracy was suppressed. The ring is bounded (`_TALLY_MEMORY`) because two reports
+that both fail to reach either cache can be delivered alternately and would otherwise
+overwrite each other's claim; the bound is a number that can be raised, where "one slot"
+was a shape that could not. Cost of that choice, stated: on the first start after this
+change a report counted before it can be counted once more, since the ring starts empty
+while the caches do not. It claims only what would actually be
+tallied: a semantic-only response carries a timestamp but no usable accuracy, and a claim
+recorded for it would later suppress the same report arriving with its accuracy through
+another path - silencing a measurement that was never taken. The predicate is read from
+the same helpers the tally uses, so the two cannot drift apart. That is four sites, not three: besides the
+entry points, the `update_device_cache` fallback counts a device-list seed that nobody
+upstream has counted, and it was found one review round after the others. The set is
+therefore derived from the sources rather than listed here, by
+`tests/test_cache_accuracy_gate.py::test_every_counting_site_claims_the_report_first`, so
+a fifth site arrives red instead of arriving silently.
+
+The claim is persisted inside the histogram record it protects: one cache key
+(`integration_stats`), one write, with the claims under the reserved sub-key
+`_tally_claims`. They are two halves of one fact, and two writes would have two failure
+modes - a claim without its increment silences a measurement that was never recorded, an
+increment without its claim counts one twice on the next delivery. The loader copies only
+known counters into `stats`, so the sub-key cannot become a phantom counter. A missing
+sub-key is the state before this existed and is not an error; an entry the loader cannot
+read is dropped rather than half-trusted.
+
+That load is scheduled rather than awaited, so it can land after a push has already
+counted something. The live counter is not a newer total but the increments since the
+read began, so the two are ADDED rather than one being chosen; and a restored ring is
+merged in FRONT of the live one, because the ring keeps its tail and a live claim must
+not be trimmed away by a full stored ring:
+otherwise an increment would be discarded while its claim survived, which is the one
+state the pair must never reach. A purge writes immediately rather than on the debounce,
+because a reload or shutdown inside that window cancels the pending write without
+flushing it.
+
+Because the claim and the histogram are two halves of one fact, they also END together. The Reset Statistics
+button calls `begin_new_stats_epoch()`, which zeroes the counters, clears the claims and
+bumps the generation counter, so that by the time the debounced writer runs, every half is
+reset. ONE call doing all three, not a rationale attached to two: an earlier version left
+the zeroing at the caller and still called itself one call, which was safe only as long as
+no `await` appeared between the two sites - an invariant nobody had written down. It
+returns whether a usable `stats` mapping was found, so the caller can log that case the way
+it did before; the epoch and the claims are reset either way, because a broken counter
+mapping is no reason to let a discarded generation come back. Zeroing the counters alone would store a record that
+says nothing was counted and at the same time refuses to count some of the reports that
+would refill it: a delivery whose identity is still in a ring reads as a replay. The size
+of that hole is bounded and worth stating so it is not over-diagnosed later - at most
+`_TALLY_MEMORY` already-claimed re-deliveries per device, since a report with a new
+identity was never suppressed.
+
+What is NOT required is a source order against `_schedule_stats_persist()`. That call
+cancels any pending writer and schedules a task whose first statement is a sleep of
+`_stats_debounce_seconds` (5 s today), and `_async_save_stats` reads `self.stats` and
+`_last_tallied_report_id` live at write time. `async_press` has no `await` between the two
+calls at all, so the loop cannot interleave and swapping them persists a byte-identical
+record. The invariant is about the state the WRITER sees, and it
+is pinned that way, by
+`tests/test_cache_accuracy_gate.py::test_the_reset_button_leaves_the_writer_nothing_to_carry_over`:
+it drives the real button and then the real writer and reads the record handed to the
+cache. Any future operation that empties the histogram carries the same obligation.
+
+A reset starts a new epoch; it does not draw a wall-clock boundary. A report counted into
+the previous histogram and delivered again afterwards is counted into the new one - which
+is the point, because it is exactly the report the cleared claim was protecting.
+
+The epoch is not decoration; it is what makes a reset survive the load. `_async_load_stats`
+is created as a task during setup and can resume long after the button was pressed, and it
+ADDS the stored counters onto the live ones and MERGES the stored claim rings back in.
+Without a generation to compare against, a reset inside that window is undone in both
+halves and the debounced write then makes the discarded generation durable again. So the
+loader reads the epoch BEFORE its await and drops the whole record if it changed. Dropping
+rather than partially merging is the only outcome that keeps the pair consistent: there is
+nothing to merge a discarded generation into. Both directions are pinned -
+`::test_a_load_that_predates_a_reset_is_discarded` and, as the counter-test that a guard
+must not swallow the ordinary path, `::test_an_undisturbed_load_still_adds_and_merges`.
+
+A PURGE inside the same window needs the opposite treatment, which is why the epoch cannot
+carry it: a reset discards a whole generation, a purge removes one device from a generation
+that stays valid. So `purge_device` remembers the id in `_purged_before_stats_load` until
+the load finishes and `_restore_tally_claims` skips it. Remembered UNCONDITIONALLY, not
+only when the in-memory pop found something: the claim may not have been loaded yet, which
+is exactly the case the pop cannot see. The set is cleared in the load's `finally`, so a
+failed read closes the window too, and from there on the purge's own pop is the whole
+mechanism. Inside the window the durable half has to be corrected too - the pop finds
+nothing there by definition, while the stored record still lists the device - but NOT by
+writing on the spot. `_async_save_stats` serialises the WHOLE record from live state, and
+live state is missing everything the load has not merged yet, so a write inside the window
+would replace the persisted totals and every sibling ring with pre-load values. The
+correction is therefore deferred to the load's `finally`, where live state finally carries
+the merged record, and it holds even when the pop DID find a live claim, which a push can
+create before the load resumes (`::test_a_live_claim_inside_the_window_still_defers_the_write`). Pinned by `::test_a_purge_during_the_load_survives_the_merge` (which also
+asserts that a sibling device's ring is NOT dropped) and
+`::test_a_purge_after_the_load_is_carried_by_the_pop_alone`.
+
+That rule is not the purge's private business, and it no longer lives at the call site.
+`_async_save_stats` reads the window itself: while `_stats_loaded` is False it records
+`_save_after_stats_load` and returns without writing. Of its four callers only the
+purge had learned the rule; the load's own `finally` is outside the window by
+construction, but the debounced writer (reached from `increment_stat`, from
+`_refresh_canonicless_drop_stats` and from the reset button) and the flush in
+`async_shutdown` used to reach it with nothing to stop them, and either one
+replaced the stored totals and every ring with pre-load values. A rule that one of its
+callers knows is not a rule. `_stats_loaded` is read with a default of True, so an object
+built without it writes as before - the opposite default would silence every such
+writer instead, which is why the counter-case is pinned too.
+
+Deferral needs somewhere to write later, and the unload is the one caller that has no
+later: `async_unload_entry` closes the entry-scoped cache immediately after
+`async_shutdown` returns, and a write arriving afterwards raises and is swallowed. So
+the unload does not defer, it CLOSES the window: `async_shutdown` waits for the load
+task - kept on `_stats_load_task` for that purpose, waited without cancelling and
+bounded by `_STATS_LOAD_SHUTDOWN_WAIT_S` - and only then flushes, at which point live
+state carries the merged record. If the bound is hit the flush defers as any other
+writer would and the stored record simply stays as it was, which is the safe direction.
+The whole probe sits inside a `try`, `done()` included, because an unload must not raise
+and the wait is only an optimisation of WHEN the flush writes
+(`::test_an_unusable_load_handle_does_not_break_the_unload`); the same holds for the
+scheduling of the deferred write in the load's `finally`, which must not abort the
+sound-UUID load that follows it
+(`::test_a_load_that_cannot_schedule_its_deferred_write_still_finishes`).
+Pinned by `::test_a_write_inside_the_load_window_leaves_the_stored_record_alone` and
+`::test_the_deferred_write_reaches_the_store_after_the_merge`; the counter-cases that
+keep the guard from swallowing the ordinary path are
+`::test_a_write_after_the_load_still_writes` and
+`::test_a_coordinator_without_the_load_marker_writes_as_before`. The unload arm is
+pinned by `::test_an_unload_inside_the_load_window_writes_the_merged_record` (waits,
+then writes the merged record) and `::test_an_unload_whose_load_never_finishes_leaves_the_record_alone`
+(bound expires, defers, leaves the store untouched); that the wait has a handle to read
+at all is pinned by `::test_the_constructor_hands_the_load_task_to_the_unload`, because
+every other test installs the handle by hand and would stay green without it. The
+reset-inside-the-window chain is pinned by
+`::test_a_reset_inside_the_load_window_stays_durable`.
+
+Two properties of the persisted claim identity are load-bearing. The identity of a report with no
+timestamp is a **digest** of its position and radius, never the values themselves: this
+record is durable, and a position in durable state is the one thing this feature is
+careful not to keep. And the claim is dropped in `purge_device` along with the other
+device-keyed caches, with a persist scheduled - otherwise a deleted device keeps an
+entry indefinitely, and one re-added under the same id has its first matching
+measurement suppressed by a claim from its previous life. That write is immediate rather
+than debounced, but it is a task nobody awaits, so `async_shutdown` also writes the stats
+record on the way out. It does so without asking whether a debounced task is pending, and
+that independence is the whole point:
+gating the write on a pending debounced task skipped exactly the case it exists for,
+because the purge writes through a task `_stats_save_task` never holds. A condition that
+cannot see the more important of the two writers is not a condition. Two things ride on
+the write: the increments the debounce window was still coalescing, and the purge itself,
+whose own task an unload can outrun. The failure would surface much later, when the id
+came back. Pinned by
+`tests/test_cache_accuracy_gate.py::test_shutdown_writes_the_pending_stats_instead_of_dropping_them`,
+which uses a real pending task because a stub that only counts `cancel` calls stays green
+with the flush deleted, and by `::test_shutdown_writes_even_when_no_debounced_task_is_pending`,
+which is the one that discriminates the debounce-independent form from the gated one. The
+flush does hold back on a second, unrelated axis - the stats load window - and rather than
+letting that shorten it, `async_shutdown` waits the window out first; see the paragraph on
+`_stats_loaded` above.
+
+A retained coarse fix is read for publication through `get_fresh_coarse_fix`, never
+through `get_coarse_fix`. Nothing removes a retained fix when time merely passes - the
+store is pruned when a newer fix commits - so a rejection never followed by a better fix
+stays in the store indefinitely. `get_coarse_fix` is the raw window that producers and
+tests need; the freshness rule (same `stale_threshold`, negative age counts as corrupt)
+lives in the reader. The main device tracker keeps its own check as a second line (the `_last_location` tracker reads no
+coarse fix); the coarse-fix sensor relies on the accessor alone, because it never publishes the fix as a position. Identity is the report timestamp where there is one; a
+payload with no parseable `last_seen` is keyed on its position and radius instead, because
+such a report is rejected by the gate, retained nowhere and therefore delivered again on
+every poll - counting it each time would make the persisted distribution measure retry
+frequency rather than incoming fixes. What holds the claim is a bounded RING per device,
+`cache.py::_TALLY_MEMORY` identities long (8 today), not a single slot: a single slot was
+overwritten by the next unrecognised report, so two of them delivered alternately were
+counted on every delivery. Two bounded and deliberate limits remain: a device that sees
+more than `_TALLY_MEMORY` distinct unretained reports before one repeats loses the oldest
+claim and counts that report again, and two stampless reports agreeing on position and
+radius are indistinguishable by construction. The first limit is now a number one can
+raise rather than a shape one could not. Pinned by
+`tests/test_cache_accuracy_gate.py::test_a_stampless_report_is_counted_once_however_often_it_arrives`
+and, for the ring itself, by `::test_the_ring_limit_is_the_same_number_on_both_sides` and
+`::test_a_full_stored_ring_does_not_evict_the_claim_made_during_the_load`.
+
+*Coarse fixes* are decided by the accuracy gate, `coordinator/cache.py::_accuracy_gate_rejects` (#216). It fires only where the
+two accuracy circles do NOT overlap (`dist > radius_sum`) and only when all of these hold: the option is on, the incoming accuracy
+is a real measurement, it is at least `ACCURACY_GATE_MIN_M` (an absolute floor, so a merely relative degradation is never enough),
+it is at least `ACCURACY_GATE_RATIO` times worse than the cached one, and the cached fix is reliable and younger than
+`stale_threshold`. There are **two** call sites and they must stay in step: the ordinary clear-jump branch, and the
+trusted-anchor branch for a fix that does not overlap the anchor. The second one matters most - a trusted semantic anchor is the
+best reference the integration has, so exempting it would exempt exactly the case the gate exists for. The placement rationale F3
+that keeps the *speed* gate out of the trusted branch does not transfer: it rests on a semantic anchor having no kinematics, and
+this gate compares radii, not motion.
+
+On a rejection all three callers (poll loop, manual locate, `update_device_cache`) abort, so **the location row is not committed -
+not even its new `last_seen`** (side effects already applied before the fusion, such as anchor metadata, do persist). That is
+deliberate and load-bearing: the age of the cached row is the gate's release condition, so committing a fresh timestamp behind the
+gate would keep the cached fix permanently fresh and the gate would never release. Do not "fix" an aging row that way. Boundary
+pinned by `tests/test_cache_accuracy_gate.py::test_gate_stops_rejecting_once_the_cached_fix_goes_stale`.
+
+**A refusal is not silence.** The refused fix is retained as side information and published live by the coarse-fix sensor
+(unique_id suffix `_coarse_fix`); the main tracker holds its `coarse_*` attributes with the observation and takes a new coarse fix only with
+the next observation, and the `_last_location` tracker carries none. So every one of the three callers has to notify the listeners
+even when nothing was committed - and all three already
+do, from a place far enough from the rejection that a reader looking only at the branch will miss it. The poll cycle publishes
+`end_snapshot` from the `finally` of `_async_start_poll_cycle`; `async_locate_device` calls `async_set_updated_data(self.data)`
+from the `finally` that closes its whole body, roughly 350 lines below the `return {}`; and the push fan-out reaches
+`_notify_coordinator` because `_write_coordinator_payload` reports success whenever `update_device_cache` was callable, which it
+was, refusal or not. In Home Assistant `async_set_updated_data` ends in `async_update_listeners`; every branch of the
+tracker's `_handle_coordinator_update` ends in one `async_write_ha_state`, and the coarse-fix sensor writes on every update after
+re-reading `get_fresh_coarse_fix`.
+
+So do NOT add a notification next to the rejection: it would fire a second, identical entity update, and at a worse moment, since
+the device is still in `_locate_inflight` there and the locate button would be written unavailable and available one statement
+apart. What the distance does justify is a pin, and there was none: removing the `finally` line left every suite that drives a
+locate green. `tests/test_coordinator_locate_basics.py::TestAsyncLocateDeviceGating::test_a_refused_fix_still_notifies_the_listeners`
+now asserts the ORDER (notify, refuse, notify) rather than a count, because the entry-side notification cannot carry a coarse fix
+that has not been fetched yet.
+
+The release condition is the age of the *row*, not of the *measurement*, and two existing paths refresh that age while reusing the
+previous coordinates: the semantic-only preserve above, and the trusted-anchor snap-back (`status = "Stationary (at Anchor)"`,
+which only happens on an overlap). While either keeps firing, the gate keeps rejecting. That is intended rather than the
+predecessor's failure mode: in both cases the cached position is a trusted or genuinely measured one that the integration has
+decided to hold, so a fix an order of magnitude coarser must not displace it. The predecessor (`min_accuracy_threshold`, removed
+upstream in September 2025) froze trackers for the opposite reason - it discarded on the incoming radius alone, with no cached
+reference at all. Both refresh paths stop as soon as the device really leaves, because neither fires without an overlap; the
+anchor then ages out and the coarse fix wins.
+
+The drop path taken when `_normalize_coords` fails (no usable coordinate pair and nothing cached to preserve) strips
+`_report_hint` before returning; mirror that hint-stripping step in any new helpers that short-circuit low-quality updates so
+internal metadata never leaks into entity state.
+
+**Duplicate reports are not fused again.** The fusion averages an incoming fix with the cached position, and the cached
+position already contains the report that was last committed. The same report delivered again (the next poll returns it
+unchanged, a manual locate gets it once more, the push channel brings what a poll already brought) would be averaged in a
+second time and move the published position towards the raw fix without a new location, each step a new state write that
+`person` reads as a fresh tracker. `coordinator/cache.py::_fusion_report_identity` is the SSOT of what makes two deliveries the
+same report: the normalised `last_seen`, the raw latitude and longitude, the accuracy if it is valid, whether that accuracy is only the fallback estimate and whether the
+report arrives as a trusted anchor (a semantic mapping writes the configured geometry, so an ordinary stampless report can match it), as an 8-byte digest. It
+is not `_tally_identity`, which keys on the timestamp alone and would merge two different reports of one second. The identity is
+formed at the entry of `_apply_weighted_location_fusion`, before any branch rewrites the coordinates, travels as the transient
+marker `_fusion_report_id` (popped in `update_device_cache` before sanitize, stripped by prefix in the fallbacks) and is booked
+into a per-device ring of `_FUSED_REPORT_MEMORY` identities only AFTER the row is committed - for every committed row, fused or
+taken over as a clear jump, and only when it is not in the ring yet, so the repeats of one report cannot evict another report of
+the same second. A delivery whose identity is in the ring keeps the cached geometry (`_DUPLICATE_GEOMETRY_KEYS`), returns `True`
+and commits the rest of the report (battery, height, metadata), except that against a trusted anchor it keeps the anchor's
+height as the snap-back did; it sets no `_fused_applied`, so `fused_updates` does not count it.
+The check sits before the trusted and gate branches, because a remembered report has passed them already, and a report the gate
+rejects is never committed, so it is never remembered and stays rejected on every repeat. Shared devices remember the identity
+of the row they adopt in `_propagate_location_to_shared_devices`; `purge_device` forgets the ring,
+and so does `prime_device_location_cache` when it replaces the geometry (a restored state can overwrite a row committed by
+the first refresh after a restart; the remembered reports are then no longer contained in it). A clear jump or a trusted
+takeover replaces the geometry with a newer report but keeps the ring: an older report in it is then refused instead of being
+used again, so a repeat of a report without a timestamp cannot pull the position back to where it was before the jump, as long
+as that report is still among the last `_FUSED_REPORT_MEMORY` remembered ones and no restart or priming came in between (priming
+forgets the ring because a restored state can be older than the reports in it). The functions that write `_device_location_data`
+or a row taken out of it, in the forms `tests/test_cache_fusion_duplicate_paths.py::test_every_cache_row_writer_handles_the_fused_report_ring`
+detects, are listed with what they do to the ring in `_ROW_WRITERS` there; a new writer is added with its reason. Its docstring
+lists the forms measured as undetected; that list is not exhaustive, so a writer in another form is still a review question. The ring is not persisted:
+after a restart the first repeat of a report is fused once per device, then the rule holds again. Pinned by
+`tests/test_coordinator_significance.py` (the `same_report`, `two_reports`, `repeated_report`, `same_position`, `new_accuracy`,
+`gate_rejected` and `duplicate_*` cases), `tests/test_cache_fusion_duplicate_paths.py` (the three real entry points, a clear jump,
+a trusted takeover, markers, purge, priming, shared devices) and `tests/test_device_tracker_tick_writes.py::test_redelivered_report_is_reported_not_changed`
+(the repeat is a `state_reported`, not a `state_changed`, through the real state machine).
+
+### Authentication failure propagation
+
+When a location decrypt/FCM callback encounters `SpotApiEmptyResponseError`, store the exception on the callback context and
+re-raise it after the waiter resumes so the coordinator can translate it into `ConfigEntryAuthFailed`. This keeps invalid
+sessions flowing into Home Assistant's reauthentication UI instead of being swallowed in background threads.
+
+Classify an auth rejection by the HTTP **status**, never by the exception type. `NovaAuthError` is raised for every
+non-retryable 4xx (`nova_request.py` raises it for 400, 404, 405, 409, 422 as well; `HTTP_RETRY_ELIGIBLE` holds no 4xx
+besides 408 and 429), so a type check reads "device not found" as "your sign-in expired". A 401 that survived the refresh
+sequence arrives flagged `is_permanent=True`, which leaves 403 as the only plain credential rejection a handler sees.
+`nova_request.is_credential_rejection` is the shared predicate: permanent first, then 401/403, an unreadable status keeps
+the conservative verdict, everything else is a server-side rejection. `api._classify_nova_auth_error` is its sound-path
+adapter and must not re-derive the status test -- a second copy is how the handlers drifted apart in the first place.
+Extent today, stated so it is not mistaken for coverage: six call sites in four files read it (`api.py` three times,
+`coordinator/polling.py`, `coordinator/locate.py`, `location_request.py`), and they serve seven handlers, because the two
+sound handlers share the `_classify_nova_auth_error` adapter. In order: the two sound handlers via
+`_classify_nova_auth_error`; the device-list handler (`api.py`, `except NovaAuthError` before `NovaProtobufDecodeError`),
+which now raises `UpdateFailed` for a non-credential rejection; the location handler, which passes the error on to its
+callers instead of returning `{}` -- and which, unlike the device-list handler, also passes on a plain
+NON-permanent credential rejection (a 403) rather than converting it to `ConfigEntryAuthFailed`, because
+`polling.py` counts consecutive transient auth failures and escalates at its own threshold instead of
+prompting on the first one; only a PERMANENT auth failure (or an HTTP 401/403 `NovaHTTPError`) converts
+there. Both cases therefore leave that handler as `NovaAuthError`, which is precisely why a caller must ask
+the predicate and not the type; `coordinator/polling.py`, whose `except NovaAuthError` branch leaves the
+transient-auth counter alone in both directions AND does not record the rejection as the cycle's `last_exception`;
+and `coordinator/locate.py`, whose branch does not flip the account-wide auth state. `location_request.py` names the status in its log records instead of calling every 4xx an
+authentication error, but still only re-raises -- it does not classify.
+Why the location handler raises rather than returning `{}`, since the empty return looks like the gentler option. The
+original reason no longer holds and is kept here as history: both callers used to treat ANY non-raising return as
+positive proof that the credentials work, running their "Success path" reset BEFORE the `if not location` guard, so an
+empty return for a rejected device would have RESET the transient-auth counter and cleared the auth state -- and
+permanently, because a 5xx clears up while a device deleted from the account does not. That reset now sits BEHIND the
+empty guard on both paths (`PLAN_GFMY_AUTH_RESET_POSITIVE_PROOF`), so raising is no longer the thing that keeps a
+rejection out of it. Raising is still right, for the reason that outlives the defect: a client rejection is a failure
+and belongs in failure handling. An empty dict would flatten it into the shape of a healthy idle tag -- no
+`cycle_failed`, no `failed` in `last_poll_result`, nothing for the post-loop guard to count -- and no caller can tell
+those two apart from the outside, which is why the outcome has to cross the boundary as an exception and not as an
+empty collection.
+Why the poll branch records the rejection without failing the coordinator UPDATE (it does fail the cycle): in the
+cycle's `finally` block `cycle_failed` and `last_exception` drive two different things. `cycle_failed` only writes
+the `last_poll_result` diagnostic attribute that `binary_sensor.py` exposes; `last_exception` drives
+`async_set_update_error`, and `GoogleFindMyEntity.available` follows the coordinator's `last_update_success`.
+Recording a per-device client rejection as `last_exception` therefore marked EVERY tracker entity unavailable, and
+because a tracker deleted from the account never recovers the way a 5xx does, the outage repeated on every poll for
+as long as that tracker stayed in the cached device list -- trading a spurious re-auth prompt for a permanent
+availability outage. The branch keeps `cycle_failed` and leaves `last_exception` to the failures that are actually
+about the account. It is the ONLY branch in that loop which sets one without the other, and that is deliberate, not
+an oversight: every other branch there reports a condition that says something about the account, this one does not.
+(The `OwnerKeyLookupTransientError` branch is close in spirit -- also an ordinary per-device skip -- but sets
+neither flag, so it is not the same shape.) A side effect worth naming: while the client branch held the
+`last_exception` slot, a rejected tracker polled BEFORE a genuinely expired one made the coordinator report the
+harmless 404 and hide the 401.
+The CREDENTIAL rejection branch is the other half of that split and does set both, because a rejected credential does
+say something about the account. It is withdrawn again, once and only where the cycle already has proof to the
+contrary: the mixed-cycle branch after the loop drops `last_exception` when a sibling answered WITH content, which is
+the same proof that branch accepts for the counter. Accepting content as proof for the streak and rejecting it for
+availability would be two verdicts out of one cycle, and the second one took every tracker offline next to the device
+that had just answered. `cycle_failed` is deliberately kept, so `last_poll_result` still says the cycle did not poll
+every device. The withdrawal is bound to the IDENTITY of that cycle's rejection: a timeout or a stale owner key that
+reached the slot first stays, because one device answering refutes neither. (An account-wide decrypt failure cannot
+reach the slot before the withdrawal at all: `_finalize_cycle_decrypt_state` runs AFTER it and fills whatever the
+withdrawal left empty. It does not have to defend its place.)
+That is only half the rule, and the other half lives in the failure branches: `last_exception` is a first-come slot,
+so a rejection booked FIRST would make a later timeout drop its own report -- and the withdrawal would then empty the
+slot. The coordinator update then reports SUCCESS and every tracker stays available, although `last_poll_result` says
+failed and a device never answered at all.
+Overwriting the rejection instead would be wrong the other way round, because whether the withdrawal fires is only
+known AFTER the loop (`cycle_content_proofs`), and in a cycle without content the rejection is the more specific
+diagnosis and the cause of the running escalation. So a rejection holds the slot only PROVISIONALLY and the timeout,
+stale-owner-key and generic branches put their own report in a SECOND slot (`independent_error`); the withdrawal HANDS
+THE PLACE OVER instead of emptying it. The rejection's own slot deliberately carries none of this, because a rejection
+must not displace anything. Do NOT collapse this back to "first failure wins", and do NOT turn the second slot into a
+plain overwrite: the two halves are one rule seen from both ends.
+Pinned by `test_the_reauth_verdict_does_not_depend_on_device_order`,
+`test_content_withdraws_only_the_rejection_not_a_timeout` (timeout first),
+`test_a_later_failure_survives_the_rejection_it_had_to_queue_behind` (rejection first, over all
+three slots), `test_without_content_the_rejection_keeps_the_report_it_booked` (no withdrawal, so the
+rejection stays) and `test_only_the_provisional_rejection_gives_way_not_an_earlier_diagnosis`.
+The all-rejected case is handled after the loop, not in the branch: whether a rejection is per-device or
+account-wide is only knowable once every device has been tried, the same reasoning by which
+`_finalize_cycle_decrypt_state` defers the decrypt verdict. If `cycle_rejected_devices == len(devices)` every device
+was refused, which is account-wide on the rejections' own terms, and the cycle surfaces an `UpdateFailed`. Do NOT
+replace that check with "the device list would have caught it one layer up": `async_get_basic_device_list` is a
+different RPC (`nbe_list_devices`) from the per-device location request, and it runs on its own clock:
+`DEVICE_LIST_POLL_INTERVAL` is a fixed 300s (`const.py`) while the location poll interval is configurable between 60
+and 3600s. Below 300s most cycles reuse the cached list without calling it at all; at the default of 300s it is
+refreshed in nearly every cycle. Either way the first reason stands on its own. That claim was written here once and
+was wrong.
+Read the check for exactly what it tests, and no more. It does NOT say that a cycle failing the equality had a sibling
+success. It is one of TWO post-loop guards, and the other one is what closed the gap this paragraph used to describe as
+open. `cycle_unaccepted_devices` counts the devices whose locate request was never accepted, and the sum guard
+(`unaccepted + rejected == len(devices)`, with at least one unaccepted) surfaces a cycle in which no device's request
+got through. The two are kept apart so the reported message names the condition: a deleted tracker is a configuration
+change, a cycle in which no request was accepted is an outage.
+That difference is NOT flow position, and writing it that way would be measurably wrong. `location_request.py`
+re-raises the non-credential 4xx from the same `try` that produces the 5xx and the 429, all of them BEFORE the
+`Location request accepted` line, so neither kind reached the accept point. The difference is what the outcome
+says: a rejection carries the SERVER'S answer ABOUT THAT DEVICE -- it was asked, and it answered -- while a
+non-accepted request carries no answer FROM THE SERVER about that device. (That is not the forbidden "about the
+device versus not about the device" compression below: it is about who spoke, not about whom the failure concerns.)
+Say it that way and nothing more.
+Three compressions are wrong and all three have been written here before. NOT "the question never arrived": for the
+429 and the 5xx it did arrive and the server did answer, only about ITSELF -- one refusing to serve, the other
+reporting its own failure -- while `no_fcm_token` and the failed registration never left this integration. What the
+seven stages share is the ACCEPT POINT, not the wire: none of them got past `Location request accepted`, which is why
+the class is named for acceptance and not for delivery. Writing it as "never reached the server" invites a later
+handler to assume pre-dispatch semantics that two of the stages do not have.
+NOT "permanent versus transient": a later paragraph measures where that breaks (`no_fcm_token`), and an earlier
+revision of THIS sentence asserted the compression while that paragraph already forbade it. NOT "about the device versus not about the device" either: `no_fcm_token` is
+non-acceptance and IS device-specific, it is just not the server saying so. What the two share is only that this device
+contributed no evidence.
+What an empty sibling proves is narrower than it looks, and the guard is built so that it never has to prove much. The
+transport failures that used to flatten into `{}` -- the 5xx, the 429, the `aiohttp.ClientError`, the generic Nova
+failure -- now raise `LocationRequestNotAcceptedError`. FOUR pre-accept failures still arrive as an empty dict,
+because they are raised BEFORE the outer handler that would convert them: an unregistered FCM receiver provider
+(`RuntimeError`), a provider that returns `None` (`RuntimeError`), a missing token cache
+(`MissingTokenCacheError`), and a failure while binding the lazily imported decrypt / eid-info modules (`ImportError` /
+`AttributeError`), whose binding sits ABOVE the outer `try` even though the same import inside the FCM callback is
+guarded. Count the FAILURE MODES above that `try`, not the clauses of this sentence and not the `raise` statements
+either: an earlier revision grouped the two provider failures into one clause, wrote "three", and then said "all four"
+two lines later. Three of the four are an explicit `raise` (the two provider guards and the token cache); the fourth is
+implicit, raised by the module bindings themselves. A fourth explicit `raise` does sit above that `try` -- the `Cache
+accessors could not be initialized` guard -- and is deliberately NOT one of the four: both branches preceding it
+assign the accessors when they are unset, so it is defensive and constructively unreachable. Counting `raise`
+statements therefore yields four with the WRONG membership, which is why the unit of the count is named here. This
+number is prose only: unlike the extent counts guarded by
+`tests/test_nova_request.py::TestTheDocumentedExtentStaysTrue`, no AST test derives it, so it is on whoever adds a
+pre-accept failure to come back here and to the enumeration at the post-loop guard in `coordinator/polling.py` that
+this paragraph restates. `api.py` flattens all four, and for the first it does so deliberately, as a
+documented cold-boot race that retries on the next cycle. An empty dict is therefore WEAK
+evidence of acceptance, never proof, and the sum guard is conservative for exactly that reason: an unrecognised failure
+makes it stay silent, never fire wrongly.
+Do not sharpen the rejection/non-acceptance distinction into "permanent versus transient" either. It holds for the
+common cases and breaks on the `no_fcm_token` stage, whose source returns `None` for a canonic id the receiver does not
+know -- device-specific and not transient. What the two counts share is only "this device contributed no evidence".
+This is a regression against the pre-change behaviour, named here rather than left to be discovered: before the
+status-based classification the mixed cycle DID surface, because the 4xx took the transient-auth branch and set
+`last_exception` there -- the same branch that fed the counter behind the false sign-in prompt. The signal was a
+side effect of the misclassification, not a contract, and it cannot be kept without keeping the defect. Buying it
+back by gating the guard on positive success does not work at this layer either, and the reason is mechanical rather
+than a forecast about accounts. The only positive marker on the REQUEST path is `_any_device_got_data`; the
+neighbouring `cycle_had_successful_decrypt` is a positive proof as well, but about the shared key, and both are False
+for either kind of empty result. `_any_device_got_data` records that a device COMMITTED data, not that its request
+was accepted. Gating on it turns `test_a_rejected_device_does_not_make_every_tracker_unavailable` red, because
+the sibling in that test returns exactly `{}` -- the stricter guard withdraws the very fix that test was written for.
+One rejection plus one empty sibling would have to stay silent for that test and surface for the mixed-failure one,
+from the same observable state. That is not a judgement call to be argued either way; it is an ambiguity, and only the
+layer that produced the empty result can resolve it.
+What the earlier wording got right must not be thrown out with its wrong quantifier: an account with one deleted
+tracker and otherwise idle BLE tags WOULD go unavailable on every cycle under a stricter gate. That was never true of
+"every healthy BLE-only account" -- the guard is conjunctive with a rejection, so an account without one is untouched
+-- but it is exactly true of that one shape, and it is the concrete price of tightening here.
+Where the resolution belongs was measured before it was built, and the measurement still governs how it may be
+changed. `location_request.py` logs `Location request accepted` once the RPC is through, and the `return []` paths
+reachable only BEFORE that log (no FCM token, FCM registration failure, 429, 5xx, `aiohttp.ClientError`, the generic
+guard around the Nova request) are failures. They now raise `LocationRequestNotAcceptedError` instead. The split is
+read off the `request_accepted` flag set AT the log line, NEVER off a position in the file, and that is not a style
+preference: the outer surfacing handler wraps the WHOLE body, so its own `return []` sits after the log while the
+exceptions it catches come from either side of it. Not every empty result after the log is benign either -- the
+unexpected-device branch logs a WARNING and returns empty -- and those were deliberately left alone, because the line
+drawn here is `accepted` against `not accepted`, not `succeeded` against `failed`.
+Note where the empty dict actually comes from, and note what is NOT in that list. `location_request` catches the 5xx
+and the 429 itself, so `api.py`'s handlers for those never run on the locate path. The protobuf decode failure and the
+Nova logic error do not belong in the same sentence, measured: WITHIN `location_request.py`, the only call of
+`parse_device_update_protobuf` sits in the FCM callback, whose own `except Exception` sets `ctx.data = []` after the
+accept line, and no `NovaLogicError` is raised anywhere in the tree. The scope matters and was wrong here once: that
+decoder has further callers in `Auth/fcm_receiver_ha.py` and a `__main__` self-check in `decrypt_locations.py`, none
+of them on the locate request, so the unscoped claim reads as a tree-wide statement and is false as one. On the
+locate path the dict is produced by the no-location fallthrough instead, which is why an intervention confined to
+`api.py` would have been inert: the outcome had to be carried ACROSS the `location_request.py` boundary, not
+reconstructed downstream once the empty collection had flattened it.
+Note what the mixed cycle is NOT: silent everywhere. The rejection still sets `cycle_failed`, so `last_poll_result`
+reports `failed` and the diagnostic binary sensor shows it; only entity availability is left alone.
+Eight tests pin this: `test_a_rejected_device_does_not_make_every_tracker_unavailable`,
+`test_a_rejected_device_still_marks_the_poll_result_failed`,
+`test_a_rejected_device_does_not_hide_a_later_credential_failure`,
+`test_a_cycle_where_every_device_is_rejected_still_reports_an_error`,
+`test_a_cycle_of_only_empty_results_still_reports_success`,
+`test_a_mixed_cycle_of_rejection_and_empty_siblings_stays_silent`,
+`test_a_cycle_where_no_request_was_accepted_reports_an_error` and
+`test_a_mixed_cycle_of_rejection_and_unaccepted_siblings_now_surfaces`.
+What that success path does NOW, because this paragraph used to say it was still broken and must not be read that way
+any more: the reset is bound to a positive proof instead of to the absence of an exception
+(`PLAN_GFMY_AUTH_RESET_POSITIVE_PROOF`). The proof differs per path and each one is named: in the poll cycle a location
+WITH content, in the manual locate a record that survives the empty guard, and for the transient-auth counter a
+a poll cycle that rejected nothing while at least one request was accepted. A successful
+`async_get_basic_device_list` proves the ACCOUNT token -- it is the strongest source in the tree, because it has no
+non-throwing error exit and an expired login raises before it can reach the reset -- and it clears the account auth
+state, but it deliberately does NOT clear the counter; the paragraph after next says why. On the poll path a location
+WITH content clears the counter at its own site as well, so the end-of-cycle rule is the everyday source, not the only
+one. An empty result clears nothing at all any
+more AT THE DEVICE SITE: not the idle BLE tag, not the four pre-accept failures named above. Read that as the narrow
+statement it is. A cycle in which nothing was rejected AND at least one request was not refused clears the count itself, cycle-wide,
+so an idle tag can no longer wipe the rejection a sibling booked in the same pass. The price was measured and accepted with the change, and it is bounded:
+an auth error already on screen is now cleared by the next device-list refresh instead of by the next poll of any
+kind. `DEVICE_LIST_POLL_INTERVAL` is a fixed 300 seconds while the poll interval is an option between 60 and 3600
+seconds (default 300), so at the default both run on the same cadence and at the shortest setting the wait grows to at
+most five poll cycles.
+Why the counter is NOT reset from the device-list refresh, written down because two earlier revisions did reset it
+there and each produced its own failure. Revision one cleared it unconditionally: the refresh runs inside the same
+`_async_update_data` and BEFORE the poll cycle is scheduled, so at the default cadence the count was zeroed
+immediately before every attempt, a tracker whose action RPC kept rejecting could only ever climb back to 1, and
+`_MAX_TRANSIENT_AUTH_FAILURES` was never reached. Revision two guarded that with a pending marker released by a clean
+poll cycle. That removed the dependency on how the two cadences line up, but it left the COUNT on the foreign clock
+and the remaining error merely changed sign: with a 60 s poll interval up to five cycles run without a refresh, so
+three rejections at minutes 0, 2 and 4 -- each separated by a clean cycle -- accumulated to the threshold although they
+were never consecutive. Both revisions share one root cause: the counter was incremented on one clock and zeroed on
+another, and the two are independently configurable, so every ratio yields one of the two errors.
+The verdict is a CYCLE verdict, and both halves of that word are load-bearing. The streak is raised at most once per
+cycle, after every device has been asked, and only when the cycle held no location WITH content. Two measured reasons:
+incrementing per device made two broken trackers worth two cycles, so the threshold fell after two failing cycles
+instead of three and the number in the user-facing message was not a cycle count; and judging inside the loop returned
+from the cycle immediately, so a sibling that would have answered with content was never asked and the same responses
+gave opposite verdicts depending on device order. Both are pinned:
+`test_two_rejecting_devices_count_as_one_failing_cycle` and
+`test_the_reauth_verdict_does_not_depend_on_device_order`.
+The reset therefore sits where the counting happens, and it asks for two things. A poll cycle zeroes the count and
+the stored cause when it booked NO rejection and at least one of its requests was not refused -- a location with
+content, or an empty result, which is the FCM wait returning without raising. The second half is not decoration: a
+cycle in which every device timed out, hit a 5xx or was told the request was not accepted carries no information at
+all, and clearing a rejection budget on that would be the same fault one layer along, absence of evidence used as
+evidence. A pass that finds no pollable device does the same, but only while the account HAS devices, none of them
+is enabled and no poll cycle is still in flight, measured on the pre-cooldown list: without that clearing, a budget
+would stand for as long as every tracker stays disabled and a tracker re-enabled weeks later would inherit it into a
+premature reauth. The in-flight condition is a deferral and not a suppression: the poll cycle is fire-and-forget, so a
+refresh can reach this branch while an earlier cycle is still asking its devices, and clearing there would turn a
+standing 2 into a 1 the moment that cycle books its rejection -- with no further cycle able to run, that stale 1 would
+outlive the outage it came from. The next refresh after the cycle retires clears the final count instead. Pinned by
+`test_a_running_cycle_blocks_the_no_pollable_device_reset`. An EMPTY device
+list is expressly not that case -- the two-pass quorum lets a backend hiccup through as an accepted empty list, and an
+outage clears nothing. What the list refresh proves is the ACCOUNT token, and
+only that; it says nothing about the action RPC accepting the same token again, which is what the counter counts.
+A one-off hiccup still heals on the next clean cycle. Suppressing every reset was rejected for the reason the
+device-list reset was introduced in the first place: it would strand any counter a single hiccup ever raised. A
+genuinely expired sign-in does not depend on the counter anyway -- `async_get_basic_device_list` raises
+`ConfigEntryAuthFailed` and the reauth flow starts from there.
+The limit, measured rather than reasoned about, in both directions. A PERSISTENT rejection escalates: with a broken
+tracker next to an idle one the threshold is reached on cycle three, because every cycle books. An INTERMITTENT
+rejection does not escalate when the cycles in between carried information -- 403, empty, 403, empty, 403 measures
+1, 0, 1, 0, 1 and raises no reauth, at any cadence, because the clean cycle zeroes the count on the same clock that
+raised it. It DOES still escalate when the cycles in between carried none: on a single-device account 403, timeout,
+403, timeout, 403 measures 1, 1, 2, 2, 3 and does reauth, because a cycle of pure outage neither books nor breaks.
+"Consecutive" is therefore counted over cycles that carried information, and that reading is a deliberate trade: the
+alternative lets an outage clear a budget, which is the very fault this whole sequence of changes removes. The alternative -- hanging the reset on a positive proof, a location WITH content --
+was rejected: such a location already clears the counter outright at its own site, so the rule would add nothing there
+and would leave a single hiccup standing indefinitely in an all-BLE fleet.
+`test_the_production_order_still_reaches_the_reauth_threshold` drives the real `_async_update_data` ->
+`_async_start_poll_cycle` sequence for three cycles and pins the escalation.
+`test_a_clean_cycle_between_rejections_breaks_the_streak` pins the opposite case over five cycles without a single
+refresh, `test_a_cycle_with_no_pollable_device_clears_the_stale_count` pins the stranded-budget case,
+`test_an_empty_device_list_does_not_clear_the_count` pins that an outage is not that case,
+`test_two_refreshes_between_two_polls_do_not_clear_the_counter` pins that no number of refreshes clears the count, and
+`test_a_clean_cycle_clears_the_counter_without_any_refresh` pins that the cycle alone suffices, so the fix cannot be
+tightened into a sticky suppression.
+The withdrawal reaches a THIRD field, and naming it apart from the other two is the point: the count, the stored
+cause and the ACCOUNT-WIDE report are three things, not one. The rejection branch parks its error in
+`last_exception`, the cycle's `finally` hands that to `async_set_update_error`, and `GoogleFindMyEntity.available`
+follows the coordinator's `last_update_success` -- so a mixed cycle marked EVERY tracker unavailable next to the
+sibling that had just answered WITH content. Accepting that content as proof for the counter and rejecting it for
+availability would be two verdicts out of one cycle. The report is therefore withdrawn as well, bound to the
+IDENTITY of the rejection this cycle booked: a timeout or a stale owner key that reached the slot first stays,
+because one device answering says nothing about a device that never answered at all. A failure that arrives LATER
+survives too, but by a different route: it never reaches `last_exception` at all, because the rejection is sitting
+there, so it goes into the second slot `independent_error` and the withdrawal hands the place over to it. Both
+directions are one rule, and neither is "first failure wins" -- see the fuller statement further up in this file.
+`test_the_reauth_verdict_does_not_depend_on_device_order` asserts the withdrawal,
+`test_content_withdraws_only_the_rejection_not_a_timeout` and
+`test_a_later_failure_survives_the_rejection_it_had_to_queue_behind` assert its two limits, and
+`test_without_content_the_rejection_keeps_the_report_it_booked` pins that the handover happens only when the
+withdrawal really fires. `cycle_failed` is kept, because the
+cycle really did fail to poll every device and the diagnostic attribute has to say so -- the same split the
+non-credential 4xx branch already states for its own case.
+What this does NOT change, named because the reasoning above invites the opposite reading: `_set_auth_state(failed=
+False)` on that same success path stays UNCONDITIONAL. The account token is exactly what that state reports, and the
+list proves it. The consequence is real and accepted: after an escalation raised from the action RPC, the next refresh
+clears the repairs issue while the reauth flow it started stays open in the UI. Two channels, one of which is
+account-scoped and now correct; binding the auth state to the marker as well would delay every legitimate recovery by a
+poll cycle for a display-only gain. Three tests pin the new state so it cannot drift back:
+`test_an_empty_return_proves_nothing_about_the_credentials` carries the inverted assertion together with the history of
+the characterisation it replaces, `test_an_unaccepted_request_no_longer_clears_the_counter` is its contract pair for the
+requests that no longer reach the path at all, and `test_a_non_credential_4xx_location_is_passed_through` pins the seam
+that keeps a rejection out of it.
+What is NOT fixed, stated so the rule is not mistaken for a solved problem: `nova_request.py` still raises a type named
+"auth" for all of them, so a new handler that reads the type repeats the defect, and this paragraph is the only thing
+standing in its way. Giving the non-credential case its own exception class is the open follow-up; it needs an
+exhaustiveness test over `NovaError.__subclasses__()` first. Measured over the AST: ten `try` blocks catch
+`NovaAuthError`. Eight carry a broad `except Exception` in the same block and would swallow a new class under a name that
+hides the status; the two sound-request handlers catch it in a tuple with no broad handler, so a new class would
+propagate uncaught there instead. Two opposite failure modes in one change. Narrowing a handler is a behaviour change that needs its own regression test, not a
+drive-by edit; do not assume a green suite proves the rest of the tree already follows this rule.
+Every count in the two paragraphs above (six call sites in four files, ten `try` blocks, eight of them with a broad
+handler) is enforced by `tests/test_nova_request.py::TestTheDocumentedExtentStaysTrue`, which derives them from the AST
+rather than from grep, following the rule `tests/AGENTS.md` states for shared tuples. Prose that carries a number and
+calls itself "the only thing standing in its way" must not be the only copy of that number: change the extent and this
+paragraph in the same commit, and let the test tell you when one of them went stale.
+That class has since been given two further duties, because the same shape kept recurring. It derives the guard count
+stated in `LocationRequestNotAcceptedError`'s docstring, and it resolves the test names cited in every `AGENTS.md`
+under this component against the test tree, class names included. The name half is only PART new, and saying otherwise
+would repeat the defect: `TestTheDocumentedRejectionGuardStaysTrue` has always read the "Eight tests pin this:"
+sentence above and checked both its number and its names. What was loose until now is the rest -- the second list
+("Three tests pin the current state"), one-off citations outside any list, the class names this file leans on, and the
+other contracts under this component. A name may therefore not be written into any of them before the test exists.
+Citations of a FILE (`tests/foo.py`) stay unchecked by design, so renaming a test module still dangles silently.
+
+### Location request clock (`poll_age_s`)
+
+Every site that awaits `api.async_get_device_location` for a locate wraps the await in `stamp_on_dispatch`
+(`coordinator/helpers/locate_clock.py`). The stamp is written by the transport, not by the send site:
+`NovaApi/nova_request.py` calls the observer of the current context immediately before each `session.post`. A new
+send site that skips the wrapper leaves its requests out of `poll_age_s`. Never stamp before the await: a reader
+logs the value at once, so a stamp for an attempt that later stops in its push or token phase cannot be taken back.
+`test_dispatch_observer_fires_once_per_post` counts observer calls against POSTs, and
+`test_reader_sees_no_stamp_while_the_attempt_is_in_its_push_phase` pins the second rule.
+
+### Map View reminders
+
+* Decide whether Map View is on only through `_is_map_view_enabled_for_entry` (in `map_view.py`; `__init__.py` reaches it lazily through `_is_map_view_enabled_for_entry_fn`). Registration, the device-URL refresh, the refresh service and every view must agree on the option and its default. Code that handles the stored options as data reads and writes the value without deciding anything: the flows in `config_flow.py` (prefill, carry over and save their forms), the options migrations and `_effective_config` in `__init__.py`, which go through `OPTION_KEYS`, and the diagnostics export. That is not a decision about Map View.
+* Values that arrive through a public route (`requires_auth = False`, for example a device id from the URL) go into log messages with `%r`, never `%s`, so a CR, LF, U+2028 or NEL in the value cannot start a forged log line (CWE-117).
+* Share tokens are compared only through `_token_matches`, which runs `hmac.compare_digest` on UTF-8 bytes against every accepted token; `_resolve_entry_by_token` likewise compares against every entry before it returns. Never compare a token with `==`, `in` or an early `return`.
+
+### Import deferral reminder
+
+Heavyweight runtime dependencies (for example, browser drivers such as `undetected_chromedriver`) must be imported lazily inside
+the helpers that use them. Avoid module-level imports that execute expensive discovery logic during Home Assistant startup—wrap
+the import in a small getter and call it only from the executor-backed runtime path.
+
+When adding a lazy import helper, **keep the corresponding `import_module` (or other loader) imported in the module** so static
+analysis tools like `ruff` retain full visibility into the call site. Dropping the import and relying solely on dynamic
+resolution causes undefined-name lint failures the next time the file is checked.
+
+### Network Status Codes & Privacy Mapping
+
+Use the proto/network label mapping below when interpreting report provenance or introducing new UI strings so contributor
+privacy semantics remain aligned with Google's contribution settings.
+
+| Proto Enum | Integration Label | Real-world Meaning |
+| --- | --- | --- |
+| `Status.CROWDSOURCED = 2` | `'crowdsourced'` | Location report from a finder contributing with network in **all areas** ("Contribution Settings: With network in all areas"). |
+| `Status.AGGREGATED = 3` | `'aggregated'` | Location report from a finder contributing with network in **high-traffic areas only** ("Contribution Settings: With network in high-traffic areas only"). |
+| `EncryptedReport.isOwnReport = true` or `Status.LAST_KNOWN = 1` | `'owner'` | Owner-sourced location report from the device itself. |

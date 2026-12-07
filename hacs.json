@@ -1,0 +1,8 @@
+{
+  "name": "Google Find My Device",
+  "homeassistant": "2025.9.1",
+  "content_in_root": false,
+  "zip_release": true,
+  "filename": "googlefindmy.zip",
+  "render_readme": true
+}

@@ -1,0 +1,985 @@
+{
+  "device": {
+    "google_find_hub_service": {
+      "name": "Google Find Hub-service"
+    }
+  },
+  "config": {
+    "step": {
+      "user": {
+        "title": "Google Find My Device – Aanmelding",
+        "description": "Kies hoe je je wilt aanmelden. GoogleFindMyTools secrets.json past als je dat bestand al hebt of GoogleFindMyTools zelf met Chrome op een computer kunt uitvoeren.",
+        "data": {
+          "auth_method": "Aanmeldingsmethode"
+        }
+      },
+      "found_local_bundle": {
+        "title": "Bestaande inloggegevens gevonden",
+        "description": "Er staat al een bestand met inloggegevens voor {email} op dit systeem:\n\n`{bundle_path}` (laatst geschreven {bundle_age} geleden)\n\nImporteer het nu om de installatie af te ronden zonder opnieuw bij Google aan te melden.",
+        "data": {
+          "use_found_bundle": "Gevonden inloggegevens importeren"
+        },
+        "data_description": {
+          "use_found_bundle": "Laat dit aan staan om het bestand hierboven te importeren. Zet het uit om zelf een aanmeldmethode te kiezen."
+        }
+      },
+      "discovery_confirm": {
+        "title": "Inloggegevens voor Google Find My Device gevonden",
+        "description": "Er zijn inloggegevens gevonden voor {email}.\n\nGa verder om ze in Home Assistant te gebruiken. Is het account al ingesteld, dan wordt het je eerst gevraagd voordat er iets wordt vervangen."
+      },
+      "discovery_overwrite": {
+        "title": "Opgeslagen inloggegevens vervangen?",
+        "description": "{email} is al ingesteld in Home Assistant en er is zojuist een nieuw bestand met inloggegevens gevonden.\n\nBij vervangen worden de nieuwe inloggegevens naar het bestaande item geschreven en wordt het opnieuw geladen. Als je weigert, blijft het item precies zoals het is.",
+        "data": {
+          "overwrite_credentials": "Opgeslagen inloggegevens vervangen"
+        },
+        "data_description": {
+          "overwrite_credentials": "Laat dit aan staan als je je zojuist opnieuw hebt aangemeld. Zet het uit om de inloggegevens te behouden die Home Assistant nu gebruikt."
+        }
+      },
+      "secrets_json": {
+        "title": "GoogleFindMyTools secrets.json",
+        "description": "Voer GoogleFindMyTools (Chrome) uit om authenticatietokens te genereren en plak vervolgens de volledige inhoud van het Auth/secrets.json-bestand hieronder.",
+        "data": {
+          "secrets_json": "Inhoud van secrets.json-bestand"
+        }
+      },
+      "device_selection": {
+        "title": "Polling-instellingen",
+        "description": "Nieuw ontdekte apparaten verschijnen uitgeschakeld en kunnen worden ingeschakeld in de apparaatinstellingen. Configureer hier de algemene pollingparameters:\n• Locatie-pollinginterval: Hoe vaak een nieuwe pollingcyclus wordt gestart (60–3600 seconden)\n• Apparaat-pollingvertraging: Vertraging tussen het pollen van individuele apparaten binnen een cyclus (1–60 seconden)\n\nGoogle Home-filter: Standaard ingeschakeld met trefwoorden nest/google/home/mini/hub/display/chromecast/speaker. Voor Google/Nest/Chromecast-detecties worden de coördinaten van de Thuiszone ingevuld en worden herhaalde \"thuis\"-meldingen 15 minuten lang onderdrukt. Pas de trefwoorden hier aan als je apparaten andere namen gebruiken.",
+        "data": {
+          "location_poll_interval": "Locatie-pollinginterval (s)",
+          "device_poll_delay": "Apparaat-pollingvertraging (s)",
+          "google_home_filter_enabled": "Google Home-apparaten filteren",
+          "google_home_filter_keywords": "Filtertrefwoorden (kommagescheiden)",
+          "enable_stats_entities": "Statistiekentiteiten aanmaken",
+          "map_view_token_expiration": "Kaartweergave-tokenverloopdatum inschakelen",
+          "map_view_enabled": "Kaartweergave inschakelen"
+        }
+      },
+      "select_hub_for_visibility": {
+        "title": "Hub selecteren",
+        "description": "Kies welke Google Find My-hub je wilt beheren voordat je het dialoogvenster voor apparaatzichtbaarheid opent.",
+        "data": {
+          "hub": "Hub"
+        }
+      },
+      "reconfigure": {
+        "title": "Google Find My Device opnieuw configureren",
+        "description": "Controleer de huidige configuratie voor **{email}**. Ga verder om inloggegevens bij te werken of pollingopties aan te passen."
+      },
+      "reauth_confirm": {
+        "title": "Opnieuw authenticeren",
+        "description": "Je inloggegevens voor **{email}** lijken ongeldig of verlopen te zijn. Geef hieronder nieuwe inloggegevens op.\n\nPlak de volledige inhoud van een nieuwe **secrets.json** (gegenereerd door GoogleFindMyTools uit te voeren).\n\nLet op: het account-e-mailadres ligt vast voor deze herauthenticatie; om een ander account te gebruiken, verwijder je de integratie en voeg je deze opnieuw toe.",
+        "data": {
+          "secrets_json": "Nieuwe secrets.json (volledige inhoud)"
+        },
+        "data_description": {}
+      },
+      "migrate_complete": {
+        "title": "Migratie voltooid",
+        "description": "Google Find My Device voor **{email}** is gemigreerd naar de nieuwe functiegroepstructuur. Controleer je apparaten en herlaad de integratie als entiteiten offline blijven."
+      }
+    },
+    "error": {
+      "auth_failed": "Authenticatie mislukt. Probeer het opnieuw.",
+      "invalid_auth": "Ongeldige authenticatie. Geef een nieuwe token op en/of meld je opnieuw aan.",
+      "invalid_token": "Ongeldige token/e-mail opgegeven of verplichte velden ontbreken.",
+      "invalid_json": "Ongeldig JSON-formaat in secrets.json-inhoud.",
+      "keys_missing": "secrets.json bevat geen versleutelingssleutel (shared_key); locaties kunnen niet worden ontsleuteld. Genereer het opnieuw met volledige sleutelophaling: de meegeleverde CLI (main.py) haalt beide sleutels automatisch op, of selecteer in GoogleFindMyTools een apparaat om te lokaliseren vóór het exporteren.",
+      "no_devices": "Geen apparaten gevonden. Zorg ervoor dat Vind mijn apparaat is ingeschakeld in je Google-account.",
+      "cannot_connect": "Kan geen verbinding maken met de Google API. Dit kan tijdelijk zijn – probeer het later opnieuw.",
+      "dependency_not_ready": "Vereiste integratie-afhankelijkheden ontbreken. Installeer de Google Find My Device-vereisten en herstart Home Assistant.",
+      "import_failed": "Kan de authenticatiehelper niet importeren. Installeer de Google Find My Device-vereisten (Selenium + Chrome-driver) en probeer het opnieuw.",
+      "choose_one": "Geef precies één inlogmethode op.",
+      "required": "Dit veld is verplicht.",
+      "unknown": "Er is een onverwachte fout opgetreden.",
+      "email_mismatch": "De opgegeven inloggegevens behoren tot een ander Google-account. Om dat account toe te voegen, maak een nieuwe integratie aan; herauthenticatie kan het account voor dit item niet wijzigen."
+    },
+    "abort": {
+      "already_configured": "Google Find My Device is al geconfigureerd.",
+      "credentials_updated": "De opgeslagen inloggegevens voor dit account zijn vervangen door de gevonden gegevens.",
+      "credentials_kept": "De opgeslagen inloggegevens zijn behouden. Er is niets gewijzigd.",
+      "cannot_connect": "Kan geen verbinding maken met Google Find My Device.",
+      "dependency_not_ready": "Google Find My Device-afhankelijkheden zijn niet geïnstalleerd. Installeer de vereisten en probeer het opnieuw.",
+      "invalid_discovery_info": "De discovery-payload was ongeldig. Controleer de inloggegevens en probeer het opnieuw.",
+      "keys_missing": "secrets.json bevat geen versleutelingssleutel (shared_key); locaties kunnen niet worden ontsleuteld. Genereer het opnieuw met volledige sleutelophaling: de meegeleverde CLI (main.py) haalt beide sleutels automatisch op, of selecteer in GoogleFindMyTools een apparaat om te lokaliseren vóór het exporteren.",
+      "reauth_successful": "Herauthenticatie geslaagd.",
+      "migration_successful": "Migratie voltooid.",
+      "migration_failed": "Migratie mislukt. Verwijder de integratie en voeg deze opnieuw toe.",
+      "reconfigure_successful": "Herconfiguratie geslaagd.",
+      "no_hubs_configured": "Er zijn nog geen Google Find My-hubs geconfigureerd."
+    },
+    "progress": {
+      "discovery_secrets_new": "Auth/secrets.json gedetecteerd voor {email}",
+      "discovery_secrets_update": "Nieuwe inloggegevens gedetecteerd voor {email}"
+    }
+  },
+  "config_subentries": {
+    "hub": {
+      "title": "Google Find My Device Hub",
+      "entry_type": "Hub-functiegroep",
+      "initiate_flow": {
+        "user": "Hub-functiegroep toevoegen"
+      },
+      "step": {
+        "user": {
+          "title": "Hub-functiegroep toevoegen",
+          "description": "Maak of vernieuw de hub-functiegroep zodat Home Assistant gedeelde services voor deze integratie kan beschikbaar stellen."
+        },
+        "reconfigure": {
+          "title": "Hub-functiegroep bijwerken",
+          "description": "Vernieuw de hub-functiegroep om ervoor te zorgen dat de nieuwste functieset beschikbaar is."
+        }
+      },
+      "abort": {},
+      "error": {}
+    },
+    "service": {
+      "title": "Google Find Hub-service",
+      "entry_type": "Service-functiegroep",
+      "initiate_flow": {
+        "user": "Service-functiegroep toevoegen"
+      },
+      "step": {
+        "user": {
+          "title": "Service-functiegroep toevoegen",
+          "description": "Voorzie de service-functiegroep zodat Home Assistant diagnostiek en hulpservices voor dit account kan beschikbaar stellen."
+        },
+        "reconfigure": {
+          "title": "Service-functiegroep bijwerken",
+          "description": "Vernieuw de service-functiegroep om diagnostiek en hulpservices te synchroniseren met de nieuwste configuratie."
+        }
+      },
+      "abort": {},
+      "error": {}
+    },
+    "core_tracking": {
+      "title": "Google Find My-apparaten",
+      "entry_type": "Apparaat-functiegroep",
+      "initiate_flow": {
+        "user": "Apparaat-functiegroep toevoegen"
+      },
+      "step": {
+        "user": {
+          "title": "Apparaat-functiegroep toevoegen",
+          "description": "Maak de apparaat-functiegroep aan om Google Find My-trackers te beheren die voor dit account zijn ontdekt."
+        },
+        "reconfigure": {
+          "title": "Apparaat-functiegroep bijwerken",
+          "description": "Werk de apparaat-functiegroep bij om trackerzichtbaarheid en metadata te vernieuwen."
+        }
+      },
+      "abort": {},
+      "error": {}
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Configuratie",
+        "description": "Wat wil je configureren?",
+        "menu_options": {
+          "credentials": "Inloggegevens bijwerken",
+          "settings": "Instellingen wijzigen",
+          "visibility": "Apparaatzichtbaarheid",
+          "semantic_locations": "Semantische locaties",
+          "repairs": "Subentry-reparaties"
+        }
+      },
+      "semantic_locations_menu": {
+        "title": "Semantische locaties",
+        "description": "Beheer semantische locatie-overschrijvingen. Bestaande toewijzingen:\n{semantic_locations}",
+        "menu_options": {
+          "semantic_locations_add": "Semantische locatie toevoegen",
+          "semantic_location_edit": "Semantische locatie bewerken",
+          "semantic_locations_delete": "Semantische locatie verwijderen"
+        }
+      },
+      "semantic_locations": {
+        "title": "Semantische locaties",
+        "description": "Beheer semantische locatie-overschrijvingen. Bestaande toewijzingen:\n{semantic_locations}",
+        "menu_options": {
+          "semantic_locations_add": "Semantische locatie toevoegen",
+          "semantic_locations_edit": "Semantische locatie bewerken",
+          "semantic_locations_delete": "Semantische locatie verwijderen"
+        }
+      },
+      "semantic_locations_add": {
+        "title": "Semantische locatie toevoegen",
+        "description": "Definieer een semantische locatie-overschrijving met coördinaten en nauwkeurigheid.",
+        "data": {
+          "semantic_name": "Semantische naam",
+          "latitude": "Breedtegraad",
+          "longitude": "Lengtegraad",
+          "accuracy": "Detectieradius (m)"
+        },
+        "data_description": {
+          "accuracy": "Schat het verbindingsbereik van het apparaat (bijv. 15-20 m voor Bluetooth)."
+        }
+      },
+      "semantic_locations_edit": {
+        "title": "Semantische locatie kiezen",
+        "description": "Selecteer een semantische locatie om te bewerken.",
+        "data": {
+          "semantic_location": "Semantische locatie"
+        }
+      },
+      "semantic_location_edit": {
+        "title": "Semantische locatie bewerken",
+        "description": "Werk coördinaten en nauwkeurigheid bij voor de geselecteerde semantische locatie.",
+        "data": {
+          "semantic_name": "Semantische naam",
+          "latitude": "Breedtegraad",
+          "longitude": "Lengtegraad",
+          "accuracy": "Detectieradius (m)"
+        },
+        "data_description": {
+          "accuracy": "Schat het verbindingsbereik van het apparaat (bijv. 15-20 m voor Bluetooth)."
+        }
+      },
+      "semantic_locations_edit_form": {
+        "title": "Semantische locatie bewerken",
+        "description": "Werk coördinaten en nauwkeurigheid bij voor de geselecteerde semantische locatie.",
+        "data": {
+          "semantic_name": "Semantische naam",
+          "latitude": "Breedtegraad",
+          "longitude": "Lengtegraad",
+          "accuracy": "Detectieradius (m)"
+        },
+        "data_description": {
+          "accuracy": "Schat het verbindingsbereik van het apparaat (bijv. 15-20 m voor Bluetooth)."
+        }
+      },
+      "semantic_locations_delete": {
+        "title": "Semantische locaties verwijderen",
+        "description": "Selecteer semantische locaties om te verwijderen.",
+        "data": {
+          "semantic_locations": "Semantische locaties"
+        }
+      },
+      "credentials": {
+        "title": "Inloggegevens bijwerken (optioneel)",
+        "description": "Werk je inloggegevens bij. Bestaande waarden worden om veiligheidsredenen niet getoond.\n\nPlak de volledige inhoud van een nieuwe **secrets.json** (gegenereerd door GoogleFindMyTools uit te voeren).\n\nZodra je verzendt, worden de inloggegevens gevalideerd en opgeslagen; de integratie wordt opnieuw geladen zonder je entiteitsnamen te wijzigen.",
+        "data": {
+          "new_secrets_json": "Nieuwe secrets.json (volledige inhoud)"
+        }
+      },
+      "settings": {
+        "title": "Opties",
+        "description": "Locatie-instellingen aanpassen:\n• Locatie-pollinginterval: Hoe vaak locaties worden gepolld (60–3600 seconden)\n• Apparaat-pollingvertraging: Vertraging tussen apparaat-polls (1–60 seconden)\n• Verouderingsdrempel: Na deze tijd zonder updates wordt de trackerstatus onbekend\n\nGoogle Home-filter:\n• Schakel in om detecties van Google Home-apparaten te koppelen aan de Thuiszone\n• Trefwoorden ondersteunen gedeeltelijke overeenkomsten (kommagescheiden)\n• Voorbeeld: \"nest\" komt overeen met \"Keuken Nest Mini\"",
+        "data": {
+          "location_poll_interval": "Locatie-pollinginterval (s)",
+          "device_poll_delay": "Apparaat-pollingvertraging (s)",
+          "stale_threshold": "Verouderingsdrempel (s)",
+          "show_location_age": "Locatie-leeftijd attribuut weergeven",
+          "speed_gate_enabled": "Onmogelijke locatiesprongen weigeren",
+          "roundtrip_confirm_enabled": "Legitieme retourritten herstellen",
+          "accuracy_gate_enabled": "Onnauwkeurige locatie negeren die een betere zou verdringen",
+          "google_home_filter_enabled": "Google Home-apparaten filteren",
+          "google_home_filter_keywords": "Filtertrefwoorden (kommagescheiden)",
+          "enable_stats_entities": "Statistiekentiteiten aanmaken",
+          "delete_caches_on_remove": "Caches verwijderen bij verwijderen item",
+          "map_view_token_expiration": "Kaartweergave-tokenverloopdatum inschakelen",
+          "map_view_enabled": "Kaartweergave inschakelen",
+          "contributor_mode": "Locatiebijdragermodus",
+          "secrets_extra_watch_paths": "Extra secrets.json-controlepaden (één per regel)"
+        },
+        "data_description": {
+          "stale_threshold": "Wanneer een locatie ouder is dan deze drempel (in seconden), wordt de trackerstatus 'onbekend'. Gebruik de entiteit 'Laatste locatie' om altijd de laatst bekende positie te zien. Standaard: 3900 (65 minuten).",
+          "show_location_age": "Wanneer ingeschakeld (standaard), wordt een 'location_age'-attribuut (afgerond op 1 minuut) toegevoegd aan elke tracker-entiteit. Het behoudt de leeftijd van de laatste waarneming en verandert pas bij de volgende (bijvoorbeeld een nieuwe locatie, de overgang naar 'Verouderd' of een wijziging van de beschikbaarheid). De actuele leeftijd staat in de sensor 'Laatst gezien' van elk apparaat, de actuele status in zijn sensor 'Locatiestatus'.",
+          "speed_gate_enabled": "Wanneer ingeschakeld (standaard) wordt een locatiebepaling die een fysiek onmogelijke snelheid zou vereisen (bijvoorbeeld een crowdsourced rapport dat de tracker binnen enkele seconden honderden km verderop plaatst) geweigerd in plaats van de tracker te teleporteren. Eigen GPS-rapporten worden altijd doorgelaten. Schakel dit alleen uit als legitieme snelle bewegingen worden genegeerd.",
+          "roundtrip_confirm_enabled": "Wanneer ingeschakeld (standaard) wordt een crowd-locatiebepaling die de snelheidsfilter als teleportatie zou weigeren, toch geaccepteerd als deze weer dicht bij de positie van vlak vóór een eerder geaccepteerde lange sprong terechtkomt, binnen ongeveer 15 minuten. Dit herstelt een legitieme retourrit in plaats van de tracker achter te laten op de verre positie. Het geldt alleen daar waar de snelheidsfilter anders zou weigeren. Schakel dit uit als je ziet dat de tracker heen en weer springt tussen twee plaatsen.",
+          "accuracy_gate_enabled": "Wanneer dit is ingeschakeld (standaard), wordt een binnenkomende locatie genegeerd als die duidelijk buiten de onzekerheidscirkel van de opgeslagen positie valt, minstens vier keer onnauwkeuriger is dan die, minstens 200 m onnauwkeurig is en die opgeslagen positie zowel betrouwbaar als recent is. Er wordt nooit iets genegeerd zonder een beter alternatief: een onnauwkeurige locatie wordt altijd geaccepteerd bij een koude start, of wanneer de opgeslagen positie onbetrouwbaar of verouderd is. Zo verplaatst een ruime melding uit het netwerk de tracker niet en meldt Home Assistant hem niet ten onrechte als thuis, doordat het de nauwkeurigheidsstraal als zonetolerantie gebruikt. Schakel dit alleen uit als je vermoedt dat deze controle zelf een probleem veroorzaakt. De sensor 'Genegeerde onnauwkeurige locatie' van het apparaat toont de genegeerde locatie totdat een even recente of nieuwere locatie wordt geaccepteerd, de genegeerde locatie ouder is dan de verouderingsdrempel of de integratie opnieuw wordt geladen (zoals bij een herstart van Home Assistant); de rest van de tijd toont deze sensor 'onbekend', en dat is normaal.",
+          "delete_caches_on_remove": "Verwijder gecachete tokens en apparaatmetadata wanneer dit item wordt verwijderd.",
+          "map_view_token_expiration": "Indien ingeschakeld, verlopen kaartweergavetokens na 1 week. Indien uitgeschakeld (standaard), verlopen tokens niet.",
+          "map_view_enabled": "Standaard ingeschakeld. Indien uitgeschakeld worden kaartweergave-verzoeken geweigerd als bij een ongeldig token en worden apparaatlinks gewist. Vernieuwt bestaande links niet; als een link mogelijk is gelekt, gebruik 'Kaartweergave-tokenverloopdatum inschakelen' (tot twee weken indien al ingeschakeld).",
+          "contributor_mode": "Kies hoe je apparaat bijdraagt aan het Google-netwerk (standaard Alle gebieden voor crowdsourced rapportage, of alleen drukbezochte gebieden).",
+          "secrets_extra_watch_paths": "Optioneel. Extra absolute paden naar secrets.json-bestanden die de integratie moet bewaken voor automatische overname, één per regel. Laat leeg om alleen de standaardlocaties te bewaken."
+        }
+      },
+      "visibility": {
+        "title": "Apparaatzichtbaarheid",
+        "description": "Herstel eerder genegeerde apparaten om ze weer zichtbaar te maken. Selecteer een of meer apparaten om te herstellen en op te slaan. Als je een apparaat negeert, wordt het samen met zijn entiteiten uit Home Assistant verwijderd. Bij het herstellen wordt de integratie daarom opnieuw geladen om ze opnieuw aan te maken; ondertussen zijn alle entiteiten van dit account korte tijd niet beschikbaar.",
+        "data": {
+          "unignore_devices": "Apparaten om te herstellen",
+          "subentry": "Functiegroep"
+        },
+        "data_description": {
+          "subentry": "Herstelde apparaten worden toegevoegd aan de functiegroep die je kiest. Zie [Subentries en functiegroepen]({subentries_docs_url}) voor toewijzingsadvies."
+        }
+      },
+      "repairs": {
+        "title": "Subentry-reparaties",
+        "description": "Kies een reparatieactie voor je functiegroepen.",
+        "menu_options": {
+          "repairs_move": "Apparaten verplaatsen",
+          "repairs_delete": "Subentry verwijderen"
+        }
+      },
+      "repairs_move": {
+        "title": "Apparaten verplaatsen tussen subentries",
+        "description": "Verplaats apparaten naar een geselecteerde functiegroep. Apparaten die uit andere groepen worden verwijderd, blijven verschijnen onder de gekozen groep.",
+        "data": {
+          "target_subentry": "Doelfunctiegroep",
+          "device_ids": "Toe te wijzen apparaten"
+        }
+      },
+      "repairs_delete": {
+        "title": "Een subentry verwijderen",
+        "description": "Verwijder een functiegroep en verplaats de apparaten naar een andere groep.",
+        "data": {
+          "delete_subentry": "Te verwijderen subentry",
+          "fallback_subentry": "Uitwijkfunctiegroep"
+        }
+      }
+    },
+    "error": {
+      "invalid_json": "Ongeldig JSON-formaat in secrets.json-inhoud.",
+      "keys_missing": "secrets.json bevat geen versleutelingssleutel (shared_key); locaties kunnen niet worden ontsleuteld. Genereer het opnieuw met volledige sleutelophaling: de meegeleverde CLI (main.py) haalt beide sleutels automatisch op, of selecteer in GoogleFindMyTools een apparaat om te lokaliseren vóór het exporteren.",
+      "invalid": "Validatie mislukt. Controleer je invoer.",
+      "invalid_auth": "Ongeldige authenticatie. Geef een nieuwe token op en/of meld je opnieuw aan.",
+      "cannot_connect": "Kan geen verbinding maken met de Google API.",
+      "dependency_not_ready": "Vereiste integratie-afhankelijkheden ontbreken. Installeer de Google Find My Device-vereisten en herstart Home Assistant.",
+      "choose_one": "Geef precies één inlogmethode op.",
+      "required": "Dit veld is verplicht.",
+      "invalid_token": "Ongeldige inloggegevens (token/e-mail). Controleer formaat en inhoud.",
+      "duplicate_name": "Semantische naam bestaat al. Kies een andere naam.",
+      "duplicate_semantic_location": "Semantische naam bestaat al. Kies een andere naam.",
+      "unknown": "Er is een onverwachte fout opgetreden.",
+      "invalid_subentry": "Kies een geldige functiegroep."
+    },
+    "abort": {
+      "reconfigure_successful": "Herconfiguratie geslaagd.",
+      "credentials_saved_not_reloaded": "Inloggegevens opgeslagen. De invoer kon niet opnieuw worden geladen; ze worden van kracht bij de volgende geslaagde installatie ervan.",
+      "no_ignored_devices": "Er zijn geen genegeerde apparaten om te herstellen.",
+      "no_semantic_locations": "Er zijn geen semantische locaties geconfigureerd.",
+      "repairs_no_subentries": "Er zijn geen subentries om te repareren.",
+      "repair_no_devices": "Selecteer ten minste één apparaat om te verplaatsen.",
+      "subentry_move_success": "Apparaten toegewezen aan **{subentry}** ({count} bijgewerkt).",
+      "subentry_delete_success": "**{subentry}** verwijderd en {count} apparaten verplaatst naar **{fallback}**.",
+      "subentry_delete_invalid": "Een tweede functiegroep is vereist voordat er een kan worden verwijderd.",
+      "subentry_remove_failed": "Verwijderen van de geselecteerde functiegroep is mislukt. Probeer het opnieuw."
+    }
+  },
+  "services": {
+    "locate_device": {
+      "name": "Apparaat lokaliseren",
+      "description": "Verkrijg de huidige locatie van een Google Find My-apparaat. Wanneer een gebruiker deze actie aanroept, is toestemming voor bediening van de entiteiten van het apparaat vereist; automatiseringen en scripts zonder gebruikerscontext worden niet beïnvloed.",
+      "fields": {
+        "device_id": {
+          "name": "Apparaat",
+          "description": "Selecteer een Google Find My-apparaat (of geef een canoniek ID door via Ontwikkelaarstools)."
+        }
+      }
+    },
+    "play_sound": {
+      "name": "Geluid afspelen",
+      "description": "Speel een geluid af op een Google Find My-apparaat. Wanneer een gebruiker deze actie aanroept, is toestemming voor bediening van de entiteiten van het apparaat vereist; automatiseringen en scripts zonder gebruikerscontext worden niet beïnvloed.",
+      "fields": {
+        "device_id": {
+          "name": "Apparaat",
+          "description": "Selecteer een Google Find My-apparaat (of geef een canoniek ID door via Ontwikkelaarstools)."
+        }
+      }
+    },
+    "stop_sound": {
+      "name": "Geluid stoppen",
+      "description": "Stop het geluid op een Google Find My-apparaat. Wanneer een gebruiker deze actie aanroept, is toestemming voor bediening van de entiteiten van het apparaat vereist; automatiseringen en scripts zonder gebruikerscontext worden niet beïnvloed.",
+      "fields": {
+        "device_id": {
+          "name": "Apparaat",
+          "description": "Selecteer een Google Find My-apparaat (of geef een canoniek ID door via Ontwikkelaarstools)."
+        }
+      }
+    },
+    "refresh_device_urls": {
+      "name": "Apparaat-URL's vernieuwen",
+      "description": "Vernieuw de configuratie-URL's voor Google Find My-apparaten zodat ze naar de geïntegreerde kaartweergave verwijzen. Alleen voor beheerders wanneer een gebruiker deze actie aanroept.",
+      "fields": {}
+    },
+    "rebuild_device_registry": {
+      "name": "Apparaatregister opnieuw opbouwen",
+      "description": "Onderhoud: bouwt apparaatregisterkoppelingen voor Google Find My-hubs opnieuw op en verwijdert trackerapparaten die onjuist aan het bovenliggende item zijn gekoppeld. Alleen voor beheerders wanneer een gebruiker deze actie aanroept.",
+      "fields": {}
+    },
+    "locate_external": {
+      "name": "Apparaat lokaliseren (extern)",
+      "description": "Lokaliseer een apparaat met de externe helper; delegeert naar de normale lokaliseeroperatie. Wanneer een gebruiker deze actie aanroept, is toestemming voor bediening van de entiteiten van het apparaat vereist; automatiseringen en scripts zonder gebruikerscontext worden niet beïnvloed.",
+      "fields": {
+        "device_id": {
+          "name": "Apparaat",
+          "description": "Selecteer een Google Find My-apparaat (of geef een canoniek ID door via Ontwikkelaarstools)."
+        },
+        "device_name": {
+          "name": "Apparaatnaam (optioneel)",
+          "description": "Een optionele menselijk leesbare naam voor logging."
+        }
+      }
+    },
+    "rebuild_registry": {
+      "name": "Register opnieuw opbouwen/migreren",
+      "description": "Onderhoud: Voer een zachte data→opties-migratie uit of bouw entiteiten/apparaten voor deze integratie opnieuw op. Alleen voor beheerders wanneer een gebruiker deze actie aanroept.",
+      "fields": {
+        "mode": {
+          "name": "Modus",
+          "description": "Kies 'Opnieuw opbouwen' om entiteiten/apparaten te verwijderen en opnieuw te laden; 'Migreren' past alleen de zachte data→opties-migratie opnieuw toe."
+        },
+        "device_ids": {
+          "name": "Apparaten (optioneel)",
+          "description": "Beperk de operatie tot specifieke apparaten. Laat leeg om alle Google Find My-apparaten te targeten."
+        }
+      }
+    },
+    "read_beacon_state": {
+      "name": "Read Beacon State",
+      "description": "Diagnostic: connects to a tracker over Bluetooth, reads its FMDN state and returns it as the response. It sends read requests only and runs only when called; administrators only. The first access to a Provider that was never accessed before makes it choose an owner account key until factory reset, so use it on trackers that are already set up.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Select a Google Find My device (or pass a canonical ID via Developer Tools)."
+        },
+        "address": {
+          "name": "Bluetooth address (optional)",
+          "description": "Connect to this address instead of searching for a Fast Pair advertisement that matches the device's account key. The address is not checked against any key."
+        },
+        "timeout": {
+          "name": "Timeout (optional)",
+          "description": "Time limit in seconds, 5 to 120, for the key lookup and again for connection and reads. Cleanup may add a few seconds."
+        },
+        "include_raw_response": {
+          "name": "Ruwe respons opnemen (optioneel)",
+          "description": "Geeft ook de ruwe respons van de provisioningstatus terug als hexadecimale waarde. Deze bevat de volledige huidige EID van de tracker, ga daar zorgvuldig mee om."
+        },
+        "search_seconds": {
+          "name": "EID-zoekvenster (optioneel)",
+          "description": "Seconden aan weerszijden van de klok van de tracker om per seconde naar de teller van een EID te zoeken. 0 schakelt dit uit. Het zoeken loopt nadat de verbinding is gesloten, duurt tot 5 minuten langer en belast intussen de CPU."
+        },
+        "search_eid": {
+          "name": "Te zoeken EID (optioneel)",
+          "description": "Een EID uit een advertentie, 20 of 32 bytes als hexadecimale waarde. Wordt gezocht naast de EID die de tracker meldt en de EID die het gekozen adres uitzendt. Alleen gebruikt met een zoekopdracht."
+        },
+        "identity_form": {
+          "name": "Identiteit om mee te verbinden (optioneel)",
+          "description": "Met welke identiteit van de tracker wordt verbonden: elke, de locator die het FMDN-frame verstuurt, of het audioapparaat dat Common Audio aankondigt. Genegeerd als een adres is opgegeven."
+        },
+        "derivation_windows": {
+          "name": "Zoekvenster voor afleidingen (optioneel)",
+          "description": "Rotatievensters van 1024 s om aan elke kant van de klok van de tracker te doorzoeken, waarbij andere sleutel- en blokvormen tegen de gezochte EID's worden geprobeerd. 0 schakelt het uit. Het draait nadat de verbinding is gesloten, duurt tot 5 minuten langer en belast intussen de CPU."
+        }
+      }
+    },
+    "trigger_device_refresh": {
+      "name": "Apparaatvernieuwing starten",
+      "description": "Vraagt direct een gegevensvernieuwing aan voor het Google-account van de geselecteerde Google Find My-knop.",
+      "fields": {}
+    }
+  },
+  "entity": {
+    "button": {
+      "play_sound": {
+        "name": "Geluid afspelen"
+      },
+      "stop_sound": {
+        "name": "Geluid stoppen"
+      },
+      "locate_device": {
+        "name": "Nu lokaliseren"
+      },
+      "reset_statistics": {
+        "name": "Statistieken resetten"
+      },
+      "regenerate_fcm_token": {
+        "name": "FCM-token opnieuw genereren",
+        "state_attributes": {
+          "cooldown_seconds": {
+            "name": "Afkoelperiode (s)"
+          },
+          "cooldown_remaining": {
+            "name": "Resterende afkoeltijd (s)"
+          }
+        }
+      },
+      "regenerate_adm_token": {
+        "name": "ADM-token opnieuw genereren",
+        "state_attributes": {
+          "cooldown_seconds": {
+            "name": "Afkoelperiode (s)"
+          },
+          "cooldown_remaining": {
+            "name": "Resterende afkoeltijd (s)"
+          }
+        }
+      }
+    },
+    "binary_sensor": {
+      "polling": {
+        "name": "Polling"
+      },
+      "connectivity": {
+        "name": "FCM-verbindingsstatus",
+        "state_attributes": {
+          "last_poll_result": {
+            "name": "Laatste pollresultaat"
+          },
+          "consecutive_timeouts": {
+            "name": "Opeenvolgende time-outs"
+          },
+          "fcm_connected_at": {
+            "name": "FCM verbonden op"
+          }
+        }
+      },
+      "uwt_mode": {
+        "name": "Ongewenste trackingmodus",
+        "state_attributes": {
+          "last_ble_observation": {
+            "name": "Laatste BLE-observatie"
+          },
+          "google_device_id": {
+            "name": "Google-apparaat-ID"
+          }
+        }
+      },
+      "nova_auth_status": {
+        "name": "Nova API-authenticatiestatus",
+        "state_attributes": {
+          "nova_api_status": {
+            "name": "Nova API-status"
+          },
+          "nova_api_status_reason": {
+            "name": "Nova API-statusreden"
+          },
+          "nova_api_status_changed_at": {
+            "name": "Nova API-status gewijzigd op"
+          },
+          "nova_fcm_status": {
+            "name": "Nova FCM-status"
+          },
+          "nova_fcm_status_reason": {
+            "name": "Nova FCM-statusreden"
+          },
+          "nova_fcm_status_changed_at": {
+            "name": "Nova FCM-status gewijzigd op"
+          }
+        }
+      }
+    },
+    "device_tracker": {
+      "device": {
+        "state_attributes": {
+          "device_name": {
+            "name": "Apparaatnaam"
+          },
+          "device_id": {
+            "name": "Apparaat-ID"
+          },
+          "status": {
+            "name": "Status"
+          },
+          "semantic_name": {
+            "name": "Semantisch label"
+          },
+          "last_seen": {
+            "name": "Laatst gezien (gerapporteerd)"
+          },
+          "last_seen_utc": {
+            "name": "Laatst gezien (UTC)"
+          },
+          "source_label": {
+            "name": "Bronlabel"
+          },
+          "source_rank": {
+            "name": "Bronrang"
+          },
+          "is_own_report": {
+            "name": "Eigen apparaatrapport"
+          },
+          "latitude": {
+            "name": "Breedtegraad"
+          },
+          "longitude": {
+            "name": "Lengtegraad"
+          },
+          "accuracy_m": {
+            "name": "Nauwkeurigheid (m)"
+          },
+          "altitude_m": {
+            "name": "Hoogte (m)"
+          },
+          "location_age": {
+            "name": "Locatieleeftijd (s)"
+          },
+          "location_status": {
+            "name": "Locatiestatus"
+          },
+          "last_latitude": {
+            "name": "Laatst bekende breedtegraad"
+          },
+          "last_longitude": {
+            "name": "Laatst bekende lengtegraad"
+          },
+          "plus_code": {
+            "name": "Plus Code"
+          }
+        }
+      },
+      "last_location": {
+        "name": "Laatste locatie",
+        "state_attributes": {
+          "device_name": {
+            "name": "Apparaatnaam"
+          },
+          "device_id": {
+            "name": "Apparaat-ID"
+          },
+          "status": {
+            "name": "Status"
+          },
+          "semantic_name": {
+            "name": "Semantisch label"
+          },
+          "last_seen": {
+            "name": "Laatst gezien (gerapporteerd)"
+          },
+          "last_seen_utc": {
+            "name": "Laatst gezien (UTC)"
+          },
+          "source_label": {
+            "name": "Bronlabel"
+          },
+          "source_rank": {
+            "name": "Bronrang"
+          },
+          "is_own_report": {
+            "name": "Eigen apparaatrapport"
+          },
+          "latitude": {
+            "name": "Breedtegraad"
+          },
+          "longitude": {
+            "name": "Lengtegraad"
+          },
+          "accuracy_m": {
+            "name": "Nauwkeurigheid (m)"
+          },
+          "altitude_m": {
+            "name": "Hoogte (m)"
+          },
+          "location_age": {
+            "name": "Leeftijd locatie (s)"
+          },
+          "location_status": {
+            "name": "Locatiestatus"
+          },
+          "last_latitude": {
+            "name": "Laatst bekende breedtegraad"
+          },
+          "last_longitude": {
+            "name": "Laatst bekende lengtegraad"
+          },
+          "plus_code": {
+            "name": "Plus Code"
+          }
+        }
+      }
+    },
+    "sensor": {
+      "ble_battery": {
+        "name": "BLE-batterij"
+      },
+      "plus_code": {
+        "name": "Plus Code",
+        "state_attributes": {
+          "coordinates": {
+            "name": "Coördinaten"
+          }
+        }
+      },
+      "location_status": {
+        "name": "Locatiestatus",
+        "state": {
+          "current": "Actueel",
+          "aging": "Verouderend",
+          "stale": "Verouderd"
+        }
+      },
+      "coarse_fix": {
+        "name": "Genegeerde onnauwkeurige locatie",
+        "state_attributes": {
+          "coarse_latitude": {
+            "name": "Breedtegraad van de onnauwkeurige locatie"
+          },
+          "coarse_longitude": {
+            "name": "Lengtegraad van de onnauwkeurige locatie"
+          },
+          "coarse_accuracy": {
+            "name": "Nauwkeurigheid van de onnauwkeurige locatie (m)"
+          }
+        }
+      },
+      "last_seen": {
+        "name": "Laatst gezien",
+        "state_attributes": {
+          "device_name": {
+            "name": "Apparaatnaam"
+          },
+          "device_id": {
+            "name": "Apparaat-ID"
+          },
+          "status": {
+            "name": "Status"
+          },
+          "semantic_name": {
+            "name": "Semantisch label"
+          },
+          "last_seen": {
+            "name": "Laatst gezien (gerapporteerd)"
+          },
+          "last_seen_utc": {
+            "name": "Laatst gezien (UTC)"
+          },
+          "source_label": {
+            "name": "Bronlabel"
+          },
+          "source_rank": {
+            "name": "Bronrang"
+          },
+          "is_own_report": {
+            "name": "Eigen apparaatrapport"
+          },
+          "latitude": {
+            "name": "Breedtegraad"
+          },
+          "longitude": {
+            "name": "Lengtegraad"
+          },
+          "accuracy_m": {
+            "name": "Nauwkeurigheid (m)"
+          },
+          "altitude_m": {
+            "name": "Hoogte (m)"
+          }
+        }
+      },
+      "semantic_labels": {
+        "name": "Semantische labels"
+      },
+      "encryption_key_status": {
+        "name": "Status versleutelingssleutel",
+        "state": {
+          "ok": "OK",
+          "shared_key_invalid": "Ongeldig (herauthenticatie vereist)",
+          "shared_key_missing": "Ontbreekt (onvolledige bundel)",
+          "tracker_key_outdated": "Trackersleutel verouderd"
+        }
+      },
+      "stat_background_updates": {
+        "name": "Achtergrondupdates"
+      },
+      "stat_polled_updates": {
+        "name": "Gepolde updates"
+      },
+      "stat_crowd_sourced_updates": {
+        "name": "Crowdsourced updates"
+      },
+      "stat_history_fallback_used": {
+        "name": "Historische fallbacks"
+      },
+      "stat_timeouts": {
+        "name": "Time-outs"
+      },
+      "stat_invalid_coords": {
+        "name": "Ongeldige coördinaten"
+      },
+      "stat_fused_updates": {
+        "name": "Gefuseerde locatie-updates"
+      }
+    }
+  },
+  "issues": {
+    "auth_expired": {
+      "title": "Herauthenticatie vereist",
+      "description": "Authenticatie voor Google Find My Device is ongeldig of verlopen voor dit item.\n\n**Item:** {entry_title}\n**Account:** {email}\n\nSelecteer **Opnieuw configureren** op de integratiekaart om opnieuw aan te melden. Als je onlangs je Google-wachtwoord hebt gewijzigd of tokens hebt ingetrokken, moet je hier opnieuw authenticeren om de functionaliteit te herstellen.\n\n**Tip:** Google kan tokens intrekken wanneer verzoeken afkomstig zijn van een ander IP-adres of een andere regio dan waar het token is aangemaakt (bijv. token gegenereerd op een laptop maar gebruikt vanaf een server of VPS in een ander land). Genereer je `secrets.json` op hetzelfde netwerk waar Home Assistant draait, of gebruik hetzelfde openbare IP-adres."
+    },
+    "fcm_connection_stuck": {
+      "title": "FCM push-verbinding mislukt",
+      "description": "De achtergrondverbinding met Google is geblokkeerd.\n\n1. Is uitgaande **TCP-poort 5228** toegestaan in je firewall?\n2. Als het netwerk in orde is, probeer dan je `secrets.json` opnieuw te genereren (inloggegevens zijn mogelijk gesplitst/ingetrokken)."
+    },
+    "fcm_reauth_required": {
+      "title": "Google Find My Device-push vereist herauthenticatie",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Google Find My Device opnieuw authenticeren",
+            "description": "De achtergrond-pushverbinding met Google is gedurende langere tijd mislukt en kon niet vanzelf herstellen. Dit betekent meestal dat de opgeslagen push-inloggegevens zijn ingetrokken of geroteerd (bijvoorbeeld na een wijziging van je Google-wachtwoord, of wanneer verzoeken binnenkomen vanaf een nieuw IP-adres of een nieuwe regio). Minder vaak wordt uitgaande **TCP-poort 5228** geblokkeerd door een firewall.\n\nSelecteer **Verzenden** om dit account opnieuw te authenticeren. De identiteit van je apparaat blijft behouden. Als het probleem daarna aanhoudt, zorg er dan voor dat poort 5228 is toegestaan en genereer je `secrets.json` opnieuw."
+          }
+        },
+        "abort": {
+          "reauth_started": "De herauthenticatie is gestart. Rond het aanmelden af om de achtergrond-pushverbinding te herstellen. Deze reparatie blijft open totdat de verbinding is hersteld, zodat de melding niet verloren gaat als het aanmelden wordt onderbroken."
+        }
+      }
+    },
+    "multiple_config_entries": {
+      "title": "Meerdere configuratie-items gedetecteerd",
+      "description": "Google Find My Device ondersteunt nu meerdere configuratie-items, één per Google-account. Als elk item een ander account target, is geen actie vereist. Wanneer hetzelfde account tweemaal wordt toegevoegd, maakt Home Assistant een reparatieprobleem **Dubbele accountitems** aan voor het nieuwe item, zodat je het juiste kunt verwijderen of opnieuw inschakelen."
+    },
+    "unique_id_collision": {
+      "title": "Entiteit unieke ID-botsing gedetecteerd",
+      "description": "Sommige entiteiten voor **{entry}** gebruiken al het nieuwe unieke ID-formaat en conflicteren met de migratie.\n\n**Aantal:** {count}\n**Voorbeelden:** {entities}\n\nOm op te lossen:\n1) Open **Instellingen → Apparaten & Services → Entiteiten** en zoek naar de vermelde entiteiten.\n2) Verwijder of hernoem conflicterende entiteiten, of verwijder verlaten items van andere integraties.\n3) Herlaad de integratie (of herstart Home Assistant). De migratie zal automatisch opnieuw proberen."
+    },
+    "duplicate_account_entries": {
+      "title": "Dubbele accountitems gedetecteerd",
+      "description": "Dit Google-account (**{email}**) is al geconfigureerd door een ander item:\n\n{entries}\n\nSchakel het dubbele item uit of verwijder het zodat er slechts één item per account actief blijft, en herlaad vervolgens de integratie (of herstart Home Assistant)."
+    },
+    "cache_purged": {
+      "title": "Authenticatiecache gewist",
+      "description": "De opgeslagen authenticatiecache voor **{entry_title}** was onleesbaar en is gewist. Selecteer **Opnieuw configureren** op de integratiekaart om je opnieuw aan te melden en de toegang te herstellen."
+    },
+    "fcm_short_run_crash_loop": {
+      "title": "FCM Push crash-lus gedetecteerd",
+      "description": "De FCM push-client verbreekt herhaaldelijk binnen enkele seconden na het verbinden de verbinding (short-run crash-lus). Dit wordt meestal veroorzaakt door een aanhoudende beschadigde melding in de inkomende wachtrij die niet kan worden gedecodeerd.\n\n1. Laad de integratie opnieuw om de looptijdstatus te wissen.\n2. Als het probleem terugkeert, regenereer je `secrets.json` (Google kan de inloggegevens hebben gerouleerd)."
+    },
+    "restart_required": {
+      "title": "Start Home Assistant opnieuw op om de update te voltooien",
+      "description": "Google Find My Hub is op de schijf bijgewerkt naar versie {installed_version}, maar Home Assistant draait nog versie {running_version}. Start Home Assistant opnieuw op om de geïnstalleerde versie te activeren.\n\nDe integratie opnieuw laden is niet voldoende: een volledige herstart van Home Assistant is vereist."
+    },
+    "tracker_attributes_frozen": {
+      "title": "Tracker-attributen behouden nu de waarde van de laatste waarneming",
+      "description": "De apparaattrackers van **{entry_title}** werken de attributen `location_age` en `location_status` niet meer bij tussen twee waarnemingen: ze behouden de waarde van de laatste waarneming en veranderen pas bij de volgende (bijvoorbeeld een nieuwe locatie, de overgang naar 'Verouderd' of een wijziging van de beschikbaarheid). De hoofdtracker behoudt de `coarse_*`-attributen op dezelfde manier, en de tracker 'Laatste locatie' heeft ze niet meer. Zo lijkt een tracker zonder nieuwe locatie niet langer actueler dan een andere, bijvoorbeeld voor een persoon.\n\nGebruik voor de actuele waarden deze entiteiten:\n{replacement_sensors}\n\nDeze attributen worden verwijderd, uiterlijk met de eerste release van de integratie vanaf Home Assistant {breaks_version}.\n\nAutomatiseringen en scripts die deze trackers gebruiken (controleer ze op `location_status`, `location_age` en `coarse_*`):\n{automations}"
+    },
+    "tracker_attributes_frozen_no_automations": {
+      "title": "Tracker-attributen behouden nu de waarde van de laatste waarneming",
+      "description": "De apparaattrackers van **{entry_title}** werken de attributen `location_age` en `location_status` niet meer bij tussen twee waarnemingen: ze behouden de waarde van de laatste waarneming en veranderen pas bij de volgende (bijvoorbeeld een nieuwe locatie, de overgang naar 'Verouderd' of een wijziging van de beschikbaarheid). De hoofdtracker behoudt de `coarse_*`-attributen op dezelfde manier, en de tracker 'Laatste locatie' heeft ze niet meer. Zo lijkt een tracker zonder nieuwe locatie niet langer actueler dan een andere, bijvoorbeeld voor een persoon.\n\nGebruik voor de actuele waarden deze entiteiten:\n{replacement_sensors}\n\nDeze attributen worden verwijderd, uiterlijk met de eerste release van de integratie vanaf Home Assistant {breaks_version}."
+    }
+  },
+  "exceptions": {
+    "device_not_found": {
+      "message": "Apparaat {device_id} kon niet worden gevonden of maakt geen deel uit van deze integratie."
+    },
+    "no_active_entry": {
+      "message": "Geen actief Google Find My Device-item beschikbaar. Actieve items: {active_count}/{total_count}. Schakel een van de geconfigureerde items in of voeg een nieuw account toe en probeer het opnieuw."
+    },
+    "locate_failed": {
+      "message": "Kan apparaat {device_id} niet lokaliseren: {error}"
+    },
+    "play_sound_failed": {
+      "message": "Kan geluid niet afspelen op {device_id}: {error}"
+    },
+    "play_sound_rejected": {
+      "message": "Play Sound voor {device_id} kon niet worden gestart. De logregel van deze poging noemt de reden; meestal is dat een verlopen aanmelding, een ontbrekend token, een server- of netwerkfout, of een snelheidslimiet."
+    },
+    "play_sound_suppressed": {
+      "message": "Play Sound voor {device_id} is niet verzonden. Home Assistant kan het apparaat op dit moment niet bereiken; probeer het zo meteen opnieuw."
+    },
+    "stop_sound_failed": {
+      "message": "Kan geluid niet stoppen op {device_id}: {error}"
+    },
+    "stop_sound_invalid_uuid": {
+      "message": "Stop Sound voor {device_id} is niet verzonden: de request-UUID moet tekst zijn, maar {request_uuid} werd meegegeven."
+    },
+    "stop_sound_rejected": {
+      "message": "Stop Sound voor {device_id} kon niet worden voltooid. De logregel van deze poging noemt de reden; meestal is dat een verlopen aanmelding, een ontbrekend token, een server- of netwerkfout, of een snelheidslimiet."
+    },
+    "stop_sound_suppressed": {
+      "message": "Stop Sound voor {device_id} is niet verzonden. Home Assistant kan het apparaat op dit moment niet bereiken; probeer het zo meteen opnieuw."
+    },
+    "stop_sound_uncorrelated": {
+      "message": "Stop Sound voor {device_id} is verzonden, maar kon niet aan het lopende belsignaal worden gekoppeld: het is elders gestart, of de sleutel die deze installatie heeft is te oud om voor in te staan. Google kan de stop mogelijk niet koppelen, dus het apparaat kan blijven afspelen. Druk op de knop op de tracker of wacht tot het belsignaal vanzelf stopt."
+    },
+    "stop_sound_no_cancel_key": {
+      "message": "Stop Sound voor {device_id} is verzonden, maar deze installatie heeft geen sleutel voor een belsignaal op dit apparaat. Het belsignaal is waarschijnlijk elders gestart, bijvoorbeeld in de app Find Hub, dus Google kan de stop mogelijk niet koppelen en het apparaat kan blijven afspelen. Stop het waar het gestart is, druk op de knop op de tracker of wacht tot het belsignaal vanzelf stopt."
+    },
+    "stop_sound_cancel_key_aged": {
+      "message": "Stop Sound voor {device_id} is verzonden met de sleutel van het laatste belsignaal dat deze installatie startte, maar die sleutel is ouder dan 30 minuten en kan niet instaan voor het huidige belsignaal, dus het apparaat kan blijven afspelen. Druk op de knop op de tracker of wacht tot het belsignaal vanzelf stopt."
+    },
+    "stop_sound_cancel_key_foreign": {
+      "message": "Stop Sound voor {device_id} is verzonden met de opgegeven request-UUID, maar die hoort bij geen enkel belsignaal dat deze installatie startte. Niets bewijst dat de stop bij het lopende belsignaal hoort, dus het apparaat kan blijven afspelen. Laat de request-UUID leeg om de eigen sleutel van deze installatie te gebruiken, druk op de knop op de tracker of wacht tot het belsignaal vanzelf stopt."
+    },
+    "missing_token_cache": {
+      "message": "Tokencache ontbreekt. Geef de item-specifieke TokenCache op (bijvoorbeeld entry.runtime_data.token_cache)."
+    },
+    "missing_namespace": {
+      "message": "Namespace ontbreekt. Geef de item-specifieke namespace of ConfigEntry-ID door om gecachete metadata geïsoleerd te houden."
+    },
+    "device_list_rate_limited": {
+      "message": "Google beperkt tijdelijk de aanvragen voor de apparatenlijst. De integratie probeert het automatisch opnieuw."
+    },
+    "device_list_server_error": {
+      "message": "De apparatenlijst is tijdelijk niet beschikbaar (serverfout {status}). De integratie probeert het automatisch opnieuw."
+    },
+    "device_list_rejected": {
+      "message": "De server heeft de aanvraag voor de apparatenlijst geweigerd (HTTP {status})."
+    },
+    "device_list_decode_failed": {
+      "message": "Het antwoord van Google op de aanvraag voor de apparatenlijst kon niet worden gedecodeerd."
+    },
+    "device_list_logic_error": {
+      "message": "Google heeft een fout gemeld bij het ophalen van de apparatenlijst."
+    },
+    "multi_entry_guard": {
+      "message": "Er zijn meerdere Google Find My Device-items actief, maar deze aanvraag was aan geen van deze items gekoppeld. De integratie probeert het automatisch opnieuw."
+    },
+    "device_list_failed": {
+      "message": "De apparatenlijst kon niet worden opgehaald."
+    },
+    "device_list_network_error": {
+      "message": "Netwerkfout bij het ophalen van de apparatenlijst."
+    },
+    "device_list_unexpected_error": {
+      "message": "Onverwachte fout bij het ophalen van de apparatenlijst."
+    },
+    "cold_start_empty_device_list": {
+      "message": "De apparatenlijst was direct na het opstarten leeg. Dit wordt als tijdelijk beschouwd en de integratie probeert het automatisch opnieuw."
+    },
+    "update_unexpected_error": {
+      "message": "Onverwachte fout tijdens de update ({error_type})."
+    },
+    "locate_timeout": {
+      "message": "Er is een time-out opgetreden bij het locatieverzoek voor apparaat {device_id}."
+    },
+    "locate_not_accepted": {
+      "message": "In deze ronde is het locatieverzoek van geen enkel apparaat geaccepteerd ({not_accepted} niet geaccepteerd, {rejected} geweigerd)."
+    },
+    "locate_all_rejected": {
+      "message": "De server heeft het locatieverzoek in deze ronde voor alle apparaten ({rejected}) geweigerd."
+    },
+    "beacon_keys_unavailable": {
+      "message": "No key material is available for this device."
+    },
+    "beacon_invalid_address": {
+      "message": "The address is not a valid Bluetooth address."
+    },
+    "beacon_invalid_eid": {
+      "message": "De EID moet 20 of 32 bytes als hexadecimale waarde zijn."
+    },
+    "beacon_bluetooth_unavailable": {
+      "message": "The Bluetooth integration is not loaded."
+    },
+    "beacon_diagnostic_busy": {
+      "message": "Another beacon diagnostic is running. Try again when it has finished."
+    }
+  },
+  "system_health": {
+    "info": {
+      "integration_version": "Integratieversie",
+      "loaded_entries": "Geladen items",
+      "entries": "Configuratie-items",
+      "fcm": "FCM-ontvanger",
+      "fcm_lock_contention_count": "FCM lock-contentieteller"
+    }
+  },
+  "selector": {
+    "contributor_mode": {
+      "options": {
+        "high_traffic": "Alleen drukke gebieden",
+        "in_all_areas": "Alle gebieden (crowdsourcing)"
+      }
+    },
+    "auth_method": {
+      "options": {
+        "secrets_json": "GoogleFindMyTools secrets.json"
+      }
+    }
+  }
+}

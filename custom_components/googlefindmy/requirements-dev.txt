@@ -1,0 +1,36 @@
+# Pin Home Assistant stubs to avoid resolver churn during local bootstrap.
+-c constraints-test-stubs.txt
+-r requirements.txt
+# Hassfest runs exclusively in CI (.github/workflows/hassfest-auto-fix.yml);
+# please do not add a local wrapper or dependency for it here.
+bandit>=1.7
+homeassistant>=2025.9.1
+beautifulsoup4>=4.12.3
+certifi>=2024.7.4
+cmarkgfm>=2025.10.22
+defusedxml>=0.7.1
+ecdsa>=0.19.2
+gpsoauth>=2.0.0
+grpclib>=0.4.7
+hypothesis>=6.100.0
+lxml-stubs>=0.5.1
+mypy>=1.11
+pip-audit>=2.6
+pre-commit>=3.7
+protobuf>=6.32.0
+pycares>=4.4.0
+pycryptodomex>=3.21.0
+pyscrypt>=1.6.2
+pytest>=8.3
+pytest-asyncio==1.4.0
+pytest-cov>=5.0
+pytest-homeassistant-custom-component>=0.13
+pytest-socket>=0.7.0
+pyyaml>=6.0.2
+ruff>=0.14.1
+selenium>=4.25.0
+types-cffi>=1.17.0
+types-defusedxml>=0.7.0.20260504
+types-html5lib>=1.1.11
+types-PySocks>=1.7.1
+types-requests>=2.32.0.20240712

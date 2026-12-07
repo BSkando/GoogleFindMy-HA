@@ -1,0 +1,111 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "polling": {
+        "default": "mdi:refresh",
+        "state": {
+          "on": "mdi:sync",
+          "off": "mdi:sync-off"
+        }
+      },
+      "connectivity": {
+        "default": "mdi:wifi",
+        "state": {
+          "on": "mdi:wifi",
+          "off": "mdi:wifi-off"
+        }
+      },
+      "uwt_mode": {
+        "default": "mdi:shield-check",
+        "state": {
+          "on": "mdi:shield-alert",
+          "off": "mdi:shield-check"
+        }
+      },
+      "nova_auth_status": {
+        "default": "mdi:account-alert",
+        "state": {
+          "on": "mdi:account-alert",
+          "off": "mdi:account-check"
+        }
+      }
+    },
+    "button": {
+      "play_sound": {
+        "default": "mdi:volume-high"
+      },
+      "stop_sound": {
+        "default": "mdi:volume-off"
+      },
+      "locate_device": {
+        "default": "mdi:radar"
+      },
+      "reset_statistics": {
+        "default": "mdi:restart"
+      },
+      "regenerate_fcm_token": {
+        "default": "mdi:cellphone-wireless"
+      },
+      "regenerate_adm_token": {
+        "default": "mdi:key-change"
+      }
+    },
+    "sensor": {
+      "ble_battery": {
+        "default": "mdi:battery"
+      },
+      "last_seen": {
+        "default": "mdi:clock-outline"
+      },
+      "plus_code": {
+        "default": "mdi:map-marker"
+      },
+      "location_status": {
+        "default": "mdi:map-marker-question",
+        "state": {
+          "current": "mdi:map-marker-check",
+          "aging": "mdi:map-marker-alert",
+          "stale": "mdi:map-marker-off"
+        }
+      },
+      "coarse_fix": {
+        "default": "mdi:map-marker-radius"
+      },
+      "semantic_labels": {
+        "default": "mdi:format-list-text"
+      },
+      "encryption_key_status": {
+        "default": "mdi:key-alert"
+      },
+      "stat_background_updates": {
+        "default": "mdi:cloud-download"
+      },
+      "stat_polled_updates": {
+        "default": "mdi:download-network"
+      },
+      "stat_crowd_sourced_updates": {
+        "default": "mdi:account-group"
+      },
+      "stat_history_fallback_used": {
+        "default": "mdi:history"
+      },
+      "stat_timeouts": {
+        "default": "mdi:timer-off"
+      },
+      "stat_invalid_coords": {
+        "default": "mdi:map-marker-alert"
+      },
+      "stat_fused_updates": {
+        "default": "mdi:map-marker-path"
+      }
+    },
+    "device_tracker": {
+      "device": {
+        "default": "mdi:cellphone"
+      },
+      "last_location": {
+        "default": "mdi:map-marker-path"
+      }
+    }
+  }
+}

@@ -1,0 +1,985 @@
+{
+  "device": {
+    "google_find_hub_service": {
+      "name": "שירות רכזת Google Find"
+    }
+  },
+  "config": {
+    "step": {
+      "user": {
+        "title": "אימות Google Find My Device",
+        "description": "בחר כיצד להתחבר. GoogleFindMyTools secrets.json מתאים אם כבר יש לך את הקובץ הזה, או אם ניתן להריץ את GoogleFindMyTools עם Chrome על מחשב.",
+        "data": {
+          "auth_method": "שיטת אימות"
+        }
+      },
+      "found_local_bundle": {
+        "title": "נמצאו פרטי התחברות קיימים",
+        "description": "כבר קיים במערכת קובץ פרטי התחברות עבור {email}:\n\n`{bundle_path}` (נכתב לאחרונה לפני {bundle_age})\n\nייבא אותו כעת כדי לסיים את ההגדרה בלי להתחבר שוב ל-Google.",
+        "data": {
+          "use_found_bundle": "ייבוא פרטי ההתחברות שנמצאו"
+        },
+        "data_description": {
+          "use_found_bundle": "השאר אפשרות זו פעילה כדי לייבא את הקובץ המוצג למעלה. כבה אותה כדי לבחור בעצמך שיטת אימות."
+        }
+      },
+      "discovery_confirm": {
+        "title": "נמצאו פרטי התחברות ל-Google Find My Device",
+        "description": "נמצאו פרטי התחברות עבור {email}.\n\nהמשך כדי להשתמש בהם ב-Home Assistant. אם החשבון כבר מוגדר, תישאל תחילה לפני שדבר מוחלף."
+      },
+      "discovery_overwrite": {
+        "title": "להחליף את פרטי ההתחברות השמורים?",
+        "description": "{email} כבר מוגדר ב-Home Assistant, וכעת נמצא קובץ פרטי התחברות חדש.\n\nהחלפה כותבת את פרטי ההתחברות החדשים לרשומה הקיימת וטוענת אותה מחדש. אם תסרב, הרשומה תישאר כפי שהיא.",
+        "data": {
+          "overwrite_credentials": "החלפת פרטי ההתחברות השמורים"
+        },
+        "data_description": {
+          "overwrite_credentials": "השאר אפשרות זו פעילה אם התחברת זה עתה מחדש. כבה אותה כדי לשמור על פרטי ההתחברות שבהם Home Assistant משתמש כרגע."
+        }
+      },
+      "secrets_json": {
+        "title": "קובץ secrets.json של GoogleFindMyTools",
+        "description": "יש להריץ את GoogleFindMyTools (ב-Chrome) כדי לייצר טוקנים לאימות, ולאחר מכן להדביק כאן את התוכן המלא של הקובץ Auth/secrets.json.",
+        "data": {
+          "secrets_json": "תוכן קובץ secrets.json"
+        }
+      },
+      "device_selection": {
+        "title": "בחירת התקנים ותדירות סריקה",
+        "description": "התקנים חדשים שנתגלו יופיעו כמושבתים וניתן יהיה להפעיל אותם בהגדרות המכשיר. הגדרת פרמטרי הסריקה הכלליים:\n• מרווח סריקת מיקום: כמה זמן בין מחזורי סריקה חדשים (60–3600 שניות)\n• עיכוב בין סריקות התקנים: עיכוב בין סריקת התקנים בודדים בתוך מחזור (1–60 שניות)",
+        "data": {
+          "location_poll_interval": "מרווח סריקת מיקום (שניות)",
+          "device_poll_delay": "עיכוב בין סריקות התקנים (שניות)",
+          "google_home_filter_enabled": "סינון התקני Google Home",
+          "google_home_filter_keywords": "מילות מפתח לסינון (מופרדות בפסיקים)",
+          "enable_stats_entities": "יצירת ישויות סטטיסטיקה",
+          "map_view_token_expiration": "אפשר תפוגת טוקן לתצוגת מפה",
+          "map_view_enabled": "אפשר תצוגת מפה"
+        }
+      },
+      "select_hub_for_visibility": {
+        "title": "בחירת רכזת",
+        "description": "יש לבחור איזו רכזת Google Find My לנהל לפני פתיחת חלון נראות ההתקנים.",
+        "data": {
+          "hub": "רכזת"
+        }
+      },
+      "reconfigure": {
+        "title": "הגדרה מחדש של Google Find My Device",
+        "description": "סקירת התצורה הנוכחית עבור **{email}**. ניתן להמשיך כדי לעדכן אישורים או להתאים את אפשרויות הסריקה."
+      },
+      "reauth_confirm": {
+        "title": "אימות מחדש",
+        "description": "נראה שהאישורים שלך עבור **{email}** אינם תקינים או שפג תוקפם. יש לספק אישורים חדשים למטה.\n\nהדבק את התוכן המלא של קובץ **secrets.json** חדש (שנוצר על ידי הרצת GoogleFindMyTools).\n\nהערה: כתובת האימייל של החשבון קבועה עבור אימות מחדש זה; כדי להשתמש בחשבון אחר, יש להסיר את השילוב ולהוסיף אותו מחדש.",
+        "data": {
+          "secrets_json": "secrets.json חדש (תוכן מלא)"
+        },
+        "data_description": {}
+      },
+      "migrate_complete": {
+        "title": "ההעברה הושלמה",
+        "description": "Google Find My Device עבור **{email}** הועבר למבנה קבוצות התכונות החדש. יש לסקור את ההתקנים ולטעון מחדש את השילוב אם ישויות כלשהן נשארות לא מקוונות."
+      }
+    },
+    "error": {
+      "auth_failed": "האימות נכשל. נא לנסות שוב.",
+      "invalid_auth": "אימות לא תקין. נא לספק טוקן חדש ו/או להיכנס שוב.",
+      "invalid_token": "טוקן/אימייל לא תקין או שחסרים שדות נדרשים.",
+      "invalid_json": "פורמט JSON לא תקין בתוכן secrets.json.",
+      "keys_missing": "secrets.json אינו מכיל מפתח הצפנה (shared_key); לא ניתן לפענח מיקומים. צור אותו מחדש עם אחזור מלא של המפתחות: כלי ה-CLI המצורף (main.py) מאחזר את שני המפתחות אוטומטית, או ב-GoogleFindMyTools בחר התקן לאיתור לפני הייצוא.",
+      "no_devices": "לא נמצאו התקנים. יש לוודא ששירות Find My Device מופעל בחשבון Google שלך.",
+      "cannot_connect": "נכשל החיבור אל API של Google. ייתכן שזה זמני - נא לנסות שוב מאוחר יותר.",
+      "dependency_not_ready": "תלויות נדרשות של השילוב חסרות. יש להתקין את דרישות Google Find My Device ולהפעיל מחדש את Home Assistant.",
+      "import_failed": "ייבוא של עוזר האימות נכשל. יש להתקין את דרישות Google Find My Device (Selenium + מנהל התקן Chrome) ולנסות שוב.",
+      "choose_one": "נא לספק שיטת אישורים אחת בלבד.",
+      "required": "שדה חובה.",
+      "unknown": "אירעה שגיאה בלתי צפויה.",
+      "email_mismatch": "האישורים שסופקו שייכים לחשבון Google אחר. כדי להוסיף את החשבון הזה, יש ליצור שילוב חדש; אימות מחדש לא יכול לשנות את החשבון של רשומה זו."
+    },
+    "abort": {
+      "already_configured": "Google Find My Device כבר מוגדר.",
+      "credentials_updated": "פרטי ההתחברות השמורים של חשבון זה הוחלפו בפרטים שנמצאו.",
+      "credentials_kept": "פרטי ההתחברות השמורים נשמרו. דבר לא שונה.",
+      "cannot_connect": "נכשל החיבור ל-Google Find My Device.",
+      "dependency_not_ready": "תלויות של Google Find My Device לא מותקנות. יש להתקין את הדרישות ולנסות שוב.",
+      "invalid_discovery_info": "מטען הגילוי לא היה תקין. יש לבדוק את האישורים ולנסות שוב.",
+      "keys_missing": "secrets.json אינו מכיל מפתח הצפנה (shared_key); לא ניתן לפענח מיקומים. צור אותו מחדש עם אחזור מלא של המפתחות: כלי ה-CLI המצורף (main.py) מאחזר את שני המפתחות אוטומטית, או ב-GoogleFindMyTools בחר התקן לאיתור לפני הייצוא.",
+      "reauth_successful": "אימות מחדש הצליח.",
+      "migration_successful": "ההעברה הושלמה.",
+      "migration_failed": "ההעברה נכשלה. נא להסיר את השילוב ולהוסיף אותו מחדש.",
+      "reconfigure_successful": "הגדרה מחדש הצליחה.",
+      "no_hubs_configured": "לא הוגדרו עדיין רכזות Google Find My."
+    },
+    "progress": {
+      "discovery_secrets_new": "Auth/secrets.json אותר עבור {email}",
+      "discovery_secrets_update": "אישורים חדשים אותרו עבור {email}"
+    }
+  },
+  "config_subentries": {
+    "hub": {
+      "title": "רכזת Google Find My Device",
+      "entry_type": "קבוצת תכונות רכזת",
+      "initiate_flow": {
+        "user": "הוספת קבוצת תכונות רכזת"
+      },
+      "step": {
+        "user": {
+          "title": "הוספת קבוצת תכונות רכזת",
+          "description": "יצירה או רענון של קבוצת תכונות הרכזת כדי ש-Home Assistant יוכל לחשוף שירותים משותפים עבור שילוב זה."
+        },
+        "reconfigure": {
+          "title": "עדכון קבוצת תכונות הרכזת",
+          "description": "רענון קבוצת תכונות הרכזת כדי להבטיח שמערך התכונות העדכני זמין."
+        }
+      },
+      "abort": {},
+      "error": {}
+    },
+    "service": {
+      "title": "שירות רכזת Google Find",
+      "entry_type": "קבוצת תכונות שירות",
+      "initiate_flow": {
+        "user": "הוספת קבוצת תכונות שירות"
+      },
+      "step": {
+        "user": {
+          "title": "הוספת קבוצת תכונות שירות",
+          "description": "הקצאת קבוצת תכונות השירות כדי ש-Home Assistant יוכל לחשוף אבחון ושירותי עזר עבור חשבון זה."
+        },
+        "reconfigure": {
+          "title": "עדכון קבוצת תכונות השירות",
+          "description": "רענון קבוצת תכונות השירות כדי לסנכרן אבחון ושירותי עזר עם התצורה העדכנית."
+        }
+      },
+      "abort": {},
+      "error": {}
+    },
+    "core_tracking": {
+      "title": "התקני Google Find My",
+      "entry_type": "קבוצת תכונות התקנים",
+      "initiate_flow": {
+        "user": "הוספת קבוצת תכונות התקנים"
+      },
+      "step": {
+        "user": {
+          "title": "הוספת קבוצת תכונות התקנים",
+          "description": "יצירת קבוצת תכונות ההתקנים לניהול גששי Google Find My שאותרו עבור חשבון זה."
+        },
+        "reconfigure": {
+          "title": "עדכון קבוצת תכונות ההתקנים",
+          "description": "עדכון קבוצת תכונות ההתקנים כדי לרענן את נראות הגששים ומטא-נתונים."
+        }
+      },
+      "abort": {},
+      "error": {}
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "תצורה",
+        "description": "מה ברצונך להגדיר?",
+        "menu_options": {
+          "credentials": "עדכון אישורים",
+          "settings": "שינוי הגדרות",
+          "visibility": "נראות התקנים",
+          "semantic_locations": "מיקומים סמנטיים",
+          "repairs": "תיקוני תת-רשומות"
+        }
+      },
+      "semantic_locations_menu": {
+        "title": "מיקומים סמנטיים",
+        "description": "ניהול עקיפות של מיקומים סמנטיים. מיפויים קיימים:\n{semantic_locations}",
+        "menu_options": {
+          "semantic_locations_add": "הוספת מיקום סמנטי",
+          "semantic_location_edit": "עריכת מיקום סמנטי",
+          "semantic_locations_delete": "מחיקת מיקום סמנטי"
+        }
+      },
+      "semantic_locations": {
+        "title": "מיקומים סמנטיים",
+        "description": "ניהול עקיפות של מיקומים סמנטיים. מיפויים קיימים:\n{semantic_locations}",
+        "menu_options": {
+          "semantic_locations_add": "הוספת מיקום סמנטי",
+          "semantic_locations_edit": "עריכת מיקום סמנטי",
+          "semantic_locations_delete": "מחיקת מיקום סמנטי"
+        }
+      },
+      "semantic_locations_add": {
+        "title": "הוספת מיקום סמנטי",
+        "description": "הגדרת עקיפת מיקום סמנטי באמצעות קואורדינטות ודיוק.",
+        "data": {
+          "semantic_name": "שם סמנטי",
+          "latitude": "קו רוחב",
+          "longitude": "קו אורך",
+          "accuracy": "רדיוס זיהוי (מ׳)"
+        },
+        "data_description": {
+          "accuracy": "משוער טווח החיבור של ההתקן (לדוגמה, 15–20 מ׳ עבור Bluetooth)."
+        }
+      },
+      "semantic_locations_edit": {
+        "title": "בחירת מיקום סמנטי",
+        "description": "יש לבחור מיקום סמנטי לעריכה.",
+        "data": {
+          "semantic_location": "מיקום סמנטי"
+        }
+      },
+      "semantic_location_edit": {
+        "title": "עריכת מיקום סמנטי",
+        "description": "עדכון הקואורדינטות והדיוק עבור המיקום הסמנטי שנבחר.",
+        "data": {
+          "semantic_name": "שם סמנטי",
+          "latitude": "קו רוחב",
+          "longitude": "קו אורך",
+          "accuracy": "רדיוס זיהוי (מ׳)"
+        },
+        "data_description": {
+          "accuracy": "משוער טווח החיבור של ההתקן (לדוגמה, 15–20 מ׳ עבור Bluetooth)."
+        }
+      },
+      "semantic_locations_edit_form": {
+        "title": "עריכת מיקום סמנטי",
+        "description": "עדכון הקואורדינטות והדיוק עבור המיקום הסמנטי שנבחר.",
+        "data": {
+          "semantic_name": "שם סמנטי",
+          "latitude": "קו רוחב",
+          "longitude": "קו אורך",
+          "accuracy": "רדיוס זיהוי (מ׳)"
+        },
+        "data_description": {
+          "accuracy": "משוער טווח החיבור של ההתקן (לדוגמה, 15–20 מ׳ עבור Bluetooth)."
+        }
+      },
+      "semantic_locations_delete": {
+        "title": "מחיקת מיקומים סמנטיים",
+        "description": "יש לבחור מיקומים סמנטיים למחיקה.",
+        "data": {
+          "semantic_locations": "מיקומים סמנטיים"
+        }
+      },
+      "credentials": {
+        "title": "עדכון אישורים (אופציונלי)",
+        "description": "עדכן את האישורים שלך. ערכים קיימים אינם מוצגים מטעמי אבטחה.\n\nהדבק את התוכן המלא של קובץ **secrets.json** חדש (שנוצר על ידי הרצת GoogleFindMyTools).\n\nלאחר השליחה, האישורים מאומתים ונשמרים; השילוב נטען מחדש מבלי לשנות את שמות הישויות שלך.",
+        "data": {
+          "new_secrets_json": "secrets.json חדש (תוכן מלא)"
+        }
+      },
+      "settings": {
+        "title": "אפשרויות",
+        "description": "התאמת הגדרות מיקום:\n• מרווח סריקת מיקום: כמה זמן בין סריקות מיקום (60–3600 שניות)\n• עיכוב בין סריקות התקנים: עיכוב בין סריקות התקנים (1–60 שניות)\n• דיוק מינימלי: התעלמות ממיקומים עם דיוק גרוע יותר מערך זה (25–500 מטרים)\n• סף תנועה: תנועה מינימלית הנדרשת לעדכון מיקום (10–200 מטרים)\n\nסינון Google Home:\n• הפעל כדי לשייך זיהויים מהתקני Google Home לאזור הבית\n• תמיכה בהתאמה חלקית במילות מפתח (מופרדות בפסיקים)\n• דוגמה: “nest” יתאים ל-“Kitchen Nest Mini”",
+        "data": {
+          "location_poll_interval": "מרווח סריקת מיקום (שניות)",
+          "device_poll_delay": "עיכוב בין סריקות מכשירים (שניות)",
+          "stale_threshold": "סף מיושנות (שניות)",
+          "show_location_age": "הצגת תכונת גיל מיקום",
+          "speed_gate_enabled": "דחיית קפיצות מיקום בלתי אפשריות",
+          "roundtrip_confirm_enabled": "שחזור נסיעות חזור לגיטימיות",
+          "accuracy_gate_enabled": "התעלמות ממיקום גס שהיה דוחק מיקום טוב יותר",
+          "google_home_filter_enabled": "סינון התקני Google Home",
+          "google_home_filter_keywords": "מילות מפתח לסינון (מופרדות בפסיקים)",
+          "enable_stats_entities": "יצירת ישויות סטטיסטיקה",
+          "delete_caches_on_remove": "מחיקת מטמונים בעת הסרת הרשומה",
+          "map_view_token_expiration": "אפשר תפוגת טוקן לתצוגת מפה",
+          "map_view_enabled": "אפשר תצוגת מפה",
+          "contributor_mode": "מצב תרומת מיקומים",
+          "secrets_extra_watch_paths": "נתיבי מעקב נוספים ל-secrets.json (אחד בכל שורה)"
+        },
+        "data_description": {
+          "stale_threshold": "לאחר מספר שניות זה ללא עדכון מיקום, מצב הגשש הופך ל'לא ידוע'. ניתן להשתמש בישות 'מיקום אחרון' כדי לראות תמיד את המיקום הידוע האחרון. ברירת מחדל: 3900 (65 דקות).",
+          "show_location_age": "כאשר מופעל (ברירת מחדל), תכונת 'location_age' (מעוגלת לדקה אחת) מתווספת לכל ישות גשש. היא שומרת על הגיל של התצפית האחרונה ומשתנה רק עם התצפית הבאה (למשל מיקום חדש, מעבר ל'לא עדכני' או שינוי בזמינות). הגיל העדכני מוצג בחיישן 'נראה לאחרונה' של כל מכשיר, והמצב העדכני בחיישן 'מצב המיקום' שלו.",
+          "speed_gate_enabled": "כאשר מופעל (ברירת מחדל), תיקון מיקום שידרוש מהירות בלתי אפשרית פיזית (לדוגמה, דיווח ממקור-קהל הממקם את הגשש במרחק מאות קילומטרים תוך שניות) נדחה במקום לשגר את הגשש. דיווחי GPS עצמיים תמיד עוברים. יש להשבית רק אם תנועות מהירות לגיטימיות נדחות.",
+          "roundtrip_confirm_enabled": "כאשר מופעל (ברירת מחדל), תיקון ממקור-קהל שמסנן המהירות היה דוחה כשיגור מתקבל במקום זאת אם הוא נוחת שוב סמוך למיקום שהיה רגע לפני קפיצה ארוכה קודמת שהתקבלה, בתוך כ-15 דקות. פעולה זו משחזרת נסיעת חזור לגיטימית במקום להשאיר את הגשש תקוע במיקום המרוחק. היא חלה רק במקרים שבהם מסנן המהירות היה דוחה אחרת. יש להשבית אם אתה רואה את הגשש מרצד בין שני מקומות.",
+          "accuracy_gate_enabled": "כאשר האפשרות מופעלת (ברירת המחדל), מיקום נכנס נדחה אם הוא נמצא בבירור מחוץ למעגל אי-הוודאות של המיקום השמור, אם הוא לפחות פי ארבעה פחות מדויק ממנו, רדיוס הדיוק שלו הוא לפחות 200 מטר, והמיקום השמור אמין ועדיין עדכני. שום דבר לא נדחה ללא חלופה טובה יותר: מיקום גס תמיד מתקבל באתחול קר, וכן כאשר המיקום השמור אינו אמין או מיושן. כך דיווח רחב מהרשת אינו מזיז את הגשש ואינו גורם ל-Home Assistant לדווח עליו בטעות כנמצא בבית, משום ש-Home Assistant משתמש ברדיוס הדיוק כסובלנות האזור. יש לכבות רק אם יש חשד שהבדיקה עצמה גורמת לבעיה. החיישן 'מיקום גס שנדחה' של המכשיר מציג את המיקום שנדחה עד שמתקבל מיקום חדש באותה מידה או חדש יותר, עד שהמיקום שנדחה ישן יותר מסף המיושנות, או עד שהשילוב נטען מחדש (כמו בהפעלה מחדש של Home Assistant); בשאר הזמן החיישן מציג 'לא ידוע', וזה תקין.",
+          "delete_caches_on_remove": "הסרת טוקנים מאוחסנים ומטא-נתונים של התקנים בעת מחיקת רשומה זו.",
+          "map_view_token_expiration": "כאשר מופעל, טוקני תצוגת מפה פגים לאחר שבוע. כאשר מושבת (ברירת מחדל), הטוקנים לא פגים.",
+          "map_view_enabled": "מופעל כברירת מחדל. כאשר מושבת, בקשות לתצוגת המפה נדחות כמו טוקן לא תקין וקישורי המכשירים נמחקים. לא מחליף קישורים קיימים; אם קישור דלף, השתמשו ב'אפשר תפוגת טוקן לתצוגת מפה' (עד כשבועיים אם כבר הופעל).",
+          "contributor_mode": "יש לבחור כיצד ההתקן שלך תורם לרשת של Google (כל האזורים כברירת מחדל לדיווח מקור-קהל, או רק אזורים בעלי תנועה גבוהה).",
+          "secrets_extra_watch_paths": "אופציונלי. נתיבים מוחלטים נוספים לקבצי secrets.json שהשילוב אמור לעקוב אחריהם לצורך איסוף אוטומטי, אחד בכל שורה. יש להשאיר ריק כדי לעקוב אחר מיקומי ברירת המחדל בלבד."
+        }
+      },
+      "visibility": {
+        "title": "נראות התקנים",
+        "description": "שחזור התקנים שבעבר הוסתרו כדי להפוך אותם לנראים שוב. יש לבחור התקן אחד או יותר לשחזור ולשמור. התעלמות מהתקן מסירה אותו ואת הישויות שלו מ-Home Assistant. לכן שחזור שלו טוען מחדש את האינטגרציה כדי ליצור אותן מחדש; בינתיים כל הישויות של חשבון זה אינן זמינות למשך זמן קצר.",
+        "data": {
+          "unignore_devices": "התקנים לשחזור",
+          "subentry": "קבוצת תכונות"
+        },
+        "data_description": {
+          "subentry": "התקנים משוחזרים מצטרפים לקבוצת התכונות שתבחר. יש לעיין ב[תת-רשומות וקבוצות תכונות]({subentries_docs_url}) להנחיות שיוך."
+        }
+      },
+      "repairs": {
+        "title": "תיקוני תת-רשומות",
+        "description": "יש לבחור פעולת תיקון עבור קבוצות התכונות שלך.",
+        "menu_options": {
+          "repairs_move": "העברת התקנים",
+          "repairs_delete": "מחיקת תת-רשומה"
+        }
+      },
+      "repairs_move": {
+        "title": "העברת התקנים בין תת-רשומות",
+        "description": "העברת התקנים לקבוצת התכונות שנבחרה. התקנים שהוסרו מקבוצות אחרות ימשיכו להופיע בקבוצה שנבחרה.",
+        "data": {
+          "target_subentry": "קבוצת תכונות יעד",
+          "device_ids": "התקנים לשיוך"
+        }
+      },
+      "repairs_delete": {
+        "title": "מחיקת תת-רשומה",
+        "description": "מחיקת קבוצת תכונות והעברת ההתקנים שלה לקבוצה אחרת.",
+        "data": {
+          "delete_subentry": "תת-רשומה למחיקה",
+          "fallback_subentry": "קבוצת תכונות גיבוי"
+        }
+      }
+    },
+    "error": {
+      "invalid_json": "פורמט JSON לא תקין בתוכן secrets.json.",
+      "keys_missing": "secrets.json אינו מכיל מפתח הצפנה (shared_key); לא ניתן לפענח מיקומים. צור אותו מחדש עם אחזור מלא של המפתחות: כלי ה-CLI המצורף (main.py) מאחזר את שני המפתחות אוטומטית, או ב-GoogleFindMyTools בחר התקן לאיתור לפני הייצוא.",
+      "invalid": "האימות נכשל. אנא בדוק את הקלט שלך.",
+      "invalid_auth": "אימות לא תקין. נא לספק טוקן חדש ו/או להיכנס שוב.",
+      "cannot_connect": "נכשל החיבור ל-API של Google.",
+      "dependency_not_ready": "תלויות נדרשות של השילוב חסרות. יש להתקין את דרישות Google Find My Device ולהפעיל מחדש את Home Assistant.",
+      "choose_one": "נא לספק שיטת אישורים אחת בלבד.",
+      "required": "שדה זה נדרש.",
+      "invalid_token": "אישורים לא תקינים (טוקן/אימייל). נא לבדוק פורמט ותוכן.",
+      "duplicate_name": "השם הסמנטי כבר קיים. יש לבחור שם אחר.",
+      "duplicate_semantic_location": "השם הסמנטי כבר קיים. יש לבחור שם אחר.",
+      "unknown": "אירעה שגיאה בלתי צפויה.",
+      "invalid_subentry": "יש לבחור קבוצת תכונות תקינה."
+    },
+    "abort": {
+      "reconfigure_successful": "הגדרה מחדש הצליחה.",
+      "credentials_saved_not_reloaded": "פרטי ההתחברות נשמרו. לא ניתן היה לטעון מחדש את הרשומה; הם ייכנסו לתוקף בהגדרה המוצלחת הבאה שלה.",
+      "no_ignored_devices": "אין התקנים מוסתרים לשחזור.",
+      "no_semantic_locations": "לא מוגדרים מיקומים סמנטיים.",
+      "repairs_no_subentries": "אין תת-רשומות לתיקון.",
+      "repair_no_devices": "יש לבחור לפחות התקן אחד להעברה.",
+      "subentry_move_success": "התקנים שוייכו ל-**{subentry}** ({count} עודכנו).",
+      "subentry_delete_success": "**{subentry}** נמחקה ו-{count} התקנים הועברו ל-**{fallback}**.",
+      "subentry_delete_invalid": "נדרשת קבוצת תכונות שנייה לפני מחיקת אחת.",
+      "subentry_remove_failed": "מחיקת קבוצת התכונות שנבחרה נכשלה. נא לנסות שוב."
+    }
+  },
+  "services": {
+    "locate_device": {
+      "name": "איתור התקן",
+      "description": "קבלת המיקום הנוכחי של התקן Google Find My. כאשר משתמש מפעיל פעולה זו, נדרשת לו הרשאת שליטה על הישויות של ההתקן; אוטומציות וסקריפטים ללא הקשר משתמש אינם מושפעים.",
+      "fields": {
+        "device_id": {
+          "name": "התקן",
+          "description": "בחירת התקן Google Find My (או העבר ID קנוני דרך כלי המפתחים)."
+        }
+      }
+    },
+    "play_sound": {
+      "name": "השמעת צליל",
+      "description": "השמע צליל על התקן Google Find My. כאשר משתמש מפעיל פעולה זו, נדרשת לו הרשאת שליטה על הישויות של ההתקן; אוטומציות וסקריפטים ללא הקשר משתמש אינם מושפעים.",
+      "fields": {
+        "device_id": {
+          "name": "התקן",
+          "description": "בחירת התקן Google Find My (או העבר ID קנוני דרך כלי המפתחים)."
+        }
+      }
+    },
+    "stop_sound": {
+      "name": "עצור צליל",
+      "description": "עצור את הצליל על התקן Google Find My. כאשר משתמש מפעיל פעולה זו, נדרשת לו הרשאת שליטה על הישויות של ההתקן; אוטומציות וסקריפטים ללא הקשר משתמש אינם מושפעים.",
+      "fields": {
+        "device_id": {
+          "name": "התקן",
+          "description": "בחירת התקן Google Find My (או העבר ID קנוני דרך כלי המפתחים)."
+        }
+      }
+    },
+    "refresh_device_urls": {
+      "name": "רענון כתובות התקנים",
+      "description": "רענון כתובות התצורה של התקני Google Find My כך שיפנו לתצוגת המפה המשולבת. למנהלים בלבד כאשר הפעולה מופעלת על ידי משתמש.",
+      "fields": {}
+    },
+    "rebuild_device_registry": {
+      "name": "בניית רישום ההתקנים מחדש",
+      "description": "תחזוקה: בנייה מחדש של קישורי רישום ההתקנים עבור רכזות Google Find My והסרת התקני גשש המקושרים בטעות לרשומה ההורה. למנהלים בלבד כאשר הפעולה מופעלת על ידי משתמש.",
+      "fields": {}
+    },
+    "locate_external": {
+      "name": "איתור התקן (חיצוני)",
+      "description": "איתור התקן באמצעות עוזר חיצוני; מאציל לפעולת האיתור הרגילה. כאשר משתמש מפעיל פעולה זו, נדרשת לו הרשאת שליטה על הישויות של ההתקן; אוטומציות וסקריפטים ללא הקשר משתמש אינם מושפעים.",
+      "fields": {
+        "device_id": {
+          "name": "התקן",
+          "description": "בחירת התקן Google Find My (או העברת ID קנוני דרך כלי המפתחים)."
+        },
+        "device_name": {
+          "name": "שם ההתקן (אופציונלי)",
+          "description": "שם ידידותי אופציונלי לרישום ביומן."
+        }
+      }
+    },
+    "rebuild_registry": {
+      "name": "בנייה מחדש / העברת רישום",
+      "description": "תחזוקה: הרצת העברה רכה של נתונים→אפשרויות או בנייה מחדש ישויות/התקנים עבור שילוב זה. למנהלים בלבד כאשר הפעולה מופעלת על ידי משתמש.",
+      "fields": {
+        "mode": {
+          "name": "מצב",
+          "description": "בחירת 'בנייה מחדש' כדי להסיר ישויות/התקנים ולטעון מחדש; 'העברה' רק מחיל מחדש את ההעברה הרכה של נתונים→אפשרויות."
+        },
+        "device_ids": {
+          "name": "התקנים (אופציונלי)",
+          "description": "הגבלת הפעולה להתקנים ספציפיים. יש להשאיר ריק כדי לפנות לכל התקני Google Find My."
+        }
+      }
+    },
+    "read_beacon_state": {
+      "name": "Read Beacon State",
+      "description": "Diagnostic: connects to a tracker over Bluetooth, reads its FMDN state and returns it as the response. It sends read requests only and runs only when called; administrators only. The first access to a Provider that was never accessed before makes it choose an owner account key until factory reset, so use it on trackers that are already set up.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Select a Google Find My device (or pass a canonical ID via Developer Tools)."
+        },
+        "address": {
+          "name": "Bluetooth address (optional)",
+          "description": "Connect to this address instead of searching for a Fast Pair advertisement that matches the device's account key. The address is not checked against any key."
+        },
+        "timeout": {
+          "name": "Timeout (optional)",
+          "description": "Time limit in seconds, 5 to 120, for the key lookup and again for connection and reads. Cleanup may add a few seconds."
+        },
+        "include_raw_response": {
+          "name": "כלול תגובה גולמית (אופציונלי)",
+          "description": "מחזיר גם את התגובה הגולמית של מצב ההקצאה בהקסדצימלי. היא כוללת את ה-EID הנוכחי המלא של המכשיר, יש לטפל בפלט בהתאם."
+        },
+        "search_seconds": {
+          "name": "חלון חיפוש EID (אופציונלי)",
+          "description": "שניות מכל צד של שעון המכשיר לחיפוש, שנייה אחר שנייה, של המונה מאחורי EID. הערך 0 מכבה. החיפוש רץ אחרי סגירת החיבור, מוסיף עד 5 דקות ומעמיס על המעבד בזמן הזה."
+        },
+        "search_eid": {
+          "name": "EID לחיפוש (אופציונלי)",
+          "description": "EID שנראה בפרסום, 20 או 32 בתים בהקסדצימלי. מחופש בנוסף ל-EID שהמכשיר מדווח ול-EID שהכתובת שנבחרה מפרסמת. בשימוש רק עם חיפוש."
+        },
+        "identity_form": {
+          "name": "זהות לחיבור (אופציונלי)",
+          "description": "לאיזו זהות של המכשיר להתחבר: כלשהי, המאתר ששולח את מסגרת FMDN, או התקן השמע שמכריז על Common Audio. מתעלמים מכך כאשר צוינה כתובת."
+        },
+        "derivation_windows": {
+          "name": "חלון חיפוש גזירות (אופציונלי)",
+          "description": "חלונות סיבוב של 1024 שניות לחיפוש בכל צד של שעון המכשיר, תוך ניסיון צורות מפתח ובלוק אחרות מול ה-EID המבוקשים. 0 מכבה אותו. הוא רץ אחרי סגירת החיבור, מוסיף עד 5 דקות ומעמיס על המעבד בינתיים."
+        }
+      }
+    },
+    "trigger_device_refresh": {
+      "name": "הפעלת רענון התקנים",
+      "description": "מבקש רענון נתונים מיידי עבור חשבון Google של לחצן Google Find My שנבחר.",
+      "fields": {}
+    }
+  },
+  "entity": {
+    "button": {
+      "play_sound": {
+        "name": "השמעת צליל"
+      },
+      "stop_sound": {
+        "name": "הפסקת צליל"
+      },
+      "locate_device": {
+        "name": "איתור כעת"
+      },
+      "reset_statistics": {
+        "name": "איפוס סטטיסטיקות"
+      },
+      "regenerate_fcm_token": {
+        "name": "יצירה מחדש של טוקן FCM",
+        "state_attributes": {
+          "cooldown_seconds": {
+            "name": "תקופת המתנה (שניות)"
+          },
+          "cooldown_remaining": {
+            "name": "המתנה שנותרה (שניות)"
+          }
+        }
+      },
+      "regenerate_adm_token": {
+        "name": "יצירה מחדש של טוקן ADM",
+        "state_attributes": {
+          "cooldown_seconds": {
+            "name": "תקופת המתנה (שניות)"
+          },
+          "cooldown_remaining": {
+            "name": "המתנה שנותרה (שניות)"
+          }
+        }
+      }
+    },
+    "binary_sensor": {
+      "polling": {
+        "name": "סריקה פעילה"
+      },
+      "connectivity": {
+        "name": "מצב חיבור FCM",
+        "state_attributes": {
+          "last_poll_result": {
+            "name": "תוצאת סריקה אחרונה"
+          },
+          "consecutive_timeouts": {
+            "name": "פסקי זמן רצופים"
+          },
+          "fcm_connected_at": {
+            "name": "FCM התחבר ב"
+          }
+        }
+      },
+      "uwt_mode": {
+        "name": "מצב מעקב לא רצוי",
+        "state_attributes": {
+          "last_ble_observation": {
+            "name": "תצפית BLE אחרונה"
+          },
+          "google_device_id": {
+            "name": "מזהה התקן Google"
+          }
+        }
+      },
+      "nova_auth_status": {
+        "name": "מצב אימות Nova API",
+        "state_attributes": {
+          "nova_api_status": {
+            "name": "מצב Nova API"
+          },
+          "nova_api_status_reason": {
+            "name": "סיבה למצב Nova API"
+          },
+          "nova_api_status_changed_at": {
+            "name": "מצב Nova API שונה ב"
+          },
+          "nova_fcm_status": {
+            "name": "מצב Nova FCM"
+          },
+          "nova_fcm_status_reason": {
+            "name": "סיבה למצב Nova FCM"
+          },
+          "nova_fcm_status_changed_at": {
+            "name": "מצב Nova FCM שונה ב"
+          }
+        }
+      }
+    },
+    "device_tracker": {
+      "device": {
+        "state_attributes": {
+          "device_name": {
+            "name": "שם ההתקן"
+          },
+          "device_id": {
+            "name": "מזהה ההתקן"
+          },
+          "status": {
+            "name": "מצב"
+          },
+          "semantic_name": {
+            "name": "תווית סמנטית"
+          },
+          "last_seen": {
+            "name": "נראה לאחרונה (מדווח)"
+          },
+          "last_seen_utc": {
+            "name": "נראה לאחרונה (UTC)"
+          },
+          "source_label": {
+            "name": "תווית מקור"
+          },
+          "source_rank": {
+            "name": "דירוג מקור"
+          },
+          "is_own_report": {
+            "name": "דיווח התקן עצמי"
+          },
+          "latitude": {
+            "name": "קו רוחב"
+          },
+          "longitude": {
+            "name": "קו אורך"
+          },
+          "accuracy_m": {
+            "name": "דיוק (מ׳)"
+          },
+          "altitude_m": {
+            "name": "גובה (מ׳)"
+          },
+          "location_age": {
+            "name": "גיל המיקום (שניות)"
+          },
+          "location_status": {
+            "name": "מצב המיקום"
+          },
+          "last_latitude": {
+            "name": "קו רוחב ידוע אחרון"
+          },
+          "last_longitude": {
+            "name": "קו אורך ידוע אחרון"
+          },
+          "plus_code": {
+            "name": "Plus Code"
+          }
+        }
+      },
+      "last_location": {
+        "name": "מיקום אחרון",
+        "state_attributes": {
+          "device_name": {
+            "name": "שם ההתקן"
+          },
+          "device_id": {
+            "name": "מזהה ההתקן"
+          },
+          "status": {
+            "name": "מצב"
+          },
+          "semantic_name": {
+            "name": "תווית סמנטית"
+          },
+          "last_seen": {
+            "name": "נראה לאחרונה (מדווח)"
+          },
+          "last_seen_utc": {
+            "name": "נראה לאחרונה (UTC)"
+          },
+          "source_label": {
+            "name": "תווית מקור"
+          },
+          "source_rank": {
+            "name": "דירוג מקור"
+          },
+          "is_own_report": {
+            "name": "דיווח התקן עצמי"
+          },
+          "latitude": {
+            "name": "קו רוחב"
+          },
+          "longitude": {
+            "name": "קו אורך"
+          },
+          "accuracy_m": {
+            "name": "דיוק (מ׳)"
+          },
+          "altitude_m": {
+            "name": "גובה (מ׳)"
+          },
+          "location_age": {
+            "name": "גיל המיקום (שניות)"
+          },
+          "location_status": {
+            "name": "מצב המיקום"
+          },
+          "last_latitude": {
+            "name": "קו רוחב ידוע אחרון"
+          },
+          "last_longitude": {
+            "name": "קו אורך ידוע אחרון"
+          },
+          "plus_code": {
+            "name": "Plus Code"
+          }
+        }
+      }
+    },
+    "sensor": {
+      "ble_battery": {
+        "name": "סוללת BLE"
+      },
+      "plus_code": {
+        "name": "Plus Code",
+        "state_attributes": {
+          "coordinates": {
+            "name": "קואורדינטות"
+          }
+        }
+      },
+      "location_status": {
+        "name": "מצב המיקום",
+        "state": {
+          "current": "עדכני",
+          "aging": "מתיישן",
+          "stale": "לא עדכני"
+        }
+      },
+      "coarse_fix": {
+        "name": "מיקום גס שנדחה",
+        "state_attributes": {
+          "coarse_latitude": {
+            "name": "קו רוחב של המיקום הגס"
+          },
+          "coarse_longitude": {
+            "name": "קו אורך של המיקום הגס"
+          },
+          "coarse_accuracy": {
+            "name": "דיוק המיקום הגס (מ׳)"
+          }
+        }
+      },
+      "last_seen": {
+        "name": "נראה לאחרונה",
+        "state_attributes": {
+          "device_name": {
+            "name": "שם ההתקן"
+          },
+          "device_id": {
+            "name": "מזהה ההתקן"
+          },
+          "status": {
+            "name": "מצב"
+          },
+          "semantic_name": {
+            "name": "תווית סמנטית"
+          },
+          "last_seen": {
+            "name": "נראה לאחרונה (מדווח)"
+          },
+          "last_seen_utc": {
+            "name": "נראה לאחרונה (UTC)"
+          },
+          "source_label": {
+            "name": "תווית מקור"
+          },
+          "source_rank": {
+            "name": "דירוג מקור"
+          },
+          "is_own_report": {
+            "name": "דיווח התקן עצמי"
+          },
+          "latitude": {
+            "name": "קו רוחב"
+          },
+          "longitude": {
+            "name": "קו אורך"
+          },
+          "accuracy_m": {
+            "name": "דיוק (מ׳)"
+          },
+          "altitude_m": {
+            "name": "גובה (מ׳)"
+          }
+        }
+      },
+      "semantic_labels": {
+        "name": "תוויות סמנטיות"
+      },
+      "encryption_key_status": {
+        "name": "סטטוס מפתח ההצפנה",
+        "state": {
+          "ok": "תקין",
+          "shared_key_invalid": "לא תקף (נדרש אימות מחדש)",
+          "shared_key_missing": "חסר (חבילה לא שלמה)",
+          "tracker_key_outdated": "מפתח העוקב מיושן"
+        }
+      },
+      "stat_background_updates": {
+        "name": "עדכונים ברקע"
+      },
+      "stat_polled_updates": {
+        "name": "עדכונים מסריקה פעילה"
+      },
+      "stat_crowd_sourced_updates": {
+        "name": "עדכונים ממקורות קהל"
+      },
+      "stat_history_fallback_used": {
+        "name": "חזרה להיסטוריה"
+      },
+      "stat_timeouts": {
+        "name": "פסקי זמן"
+      },
+      "stat_invalid_coords": {
+        "name": "קואורדינטות לא תקינות"
+      },
+      "stat_fused_updates": {
+        "name": "עדכוני מיקום משולבים"
+      }
+    }
+  },
+  "issues": {
+    "auth_expired": {
+      "title": "נדרש אימות מחדש",
+      "description": "האימות עבור Google Find My Device לא תקין או פג תוקף עבור רשומה זו.\n\n**רשומה:** {entry_title}\n**חשבון:** {email}\n\nיש לבחור **הגדרה מחדש** בכרטיסיית השילוב כדי להיכנס שוב. אם שינית לאחרונה את סיסמת Google שלך או ביטלת טוקנים, יש לאמת מחדש כאן כדי לשחזר את הפונקציונליות.\n\n**טיפ:** Google עשויה לבטל טוקנים כאשר בקשות מגיעות מכתובת IP או אזור שונים מאלה שבהם הטוקן נוצר (לדוגמה, טוקן שנוצר במחשב נייד אך נעשה בו שימוש משרת או VPS במדינה אחרת). יש ליצור את `secrets.json` באותה רשת שבה Home Assistant פועל, או להשתמש באותה כתובת IP ציבורית."
+    },
+    "fcm_connection_stuck": {
+      "title": "חיבור Push FCM נכשל",
+      "description": "החיבור הרקעי ל-Google חסום.\n\n1. האם **TCP Port 5228** יוצא מותר בחומת האש שלך?\n2. אם הרשת תקינה, יש לנסות ליצור מחדש את `secrets.json` (ייתכן שהאישורים פוצלו/בוטלו)."
+    },
+    "fcm_reauth_required": {
+      "title": "התראות ה-Push של Google Find My Device דורשות אימות מחדש",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "אימות מחדש של Google Find My Device",
+            "description": "חיבור ה-Push הרקעי אל Google נכשל למשך תקופה ממושכת ולא הצליח להשתקם בכוחות עצמו. משמעות הדבר בדרך כלל היא שאישורי ה-Push המאוחסנים בוטלו או סובבו (לדוגמה, לאחר שינוי סיסמת Google, או כאשר בקשות מגיעות מכתובת IP או אזור חדשים). לעיתים רחוקות יותר, יציאת **TCP port 5228** יוצאת חסומה על ידי חומת אש.\n\nיש לבחור **שליחה** כדי לאמת מחדש חשבון זה. זהות ההתקן שלך נשמרת. אם הבעיה נמשכת לאחר מכן, יש לוודא שיציאה 5228 מותרת וליצור מחדש את `secrets.json`."
+          }
+        },
+        "abort": {
+          "reauth_started": "אימות מחדש הותחל. יש להשלים את ההתחברות כדי לשחזר את חיבור ה-Push הרקעי. תיקון זה נשאר פתוח עד שהחיבור משתקם, כך שההנחיה אינה אובדת אם ההתחברות מופרעת."
+        }
+      }
+    },
+    "multiple_config_entries": {
+      "title": "אותרו מספר רשומות תצורה",
+      "description": "Google Find My Device תומך כעת במספר רשומות תצורה, אחת לכל חשבון Google. אם כל רשומה מיועדת לחשבון אחר, אין צורך בפעולה. כאשר אותו חשבון נוסף פעמיים, Home Assistant יוצר בעיית תיקון **רשומות חשבון כפולות** עבור הרשומה החדשה כך שניתן להסיר או להפעיל מחדש את הנכונה."
+    },
+    "unique_id_collision": {
+      "title": "אותרה התנגשות מזהה ייחודי של ישות",
+      "description": "ישויות מסוימות עבור **{entry}** משתמשות כבר בפורמט המזהה הייחודי החדש ומתנגשות עם ההעברה.\n\n**ספירה:** {count}\n**דוגמאות:** {entities}\n\nלפתרון:\n1) יש לפתוח **הגדרות → התקנים ושירותים → ישויות** ולחפש את הישויות הרשומות.\n2) יש להסיר או לשנות שם של ישויות מתנגשות, או למחוק רשומות נטושות משילובים אחרים.\n3) יש לטעון מחדש את השילוב (או להפעיל מחדש את Home Assistant). ההעברה תנסה שוב אוטומטית."
+    },
+    "duplicate_account_entries": {
+      "title": "אותרו רשומות חשבון כפולות",
+      "description": "חשבון Google זה (**{email}**) כבר מוגדר על ידי רשומה אחרת:\n\n{entries}\n\nיש להשבית או להסיר את הרשומה הכפולה כך שרק רשומה אחת לחשבון תישאר פעילה, ולאחר מכן לטעון מחדש את השילוב (או להפעיל מחדש את Home Assistant)."
+    },
+    "cache_purged": {
+      "title": "מטמון האימות נוקה",
+      "description": "מטמון האימות המאוחסן עבור **{entry_title}** לא היה קריא ונוקה. יש לבחור **הגדרה מחדש** בכרטיסיית השילוב כדי להיכנס שוב ולשחזר את הגישה."
+    },
+    "fcm_short_run_crash_loop": {
+      "title": "לולאת קריסה של FCM Push זוהתה",
+      "description": "לקוח ה-FCM Push מתנתק שוב ושוב תוך שניות לאחר ההתחברות (לולאת קריסה קצרה). הסיבה השכיחה היא הודעה פגומה מתמשכת בתור הנכנס שלא ניתן לפענח.\n\n1. טען מחדש את האינטגרציה כדי לנקות את מצב הריצה.\n2. אם הבעיה חוזרת, חולל מחדש את `secrets.json` (ייתכן ש-Google סובב את האישורים)."
+    },
+    "restart_required": {
+      "title": "הפעל מחדש את Home Assistant כדי להשלים את העדכון",
+      "description": "Google Find My Hub עודכן בדיסק לגרסה {installed_version}, אך Home Assistant עדיין מריץ את גרסה {running_version}. הפעל מחדש את Home Assistant כדי להפעיל את הגרסה המותקנת.\n\nטעינה מחדש של האינטגרציה אינה מספיקה: נדרשת הפעלה מחדש מלאה של Home Assistant."
+    },
+    "tracker_attributes_frozen": {
+      "title": "תכונות הגשש שומרות כעת על הערך של התצפית האחרונה",
+      "description": "גששי ההתקנים של **{entry_title}** כבר אינם מעדכנים את התכונות `location_age` ו-`location_status` בין שתי תצפיות, אלא שומרים על הערך של התצפית האחרונה ומשתנים רק עם התצפית הבאה (למשל מיקום חדש, מעבר ל'לא עדכני' או שינוי בזמינות). הגשש הראשי שומר באותו אופן על התכונות `coarse_*`, ולגשש 'מיקום אחרון' כבר אין אותן. כך גשש ללא מיקום חדש כבר אינו נראה עדכני יותר מגשש אחר, למשל עבור אדם.\n\nלערכים העדכניים, השתמש בישויות אלה:\n{replacement_sensors}\n\nתכונות אלה יוסרו, לכל המאוחר בגרסה הראשונה של האינטגרציה החל מ-Home Assistant {breaks_version}.\n\nאוטומציות וסקריפטים שמשתמשים בגששים אלה (נא לבדוק בהם את `location_status`, `location_age` ו-`coarse_*`):\n{automations}"
+    },
+    "tracker_attributes_frozen_no_automations": {
+      "title": "תכונות הגשש שומרות כעת על הערך של התצפית האחרונה",
+      "description": "גששי ההתקנים של **{entry_title}** כבר אינם מעדכנים את התכונות `location_age` ו-`location_status` בין שתי תצפיות, אלא שומרים על הערך של התצפית האחרונה ומשתנים רק עם התצפית הבאה (למשל מיקום חדש, מעבר ל'לא עדכני' או שינוי בזמינות). הגשש הראשי שומר באותו אופן על התכונות `coarse_*`, ולגשש 'מיקום אחרון' כבר אין אותן. כך גשש ללא מיקום חדש כבר אינו נראה עדכני יותר מגשש אחר, למשל עבור אדם.\n\nלערכים העדכניים, השתמש בישויות אלה:\n{replacement_sensors}\n\nתכונות אלה יוסרו, לכל המאוחר בגרסה הראשונה של האינטגרציה החל מ-Home Assistant {breaks_version}."
+    }
+  },
+  "exceptions": {
+    "device_not_found": {
+      "message": "ההתקן {device_id} לא נמצא או אינו חלק משילוב זה."
+    },
+    "no_active_entry": {
+      "message": "אין רשומת Google Find My Device פעילה זמינה. רשומות פעילות: {active_count}/{total_count}. יש להפעיל אחת מהרשומות המוגדרות או להוסיף חשבון חדש, ולנסות שוב."
+    },
+    "locate_failed": {
+      "message": "איתור ההתקן {device_id} נכשל: {error}"
+    },
+    "play_sound_failed": {
+      "message": "השמעת צליל על {device_id} נכשלה: {error}"
+    },
+    "play_sound_rejected": {
+      "message": "לא ניתן היה להפעיל את Play Sound עבור {device_id}. רשומת היומן של הניסיון הזה מציינת את הסיבה; לרוב מדובר בהתחברות שפגה, באסימון חסר, בשגיאת שרת או רשת, או במגבלת קצב."
+    },
+    "play_sound_suppressed": {
+      "message": "הפקודה Play Sound עבור {device_id} לא נשלחה. Home Assistant אינו מצליח להגיע למכשיר כרגע; נסו שוב בעוד רגע."
+    },
+    "stop_sound_failed": {
+      "message": "עצירת הצליל על {device_id} נכשלה: {error}"
+    },
+    "stop_sound_invalid_uuid": {
+      "message": "הפקודה Stop Sound עבור {device_id} לא נשלחה: מזהה הבקשה חייב להיות טקסט, אך התקבל {request_uuid}."
+    },
+    "stop_sound_rejected": {
+      "message": "לא ניתן היה להשלים את Stop Sound עבור {device_id}. רשומת היומן של הניסיון הזה מציינת את הסיבה; לרוב מדובר בהתחברות שפגה, באסימון חסר, בשגיאת שרת או רשת, או במגבלת קצב."
+    },
+    "stop_sound_suppressed": {
+      "message": "הפקודה Stop Sound עבור {device_id} לא נשלחה. Home Assistant אינו מצליח להגיע למכשיר כרגע; נסו שוב בעוד רגע."
+    },
+    "stop_sound_uncorrelated": {
+      "message": "הפקודה Stop Sound עבור {device_id} נשלחה, אך לא ניתן היה לשייך אותה לצלצול הפעיל: הצלצול הופעל ממקום אחר, או שהמפתח שברשות מופע זה ישן מכדי להסתמך עליו. ייתכן ש-Google לא תצליח לשייך את העצירה לצלצול, ולכן המכשיר עלול להמשיך לצלצל. לחצו על הכפתור שבתגית או המתינו לסיום הצלצול."
+    },
+    "stop_sound_no_cancel_key": {
+      "message": "הפקודה Stop Sound עבור {device_id} נשלחה, אך למופע זה אין מפתח לצלצול במכשיר הזה. כנראה שהצלצול הופעל ממקום אחר, למשל באפליקציית Find Hub, ולכן ייתכן ש-Google לא תצליח לשייך את העצירה והמכשיר ימשיך לצלצל. עצרו אותו במקום שבו הופעל, לחצו על הכפתור שבתגית או המתינו לסיום הצלצול."
+    },
+    "stop_sound_cancel_key_aged": {
+      "message": "הפקודה Stop Sound עבור {device_id} נשלחה עם המפתח של הצלצול האחרון שהפעיל מופע זה, אך המפתח ישן מ-30 דקות ואינו יכול להבטיח את הצלצול הנוכחי, ולכן המכשיר עלול להמשיך לצלצל. לחצו על הכפתור שבתגית או המתינו לסיום הצלצול."
+    },
+    "stop_sound_cancel_key_foreign": {
+      "message": "הפקודה Stop Sound עבור {device_id} נשלחה עם ה-request UUID שסופק, אך הוא אינו שייך לצלצול שהפעיל מופע זה, ולכן אין הוכחה שהעצירה תואמת את הצלצול הפעיל והמכשיר עלול להמשיך לצלצל. השאירו את ה-request UUID ריק כדי להשתמש במפתח של מופע זה, לחצו על הכפתור שבתגית או המתינו לסיום הצלצול."
+    },
+    "missing_token_cache": {
+      "message": "מטמון הטוקן חסר. יש לספק TokenCache ייעודי לרשומה (לדוגמה, entry.runtime_data.token_cache)."
+    },
+    "missing_namespace": {
+      "message": "מרחב שמות חסר. יש להעביר את מרחב השמות הייעודי לרשומה או את מזהה ה-ConfigEntry כדי לשמור על בידוד של מטא-נתונים מאוחסנים."
+    },
+    "device_list_rate_limited": {
+      "message": "Google מגביל זמנית את הבקשות לרשימת המכשירים. השילוב ינסה שוב באופן אוטומטי."
+    },
+    "device_list_server_error": {
+      "message": "רשימת המכשירים אינה זמינה זמנית (שגיאת שרת {status}). השילוב ינסה שוב באופן אוטומטי."
+    },
+    "device_list_rejected": {
+      "message": "השרת דחה את הבקשה לרשימת המכשירים (HTTP {status})."
+    },
+    "device_list_decode_failed": {
+      "message": "לא ניתן היה לפענח את התשובה של Google לבקשה לרשימת המכשירים."
+    },
+    "device_list_logic_error": {
+      "message": "Google דיווח על שגיאה בעת אחזור רשימת המכשירים."
+    },
+    "multi_entry_guard": {
+      "message": "מספר רשומות של Google Find My Device פעילות, אך בקשה זו לא שויכה לאף אחת מהן. השילוב ינסה שוב באופן אוטומטי."
+    },
+    "device_list_failed": {
+      "message": "לא ניתן היה לאחזר את רשימת המכשירים."
+    },
+    "device_list_network_error": {
+      "message": "שגיאת רשת בעת אחזור רשימת המכשירים."
+    },
+    "device_list_unexpected_error": {
+      "message": "שגיאה בלתי צפויה בעת אחזור רשימת המכשירים."
+    },
+    "cold_start_empty_device_list": {
+      "message": "רשימת המכשירים הייתה ריקה מיד לאחר ההפעלה. מצב זה נחשב זמני, והשילוב ינסה שוב באופן אוטומטי."
+    },
+    "update_unexpected_error": {
+      "message": "שגיאה בלתי צפויה במהלך העדכון ({error_type})."
+    },
+    "locate_timeout": {
+      "message": "תם הזמן הקצוב לבקשת המיקום עבור המכשיר {device_id}."
+    },
+    "locate_not_accepted": {
+      "message": "במחזור זה לא התקבלה בקשת מיקום של אף מכשיר ({not_accepted} לא התקבלו, {rejected} נדחו)."
+    },
+    "locate_all_rejected": {
+      "message": "השרת דחה במחזור זה את בקשת המיקום עבור כל המכשירים ({rejected})."
+    },
+    "beacon_keys_unavailable": {
+      "message": "No key material is available for this device."
+    },
+    "beacon_invalid_address": {
+      "message": "The address is not a valid Bluetooth address."
+    },
+    "beacon_invalid_eid": {
+      "message": "ה-EID חייב להיות 20 או 32 בתים בהקסדצימלי."
+    },
+    "beacon_bluetooth_unavailable": {
+      "message": "The Bluetooth integration is not loaded."
+    },
+    "beacon_diagnostic_busy": {
+      "message": "Another beacon diagnostic is running. Try again when it has finished."
+    }
+  },
+  "system_health": {
+    "info": {
+      "integration_version": "גרסת השילוב",
+      "loaded_entries": "רשומות שנטענו",
+      "entries": "רשומות תצורה",
+      "fcm": "מקלט FCM",
+      "fcm_lock_contention_count": "ספירת תחרות נעילת FCM"
+    }
+  },
+  "selector": {
+    "contributor_mode": {
+      "options": {
+        "high_traffic": "אזורים בעלי תנועה גבוהה בלבד",
+        "in_all_areas": "כל האזורים (מקור-קהל)"
+      }
+    },
+    "auth_method": {
+      "options": {
+        "secrets_json": "GoogleFindMyTools secrets.json"
+      }
+    }
+  }
+}

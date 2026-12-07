@@ -1,0 +1,692 @@
+//
+//  GoogleFindMyTools - A set of tools to interact with the Google Find My API
+//  Copyright © 2024 Leon Böttger. All rights reserved.
+//
+
+syntax = "proto3";
+import "ProtoDecoders/Common.proto";
+
+// Schema additions marked "Spot@55f87f62" come from
+// https://github.com/leonboe1/Spot (Spot/DataProcessing/Protos/DeviceUpdate.proto,
+// commit 55f87f62302fae24150188124e8e07d5285568d8, GPL-3.0). They are
+// reverse-engineered and not confirmed by Google. Messages the integration does
+// not use yet are kept so the wire format does not have to be guessed later.
+//
+// Type rule for everything reachable from DevicesList or DeviceUpdate: a new
+// length-delimited field is `bytes`, even where Spot declares a message or a
+// string. A wrong declared type there raises DecodeError and fails the whole
+// device list. The comment names the Spot form, which stays available as a
+// message; read such a field through a guarded helper only.
+
+message GetEidInfoForE2eeDevicesResponse {
+  bytes eidResponseField3 = 3; // Meaning unknown, observed 2026-11-10: length-delimited, 1 byte
+  EncryptedOwnerKeyAndMetadata encryptedOwnerKeyAndMetadata = 4;
+  bytes eidResponseField5 = 5; // Meaning unknown, observed 2026-11-10: length-delimited, 4 bytes
+}
+
+message EncryptedOwnerKeyAndMetadata {
+  bytes encryptedOwnerKey = 1;
+  int32 ownerKeyVersion = 2;
+  string securityDomain = 3;
+  int32 domainKeyVersion = 4; // Spot@55f87f62
+  int32 domainType = 5; // Spot@55f87f62: e.g. LSKF=0
+}
+
+message DevicesList {
+  repeated DeviceMetadata deviceMetadata = 2;
+}
+
+message DevicesListRequest {
+  DevicesListRequestPayload deviceListRequestPayload = 1;
+}
+
+message DevicesListRequestPayload {
+  DeviceType type = 1;
+  string id = 3;
+}
+
+enum DeviceType {
+    UNKNOWN_DEVICE_TYPE = 0;
+    ANDROID_DEVICE = 1;
+    SPOT_DEVICE = 2;
+    TEST_DEVICE_TYPE = 3;
+    AUTO_DEVICE = 4;
+    FASTPAIR_DEVICE = 5;
+    SUPERVISED_ANDROID_DEVICE = 7;
+}
+
+message ExecuteActionRequest {
+    ExecuteActionScope scope = 1;
+    ExecuteActionType action = 2;
+    ExecuteActionRequestMetadata requestMetadata = 3;
+}
+
+message ExecuteActionRequestMetadata {
+  DeviceType type = 1;
+  string requestUuid = 2;
+  string fmdClientUuid = 3;
+  GcmCloudMessagingIdProtobuf gcmRegistrationId = 4;
+  bool unknown = 6;
+}
+
+message GcmCloudMessagingIdProtobuf {
+  string id = 1;
+}
+
+// The set field number names the action: 30, 31, 32 on trackers; 1, 2, 4, 5, 6, 7,
+// 13, 14 on phones (observed 2026-11-10, each as an empty message, meaning unknown).
+message ExecuteActionType {
+  ExecuteActionPhoneAction phoneActionField1 = 1;
+  ExecuteActionPhoneAction phoneActionField2 = 2;
+  ExecuteActionPhoneAction phoneActionField4 = 4;
+  ExecuteActionPhoneAction phoneActionField5 = 5;
+  ExecuteActionPhoneAction phoneActionField6 = 6;
+  ExecuteActionPhoneAction phoneActionField7 = 7;
+  ExecuteActionPhoneAction phoneActionField13 = 13;
+  ExecuteActionPhoneAction phoneActionField14 = 14;
+  ExecuteActionLocateTrackerType locateTracker = 30;
+  ExecuteActionSoundType startSound = 31;
+  ExecuteActionSoundType stopSound = 32;
+}
+
+// Observed 2026-11-10 as an empty message; it carries no field yet.
+message ExecuteActionPhoneAction {
+}
+
+message ExecuteActionLocateTrackerType {
+  Time lastHighTrafficEnablingTime = 2;
+  SpotContributorType contributorType = 3;
+}
+
+enum SpotContributorType {
+    FMDN_DISABLED_DEFAULT = 0;
+    FMDN_CONTRIBUTOR_HIGH_TRAFFIC = 3;
+    FMDN_CONTRIBUTOR_ALL_LOCATIONS = 4;
+    FMDN_HIGH_TRAFFIC = 1;
+    FMDN_ALL_LOCATIONS = 2;
+}
+
+message ExecuteActionSoundType {
+  DeviceComponent component = 1;
+}
+
+enum DeviceComponent {
+    DEVICE_COMPONENT_UNSPECIFIED = 0;
+    DEVICE_COMPONENT_RIGHT = 1;
+    DEVICE_COMPONENT_LEFT = 2;
+    DEVICE_COMPONENT_CASE = 3;
+}
+
+message ExecuteActionScope {
+    DeviceType type = 2;
+    ExecuteActionDeviceIdentifier device = 3;
+}
+
+message ExecuteActionDeviceIdentifier {
+  CanonicId canonicId = 1;
+}
+
+message DeviceUpdate {
+    ExecuteActionRequestMetadata fcmMetadata = 1;
+    DeviceMetadata deviceMetadata = 3;
+    RequestMetadata requestMetadata = 2;
+}
+
+message DeviceMetadata {
+  IdentitfierInformation identifierInformation = 1;
+  repeated bytes supportedActions = 2; // Spot@55f87f62 form: DeviceMetadata.SupportedActions
+  bytes phoneInformation = 3; // Spot@55f87f62 form: DeviceMetadata.PhoneInformation
+  DeviceInformation information = 4;
+  string userDefinedDeviceName = 5;
+  ImageInformation imageInformation = 6;
+  uint64 metadataField8 = 8; // Meaning unknown, observed 2026-11-10: varint, values 6, 7, 11
+  bytes metadataField10 = 10; // Meaning unknown, observed 2026-11-10: nested message (about 800 bytes, key-like shape), never opened
+  bytes metadataField11 = 11; // Meaning unknown, observed 2026-11-10: text, 19 or 44 characters
+  bytes metadataField12 = 12; // Meaning unknown, observed 2026-11-10; form: Time
+  bytes metadataField13 = 13; // Meaning unknown, observed 2026-11-10: text, 32 characters
+
+  // Spot@55f87f62, reverse-engineered, not confirmed by Google. The Spot form matches
+  // the wire: `type` is an ExecuteActionType whose set field number names the action.
+  message SupportedActions {
+    ExecuteActionType type = 1;
+    uint32 supportedActionsField2 = 2; // Meaning unknown; observed 1 and 2 on 2026-11-10, a bool would lose 2
+  }
+
+  // Spot@55f87f62, reverse-engineered, not confirmed by Google.
+  message PhoneInformation {
+    string modelNumber = 3;
+    string manufacturer = 4;
+    string codename = 5;
+    string carrier = 6;
+    int32 imei = 7;
+    DeviceInformation information = 26;
+  }
+}
+
+message ImageInformation {
+  string imageUrl = 1;
+  int32 components = 2; // Spot@55f87f62
+  repeated bytes componentImages = 3; // Spot@55f87f62 form: ImageInformation.ComponentImage
+
+  // Spot@55f87f62, reverse-engineered, not confirmed by Google.
+  message ComponentImage {
+    string imageUrl = 3;
+  }
+}
+
+message IdentitfierInformation {
+  PhoneInformation phoneInformation = 1;
+  IdentifierInformationType type = 2;
+  CanonicIds canonicIds = 3;
+  bytes identifierField5 = 5; // Meaning unknown, observed 2026-11-10: nested message, 42 bytes
+}
+
+enum IdentifierInformationType {
+  IDENTIFIER_UNKNOWN = 0;
+  IDENTIFIER_ANDROID = 1;
+  IDENTIFIER_SPOT = 2;
+}
+
+message PhoneInformation {
+  CanonicIds canonicIds = 2;
+  uint64 phoneInformationField1 = 1; // Meaning unknown, observed 2026-11-11: varint above 255, once per account on a phone (Spot@55f87f62 names the message PhoneIdentifierInformation)
+}
+
+message CanonicIds {
+  repeated CanonicId canonicId = 1;
+}
+
+message CanonicId {
+  string id = 1;
+}
+
+message DeviceInformation {
+  DeviceRegistration deviceRegistration = 1;
+  LocationInformation locationInformation = 2;
+  repeated AccessInformation accessInformation = 3;
+}
+
+message DeviceTypeInformation {
+  bytes userDefinedName = 1; // Spot@55f87f62 form: string
+  SpotDeviceType deviceType = 2;
+  repeated bytes deviceComponentsInformation = 9; // Spot@55f87f62 form: DeviceComponentInformation
+  SpotBeaconType beaconType = 11; // Spot@55f87f62
+  bytes contactInfo = 12; // Spot@55f87f62 form: DeviceDescription.ContactInfo
+  DeviceDescription.RingingVolume ringingVolume = 13; // Spot@55f87f62
+  repeated bytes componentDetails = 15; // Not in Spot, measured; form: DeviceComponentDetail
+  uint64 typeInformationField14 = 14; // Meaning unknown, observed 2026-11-10: varint, value 2
+}
+
+// Not in Spot. Shape measured on Pixel Buds Pro 2 (2026-11-05); the values were
+// 3, 1, 2 and their meaning next to DeviceComponent is not confirmed.
+message DeviceComponentDetail {
+  DeviceComponent component = 1;
+  bytes detail = 2; // form: DeviceComponentInformation (measured 2026-11-10)
+}
+
+message DeviceRegistration {
+  bytes canonicId = 1; // Spot@55f87f62 form: CanonicId
+  DeviceTypeInformation deviceTypeInformation = 2;
+  bytes capabilities = 11; // Spot@55f87f62 form: DeviceCapabilities
+  bool isShared = 14; // Spot@55f87f62
+  EncryptedUserSecrets encryptedUserSecrets = 19;
+  string manufacturer = 20;
+  string fastPairModelId = 21;
+  int32 pairDate = 23;
+  int32 rotationExponent = 24; // Spot@55f87f62
+  bytes ringKey = 25; // Spot@55f87f62, key material
+  bytes recoveryKey = 26; // Spot@55f87f62, key material
+  bytes keyRotationInformation = 29; // Spot@55f87f62 form: DeviceRegistration.KeyRotationInformation
+  DeviceEncryptionScheme deviceEncryptionScheme = 30; // Spot@55f87f62
+  bytes unwantedTrackingKey = 31; // Spot@55f87f62, key material
+  bytes lostModeInformation = 32; // Spot@55f87f62 form: DeviceRegistration.LostModeInformation
+  bytes firstSecretsCreationDate = 33; // Spot@55f87f62 form: Time
+  string model = 34;
+  bytes registrationField15 = 15; // Meaning unknown, observed 2026-11-10: text, 36 characters
+  uint64 registrationField22 = 22; // Meaning unknown, observed 2026-11-10: varint, value 1
+  bytes registrationField38 = 38; // Meaning unknown, observed 2026-11-10: text, 7 or 11 characters
+  bytes registrationField40 = 40; // Meaning unknown, observed 2026-11-10; form: Time
+
+  // Spot@55f87f62, reverse-engineered, not confirmed by Google.
+  message KeyRotationInformation {
+    repeated RotatedEIK rotatedEIKs = 2;
+    bool keyRotationNeeded = 3;
+
+    // Spot@55f87f62, reverse-engineered, not confirmed by Google.
+    message RotatedEIK {
+      bytes encryptedEIK = 1;
+      Time creationDate = 8;
+      Time rotationRequestDate = 9;
+    }
+  }
+
+  // Spot@55f87f62, reverse-engineered, not confirmed by Google.
+  message LostModeInformation {
+    bool lostModeEnabled = 2;
+  }
+}
+
+message EncryptedUserSecrets {
+  bytes encryptedIdentityKey = 1;
+  int32 ownerKeyVersion = 3;
+  bytes encryptedAccountKey = 4;
+  bytes sharingKeys = 6; // Spot@55f87f62 form: SharingKeys
+  Time creationDate = 8;
+  bytes previousEikDate = 9; // Spot@55f87f62 form: Time
+  bool encryptedWithSharedSecret = 10; // Spot@55f87f62
+  bytes encryptedSha256AccountKeyPublicAddress = 11;
+}
+
+message LocationInformation {
+  LocationsAndTimestampsWrapper reports = 3;
+}
+
+message LocationsAndTimestampsWrapper {
+  RecentLocationAndNetworkLocations recentLocationAndNetworkLocations = 4;
+  uint64 reportsField5 = 5; // Meaning unknown, observed 2026-11-10: varint, value 1
+}
+
+message RecentLocationAndNetworkLocations {
+  LocationReport recentLocation = 1;
+  Time recentLocationTimestamp = 2;
+  repeated LocationReport networkLocations = 5;
+  repeated Time networkLocationTimestamps = 6;
+  uint32 minLocationsNeededForAggregation = 9;
+  // Meaning unknown, observed 2026-11-10: one entry per component (1, 2, 3 on earbuds),
+  // paired by position with recentField11 (values 2, 3, 4, 8). recentField11 does not
+  // follow the charge state shown in the app (three measurements).
+  repeated uint64 recentField8 = 8;
+  repeated uint64 recentField11 = 11;
+  uint64 recentField7 = 7; // Meaning unknown, observed 2026-11-11: varint, value 4, seen only on aggregated reports (2 cases)
+}
+
+enum SpotDeviceType {
+    DEVICE_TYPE_UNKNOWN = 0;
+    DEVICE_TYPE_BEACON = 1;
+    DEVICE_TYPE_HEADPHONES = 2;
+    DEVICE_TYPE_KEYS = 3;
+    DEVICE_TYPE_WATCH = 4;
+    DEVICE_TYPE_WALLET = 5;
+    DEVICE_TYPE_BAG = 7;
+    DEVICE_TYPE_LAPTOP = 8;
+    DEVICE_TYPE_CAR = 9;
+    DEVICE_TYPE_REMOTE_CONTROL = 10;
+    DEVICE_TYPE_BADGE = 11;
+    DEVICE_TYPE_BIKE = 12;
+    DEVICE_TYPE_CAMERA = 13;
+    DEVICE_TYPE_CAT = 14;
+    DEVICE_TYPE_CHARGER = 15;
+    DEVICE_TYPE_CLOTHING = 16;
+    DEVICE_TYPE_DOG = 17;
+    DEVICE_TYPE_NOTEBOOK = 18;
+    DEVICE_TYPE_PASSPORT = 19;
+    DEVICE_TYPE_PHONE = 20;
+    DEVICE_TYPE_SPEAKER = 21;
+    DEVICE_TYPE_TABLET = 22;
+    DEVICE_TYPE_TOY = 23;
+    DEVICE_TYPE_UMBRELLA = 24;
+    DEVICE_TYPE_STYLUS = 25;
+    DEVICE_TYPE_EARBUDS = 26;
+}
+
+message AccessInformation {
+  string email = 1;
+  bool hasAccess = 2;
+  bool isOwner = 3;
+  bool thisAccount = 4;
+  bytes sharingKeys = 7; // Spot@55f87f62 form: SharingKeys
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message SharingKeys {
+  // For an invitee: the owner's public key encrypted with the invitee's owner key.
+  // For an owner: the owner's private key encrypted with the owner's owner key.
+  bytes inviterKey = 4;
+  // For an invitee: the invitee's private key encrypted with the invitee's owner key.
+  // For an owner: the unencrypted invitee's key.
+  bytes inviteeKey = 5;
+}
+
+message RequestMetadata {
+  Time responseTime = 1;
+}
+
+
+message EncryptionUnlockRequestExtras {
+  int32 operation = 1;
+  SecurityDomain securityDomain = 2;
+  string sessionId = 6;
+}
+
+message SecurityDomain {
+    string name = 1;
+    int32 unknown = 2;
+}
+
+message Location {
+    sfixed32 latitude = 1;
+    sfixed32 longitude = 2;
+    int32 altitude = 3;
+}
+
+message RegisterBleDeviceRequest {
+    string fastPairModelId = 7;
+    DeviceDescription description = 10;
+    DeviceCapabilities capabilities = 11;
+
+    E2EEPublicKeyRegistration e2eePublicKeyRegistration = 16;
+
+    string manufacturerName = 17;
+    bytes ringKey = 21;
+    bytes recoveryKey = 22;
+    bytes unwantedTrackingKey = 24;
+    string modelName = 25;
+}
+
+message E2EEPublicKeyRegistration {
+    int32 rotationExponent = 1;
+    EncryptedUserSecrets encryptedUserSecrets = 3;
+    PublicKeyIdList publicKeyIdList = 4;
+    int32 pairingDate = 5;
+    DeviceEncryptionScheme deviceEncryptionScheme = 6; // Spot@55f87f62
+}
+
+message PublicKeyIdList {
+    repeated PublicKeyIdInfo publicKeyIdInfo = 1;
+
+    message PublicKeyIdInfo {
+        Time timestamp = 1;
+        TruncatedEID publicKeyId = 2;
+        int32 trackableComponent = 3;
+    }
+}
+
+message TruncatedEID {
+    bytes truncatedEid = 1;
+}
+
+message UploadPrecomputedPublicKeyIdsRequest {
+    repeated DevicePublicKeyIds deviceEids = 1;
+
+    message DevicePublicKeyIds {
+        CanonicId canonicId = 1;
+        PublicKeyIdList clientList = 2;
+        int32 pairDate = 3;
+    }
+}
+
+message DeviceCapabilities {
+    bool isAdvertising = 1;
+    bool ringingVolumeSupported = 4; // Spot@55f87f62
+    int32 capableComponents = 5;
+    int32 trackableComponents = 6;
+}
+
+message DeviceDescription {
+    string userDefinedName = 1;
+    SpotDeviceType deviceType = 2;
+    repeated DeviceComponentInformation deviceComponentsInformation = 9;
+    SpotBeaconType beaconType = 11; // Spot@55f87f62
+    ContactInfo contactInfo = 12; // Spot@55f87f62
+    RingingVolume ringingVolume = 13; // Spot@55f87f62
+
+    // Spot@55f87f62, reverse-engineered, not confirmed by Google.
+    message ContactInfo {
+        string phoneNumber = 1;
+        string infoMessage = 2;
+        string email = 4;
+    }
+
+    // Spot@55f87f62, reverse-engineered, not confirmed by Google.
+    enum RingingVolume {
+        FACTORY_DEFAULT = 0;
+        LOW = 1;
+        MEDIUM = 2;
+        HIGH = 3;
+    }
+}
+
+message DeviceComponentInformation {
+    string imageUrl = 1;
+    DeviceComponent deviceComponent = 2; // Spot@55f87f62
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+enum DeviceEncryptionScheme {
+    EID_20_BYTES = 0;
+    EID_32_BYTES = 1;
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+enum SpotBeaconType {
+    BEACON_TYPE_DEFAULT_TAG = 0;
+    BEACON_TYPE_EMBEDDED = 1;
+    BEACON_TYPE_SELF_REPORT_ONLY = 2;
+    BEACON_TYPE_SELF_REPORT_OR_ADVERTISING = 3;
+    BEACON_TYPE_NON_ADVERTISING_ACCESSORY = 4;
+}
+
+// Everything below is not used by the integration yet (Spot@55f87f62,
+// reverse-engineered, not confirmed by Google). Not on the device-list parse path.
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message ListEidsForBleDevicesResponse {
+    repeated DevicePublicKeyIds deviceEids = 1;
+
+    message DevicePublicKeyIds {
+        CanonicId canonicId = 1;
+        int32 rotationPeriod = 3;
+        PublicKeyIdList serverList = 4;
+    }
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message GetBleDeviceRequest {
+    CanonicId device = 1;
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message GetBleDeviceResponse {
+    DeviceRegistration deviceRegistration = 1;
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message DeleteBleDeviceRequest {
+    CanonicId deviceToBeDeleted = 1;
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message WebloginAuthResponse {
+    WebloginCookies webloginCookies = 1;
+
+    message WebloginCookies {
+        int32 resultCode = 1;
+        repeated Cookie cookies = 2;
+
+        message Cookie {
+            string cookieName = 1;
+            string cookieValue = 2; // Secret.
+            string domain = 3;
+            string subDomain = 4;
+            string path = 5;
+            bool secure = 6;
+            bool httpOnly = 7;
+            int64 maxAge = 8;
+        }
+    }
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message UpdateBleDeviceSharingSettingsResponse {
+    repeated AccessInformation accessInformation = 1;
+    DeviceRegistration deviceRegistration = 2;
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message InvitationToken {
+    bytes canonicId = 1;
+    sfixed64 sharingID = 2;
+    bytes ownerPublicKey = 3;
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message UpdateBleDeviceSharingSettingsRequest {
+    CanonicId canonicId = 1;
+    SharingOperation operation = 2;
+    string updateForAccount = 3;
+    EncryptedUserSecrets encryptedUserSecrets = 5;
+    sfixed64 sharingID = 6;
+    bytes encryptedPrivateKeyWrapper = 7;
+
+    enum SharingOperation {
+        RETRIEVE_INVITATION = 0; // Executed by invitee.
+        STOP_SHARING = 4; // Executed by owner or invitee.
+        CREATE_INVITE = 7; // Executed by owner.
+        ACCEPT_INVITE = 9; // Executed by invitee.
+        UPLOAD_KEYS = 10; // Executed by owner.
+        UPLOAD_REENCRYPTED_KEYS = 11; // Executed by invitee.
+    }
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message PrivateKeyWrapper {
+    bytes privateKey = 1;
+    bytes publicKey = 2;
+}
+
+// Only for UploadScans, not UploadOwnerScans.
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message UploadScansResponse {
+    repeated SightedDeviceInteraction sightedDeviceInteractions = 4;
+
+    message SightedDeviceInteraction {
+        repeated TruncatedEID truncatedEid = 1;
+        bytes unwantedTrackingKey = 2;
+        bytes ringKey = 3;
+        bool isLost = 5;
+    }
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message UploadScansRequest {
+    bytes reportsEncryptedWithServerKey = 1;
+    string droidGuardResults = 2;
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message RotateBleDeviceKeysRequest {
+    CanonicId canonicId = 1;
+    RotatedUserSecrets rotatedUserSecrets = 3;
+
+    message RotatedUserSecrets {
+        EncryptedUserSecrets encryptedUserSecrets = 1;
+        PublicKeyIdList publicKeyIdList = 2;
+        int32 pairDate = 3;
+        bytes ringKey = 4;
+        bytes recoveryKey = 5;
+        bytes unwantedTrackingKey = 6;
+    }
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message UpdateBleDeviceRequest {
+    UpdateBleDeviceValue value = 1;
+    UpdateBleDeviceScope scope = 2;
+
+    message UpdateBleDeviceValue {
+        CanonicId canonicId = 1;
+        DeviceDescription description = 2;
+        EncryptedUserSecrets encryptedUserSecrets = 19;
+        LostModeValue lostMode = 32;
+
+        message LostModeValue {
+            bool enableLostMode = 1;
+        }
+    }
+
+    message UpdateBleDeviceScope {
+        string scope = 1;
+    }
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google. Own devices use canonicDeviceId, foreign devices truncatedEid.
+message TrackerIdentifier {
+    bytes truncatedEid = 6;
+    bytes canonicDeviceId = 7;
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message GetScannedDeviceInfoRequest {
+    TrackerIdentifier identifier = 1;
+    string languageTag = 3; // For example "en-us".
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message GetScannedDeviceInfoResponse {
+    int32 trackableComponent = 2;
+    string manufacturerName = 5;
+    repeated DeviceComponentInformation deviceComponentsInformation = 6;
+    string modelName = 9;
+    string disableTrackerInstructionsUrl = 10;
+    repeated string enableOwnerInformationModeInstructions = 12;
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message GooglePublicKeys {
+    EciesAeadHkdfPublicKeys eciesAeadHkdfPublicKeys = 1;
+    EcdsaPublicKeys ecdsaPublicKeys = 2;
+
+    message EciesAeadHkdfPublicKeys {
+        repeated EciesAeadHkdfPublicKey keys = 2;
+
+        message EciesAeadHkdfPublicKey {
+            EciesAeadHkdfPublicKeyInformation keyInformation = 1;
+            int32 keyIdentifier = 3;
+
+            message EciesAeadHkdfPublicKeyInformation {
+                string name = 1;
+                EciesAeadHkdfPublicKeyMaterial material = 2;
+
+                message EciesAeadHkdfPublicKeyMaterial {
+                    bytes x = 3;
+                    bytes y = 4;
+                }
+            }
+        }
+    }
+
+    message EcdsaPublicKeys {
+    }
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message FastPairGetObservedDeviceRequest {
+    int32 fastPairModelId = 1;
+    string language = 3;
+    FastPairGetObservedDeviceRequestMetadata metadata = 6;
+
+    message FastPairGetObservedDeviceRequestMetadata {
+        FastPairGetObservedDeviceRequestMetadataPlayServices playServices = 2;
+
+        message FastPairGetObservedDeviceRequestMetadataPlayServices {
+            int32 version = 1;
+        }
+    }
+}
+
+// Spot@55f87f62, reverse-engineered, not confirmed by Google.
+message FastPairGetObservedDeviceResponse {
+    FastPairGetObservedDeviceResponseDeviceInformation deviceInformation = 1;
+
+    message FastPairGetObservedDeviceResponseDeviceInformation {
+        int32 fastPairModelId = 1;
+        string deviceImage = 4;
+        string modelName = 5;
+        FastPairAntiSpoofingKeys keys = 9;
+        string manufacturerName = 19;
+
+        message FastPairAntiSpoofingKeys {
+            bytes publicKey = 2;
+        }
+    }
+}

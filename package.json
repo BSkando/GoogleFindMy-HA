@@ -1,0 +1,14 @@
+{
+  "name": "googlefindmy-ha",
+  "version": "0.0.0",
+  "description": "Developer tooling for the Google Find My Home Assistant integration",
+  "private": true,
+  "devDependencies": {
+    "doctoc": "2.5.0",
+    "leaflet": "1.9.4"
+  },
+  "scripts": {
+    "doctoc": "doctoc",
+    "vendor:leaflet": "python script/vendor_leaflet.py"
+  }
+}

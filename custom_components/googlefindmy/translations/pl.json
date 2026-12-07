@@ -1,0 +1,985 @@
+{
+  "device": {
+    "google_find_hub_service": {
+      "name": "Usługa huba Google Find"
+    }
+  },
+  "config": {
+    "step": {
+      "user": {
+        "title": "Uwierzytelnianie Google Find My Device",
+        "description": "Wybierz sposób logowania. GoogleFindMyTools secrets.json sprawdzi się, jeśli masz już ten plik albo możesz sam uruchomić GoogleFindMyTools z przeglądarką Chrome na komputerze.",
+        "data": {
+          "auth_method": "Metoda uwierzytelniania"
+        }
+      },
+      "found_local_bundle": {
+        "title": "Znaleziono istniejące poświadczenia",
+        "description": "W tym systemie jest już plik poświadczeń dla {email}:\n\n`{bundle_path}` (ostatnio zapisany {bundle_age} temu)\n\nZaimportuj go teraz, aby dokończyć konfigurację bez ponownego logowania do Google.",
+        "data": {
+          "use_found_bundle": "Zaimportuj znalezione poświadczenia"
+        },
+        "data_description": {
+          "use_found_bundle": "Zostaw tę opcję włączoną, aby zaimportować pokazany wyżej plik. Wyłącz ją, aby samodzielnie wybrać metodę uwierzytelniania."
+        }
+      },
+      "discovery_confirm": {
+        "title": "Znaleziono poświadczenia Google Find My Device",
+        "description": "Znaleziono poświadczenia dla {email}.\n\nKontynuuj, aby użyć ich w Home Assistant. Jeśli konto jest już skonfigurowane, zostaniesz najpierw zapytany, zanim cokolwiek zostanie zastąpione."
+      },
+      "discovery_overwrite": {
+        "title": "Zastąpić zapisane poświadczenia?",
+        "description": "{email} jest już skonfigurowane w Home Assistant, a właśnie znaleziono nowy plik poświadczeń.\n\nZastąpienie zapisuje nowe poświadczenia we wpisie i przeładowuje go. Jeśli odmówisz, wpis pozostanie bez zmian.",
+        "data": {
+          "overwrite_credentials": "Zastąp zapisane poświadczenia"
+        },
+        "data_description": {
+          "overwrite_credentials": "Zostaw tę opcję włączoną, jeśli właśnie zalogowano się ponownie. Wyłącz ją, aby zachować poświadczenia, których Home Assistant używa obecnie."
+        }
+      },
+      "secrets_json": {
+        "title": "GoogleFindMyTools secrets.json",
+        "description": "Uruchom GoogleFindMyTools (Chrome), aby wygenerować tokeny uwierzytelniające, a następnie wklej poniżej pełną zawartość pliku Auth/secrets.json.",
+        "data": {
+          "secrets_json": "Zawartość pliku secrets.json"
+        }
+      },
+      "device_selection": {
+        "title": "Ustawienia odpytywania",
+        "description": "Nowo wykryte urządzenia pojawiają się jako wyłączone i można je włączyć w ustawieniach urządzenia. Skonfiguruj tutaj ogólne parametry odpytywania:\n• Interwał odpytywania lokalizacji: jak często rozpoczyna się nowy cykl (60–3600 sekund)\n• Opóźnienie między odpytywaniem urządzeń: odstęp między zapytaniami dla poszczególnych urządzeń w cyklu (1–60 sekund)\n\nFiltr Google Home: domyślnie włączony ze słowami kluczowymi nest/google/home/mini/hub/display/chromecast/speaker. Podmienia współrzędne strefy Home dla wykryć Google/Nest/Chromecast i tłumi powtarzające się zgłoszenia \"home\" przez 15 minut. Dostosuj słowa kluczowe tutaj, jeśli urządzenia używają innych nazw.",
+        "data": {
+          "location_poll_interval": "Interwał odpytywania lokalizacji (s)",
+          "device_poll_delay": "Opóźnienie między odpytywaniem urządzeń (s)",
+          "google_home_filter_enabled": "Filtruj urządzenia Google Home",
+          "google_home_filter_keywords": "Słowa kluczowe filtra (oddzielone przecinkami)",
+          "enable_stats_entities": "Twórz encje statystyczne",
+          "map_view_token_expiration": "Włącz wygasanie tokenu widoku mapy",
+          "map_view_enabled": "Włącz widok mapy"
+        }
+      },
+      "select_hub_for_visibility": {
+        "title": "Wybierz hub",
+        "description": "Wybierz hub Google Find My, którym chcesz zarządzać, zanim otworzysz okno widoczności urządzeń.",
+        "data": {
+          "hub": "Hub"
+        }
+      },
+      "reconfigure": {
+        "title": "Ponownie skonfiguruj Google Find My Device",
+        "description": "Sprawdź bieżącą konfigurację dla **{email}**. Kontynuuj, aby zaktualizować dane logowania lub dostosować opcje odpytywania."
+      },
+      "reauth_confirm": {
+        "title": "Ponowne uwierzytelnienie",
+        "description": "Twoje poświadczenia dla **{email}** wydają się nieprawidłowe lub wygasłe. Podaj nowe poświadczenia poniżej.\n\nWklej pełną zawartość nowego pliku **secrets.json** (wygenerowanego przez uruchomienie GoogleFindMyTools).\n\nUwaga: adres e-mail konta jest ustalony dla tego ponownego uwierzytelnienia; aby użyć innego konta, usuń integrację i dodaj ją ponownie.",
+        "data": {
+          "secrets_json": "Nowy plik secrets.json (pełna zawartość)"
+        },
+        "data_description": {}
+      },
+      "migrate_complete": {
+        "title": "Migracja zakończona",
+        "description": "Google Find My Device dla **{email}** został przeniesiony do nowej struktury grup funkcji. Sprawdź urządzenia i przeładuj integrację, jeśli jakieś encje pozostają offline."
+      }
+    },
+    "error": {
+      "auth_failed": "Uwierzytelnianie nie powiodło się. Spróbuj ponownie.",
+      "invalid_auth": "Nieprawidłowe uwierzytelnienie. Podaj nowy token i/lub zaloguj się ponownie.",
+      "invalid_token": "Nieprawidłowy token/e-mail lub brakuje wymaganych pól.",
+      "invalid_json": "Nieprawidłowy format JSON w zawartości pliku secrets.json.",
+      "keys_missing": "secrets.json nie zawiera klucza szyfrowania (shared_key); lokalizacji nie można odszyfrować. Wygeneruj go ponownie z pełnym pobraniem kluczy: dołączone narzędzie CLI (main.py) pobiera oba klucze automatycznie lub w GoogleFindMyTools wybierz urządzenie do zlokalizowania przed wyeksportowaniem.",
+      "no_devices": "Nie znaleziono urządzeń. Upewnij się, że „Znajdź moje urządzenie” jest włączone na Twoim koncie Google.",
+      "cannot_connect": "Nie udało się połączyć z API Google. Może to być problem tymczasowy — spróbuj ponownie później.",
+      "dependency_not_ready": "Brakuje wymaganych zależności integracji. Zainstaluj wymagania Google Find My Device i uruchom ponownie Home Assistant.",
+      "import_failed": "Nie udało się zaimportować modułu uwierzytelniania. Zainstaluj wymagania Google Find My Device (Selenium i sterownik Chrome), a następnie spróbuj ponownie.",
+      "choose_one": "Podaj dokładnie jedną metodę poświadczeń.",
+      "required": "To pole jest wymagane.",
+      "unknown": "Wystąpił nieoczekiwany błąd.",
+      "email_mismatch": "Podane dane logowania należą do innego konta Google. Aby dodać to konto, utwórz nową integrację; ponowne uwierzytelnienie nie może zmienić konta dla tego wpisu."
+    },
+    "abort": {
+      "already_configured": "Google Find My Device jest już skonfigurowane.",
+      "credentials_updated": "Zapisane poświadczenia tego konta zostały zastąpione znalezionymi.",
+      "credentials_kept": "Zapisane poświadczenia zostały zachowane. Nic nie zmieniono.",
+      "cannot_connect": "Nie udało się połączyć z Google Find My Device.",
+      "dependency_not_ready": "Zależności Google Find My Device nie są zainstalowane. Zainstaluj wymagane pakiety i spróbuj ponownie.",
+      "invalid_discovery_info": "Ładunek wykrywania jest nieprawidłowy. Sprawdź dane logowania i spróbuj ponownie.",
+      "keys_missing": "secrets.json nie zawiera klucza szyfrowania (shared_key); lokalizacji nie można odszyfrować. Wygeneruj go ponownie z pełnym pobraniem kluczy: dołączone narzędzie CLI (main.py) pobiera oba klucze automatycznie lub w GoogleFindMyTools wybierz urządzenie do zlokalizowania przed wyeksportowaniem.",
+      "reauth_successful": "Ponowne uwierzytelnienie zakończone pomyślnie.",
+      "migration_successful": "Migracja zakończona.",
+      "migration_failed": "Migracja nie powiodła się. Usuń integrację i dodaj ją ponownie.",
+      "reconfigure_successful": "Ponowna konfiguracja zakończona pomyślnie.",
+      "no_hubs_configured": "Nie skonfigurowano jeszcze żadnych hubów Google Find My."
+    },
+    "progress": {
+      "discovery_secrets_new": "Wykryto Auth/secrets.json dla {email}",
+      "discovery_secrets_update": "Wykryto nowe dane logowania dla {email}"
+    }
+  },
+  "config_subentries": {
+    "hub": {
+      "title": "Google Find My Device Hub",
+      "entry_type": "Grupa funkcji huba",
+      "initiate_flow": {
+        "user": "Dodaj grupę funkcji huba"
+      },
+      "step": {
+        "user": {
+          "title": "Dodaj grupę funkcji huba",
+          "description": "Utwórz lub zaktualizuj grupę funkcji huba, aby Home Assistant mógł udostępnić wspólne usługi tej integracji."
+        },
+        "reconfigure": {
+          "title": "Zaktualizuj grupę funkcji huba",
+          "description": "Odśwież grupę funkcji huba, aby najnowsze funkcje były dostępne."
+        }
+      },
+      "abort": {},
+      "error": {}
+    },
+    "service": {
+      "title": "Usługa Google Find Hub",
+      "entry_type": "Grupa funkcji usługi",
+      "initiate_flow": {
+        "user": "Dodaj grupę funkcji usługi"
+      },
+      "step": {
+        "user": {
+          "title": "Dodaj grupę funkcji usługi",
+          "description": "Skonfiguruj grupę funkcji usługi, aby Home Assistant mógł udostępniać diagnostykę i usługi pomocnicze dla tego konta."
+        },
+        "reconfigure": {
+          "title": "Zaktualizuj grupę funkcji usługi",
+          "description": "Odśwież grupę funkcji usługi, aby zsynchronizować diagnostykę i usługi pomocnicze z najnowszą konfiguracją."
+        }
+      },
+      "abort": {},
+      "error": {}
+    },
+    "core_tracking": {
+      "title": "Urządzenia Google Find My",
+      "entry_type": "Grupa funkcji urządzeń",
+      "initiate_flow": {
+        "user": "Dodaj grupę funkcji urządzeń"
+      },
+      "step": {
+        "user": {
+          "title": "Dodaj grupę funkcji urządzeń",
+          "description": "Utwórz grupę funkcji urządzeń, aby zarządzać wykrytymi dla tego konta lokalizatorami Google Find My."
+        },
+        "reconfigure": {
+          "title": "Zaktualizuj grupę funkcji urządzeń",
+          "description": "Zaktualizuj grupę funkcji urządzeń, aby odnowić widoczność i metadane lokalizatorów."
+        }
+      },
+      "abort": {},
+      "error": {}
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Konfiguracja",
+        "description": "Co chcesz skonfigurować?",
+        "menu_options": {
+          "credentials": "Zaktualizuj poświadczenia",
+          "settings": "Zmień ustawienia",
+          "visibility": "Widoczność urządzeń",
+          "semantic_locations": "Lokalizacje semantyczne",
+          "repairs": "Naprawy grup funkcji"
+        }
+      },
+      "semantic_locations_menu": {
+        "title": "Lokalizacje semantyczne",
+        "description": "Zarządzaj nadpisaniami lokalizacji semantycznych. Istniejące mapowania:\n{semantic_locations}",
+        "menu_options": {
+          "semantic_locations_add": "Dodaj lokalizację semantyczną",
+          "semantic_location_edit": "Edytuj lokalizację semantyczną",
+          "semantic_locations_delete": "Usuń lokalizację semantyczną"
+        }
+      },
+      "semantic_locations": {
+        "title": "Lokalizacje semantyczne",
+        "description": "Zarządzaj nadpisaniami lokalizacji semantycznych. Istniejące mapowania:\n{semantic_locations}",
+        "menu_options": {
+          "semantic_locations_add": "Dodaj lokalizację semantyczną",
+          "semantic_locations_edit": "Edytuj lokalizację semantyczną",
+          "semantic_locations_delete": "Usuń lokalizację semantyczną"
+        }
+      },
+      "semantic_locations_add": {
+        "title": "Dodaj lokalizację semantyczną",
+        "description": "Zdefiniuj zastąpienie lokalizacji semantycznej za pomocą współrzędnych i dokładności.",
+        "data": {
+          "semantic_name": "Nazwa semantyczna",
+          "latitude": "Szerokość geograficzna",
+          "longitude": "Długość geograficzna",
+          "accuracy": "Promień wykrywania (m)"
+        },
+        "data_description": {
+          "accuracy": "Przybliża zasięg połączenia urządzenia (np. 15–20 m dla Bluetooth)."
+        }
+      },
+      "semantic_locations_edit": {
+        "title": "Wybierz lokalizację semantyczną",
+        "description": "Wybierz lokalizację semantyczną do edycji.",
+        "data": {
+          "semantic_location": "Lokalizacja semantyczna"
+        }
+      },
+      "semantic_location_edit": {
+        "title": "Edytuj lokalizację semantyczną",
+        "description": "Zaktualizuj współrzędne i dokładność wybranej lokalizacji semantycznej.",
+        "data": {
+          "semantic_name": "Nazwa semantyczna",
+          "latitude": "Szerokość geograficzna",
+          "longitude": "Długość geograficzna",
+          "accuracy": "Promień wykrywania (m)"
+        },
+        "data_description": {
+          "accuracy": "Przybliża zasięg połączenia urządzenia (np. 15–20 m dla Bluetooth)."
+        }
+      },
+      "semantic_locations_edit_form": {
+        "title": "Edytuj lokalizację semantyczną",
+        "description": "Zaktualizuj współrzędne i dokładność wybranej lokalizacji semantycznej.",
+        "data": {
+          "semantic_name": "Nazwa semantyczna",
+          "latitude": "Szerokość geograficzna",
+          "longitude": "Długość geograficzna",
+          "accuracy": "Promień wykrywania (m)"
+        },
+        "data_description": {
+          "accuracy": "Przybliża zasięg połączenia urządzenia (np. 15–20 m dla Bluetooth)."
+        }
+      },
+      "semantic_locations_delete": {
+        "title": "Usuń lokalizacje semantyczne",
+        "description": "Wybierz lokalizacje semantyczne do usunięcia.",
+        "data": {
+          "semantic_locations": "Lokalizacje semantyczne"
+        }
+      },
+      "credentials": {
+        "title": "Aktualizuj poświadczenia (opcjonalnie)",
+        "description": "Zaktualizuj swoje poświadczenia. Istniejące wartości nie są wyświetlane ze względów bezpieczeństwa.\n\nWklej pełną zawartość nowego pliku **secrets.json** (wygenerowanego przez uruchomienie GoogleFindMyTools).\n\nPo wysłaniu poświadczenia są weryfikowane i zapisywane; integracja przeładowuje się bez zmiany nazw twoich encji.",
+        "data": {
+          "new_secrets_json": "Nowy plik secrets.json (pełna zawartość)"
+        }
+      },
+      "settings": {
+        "title": "Opcje",
+        "description": "Dostosuj ustawienia lokalizacji:\n• Interwał odpytywania lokalizacji: Jak często pobierać lokalizacje (60–3600 sekund)\n• Opóźnienie między odpytywaniem urządzeń: Przerwa między zapytaniami dla urządzeń (1–60 sekund)\n• Próg nieaktualności: Po tym czasie bez aktualizacji status trackera zmieni się na nieznany\n\nFiltr Google Home:\n• Włącz, aby powiązać wykrycia z urządzeń Google Home ze strefą Dom\n• Słowa kluczowe obsługują częściowe dopasowania (oddzielone przecinkami)\n• Przykład: „nest“ pasuje do „Kitchen Nest Mini“",
+        "data": {
+          "location_poll_interval": "Interwał odpytywania lokalizacji (s)",
+          "device_poll_delay": "Opóźnienie między odpytywaniem urządzeń (s)",
+          "stale_threshold": "Próg nieaktualności (s)",
+          "show_location_age": "Pokaż atrybut wieku lokalizacji",
+          "speed_gate_enabled": "Odrzucaj niemożliwe skoki lokalizacji",
+          "roundtrip_confirm_enabled": "Odzyskuj prawidłowe podróże powrotne",
+          "accuracy_gate_enabled": "Odrzucaj niedokładną lokalizację, która wyparłaby lepszą",
+          "google_home_filter_enabled": "Filtruj urządzenia Google Home",
+          "google_home_filter_keywords": "Słowa kluczowe filtra (oddzielone przecinkami)",
+          "enable_stats_entities": "Twórz encje statystyczne",
+          "delete_caches_on_remove": "Usuń pamięć podręczną podczas usuwania wpisu",
+          "map_view_token_expiration": "Włącz wygasanie tokenu widoku mapy",
+          "map_view_enabled": "Włącz widok mapy",
+          "contributor_mode": "Tryb raportowania lokalizacji",
+          "secrets_extra_watch_paths": "Dodatkowe ścieżki obserwowania secrets.json (po jednej w wierszu)"
+        },
+        "data_description": {
+          "stale_threshold": "Po upływie tej liczby sekund bez aktualizacji lokalizacji, status trackera zmienia się na nieznany. Użyj encji 'Ostatnia lokalizacja', aby zawsze widzieć ostatnią znaną pozycję. Domyślnie: 3900 (65 minut).",
+          "show_location_age": "Gdy jest włączony (domyślnie), atrybut 'location_age' (zaokrąglony do 1 minuty) jest dodawany do każdej encji lokalizatora. Zachowuje on wiek ostatniej obserwacji i zmienia się dopiero przy następnej (na przykład nowa lokalizacja, przejście do stanu 'Nieaktualna' lub zmiana dostępności). Bieżący wiek pokazuje czujnik 'Ostatnio widziany' każdego urządzenia, a bieżący status jego czujnik 'Status lokalizacji'.",
+          "speed_gate_enabled": "Gdy jest włączone (domyślnie), ustalenie lokalizacji, które wymagałoby fizycznie niemożliwej prędkości (na przykład zgłoszenie społecznościowe umieszczające lokalizator setki km dalej w ciągu kilku sekund), jest odrzucane zamiast teleportować lokalizator. Zgłoszenia z własnego GPS zawsze przechodzą. Wyłącz tylko wtedy, gdy prawidłowe szybkie ruchy są pomijane.",
+          "roundtrip_confirm_enabled": "Gdy jest włączone (domyślnie), zgłoszenie społecznościowe, które filtr prędkości odrzuciłby jako teleportację, jest mimo to akceptowane, jeśli w ciągu około 15 minut wraca w pobliże pozycji sprzed wcześniej zaakceptowanego długiego skoku. Odzyskuje to prawidłową podróż powrotną, zamiast pozostawiać lokalizator uwięziony w odległej pozycji. Działa tylko tam, gdzie filtr prędkości i tak by odrzucił. Wyłącz, jeśli widzisz, że lokalizator przeskakuje między dwoma miejscami.",
+          "accuracy_gate_enabled": "Gdy opcja jest włączona (domyślnie), przychodząca lokalizacja jest odrzucana, jeśli leży wyraźnie poza okręgiem niepewności pozycji w pamięci podręcznej, jest co najmniej czterokrotnie mniej dokładna niż ona, ma dokładność gorszą niż 200 m, a ta zapisana pozycja jest jednocześnie wiarygodna i wciąż świeża. Nic nie jest odrzucane bez lepszej alternatywy: niedokładna lokalizacja jest zawsze przyjmowana przy zimnym starcie oraz wtedy, gdy zapisana pozycja jest niewiarygodna lub przestarzała. Dzięki temu szeroki raport z sieci nie przesuwa lokalizatora i nie powoduje, że Home Assistant błędnie zgłasza go jako w domu, ponieważ traktuje promień dokładności jako tolerancję strefy. Wyłącz tę opcję tylko wtedy, gdy podejrzewasz, że to ona powoduje problem. Czujnik 'Odrzucona niedokładna lokalizacja' urządzenia pokazuje odrzuconą lokalizację, dopóki nie zostanie zaakceptowana równie nowa lub nowsza lokalizacja, odrzucona lokalizacja nie przekroczy progu nieaktualności albo integracja nie zostanie ponownie załadowana (jak przy ponownym uruchomieniu Home Assistant); przez resztę czasu czujnik pokazuje stan nieznany, co jest normalne.",
+          "delete_caches_on_remove": "Usuwa buforowane tokeny i metadane urządzeń podczas usuwania tego wpisu.",
+          "map_view_token_expiration": "Po włączeniu tokeny widoku mapy wygasają po 1 tygodniu. Po wyłączeniu (domyślnie) nie wygasają.",
+          "map_view_enabled": "Domyślnie włączone. Po wyłączeniu żądania widoku mapy są odrzucane jak przy nieprawidłowym tokenie, a linki urządzeń są usuwane. Nie unieważnia istniejących linków; jeśli link mógł wyciec, użyj 'Włącz wygasanie tokenu widoku mapy' (do dwóch tygodni, jeśli było już włączone).",
+          "contributor_mode": "Wybierz, jak urządzenie współpracuje z siecią Google (domyślnie Wszystkie obszary w trybie crowdsourcingu lub tylko obszary o dużym ruchu).",
+          "secrets_extra_watch_paths": "Opcjonalne. Dodatkowe bezwzględne ścieżki do plików secrets.json, które integracja powinna obserwować w celu automatycznego wczytywania, po jednej w wierszu. Pozostaw puste, aby obserwować tylko domyślne lokalizacje."
+        }
+      },
+      "visibility": {
+        "title": "Widoczność urządzeń",
+        "description": "Przywróć wcześniej ignorowane urządzenia, aby znów były widoczne. Wybierz jedno lub więcej urządzeń i zapisz. Zignorowanie urządzenia usuwa je wraz z jego encjami z Home Assistant. Przywrócenie powoduje więc ponowne załadowanie integracji, aby je odtworzyć; w tym czasie wszystkie encje tego konta są przez chwilę niedostępne.",
+        "data": {
+          "unignore_devices": "Przywróć urządzenia",
+          "subentry": "Grupa funkcji"
+        },
+        "data_description": {
+          "subentry": "Przywrócone urządzenia zostaną przypisane do wybranej grupy funkcji. Wskazówki znajdziesz w sekcji [Podpozycje i grupy funkcji]({subentries_docs_url})."
+        }
+      },
+      "repairs": {
+        "title": "Naprawy grup funkcji",
+        "description": "Wybierz działanie naprawcze dla swoich grup funkcji.",
+        "menu_options": {
+          "repairs_move": "Przenieś urządzenia",
+          "repairs_delete": "Usuń grupę funkcji"
+        }
+      },
+      "repairs_move": {
+        "title": "Przenieś urządzenia między grupami funkcji",
+        "description": "Przenieś urządzenia do wybranej grupy funkcji. Urządzenia usunięte z innych grup będą widoczne pod wybraną grupą.",
+        "data": {
+          "target_subentry": "Docelowa grupa funkcji",
+          "device_ids": "Urządzenia do przypisania"
+        }
+      },
+      "repairs_delete": {
+        "title": "Usuń grupę funkcji",
+        "description": "Usuń grupę funkcji i przenieś jej urządzenia do innej grupy.",
+        "data": {
+          "delete_subentry": "Grupa funkcji do usunięcia",
+          "fallback_subentry": "Zapasowa grupa funkcji"
+        }
+      }
+    },
+    "error": {
+      "invalid_json": "Nieprawidłowy format JSON w zawartości pliku secrets.json.",
+      "keys_missing": "secrets.json nie zawiera klucza szyfrowania (shared_key); lokalizacji nie można odszyfrować. Wygeneruj go ponownie z pełnym pobraniem kluczy: dołączone narzędzie CLI (main.py) pobiera oba klucze automatycznie lub w GoogleFindMyTools wybierz urządzenie do zlokalizowania przed wyeksportowaniem.",
+      "invalid": "Walidacja nie powiodła się. Sprawdź swoje dane.",
+      "invalid_auth": "Nieprawidłowe uwierzytelnienie. Podaj nowy token i/lub zaloguj się ponownie.",
+      "cannot_connect": "Nie udało się połączyć z API Google.",
+      "dependency_not_ready": "Brakuje wymaganych zależności integracji. Zainstaluj wymagania Google Find My Device i uruchom ponownie Home Assistant.",
+      "choose_one": "Podaj dokładnie jedną metodę poświadczeń.",
+      "required": "To pole jest wymagane.",
+      "invalid_token": "Nieprawidłowe dane logowania (token/e-mail). Sprawdź format i zawartość.",
+      "duplicate_name": "Nazwa semantyczna już istnieje. Wybierz inną nazwę.",
+      "duplicate_semantic_location": "Nazwa semantyczna już istnieje. Wybierz inną nazwę.",
+      "unknown": "Wystąpił nieoczekiwany błąd.",
+      "invalid_subentry": "Wybierz prawidłową grupę funkcji."
+    },
+    "abort": {
+      "reconfigure_successful": "Ponowna konfiguracja zakończona pomyślnie.",
+      "credentials_saved_not_reloaded": "Poświadczenia zostały zapisane. Nie udało się ponownie załadować wpisu; zaczną obowiązywać przy jego następnej udanej konfiguracji.",
+      "no_ignored_devices": "Brak ignorowanych urządzeń do przywrócenia.",
+      "no_semantic_locations": "Nie skonfigurowano lokalizacji semantycznych.",
+      "repairs_no_subentries": "Brak grup funkcji do naprawy.",
+      "repair_no_devices": "Wybierz co najmniej jedno urządzenie do przeniesienia.",
+      "subentry_move_success": "Urządzenia przypisane do **{subentry}** ({count} zaktualizowano).",
+      "subentry_delete_success": "Usunięto **{subentry}** i przeniesiono {count} urządzeń do **{fallback}**.",
+      "subentry_delete_invalid": "Przed usunięciem jednej grupy potrzebna jest druga grupa funkcji.",
+      "subentry_remove_failed": "Nie udało się usunąć wybranej grupy funkcji. Spróbuj ponownie."
+    }
+  },
+  "services": {
+    "locate_device": {
+      "name": "Zlokalizuj urządzenie",
+      "description": "Pobierz bieżącą lokalizację urządzenia Google Find My. Wywołanie tej akcji przez użytkownika wymaga uprawnienia do sterowania encjami urządzenia; nie dotyczy to automatyzacji i skryptów bez kontekstu użytkownika.",
+      "fields": {
+        "device_id": {
+          "name": "Urządzenie",
+          "description": "Wybierz urządzenie Google Find My (lub przekaż kanoniczny identyfikator przez Narzędzia deweloperskie)."
+        }
+      }
+    },
+    "play_sound": {
+      "name": "Odtwórz dźwięk",
+      "description": "Odtwórz dźwięk na urządzeniu Google Find My. Wywołanie tej akcji przez użytkownika wymaga uprawnienia do sterowania encjami urządzenia; nie dotyczy to automatyzacji i skryptów bez kontekstu użytkownika.",
+      "fields": {
+        "device_id": {
+          "name": "Urządzenie",
+          "description": "Wybierz urządzenie Google Find My (lub przekaż kanoniczny identyfikator przez Narzędzia deweloperskie)."
+        }
+      }
+    },
+    "stop_sound": {
+      "name": "Zatrzymaj dźwięk",
+      "description": "Zatrzymuje dźwięk na urządzeniu Google Find My. Wywołanie tej akcji przez użytkownika wymaga uprawnienia do sterowania encjami urządzenia; nie dotyczy to automatyzacji i skryptów bez kontekstu użytkownika.",
+      "fields": {
+        "device_id": {
+          "name": "Urządzenie",
+          "description": "Wybierz urządzenie Google Find My (lub przekaż kanoniczny identyfikator przez Narzędzia deweloperskie)."
+        }
+      }
+    },
+    "refresh_device_urls": {
+      "name": "Odśwież adresy URL urządzeń",
+      "description": "Odświeża adresy URL konfiguracji urządzeń Google Find My tak, aby wskazywały na zintegrowany widok mapy. Tylko dla administratorów, gdy wywołuje ją użytkownik.",
+      "fields": {}
+    },
+    "rebuild_device_registry": {
+      "name": "Odbuduj rejestr urządzeń",
+      "description": "Konserwacja: odbudowuje powiązania rejestru urządzeń dla hubów Google Find My i usuwa trackery błędnie powiązane z wpisem nadrzędnym. Tylko dla administratorów, gdy wywołuje ją użytkownik.",
+      "fields": {}
+    },
+    "locate_external": {
+      "name": "Zlokalizuj urządzenie (zewnętrznie)",
+      "description": "Zlokalizuj urządzenie przy użyciu zewnętrznego pomocnika; deleguje do zwykłej lokalizacji. Wywołanie tej akcji przez użytkownika wymaga uprawnienia do sterowania encjami urządzenia; nie dotyczy to automatyzacji i skryptów bez kontekstu użytkownika.",
+      "fields": {
+        "device_id": {
+          "name": "Urządzenie",
+          "description": "Wybierz urządzenie Google Find My (lub przekaż kanoniczny identyfikator przez Narzędzia deweloperskie)."
+        },
+        "device_name": {
+          "name": "Nazwa urządzenia (opcjonalnie)",
+          "description": "Opcjonalna, czytelna nazwa używana wyłącznie w logach."
+        }
+      }
+    },
+    "rebuild_registry": {
+      "name": "Odbuduj / Migruj rejestr",
+      "description": "Konserwacja: wykonaj miękką migrację dane→opcje lub odbuduj encje/urządzenia dla tej integracji. Tylko dla administratorów, gdy wywołuje ją użytkownik.",
+      "fields": {
+        "mode": {
+          "name": "Tryb",
+          "description": "Wybierz „Odbuduj”, aby usunąć encje/urządzenia i przeładować; „Migruj” ponownie zastosuje jedynie miękką migrację dane→opcje."
+        },
+        "device_ids": {
+          "name": "Urządzenia (opcjonalnie)",
+          "description": "Ogranicz operację do wybranych urządzeń. Pozostaw puste, aby objąć wszystkie urządzenia Google Find My."
+        }
+      }
+    },
+    "read_beacon_state": {
+      "name": "Read Beacon State",
+      "description": "Diagnostic: connects to a tracker over Bluetooth, reads its FMDN state and returns it as the response. It sends read requests only and runs only when called; administrators only. The first access to a Provider that was never accessed before makes it choose an owner account key until factory reset, so use it on trackers that are already set up.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Select a Google Find My device (or pass a canonical ID via Developer Tools)."
+        },
+        "address": {
+          "name": "Bluetooth address (optional)",
+          "description": "Connect to this address instead of searching for a Fast Pair advertisement that matches the device's account key. The address is not checked against any key."
+        },
+        "timeout": {
+          "name": "Timeout (optional)",
+          "description": "Time limit in seconds, 5 to 120, for the key lookup and again for connection and reads. Cleanup may add a few seconds."
+        },
+        "include_raw_response": {
+          "name": "Dołącz surową odpowiedź (opcjonalnie)",
+          "description": "Zwraca także surową odpowiedź stanu udostępniania w postaci szesnastkowej. Zawiera pełny bieżący EID trackera, więc traktuj dane wyjściowe odpowiednio."
+        },
+        "search_seconds": {
+          "name": "Okno wyszukiwania EID (opcjonalnie)",
+          "description": "Sekundy po każdej stronie zegara trackera, w których szuka się co sekundę licznika EID. 0 wyłącza wyszukiwanie. Działa po zamknięciu połączenia, wydłuża czas do 5 minut i w tym czasie obciąża procesor."
+        },
+        "search_eid": {
+          "name": "Szukany EID (opcjonalnie)",
+          "description": "EID widziany w reklamie, 20 lub 32 bajty szesnastkowo. Szukany oprócz EID zgłaszanego przez tracker i EID rozgłaszanego przez wybrany adres. Używany tylko z wyszukiwaniem."
+        },
+        "identity_form": {
+          "name": "Tożsamość do połączenia (opcjonalnie)",
+          "description": "Z którą tożsamością trackera się połączyć: dowolną, lokalizatorem wysyłającym ramkę FMDN lub urządzeniem audio ogłaszającym Common Audio. Ignorowane, gdy podano adres."
+        },
+        "derivation_windows": {
+          "name": "Okno wyszukiwania wyprowadzeń (opcjonalnie)",
+          "description": "Okna rotacji po 1024 s przeszukiwane po obu stronach zegara trackera, z próbą innych form klucza i bloku względem szukanych EID. 0 wyłącza. Działa po zamknięciu połączenia, dodaje do 5 minut i w tym czasie obciąża procesor."
+        }
+      }
+    },
+    "trigger_device_refresh": {
+      "name": "Wymuś odświeżenie urządzeń",
+      "description": "Żąda natychmiastowego odświeżenia danych dla konta Google wybranego przycisku Google Find My.",
+      "fields": {}
+    }
+  },
+  "entity": {
+    "button": {
+      "play_sound": {
+        "name": "Odtwórz dźwięk"
+      },
+      "stop_sound": {
+        "name": "Zatrzymaj dźwięk"
+      },
+      "locate_device": {
+        "name": "Zlokalizuj teraz"
+      },
+      "reset_statistics": {
+        "name": "Resetuj statystyki"
+      },
+      "regenerate_fcm_token": {
+        "name": "Regeneruj token FCM",
+        "state_attributes": {
+          "cooldown_seconds": {
+            "name": "Okres oczekiwania (s)"
+          },
+          "cooldown_remaining": {
+            "name": "Pozostały czas oczekiwania (s)"
+          }
+        }
+      },
+      "regenerate_adm_token": {
+        "name": "Regeneruj token ADM",
+        "state_attributes": {
+          "cooldown_seconds": {
+            "name": "Okres oczekiwania (s)"
+          },
+          "cooldown_remaining": {
+            "name": "Pozostały czas oczekiwania (s)"
+          }
+        }
+      }
+    },
+    "binary_sensor": {
+      "polling": {
+        "name": "Odpytywanie"
+      },
+      "connectivity": {
+        "name": "Status połączenia FCM",
+        "state_attributes": {
+          "last_poll_result": {
+            "name": "Wynik ostatniego odpytywania"
+          },
+          "consecutive_timeouts": {
+            "name": "Kolejne przekroczenia limitu czasu"
+          },
+          "fcm_connected_at": {
+            "name": "FCM połączono"
+          }
+        }
+      },
+      "uwt_mode": {
+        "name": "Tryb niechcianego śledzenia",
+        "state_attributes": {
+          "last_ble_observation": {
+            "name": "Ostatnia obserwacja BLE"
+          },
+          "google_device_id": {
+            "name": "ID urządzenia Google"
+          }
+        }
+      },
+      "nova_auth_status": {
+        "name": "Status uwierzytelniania interfejsu API Nova",
+        "state_attributes": {
+          "nova_api_status": {
+            "name": "Status interfejsu API Nova"
+          },
+          "nova_api_status_reason": {
+            "name": "Powód statusu interfejsu API Nova"
+          },
+          "nova_api_status_changed_at": {
+            "name": "Czas zmiany statusu interfejsu API Nova"
+          },
+          "nova_fcm_status": {
+            "name": "Status Nova FCM"
+          },
+          "nova_fcm_status_reason": {
+            "name": "Powód statusu Nova FCM"
+          },
+          "nova_fcm_status_changed_at": {
+            "name": "Czas zmiany statusu Nova FCM"
+          }
+        }
+      }
+    },
+    "device_tracker": {
+      "device": {
+        "state_attributes": {
+          "device_name": {
+            "name": "Nazwa urządzenia"
+          },
+          "device_id": {
+            "name": "Identyfikator urządzenia"
+          },
+          "status": {
+            "name": "Status"
+          },
+          "semantic_name": {
+            "name": "Etykieta semantyczna"
+          },
+          "last_seen": {
+            "name": "Ostatnio widziano (zgłoszone)"
+          },
+          "last_seen_utc": {
+            "name": "Ostatnio widziano (UTC)"
+          },
+          "source_label": {
+            "name": "Etykieta źródła"
+          },
+          "source_rank": {
+            "name": "Ranga źródła"
+          },
+          "is_own_report": {
+            "name": "Raport własnego urządzenia"
+          },
+          "latitude": {
+            "name": "Szerokość geograficzna"
+          },
+          "longitude": {
+            "name": "Długość geograficzna"
+          },
+          "accuracy_m": {
+            "name": "Dokładność (m)"
+          },
+          "altitude_m": {
+            "name": "Wysokość (m)"
+          },
+          "location_age": {
+            "name": "Wiek lokalizacji (s)"
+          },
+          "location_status": {
+            "name": "Status lokalizacji"
+          },
+          "last_latitude": {
+            "name": "Ostatnia znana szerokość geograficzna"
+          },
+          "last_longitude": {
+            "name": "Ostatnia znana długość geograficzna"
+          },
+          "plus_code": {
+            "name": "Plus Code"
+          }
+        }
+      },
+      "last_location": {
+        "name": "Ostatnia lokalizacja",
+        "state_attributes": {
+          "device_name": {
+            "name": "Nazwa urządzenia"
+          },
+          "device_id": {
+            "name": "ID urządzenia"
+          },
+          "status": {
+            "name": "Status"
+          },
+          "semantic_name": {
+            "name": "Etykieta semantyczna"
+          },
+          "last_seen": {
+            "name": "Ostatnio widziany (zgłoszone)"
+          },
+          "last_seen_utc": {
+            "name": "Ostatnio widziany (UTC)"
+          },
+          "source_label": {
+            "name": "Etykieta źródła"
+          },
+          "source_rank": {
+            "name": "Ranga źródła"
+          },
+          "is_own_report": {
+            "name": "Raport własnego urządzenia"
+          },
+          "latitude": {
+            "name": "Szerokość geograficzna"
+          },
+          "longitude": {
+            "name": "Długość geograficzna"
+          },
+          "accuracy_m": {
+            "name": "Dokładność (m)"
+          },
+          "altitude_m": {
+            "name": "Wysokość (m)"
+          },
+          "location_age": {
+            "name": "Wiek lokalizacji (s)"
+          },
+          "location_status": {
+            "name": "Status lokalizacji"
+          },
+          "last_latitude": {
+            "name": "Ostatnia znana szerokość geograficzna"
+          },
+          "last_longitude": {
+            "name": "Ostatnia znana długość geograficzna"
+          },
+          "plus_code": {
+            "name": "Plus Code"
+          }
+        }
+      }
+    },
+    "sensor": {
+      "ble_battery": {
+        "name": "Bateria BLE"
+      },
+      "plus_code": {
+        "name": "Plus Code",
+        "state_attributes": {
+          "coordinates": {
+            "name": "Współrzędne"
+          }
+        }
+      },
+      "location_status": {
+        "name": "Status lokalizacji",
+        "state": {
+          "current": "Aktualna",
+          "aging": "Starzejąca się",
+          "stale": "Nieaktualna"
+        }
+      },
+      "coarse_fix": {
+        "name": "Odrzucona niedokładna lokalizacja",
+        "state_attributes": {
+          "coarse_latitude": {
+            "name": "Szerokość geograficzna niedokładnej lokalizacji"
+          },
+          "coarse_longitude": {
+            "name": "Długość geograficzna niedokładnej lokalizacji"
+          },
+          "coarse_accuracy": {
+            "name": "Dokładność niedokładnej lokalizacji (m)"
+          }
+        }
+      },
+      "last_seen": {
+        "name": "Ostatnio widziany",
+        "state_attributes": {
+          "device_name": {
+            "name": "Nazwa urządzenia"
+          },
+          "device_id": {
+            "name": "Identyfikator urządzenia"
+          },
+          "status": {
+            "name": "Status"
+          },
+          "semantic_name": {
+            "name": "Etykieta semantyczna"
+          },
+          "last_seen": {
+            "name": "Ostatnio widziano (zgłoszone)"
+          },
+          "last_seen_utc": {
+            "name": "Ostatnio widziano (UTC)"
+          },
+          "source_label": {
+            "name": "Etykieta źródła"
+          },
+          "source_rank": {
+            "name": "Ranga źródła"
+          },
+          "is_own_report": {
+            "name": "Raport własnego urządzenia"
+          },
+          "latitude": {
+            "name": "Szerokość geograficzna"
+          },
+          "longitude": {
+            "name": "Długość geograficzna"
+          },
+          "accuracy_m": {
+            "name": "Dokładność (m)"
+          },
+          "altitude_m": {
+            "name": "Wysokość (m)"
+          }
+        }
+      },
+      "semantic_labels": {
+        "name": "Etykiety semantyczne"
+      },
+      "encryption_key_status": {
+        "name": "Stan klucza szyfrowania",
+        "state": {
+          "ok": "OK",
+          "shared_key_invalid": "Nieprawidłowy (wymagane ponowne uwierzytelnienie)",
+          "shared_key_missing": "Brak (niekompletny pakiet)",
+          "tracker_key_outdated": "Nieaktualny klucz lokalizatora"
+        }
+      },
+      "stat_background_updates": {
+        "name": "Aktualizacje w tle"
+      },
+      "stat_polled_updates": {
+        "name": "Aktualizacje z odpytywania"
+      },
+      "stat_crowd_sourced_updates": {
+        "name": "Aktualizacje społecznościowe"
+      },
+      "stat_history_fallback_used": {
+        "name": "Użyto danych z historii"
+      },
+      "stat_timeouts": {
+        "name": "Przekroczenia czasu"
+      },
+      "stat_invalid_coords": {
+        "name": "Nieprawidłowe współrzędne"
+      },
+      "stat_fused_updates": {
+        "name": "Połączone aktualizacje lokalizacji"
+      }
+    }
+  },
+  "issues": {
+    "auth_expired": {
+      "title": "Wymagane ponowne uwierzytelnienie",
+      "description": "Uwierzytelnienie Google Find My Device jest nieprawidłowe lub wygasło.\n\n**Wpis:** {entry_title}\n**Konto:** {email}\n\nNa karcie integracji wybierz **Skonfiguruj ponownie**, aby przejść proces ponownego logowania. Jeśli niedawno zmieniono hasło do Google lub cofnięto tokeny, musisz zalogować się tutaj ponownie, aby przywrócić działanie.\n\n**Wskazówka:** Google może unieważnić tokeny, gdy żądania pochodzą z innego adresu IP lub regionu niż ten, w którym token został utworzony (np. token wygenerowany na laptopie, ale używany z serwera lub VPS w innym kraju). Wygeneruj plik `secrets.json` w tej samej sieci, w której działa Home Assistant, lub użyj tego samego publicznego adresu IP."
+    },
+    "fcm_connection_stuck": {
+      "title": "Połączenie push FCM nie powiodło się",
+      "description": "Połączenie w tle z Google jest zablokowane.\n\n1. Czy wychodzący **port TCP 5228** jest dozwolony w zaporze?\n2. Jeśli sieć działa, spróbuj wygenerować ponownie plik `secrets.json` (poświadczenia mogły zostać częściowo cofnięte)."
+    },
+    "fcm_reauth_required": {
+      "title": "Powiadomienia push Google Find My Device wymagają ponownego uwierzytelnienia",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Uwierzytelnij ponownie Google Find My Device",
+            "description": "Połączenie push w tle z Google zawodziło przez dłuższy czas i nie mogło samo się przywrócić. Zwykle oznacza to, że zapisane poświadczenia push zostały cofnięte lub zmienione (na przykład po zmianie hasła do Google albo gdy żądania nadchodzą z nowego adresu IP lub regionu). Rzadziej wychodzący **TCP port 5228** jest blokowany przez zaporę.\n\nWybierz **Wyślij**, aby ponownie uwierzytelnić to konto. Tożsamość twojego urządzenia zostaje zachowana. Jeśli problem będzie się utrzymywać, upewnij się, że port 5228 jest dozwolony, i wygeneruj ponownie plik `secrets.json`."
+          }
+        },
+        "abort": {
+          "reauth_started": "Ponowne uwierzytelnianie zostało rozpoczęte. Dokończ logowanie, aby przywrócić połączenie push w tle. Ta naprawa pozostaje otwarta, dopóki połączenie się nie przywróci, więc monit nie zniknie, jeśli logowanie zostanie przerwane."
+        }
+      }
+    },
+    "multiple_config_entries": {
+      "title": "Wykryto wiele wpisów konfiguracji",
+      "description": "Google Find My Device obsługuje teraz wiele wpisów konfiguracji – po jednym na każde konto Google. Jeśli każdy wpis dotyczy innego konta, nie są wymagane żadne działania. Gdy to samo konto zostanie dodane dwukrotnie, Home Assistant tworzy naprawę **Zduplikowane wpisy kont** dla nowego wpisu, aby można było usunąć lub ponownie włączyć właściwy."
+    },
+    "unique_id_collision": {
+      "title": "Wykryto konflikt unikalnych ID encji",
+      "description": "Niektóre encje dla **{entry}** używają już nowego formatu unikalnych ID i kolidują z migracją.\n\n**Liczba:** {count}\n**Przykłady:** {entities}\n\nAby rozwiązać problem:\n1) Otwórz **Ustawienia → Urządzenia i usługi → Encje** i wyszukaj wskazane encje.\n2) Usuń lub zmień nazwy kolidujących encji, albo usuń porzucone wpisy z innych integracji.\n3) Przeładuj integrację (lub uruchom ponownie Home Assistant). Migracja zostanie ponowiona automatycznie."
+    },
+    "duplicate_account_entries": {
+      "title": "Wykryto zduplikowane wpisy kont",
+      "description": "To konto Google (**{email}**) jest już skonfigurowane w innym wpisie:\n\n{entries}\n\nWyłącz lub usuń zduplikowane wpisy, aby dla każdego konta pozostał tylko jeden aktywny wpis, a następnie przeładuj integrację (lub uruchom ponownie Home Assistanta)."
+    },
+    "cache_purged": {
+      "title": "Wyczyszczono pamięć podręczną uwierzytelniania",
+      "description": "Zapisana pamięć podręczna uwierzytelniania dla **{entry_title}** była nieczytelna i została wyczyszczona. Wybierz **Skonfiguruj ponownie** na karcie integracji, aby zalogować się ponownie i przywrócić dostęp."
+    },
+    "fcm_short_run_crash_loop": {
+      "title": "Wykryto pętlę awarii FCM Push",
+      "description": "Klient push FCM wielokrotnie rozłącza się w ciągu kilku sekund od połączenia (pętla krótkich awarii). Najczęstszą przyczyną jest trwałe uszkodzone powiadomienie w kolejce przychodzącej, którego nie można zdekodować.\n\n1. Załaduj ponownie integrację, aby wyczyścić stan działania.\n2. Jeśli problem powraca, wygeneruj ponownie plik `secrets.json` (Google mógł zmienić dane uwierzytelniające)."
+    },
+    "restart_required": {
+      "title": "Uruchom ponownie Home Assistant, aby zakończyć aktualizację",
+      "description": "Google Find My Hub został zaktualizowany na dysku do wersji {installed_version}, ale Home Assistant nadal działa w wersji {running_version}. Uruchom ponownie Home Assistant, aby aktywować zainstalowaną wersję.\n\nPrzeładowanie integracji nie wystarczy: wymagane jest pełne ponowne uruchomienie Home Assistant."
+    },
+    "tracker_attributes_frozen": {
+      "title": "Atrybuty lokalizatora zachowują teraz wartość ostatniej obserwacji",
+      "description": "Lokalizatory urządzeń w **{entry_title}** nie aktualizują już atrybutów `location_age` i `location_status` między dwiema obserwacjami: zachowują wartość ostatniej obserwacji i zmieniają się dopiero przy następnej (na przykład nowa lokalizacja, przejście do stanu „Nieaktualna” lub zmiana dostępności). Główny lokalizator zachowuje w ten sam sposób atrybuty `coarse_*`, a lokalizator „Ostatnia lokalizacja” już ich nie ma. Dzięki temu lokalizator bez nowej lokalizacji nie wydaje się już bardziej aktualny niż inny, na przykład dla osoby.\n\nAby zobaczyć bieżące wartości, użyj tych encji:\n{replacement_sensors}\n\nTe atrybuty zostaną usunięte, najpóźniej w pierwszym wydaniu integracji od Home Assistant {breaks_version}.\n\nAutomatyzacje i skrypty, które używają tych lokalizatorów (sprawdź w nich `location_status`, `location_age` i `coarse_*`):\n{automations}"
+    },
+    "tracker_attributes_frozen_no_automations": {
+      "title": "Atrybuty lokalizatora zachowują teraz wartość ostatniej obserwacji",
+      "description": "Lokalizatory urządzeń w **{entry_title}** nie aktualizują już atrybutów `location_age` i `location_status` między dwiema obserwacjami: zachowują wartość ostatniej obserwacji i zmieniają się dopiero przy następnej (na przykład nowa lokalizacja, przejście do stanu „Nieaktualna” lub zmiana dostępności). Główny lokalizator zachowuje w ten sam sposób atrybuty `coarse_*`, a lokalizator „Ostatnia lokalizacja” już ich nie ma. Dzięki temu lokalizator bez nowej lokalizacji nie wydaje się już bardziej aktualny niż inny, na przykład dla osoby.\n\nAby zobaczyć bieżące wartości, użyj tych encji:\n{replacement_sensors}\n\nTe atrybuty zostaną usunięte, najpóźniej w pierwszym wydaniu integracji od Home Assistant {breaks_version}."
+    }
+  },
+  "exceptions": {
+    "device_not_found": {
+      "message": "Urządzenie {device_id} nie zostało znalezione lub nie należy do tej integracji."
+    },
+    "no_active_entry": {
+      "message": "Brak aktywnych wpisów Google Find My Device. Aktywne wpisy: {active_count}/{total_count}. Włącz jeden ze skonfigurowanych wpisów lub dodaj nowe konto i spróbuj ponownie."
+    },
+    "locate_failed": {
+      "message": "Nie udało się zlokalizować urządzenia {device_id}: {error}"
+    },
+    "play_sound_failed": {
+      "message": "Nie udało się odtworzyć dźwięku na {device_id}: {error}"
+    },
+    "play_sound_rejected": {
+      "message": "Nie udało się uruchomić polecenia Play Sound dla {device_id}. Wpis w dzienniku dla tej próby podaje przyczynę; zwykle jest to wygasłe logowanie, brakujący token, błąd serwera lub sieci albo ograniczenie liczby żądań."
+    },
+    "play_sound_suppressed": {
+      "message": "Nie wysłano polecenia Play Sound dla {device_id}. Home Assistant nie może teraz połączyć się z urządzeniem; spróbuj ponownie za chwilę."
+    },
+    "stop_sound_failed": {
+      "message": "Nie udało się zatrzymać dźwięku na {device_id}: {error}"
+    },
+    "stop_sound_invalid_uuid": {
+      "message": "Polecenie Stop Sound dla {device_id} nie zostało wysłane: identyfikator żądania musi być tekstem, a otrzymano {request_uuid}."
+    },
+    "stop_sound_rejected": {
+      "message": "Nie udało się dokończyć polecenia Stop Sound dla {device_id}. Wpis w dzienniku dla tej próby podaje przyczynę; zwykle jest to wygasłe logowanie, brakujący token, błąd serwera lub sieci albo ograniczenie liczby żądań."
+    },
+    "stop_sound_suppressed": {
+      "message": "Nie wysłano polecenia Stop Sound dla {device_id}. Home Assistant nie może teraz połączyć się z urządzeniem; spróbuj ponownie za chwilę."
+    },
+    "stop_sound_uncorrelated": {
+      "message": "Polecenie Stop Sound dla {device_id} zostało wysłane, ale nie udało się powiązać go z trwającym dzwonieniem: zostało uruchomione gdzie indziej albo klucz, którym dysponuje ta instancja, jest zbyt stary, by za niego ręczyć. Google może nie powiązać zatrzymania z dzwonieniem, więc urządzenie może dzwonić dalej. Naciśnij przycisk na lokalizatorze albo poczekaj, aż dzwonienie samo ustanie."
+    },
+    "stop_sound_no_cancel_key": {
+      "message": "Polecenie Stop Sound dla {device_id} zostało wysłane, ale ta instancja nie ma klucza do żadnego dzwonienia na tym urządzeniu. Dzwonienie zostało prawdopodobnie uruchomione gdzie indziej, na przykład w aplikacji Find Hub, więc Google może nie powiązać zatrzymania i urządzenie może dzwonić dalej. Zatrzymaj je tam, gdzie zostało uruchomione, naciśnij przycisk na lokalizatorze albo poczekaj, aż dzwonienie samo ustanie."
+    },
+    "stop_sound_cancel_key_aged": {
+      "message": "Polecenie Stop Sound dla {device_id} zostało wysłane z kluczem ostatniego dzwonienia uruchomionego przez tę instancję, ale klucz ma ponad 30 minut i nie może ręczyć za obecne dzwonienie, więc urządzenie może dzwonić dalej. Naciśnij przycisk na lokalizatorze albo poczekaj, aż dzwonienie samo ustanie."
+    },
+    "stop_sound_cancel_key_foreign": {
+      "message": "Polecenie Stop Sound dla {device_id} zostało wysłane z podanym request UUID, ale nie należy on do żadnego dzwonienia uruchomionego przez tę instancję, więc nic nie potwierdza, że zatrzymanie dotyczy trwającego dzwonienia, i urządzenie może dzwonić dalej. Pozostaw request UUID puste, aby użyć klucza tej instancji, naciśnij przycisk na lokalizatorze albo poczekaj, aż dzwonienie samo ustanie."
+    },
+    "missing_token_cache": {
+      "message": "Brak pamięci podręcznej tokenów. Podaj TokenCache specyficzny dla wpisu (na przykład entry.runtime_data.token_cache)."
+    },
+    "missing_namespace": {
+      "message": "Brak przestrzeni nazw. Przekaż przestrzeń nazw specyficzną dla wpisu lub identyfikator ConfigEntry, aby izolować buforowane metadane."
+    },
+    "device_list_rate_limited": {
+      "message": "Google tymczasowo ogranicza zapytania o listę urządzeń. Integracja automatycznie spróbuje ponownie."
+    },
+    "device_list_server_error": {
+      "message": "Lista urządzeń jest tymczasowo niedostępna (błąd serwera {status}). Integracja automatycznie spróbuje ponownie."
+    },
+    "device_list_rejected": {
+      "message": "Serwer odrzucił zapytanie o listę urządzeń (HTTP {status})."
+    },
+    "device_list_decode_failed": {
+      "message": "Nie udało się zdekodować odpowiedzi Google na zapytanie o listę urządzeń."
+    },
+    "device_list_logic_error": {
+      "message": "Google zgłosił błąd podczas pobierania listy urządzeń."
+    },
+    "multi_entry_guard": {
+      "message": "Aktywnych jest kilka wpisów Google Find My Device, ale to zapytanie nie było przypisane do żadnego z nich. Integracja automatycznie spróbuje ponownie."
+    },
+    "device_list_failed": {
+      "message": "Nie udało się pobrać listy urządzeń."
+    },
+    "device_list_network_error": {
+      "message": "Błąd sieci podczas pobierania listy urządzeń."
+    },
+    "device_list_unexpected_error": {
+      "message": "Nieoczekiwany błąd podczas pobierania listy urządzeń."
+    },
+    "cold_start_empty_device_list": {
+      "message": "Lista urządzeń była pusta tuż po uruchomieniu. Jest to traktowane jako stan przejściowy i integracja automatycznie spróbuje ponownie."
+    },
+    "update_unexpected_error": {
+      "message": "Nieoczekiwany błąd podczas aktualizacji ({error_type})."
+    },
+    "locate_timeout": {
+      "message": "Upłynął limit czasu żądania lokalizacji dla urządzenia {device_id}."
+    },
+    "locate_not_accepted": {
+      "message": "W tym cyklu nie przyjęto żądania lokalizacji żadnego urządzenia (nieprzyjęte: {not_accepted}, odrzucone: {rejected})."
+    },
+    "locate_all_rejected": {
+      "message": "W tym cyklu serwer odrzucił żądanie lokalizacji dla wszystkich urządzeń ({rejected})."
+    },
+    "beacon_keys_unavailable": {
+      "message": "No key material is available for this device."
+    },
+    "beacon_invalid_address": {
+      "message": "The address is not a valid Bluetooth address."
+    },
+    "beacon_invalid_eid": {
+      "message": "EID musi mieć 20 lub 32 bajty w postaci szesnastkowej."
+    },
+    "beacon_bluetooth_unavailable": {
+      "message": "The Bluetooth integration is not loaded."
+    },
+    "beacon_diagnostic_busy": {
+      "message": "Another beacon diagnostic is running. Try again when it has finished."
+    }
+  },
+  "system_health": {
+    "info": {
+      "integration_version": "Wersja integracji",
+      "loaded_entries": "Załadowane wpisy",
+      "entries": "Wpisy konfiguracji",
+      "fcm": "Odbiornik FCM",
+      "fcm_lock_contention_count": "Liczba konfliktów blokady FCM"
+    }
+  },
+  "selector": {
+    "contributor_mode": {
+      "options": {
+        "high_traffic": "Tylko obszary o dużym ruchu",
+        "in_all_areas": "Wszystkie obszary (crowdsourcing)"
+      }
+    },
+    "auth_method": {
+      "options": {
+        "secrets_json": "GoogleFindMyTools secrets.json"
+      }
+    }
+  }
+}

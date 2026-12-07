@@ -1,0 +1,34 @@
+{
+  "domain": "googlefindmy",
+  "name": "Google Find My Device",
+  "after_dependencies": [
+    "bluetooth",
+    "recorder"
+  ],
+  "codeowners": [
+    "@BSkando"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "http"
+  ],
+  "documentation": "https://github.com/BSkando/GoogleFindMy-HA",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/BSkando/GoogleFindMy-HA/issues",
+  "loggers": [
+    "custom_components.googlefindmy"
+  ],
+  "quality_scale": "bronze",
+  "requirements": [
+    "beautifulsoup4>=4.12.3",
+    "ecdsa>=0.19.2",
+    "gpsoauth>=2.0.0",
+    "http-ece>=1.2.1",
+    "grpclib>=0.4.7",
+    "protobuf>=6.31.1",
+    "pycryptodomex>=3.23.0",
+    "pyscrypt>=1.6.2"
+  ],
+  "version": "1.9.0"
+}
