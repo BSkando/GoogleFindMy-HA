@@ -35,10 +35,11 @@ fail() { printf '[addon] ERROR: %s\n' "$*" >&2; }
 
 # --- 1. Options ---------------------------------------------------------------
 # options.json belongs to root with mode 0600; this script runs as seluser. The
-# values are printed as shell assignments quoted by shlex, so eval cannot run them.
+# values come back one per line in a fixed order, ended by a "." line; no
+# value can hold a line break, because control characters are refused.
 options_json="$("${SUDO}" cat "${OPTIONS}")"
-assignments="$(GFMY_ADDON_OPTIONS_JSON="${options_json}" python3 -I -c '
-import json, os, shlex, sys
+option_lines="$(GFMY_ADDON_OPTIONS_JSON="${options_json}" python3 -I -c '
+import json, os, sys
 
 data = json.loads(os.environ["GFMY_ADDON_OPTIONS_JSON"])
 
@@ -51,18 +52,28 @@ def text(key):
 email = text("google_email")
 if "@" not in email:
     sys.exit("[addon] ERROR: set the option google_email to your Google account address")
-values = {
-    "opt_email": email,
-    "opt_reauth": "1" if data.get("reauth") is True else "",
-    "opt_debug": "1" if data.get("debug") is True else "",
-    "opt_novnc_host": text("novnc_host"),
-    "opt_keyboard_layout": text("keyboard_layout"),
-    "opt_locale": text("locale"),
-}
-for name, value in values.items():
-    print(f"{name}={shlex.quote(value)}")
+values = (
+    email,
+    "1" if data.get("reauth") is True else "",
+    "1" if data.get("debug") is True else "",
+    text("novnc_host"),
+    text("keyboard_layout"),
+    text("locale"),
+)
+print("\n".join(values))
+print(".")
 ')"
-eval "${assignments}"
+mapfile -t option_values <<<"${option_lines}"
+if [ "${#option_values[@]}" -ne 7 ] || [ "${option_values[6]}" != "." ]; then
+  fail "could not read the add-on options"
+  exit 1
+fi
+opt_email="${option_values[0]}"
+opt_reauth="${option_values[1]}"
+opt_debug="${option_values[2]}"
+opt_novnc_host="${option_values[3]}"
+opt_keyboard_layout="${option_values[4]}"
+opt_locale="${option_values[5]}"
 
 # A loopback bind makes entrypoint.sh skip the noVNC hardening, while the
 # Supervisor still publishes port 7900 on the network. Refuse it.
@@ -170,15 +181,23 @@ export GOOGLEFINDMY_ADDON_LOGIN=1
 export PYTHONUNBUFFERED=1
 export GFMY_NOVNC_BIND="${opt_novnc_host:-0.0.0.0}"
 export GOOGLEFINDMY_NOVNC_URL="http://${url_host}:7900"
+# With a concrete host, hand the URL host over (IPv6 in brackets): entrypoint.sh
+# keeps a set URL host and strips the brackets for the certificate itself, but
+# rebuilds the URL from the bare bind when it is unset.
+if [ -n "${opt_novnc_host}" ]; then
+  export GFMY_NOVNC_URL_HOST="${url_host}"
+else
+  unset GFMY_NOVNC_URL_HOST
+fi
 export GFMY_ARGS="${gfmy_args}"
 export GOOGLEFINDMY_LOGIN_LOCALE="${opt_locale}"
 export GFMY_KEYBOARD_LAYOUT="${opt_keyboard_layout}"
 export GFMY_KEYBOARD_FIX=1
 # Never print the bundle, never hand ownership to a host user, and let
 # entrypoint.sh derive the noVNC hardening from the bind itself.
-unset GFMY_CLEARTEXT GFMY_NOVNC_HARDEN GFMY_NOVNC_TLS GFMY_NOVNC_URL_HOST \
+unset GFMY_CLEARTEXT GFMY_NOVNC_HARDEN GFMY_NOVNC_TLS \
   GFMY_HOST_UID GFMY_HOST_GID GOOGLEFINDMY_NOVNC_PASSWORD
-unset options_json assignments opt_email
+unset options_json option_lines option_values opt_email
 
 # --- 7. Run the integration's entrypoint.sh -----------------------------------
 info "Open the noVNC URL from the log below and sign in to Google."

@@ -381,11 +381,87 @@ def test_novnc_host_sets_bind_and_url(addon: AddonFixture) -> None:
 
 
 def test_empty_novnc_host_binds_all_interfaces(addon: AddonFixture) -> None:
-    result = addon.run()
+    # An inherited URL host must not reach entrypoint.sh: with a wildcard bind
+    # it would switch on TLS for a host nobody configured.
+    result = addon.run(GFMY_NOVNC_URL_HOST="inherited.example")
     assert result.returncode == 0, result.stderr
     env = addon.entrypoint_env()
     assert env["GFMY_NOVNC_BIND"] == "0.0.0.0"
     assert env["GOOGLEFINDMY_NOVNC_URL"].endswith(":7900")
+    assert env.get("GFMY_NOVNC_URL_HOST", "") == ""
+
+
+def _entrypoint_hardening_block() -> str:
+    text = (DOCKER_LOGIN / "entrypoint.sh").read_text(encoding="utf-8")
+    match = re.search(
+        r'^if \[ "\$\{GFMY_NOVNC_HARDEN:-\}" != "1" \]; then\n.*?^fi\n',
+        text,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match, "noVNC hardening block not found in entrypoint.sh"
+    return match.group(0)
+
+
+@pytest.mark.parametrize(
+    ("novnc_host", "url", "url_host"),
+    [
+        ("192.168.1.50", "http://192.168.1.50:7900", "192.168.1.50"),
+        ("2001:db8::1", "http://[2001:db8::1]:7900", "[2001:db8::1]"),
+        ("[2001:db8::1]", "http://[2001:db8::1]:7900", "[2001:db8::1]"),
+    ],
+)
+def test_novnc_url_survives_the_entrypoint_hardening(
+    addon: AddonFixture, novnc_host: str, url: str, url_host: str
+) -> None:
+    """Contract: the URL run.sh builds is the one entrypoint.sh prints.
+
+    The hardening block of entrypoint.sh rebuilt the URL from the bind when no
+    URL host was set, which dropped the IPv6 brackets (Codex on #1521, F6).
+    """
+    addon.write_options(novnc_host=novnc_host)
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    env = {
+        name: value
+        for name, value in addon.entrypoint_env().items()
+        if name.startswith(("GFMY_", "GOOGLEFINDMY_"))
+    }
+    env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
+    script = (
+        _entrypoint_hardening_block()
+        + 'printf "%s\\n" "${GOOGLEFINDMY_NOVNC_URL}" "${GFMY_NOVNC_URL_HOST:-}"'
+        + ' "${GFMY_NOVNC_TLS:-}"\n'
+    )
+    shown = subprocess.run(
+        ["bash", "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    ).stdout.splitlines()
+    assert shown == [url, url_host, "1"]
+
+
+def test_option_values_arrive_literally(addon: AddonFixture) -> None:
+    marker = addon.tmp / "ran"
+    value = f"de$(touch {marker})`touch {marker}`'\"; touch {marker}"
+    addon.write_options(keyboard_layout=value)
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    assert addon.entrypoint_env()["GFMY_KEYBOARD_LAYOUT"] == value
+    assert not marker.exists()
+
+
+def test_run_sh_does_not_evaluate_shell_source() -> None:
+    # AGENTS.md, section 11.2: never eval/exec (Codex on #1521).
+    code = [
+        line
+        for line in _run_sh_text().splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    hits = [line for line in code if re.search(r"(^|[;&|(\s])(eval|exec)\s", line)]
+    assert hits == []
 
 
 @pytest.mark.parametrize("host", LOOPBACK_HOSTS)
