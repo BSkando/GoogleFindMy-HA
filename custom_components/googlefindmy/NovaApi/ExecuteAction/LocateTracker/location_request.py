@@ -420,9 +420,7 @@ def create_location_request(
     # tracker's own stale LAST_KNOWN report. scope.type stays SPOT_DEVICE: that
     # identifies the tracker; requestMetadata.type identifies who is asking.
     # See leonboe1/GoogleFindMyTools#127 and PR #128.
-    action_request.requestMetadata.type = (
-        device_update_pb2.DeviceType.ANDROID_DEVICE
-    )
+    action_request.requestMetadata.type = device_update_pb2.DeviceType.ANDROID_DEVICE
 
     action_request.action.locateTracker.lastHighTrafficEnablingTime.seconds = int(
         last_mode_switch
