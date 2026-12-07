@@ -551,8 +551,8 @@ def _is_sign_in_refusal(err: BaseException) -> bool:
 def _vault_failure_reason(err: BaseException) -> str:
     """Name why the vault step failed without echoing foreign text.
 
-    Only the refusal of ``shared_key_retrieval`` is shown word for word: its
-    three messages are fixed sentences that name no address and no token. Any
+    Only the refusal of ``shared_key_retrieval`` is shown word for word: each
+    of its messages is a fixed sentence that names no address and no token. Any
     other text may come from a library or a builtin and is left out, even when
     our own code raised it; the type and the way to the details remain. Where
     the error came from is not asked: a builtin called from our code raises

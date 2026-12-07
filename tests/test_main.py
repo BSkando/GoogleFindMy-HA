@@ -12,7 +12,8 @@ import logging
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+import types
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 from unittest import mock
@@ -758,6 +759,22 @@ class TestEnsureAuthenticatedPersist:
         assert stat.S_IMODE(os.stat(secrets).st_mode) == 0o600
 
 
+def _as_if_defined_in[T](filename: str, func: Callable[..., T]) -> Callable[..., T]:
+    """Return ``func`` with its code object claiming ``filename`` as its source.
+
+    Lets a test raise from a frame that looks like package code (or like a
+    ``<string>`` frame) without ``exec``.
+    """
+
+    return types.FunctionType(
+        func.__code__.replace(co_filename=filename),
+        func.__globals__,
+        func.__name__,
+        func.__defaults__,
+        func.__closure__,
+    )
+
+
 class TestEnsureVaultKeysExit:
     """`_ensure_vault_keys` exits cleanly on vault failure without data loss."""
 
@@ -932,9 +949,13 @@ class TestEnsureVaultKeysExit:
         else:
             filename = "<string>"
             monkeypatch.chdir(cli_main._this_dir)
-        code = compile("int(value)", filename, "exec")
+
+        def _parse(value: str) -> int:
+            return int(value)
+
+        parse = _as_if_defined_in(filename, _parse)
         try:
-            exec(code, {"value": "ya29.SECRET for u@example.com"})  # noqa: S102
+            parse("ya29.SECRET for u@example.com")
         except ValueError as err:
             reason = cli_main._vault_failure_reason(err)
         else:  # pragma: no cover - int() of that text always raises
@@ -955,9 +976,14 @@ class TestEnsureVaultKeysExit:
             def __str__(self) -> str:
                 raise OSError("aas_et/SECRET")
 
-        code = compile("raise error", str(cli_main._this_dir / "helper.py"), "exec")
+        def _raise(error: BaseException) -> None:
+            raise error
+
+        raise_from_package = _as_if_defined_in(
+            str(cli_main._this_dir / "helper.py"), _raise
+        )
         try:
-            exec(code, {"error": _Hostile()})  # noqa: S102
+            raise_from_package(_Hostile())
         except _Hostile as err:
             reason = cli_main._vault_failure_reason(err)
 
