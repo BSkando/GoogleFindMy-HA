@@ -12,8 +12,10 @@ The add-on is a thin wrapper around that helper. At every start it copies the
 runs inside the add-on; you drive it from your browser through a noVNC viewer.
 
 > [!NOTE]
-> The add-on is experimental and has not been tested on every Home Assistant OS
-> board yet. Please report problems and successes in the
+> The add-on is experimental. It has not been tested on Home Assistant OS or
+> Supervised yet: it was tested only as a plain Docker container on one amd64
+> host, and its image build is checked for amd64 and aarch64 in CI. Please report
+> problems and successes in the
 > [issue tracker](https://github.com/jleinenbach/GoogleFindMy-HA/issues).
 
 ## Before you install
@@ -22,13 +24,19 @@ runs inside the add-on; you drive it from your browser through a noVNC viewer.
   The add-on refuses to start without it.
 - The add-on is **built locally** on your host; no image is downloaded ready-made.
   The first installation downloads a Chrome base image and builds an image of
-  about 1 GB. On a Raspberry Pi with an SD card this takes a long time; an SSD
+  about 2.5 GB (measured on amd64). On a Raspberry Pi with an SD card this takes a long time; an SSD
   helps.
 - Supported architectures: `amd64` and `aarch64`.
 
 ## Installation
 
-1. In Home Assistant, open **Settings → Add-ons → Add-on store**.
+[![Open your Home Assistant instance and show the add app repository dialog with this repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjleinenbach%2FGoogleFindMy-HA)
+
+The button opens your Home Assistant with this repository pre-filled. Without it:
+
+1. In Home Assistant, open **Settings → Apps → Install app** (add-ons are called
+   apps in current versions; older versions show **Settings → Add-ons → Add-on
+   store**).
 2. Open the menu (three dots, top right) → **Repositories**.
 3. Add this repository URL:
    `https://github.com/jleinenbach/GoogleFindMy-HA`
@@ -103,7 +111,15 @@ The add-on is only needed for the sign-in. Afterwards:
    `/share/googlefindmy/secrets.json` unless you use the watch path above. The
    file holds the credentials of your Google account.
 3. Uninstall the add-on if you do not expect to sign in again soon; it frees
-   about 1 GB.
+   about 2.5 GB. To sign in again later, install it again from the store.
+
+### Updates
+
+You do not need to update the add-on when you update the integration: it copies
+the installed integration at every start. Home Assistant offers an add-on update
+only when the add-on's own version changes, and automatic updates are off unless
+you switch them on. An update rebuilds the image on your host, which takes as
+long as the first installation.
 
 ## License and origin
 
