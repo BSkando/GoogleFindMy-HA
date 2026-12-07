@@ -3433,7 +3433,14 @@ class FcmReceiverHA:
                 ):
                     continue
 
-                if coordinator_payload.get("is_own_report") is False:
+                # ``update_device_cache`` counts an accepted crowd report itself,
+                # through its hint (every CROWDSOURCED and AGGREGATED report
+                # carries one). Counting the flag here as well booked each of them
+                # twice. Only the direct-write fallback still counts here.
+                if (
+                    not callable(getattr(coordinator, "update_device_cache", None))
+                    and coordinator_payload.get("is_own_report") is False
+                ):
                     self._record_crowd_source_stat(coordinator)
 
                 await self._notify_coordinator(coordinator, key[1], anchor=anchor)
