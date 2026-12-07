@@ -601,8 +601,12 @@ def test_the_container_marker_does_not_open_the_flow_outside_the_cli(
     monkeypatch.delenv(skr._ENV_ASSUME_INTERACTIVE, raising=False)
     monkeypatch.setenv(skr._ENV_CONTAINER_LOGIN, "1")
 
-    with pytest.raises(skr.SharedKeyUnavailableError):
+    with pytest.raises(skr.SharedKeyUnavailableError) as excinfo:
         skr._require_attended_cli_session()
+
+    # No terminal is attached here, so the refusal must not claim one.
+    assert "a terminal is attached" not in str(excinfo.value)
+    assert skr._ENV_CONTAINER_LOGIN in str(excinfo.value)
 
 
 @pytest.mark.parametrize("value", [None, "1", "0", "true"])

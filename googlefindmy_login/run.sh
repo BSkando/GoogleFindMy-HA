@@ -98,6 +98,12 @@ fi
 "${SUDO}" install -m 0755 "${APP_DIR}/docker-login/start-novnc.sh" "${NOVNC_TARGET}"
 
 # --- 5. Output folder and account address -------------------------------------
+# install -d follows a symbolic link as root and would hand its target to the
+# login user; anything with write access to /share could plant one.
+if [ -L "${TARGET_DIR}" ]; then
+  fail "${TARGET_DIR} is a symbolic link; remove it, then start the add-on again."
+  exit 1
+fi
 "${SUDO}" install -d -o "${RUN_USER}" -g "${RUN_GROUP}" -m 0700 "${TARGET_DIR}"
 
 prefill_rc=0

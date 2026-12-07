@@ -533,22 +533,6 @@ def _is_addon_login() -> bool:
     return os.environ.get(_ENV_ADDON_LOGIN) == "1"
 
 
-def _raised_by_this_tool(err: BaseException) -> bool:
-    """Return True when the innermost frame that raised ``err`` is our own code.
-
-    Our own messages are fixed sentences with masked addresses at most; text
-    from a library may carry an address or a token, so it is not echoed.
-    """
-
-    tb = err.__traceback__
-    if tb is None:
-        return False
-    while tb.tb_next is not None:
-        tb = tb.tb_next
-    origin = Path(tb.tb_frame.f_code.co_filename).resolve()
-    return origin.is_relative_to(_this_dir)
-
-
 def _is_sign_in_refusal(err: BaseException) -> bool:
     """Return True when the vault step refused to open a browser here.
 
@@ -565,11 +549,29 @@ def _is_sign_in_refusal(err: BaseException) -> bool:
 
 
 def _vault_failure_reason(err: BaseException) -> str:
-    """Name why the vault step failed without echoing foreign text."""
+    """Name why the vault step failed without echoing foreign text.
 
-    if _raised_by_this_tool(err) and str(err).strip():
-        return f"Reason: {err}"
-    return f"Reason: {type(err).__name__} (run with --debug for details)."
+    Only the refusal of ``shared_key_retrieval`` is shown word for word: its
+    three messages are fixed sentences that name no address and no token. Any
+    other text may come from a library or a builtin and is left out, even when
+    our own code raised it; the type and the way to the details remain. Where
+    the error came from is not asked: a builtin called from our code raises
+    with our frame, so the frame proves nothing about the text.
+    """
+
+    hint = (
+        "enable the add-on option debug for details"
+        if _is_addon_login()
+        else "run with --debug for details"
+    )
+    try:
+        if _is_sign_in_refusal(err):
+            text = str(err).strip()
+            if text:
+                return f"Reason: {text}"
+    except Exception:  # noqa: BLE001 - the reason must never replace the error
+        pass
+    return f"Reason: {type(err).__name__} ({hint})."
 
 
 @dataclass(frozen=True, slots=True)

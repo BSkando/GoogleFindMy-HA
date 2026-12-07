@@ -313,6 +313,25 @@ def test_prefill_stops_on_a_broken_bundle(addon: AddonFixture) -> None:
     assert not addon.recorded(".script").exists()
 
 
+def test_a_symlinked_output_folder_stops_without_touching_its_target(
+    addon: AddonFixture,
+) -> None:
+    """Anything with write access to /share could plant the link.
+
+    ``install -d`` follows it as root and would hand the target to the login
+    user with mode 0700.
+    """
+    target = addon.tmp / "elsewhere"
+    target.mkdir(mode=0o755)
+    (addon.share / "googlefindmy").symlink_to(target)
+    result = addon.run()
+    assert result.returncode == 1
+    assert "symbolic link" in result.stdout + result.stderr
+    assert target.stat().st_mode & 0o777 == 0o755
+    assert list(target.iterdir()) == []
+    assert not addon.recorded(".script").exists()
+
+
 def test_missing_integration_stops_without_writing(addon: AddonFixture) -> None:
     (addon.integration / "main.py").unlink()
     result = addon.run()

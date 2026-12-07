@@ -363,6 +363,16 @@ def _require_attended_cli_session() -> None:
     is_attended = _attended_session()
     is_cli = _cli_process()
 
+    if is_attended and not is_cli and os.environ.get(_ENV_CONTAINER_LOGIN) == "1":
+        # The container signal says "someone signs in through noVNC", but this
+        # process is not the tool the container starts; no terminal is involved.
+        raise SharedKeyUnavailableError(
+            "Refusing to open the interactive browser flow: "
+            f"{_ENV_CONTAINER_LOGIN}=1 is set, but this process is not the Google "
+            "Find My command-line tool. Only `main.py` in the login container may "
+            "open the browser."
+        )
+
     if is_attended and not is_cli:
         # A terminal is not a command line. Home Assistant started in the
         # foreground of a terminal answers `isatty()` with True, and would then

@@ -913,6 +913,71 @@ class TestEnsureVaultKeysExit:
         assert reason.startswith("Reason: RuntimeError")
         assert "SECRET" not in reason
 
+    @pytest.mark.parametrize("frame_name", ["own_file", "pseudo_file"])
+    def test_text_from_a_builtin_in_own_code_stays_out(
+        self, monkeypatch: pytest.MonkeyPatch, frame_name: str
+    ) -> None:
+        """A builtin raising inside our code carries foreign text all the same.
+
+        Builtins written in C add no frame of their own, so the innermost frame
+        of ``int(value)`` is the caller's. A pseudo file name such as
+        ``<string>`` resolves against the working directory, which is the
+        package directory in the login container (``cd /app/gfmy``). Neither
+        says the text is ours.
+        """
+        from custom_components.googlefindmy import main as cli_main
+
+        if frame_name == "own_file":
+            filename = str(cli_main._this_dir / "helper.py")
+        else:
+            filename = "<string>"
+            monkeypatch.chdir(cli_main._this_dir)
+        code = compile("int(value)", filename, "exec")
+        try:
+            exec(code, {"value": "ya29.SECRET for u@example.com"})  # noqa: S102
+        except ValueError as err:
+            reason = cli_main._vault_failure_reason(err)
+        else:  # pragma: no cover - int() of that text always raises
+            pytest.fail("int() did not raise")
+
+        assert reason.startswith("Reason: ValueError")
+        assert "SECRET" not in reason
+        assert "u@example.com" not in reason
+
+    def test_a_refusal_whose_text_cannot_be_read_names_its_type(self) -> None:
+        """Building the reason never raises, whatever the error object does."""
+        from custom_components.googlefindmy import main as cli_main
+        from custom_components.googlefindmy.KeyBackup import (
+            shared_key_retrieval as skr,
+        )
+
+        class _Hostile(skr.SharedKeyUnavailableError):
+            def __str__(self) -> str:
+                raise OSError("aas_et/SECRET")
+
+        code = compile("raise error", str(cli_main._this_dir / "helper.py"), "exec")
+        try:
+            exec(code, {"error": _Hostile()})  # noqa: S102
+        except _Hostile as err:
+            reason = cli_main._vault_failure_reason(err)
+
+        assert reason.startswith("Reason: _Hostile")
+        assert "SECRET" not in reason
+
+    def test_the_add_on_points_to_its_debug_option(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The add-on has no command line; its way to the details is an option."""
+        from custom_components.googlefindmy import main as cli_main
+
+        monkeypatch.setenv(cli_main._ENV_ADDON_LOGIN, "1")
+
+        reason = cli_main._vault_failure_reason(ConnectionError("x"))
+
+        assert reason.startswith("Reason: ConnectionError")
+        assert "--debug" not in reason
+        assert "option debug" in reason
+
     @pytest.mark.asyncio
     async def test_keyboard_interrupt_propagates(
         self, monkeypatch: pytest.MonkeyPatch
