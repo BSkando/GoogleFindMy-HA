@@ -407,13 +407,12 @@ _SECRET_PROTO_FIELDS: frozenset[str] = frozenset(
         "encryptedEIK",
         "infoMessage",
         "encryptedPrivateKeyWrapper",
+        "fastPairInformation",  # withholds both Fast Pair fields by name
         "firstRegistrationDate",
-        "identifierField5",
         "imei",
         "inviteeKey",
         "inviterKey",
         "keyRotationInformation",
-        "metadataField10",
         "metadataField11",
         "metadataField13",
         # 19-digit decimal (62 bit) on phones; shape matches the GSF Android ID, not confirmed.

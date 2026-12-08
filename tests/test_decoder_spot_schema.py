@@ -8,6 +8,7 @@ length-delimited fields on this path are therefore ``bytes``.
 
 from __future__ import annotations
 
+import base64
 import functools
 import logging
 import re
@@ -28,6 +29,7 @@ from custom_components.googlefindmy.ProtoDecoders import (
 from google.protobuf import descriptor as _descriptor
 from google.protobuf.descriptor import Descriptor
 from google.protobuf.message import DecodeError, Message
+from tests.helpers import fastpair_wire
 
 _TYPE_MESSAGE = _descriptor.FieldDescriptor.TYPE_MESSAGE
 _TYPE_STRING = _descriptor.FieldDescriptor.TYPE_STRING
@@ -83,8 +85,9 @@ _NEW_BYTES_FIELDS: dict[str, tuple[str, ...]] = {
     "DeviceMetadata": (
         "supportedActions",
         "phoneInformation",
+        # Observed on 2026-11-10; named after the Fast Pair entry that carries it.
+        "fastPairInformation",
         # Observed on 2026-11-10, meaning unknown.
-        "metadataField10",
         "metadataField11",
         "fetchTime",
         "metadataField13",
@@ -113,8 +116,8 @@ _NEW_BYTES_FIELDS: dict[str, tuple[str, ...]] = {
     ),
     "EncryptedUserSecrets": ("sharingKeys", "previousEikDate"),
     "SemanticLocation": ("semanticLocationIdentifier",),
-    # Observed on 2026-11-10, meaning unknown.
-    "IdentitfierInformation": ("identifierField5",),
+    # Observed on 2026-11-10; named after the Fast Pair entry that carries it.
+    "IdentitfierInformation": ("fastPairInformation",),
     # Observed on 2026-11-30 in sound acknowledgement pushes, meaning unknown.
     "LocationInformation": ("locationInformationField1", "locationInformationField2"),
 }
@@ -664,7 +667,7 @@ _OBSERVED: tuple[tuple[str, int, bytes, str, object], ...] = (
         "DeviceMetadata",
         10,
         _len_field(10, _NESTED_SHAPE),
-        "metadataField10",
+        "fastPairInformation",
         _NESTED_SHAPE,
     ),
     (
@@ -703,7 +706,7 @@ _OBSERVED: tuple[tuple[str, int, bytes, str, object], ...] = (
         "IdentitfierInformation",
         5,
         _len_field(5, _NESTED_SHAPE),
-        "identifierField5",
+        "fastPairInformation",
         _NESTED_SHAPE,
     ),
     ("LocationsAndTimestampsWrapper", 5, _varint_field(5, 2), "reportsField5", 2),
@@ -917,12 +920,11 @@ def test_component_detail_carries_component_information() -> None:
 @pytest.mark.parametrize(
     "field_name",
     [
-        "metadataField10",
+        "fastPairInformation",
         "metadataField11",
         "metadataField13",
         "registrationField15",
         "registrationField38",
-        "identifierField5",
         "eidResponseField3",
         "eidResponseField5",
         "phoneInformationField1",
@@ -1091,7 +1093,7 @@ def test_t_p4_fastpair_identifier_keeps_todays_canonic_id_reading() -> None:
     device_list = DeviceUpdate_pb2.DevicesList()
     only_field5 = device_list.deviceMetadata.add(userDefinedDeviceName="buds")
     only_field5.identifierInformation.type = DeviceUpdate_pb2.IDENTIFIER_FASTPAIR
-    only_field5.identifierInformation.identifierField5 = _len_field(
+    only_field5.identifierInformation.fastPairInformation = _len_field(
         2, _len_field(1, _len_field(1, b"cid-in-field-5"))
     )
     assert decoder.get_canonic_ids(device_list) == []
@@ -1100,6 +1102,124 @@ def test_t_p4_fastpair_identifier_keeps_todays_canonic_id_reading() -> None:
     with_field3.identifierInformation.type = DeviceUpdate_pb2.IDENTIFIER_FASTPAIR
     with_field3.identifierInformation.canonicIds.canonicId.add(id="cid-3")
     assert decoder.get_canonic_ids(device_list) == [("buds-3", "cid-3")]
+
+
+# --------------------------------------------------------------------------
+# Fast Pair blocks: identifier field 5 and metadata field 10 (observed 2026-11-12)
+# --------------------------------------------------------------------------
+
+# (message, field number, qualified form named in the field comment)
+_FAST_PAIR_FORMS = (
+    ("DeviceMetadata", 10, "DeviceMetadata.FastPairInformation"),
+    ("IdentitfierInformation", 5, "FastPairInformation"),
+)
+
+
+def _form_descriptor(form: str) -> Descriptor | None:
+    """Resolve a qualified ``form:`` name of ``DeviceUpdate.proto``."""
+    head, *rest = form.split(".")
+    descriptor = DeviceUpdate_pb2.DESCRIPTOR.message_types_by_name.get(head)
+    for part in rest:
+        if descriptor is None:
+            return None
+        descriptor = descriptor.nested_types_by_name.get(part)
+    return descriptor
+
+
+def _declared_form(field_name: str, number: int) -> str | None:
+    """Return the ``form:`` name in the comment of one declared field."""
+    lines = [
+        line
+        for line in _PROTO_PATH.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith(f"bytes {field_name} = {number};")
+    ]
+    assert len(lines) == 1, lines
+    match = re.search(r"\bform: ([A-Za-z_][A-Za-z0-9_.]*)", lines[0])
+    return match.group(1).rstrip(".") if match else None
+
+
+def _fast_pair_device() -> Message:
+    device_list = DeviceUpdate_pb2.DevicesList.FromString(
+        fastpair_wire.devices_list(fastpair_wire.fast_pair_entry())
+    )
+    assert len(device_list.deviceMetadata) == 1
+    return device_list.deviceMetadata[0]
+
+
+def test_fast_pair_fields_are_bytes_with_qualified_form() -> None:
+    """Both Fast Pair blocks are `bytes` on the parse path and name a form that fits."""
+    for message, number, form in _FAST_PAIR_FORMS:
+        descriptor = getattr(DeviceUpdate_pb2, message).DESCRIPTOR
+        assert "fastPairInformation" in descriptor.fields_by_name, message
+        field = descriptor.fields_by_name["fastPairInformation"]
+        assert field.number == number
+        assert field.type == _TYPE_BYTES
+        assert _declared_form("fastPairInformation", number) == form
+        assert _form_descriptor(form) is not None, form
+
+    device = _fast_pair_device()
+    identifier_form = getattr(DeviceUpdate_pb2, "FastPairInformation", None)
+    metadata_form = getattr(
+        DeviceUpdate_pb2.DeviceMetadata, "FastPairInformation", None
+    )
+    assert identifier_form is not None
+    assert metadata_form is not None
+    identifier = identifier_form.FromString(
+        device.identifierInformation.fastPairInformation
+    )
+    assert [item.id for item in identifier.canonicIds.canonicId] == [
+        fastpair_wire.FAST_PAIR_ID
+    ]
+    assert list(UnknownFieldSet(identifier)) == []
+    metadata = metadata_form.FromString(device.fastPairInformation)
+    registration = metadata.information.deviceRegistration
+    assert (
+        registration.encryptedUserSecrets.encryptedIdentityKey
+        == fastpair_wire.FAST_PAIR_KEY
+    )
+    assert not metadata.information.HasField("locationInformation")
+    assert list(UnknownFieldSet(metadata)) == []
+
+
+def test_developer_output_withholds_fast_pair_blocks() -> None:
+    """Neither the ID at 1.5.2.1.1 nor the key at 10.11.1.19 reaches developer output."""
+    device = _fast_pair_device()
+    key = fastpair_wire.FAST_PAIR_KEY
+    leaks = (
+        fastpair_wire.FAST_PAIR_ID,
+        key.decode(),
+        key.hex(),
+        base64.b64encode(key).decode(),
+        base64.urlsafe_b64encode(key).decode(),
+    )
+    text = decoder.custom_message_formatter(device, "", False)
+    assert fastpair_wire.FAST_PAIR_NAME in text
+    for value in leaks:
+        assert value not in text
+
+    redacted = decoder._redacted_copy(device).SerializeToString()
+    assert fastpair_wire.FAST_PAIR_ID.encode() not in redacted
+    assert key not in redacted
+
+
+def test_schema_comment_names_the_unobserved_location() -> None:
+    """The form of metadata field 10 says that no location was observed at 10.11.2."""
+    lines = _PROTO_PATH.read_text(encoding="utf-8").splitlines()
+    starts = [
+        index
+        for index, line in enumerate(lines[:-1])
+        if line.strip() == "message FastPairInformation {"
+        and lines[index + 1].strip() == "DeviceInformation information = 11;"
+    ]
+    assert len(starts) == 1
+    comment: list[str] = []
+    index = starts[0] - 1
+    while index >= 0 and lines[index].strip().startswith("//"):
+        comment.insert(0, lines[index].strip().removeprefix("//").strip())
+        index -= 1
+    text = " ".join(comment)
+    assert "10.11.2 (location) was not observed" in text
+    assert "a copy of the device entry" not in "\n".join(lines)
 
 
 # --------------------------------------------------------------------------

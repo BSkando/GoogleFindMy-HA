@@ -272,12 +272,12 @@ def build_device_list(devices: int) -> Any:
         device.identifierInformation.canonicIds.canonicId.add().id = secrets.token_hex(
             16
         )
-        device.identifierInformation.identifierField5 = _ld(
+        device.identifierInformation.fastPairInformation = _ld(
             1, secrets.token_bytes(20)
         ) + _ld(2, secrets.token_bytes(18))
         device.metadataField8 = 6 + index % 6
         if index % 6 == 0:
-            device.metadataField10 = _ld(1, secrets.token_bytes(400)) + _ld(
+            device.fastPairInformation = _ld(1, secrets.token_bytes(400)) + _ld(
                 2, secrets.token_bytes(390)
             )
         device.metadataField11 = secrets.token_urlsafe(33).encode()
@@ -781,7 +781,7 @@ def test_key_field_with_parsing_cipher_not_opened() -> None:
 def test_unlisted_bytes_field_not_opened() -> None:
     cipher, _big = _fake_cipher()
     device = DeviceUpdate_pb2.DeviceMetadata()
-    device.metadataField10 = cipher + _vf(99, 1)
+    device.fastPairInformation = cipher + _vf(99, 1)
     device.information.deviceRegistration.canonicId = _ld(1, cipher)
 
     assert uft.describe_unknown_fields(device) == []
