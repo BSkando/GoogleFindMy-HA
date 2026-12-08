@@ -630,6 +630,18 @@ a fixture, never at import time. `tests/test_services_permissions.py`
 `tests/test_services_permissions_teardown.py` sorts after it and checks from the
 stub world that `services` is bound to the stubs again.
 
+A fixture that keeps the fresh modules for the test body and also drops keys
+that the test imports lazily registers them after `yield`. Wrap the import, the
+binding checks and the `yield` in `try` and hand every new key to `monkeypatch`
+in the `finally` block, as the `gfmy` fixture in
+`tests/test_unload_keeps_registry.py` does: code after `yield` runs only when
+setup succeeded, so a plain `del sys.modules[...]` there leaves the modules of a
+failed import or binding check bound to the real Home Assistant modules for
+every later test. `tests/test_guard_sys_modules_deletion.py` reports every `del`
+on `sys.modules` and every call of `__delitem__`, `popitem` or `clear` on it in
+any file under `tests/`, with the same aliases as the import-time guard above;
+its docstring names the one allowed deleter and the forms it does not see.
+
 The same file also builds Home Assistant itself from a freshly imported
 `pytest_homeassistant_custom_component.common` instead of using the plugin's
 `hass` fixture. The plugin's fixture builds Home Assistant from the modules the
