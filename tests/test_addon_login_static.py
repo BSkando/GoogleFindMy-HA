@@ -87,10 +87,10 @@ def _stripped_lines(path: Path) -> list[str]:
     return [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def test_repository_manifest_names_the_fork() -> None:
+def test_repository_manifest_names_the_upstream_repository() -> None:
     data = yaml.safe_load((ROOT / "repository.yaml").read_text(encoding="utf-8"))
     assert data["name"]
-    assert data["url"] == "https://github.com/jleinenbach/GoogleFindMy-HA"
+    assert data["url"] == "https://github.com/BSkando/GoogleFindMy-HA"
     assert data["maintainer"]
 
 

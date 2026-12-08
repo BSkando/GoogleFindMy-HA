@@ -1,5 +1,5 @@
-# Home Assistant add-on repository manifest for this fork.
+# Home Assistant add-on repository manifest for this repository.
 # The Supervisor finds the add-on folder googlefindmy_login/ next to this file.
 name: Google Find My Device (HA) add-ons
-url: https://github.com/jleinenbach/GoogleFindMy-HA
+url: https://github.com/BSkando/GoogleFindMy-HA
 maintainer: jleinenbach
