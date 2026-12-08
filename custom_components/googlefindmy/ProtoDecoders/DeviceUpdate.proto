@@ -150,7 +150,7 @@ message DeviceMetadata {
   string userDefinedDeviceName = 5;
   ImageInformation imageInformation = 6;
   uint64 metadataField8 = 8; // Meaning unknown, observed 2026-11-10: varint, values 6, 7, 11. 2026-11-12 (n=1 account): 7 (moto tag, Trackcard, Insta360), 6 (one moto tag 2), 11 (both Pixel Buds); does not match Spot's SpotDeviceType
-  bytes metadataField10 = 10; // Meaning unknown, observed 2026-11-10: nested message (about 800 bytes, key-like shape), never opened. 2026-11-12 (n=1 device): only on one earbud entry (Pixel Buds Pro), a copy of the device entry with name, image and field 2 = 26 (Spot SpotDeviceType 26 = DEVICE_TYPE_EARBUDS)
+  bytes fastPairInformation = 10; // form: DeviceMetadata.FastPairInformation; observed 2026-11-10: nested message, about 800 bytes, key-like shape. 2026-11-12 and 2026-11-17 (n=1 device): only on one Fast Pair entry (Pixel Buds Pro, type 5). Key material, never logged; not read by the integration
   bytes metadataField11 = 11; // Meaning unknown, observed 2026-11-10: text, 19 or 44 characters. 2026-11-12: phone (n=1): 19-digit decimal equal to PhoneInformation.phoneInformationField1; trackers (n=1 account): 44 characters URL-safe Base64 (32 bytes), distinct per device
   bytes fetchTime = 12; // Observed equal to the request time (n=1 phone and the trackers of n=1 account, 2026-11-12); form: Time
   bytes metadataField13 = 13; // Meaning unknown, observed 2026-11-10: text, 32 characters. 2026-11-12 (n=1 account): 32 hex characters, distinct per device (trackers and the phone); unchanged over one off/on cycle on the phone (n=1)
@@ -179,6 +179,15 @@ message DeviceMetadata {
     bytes simInformation = 31; // Observed 2026-11-15 (n=1 phone, 3 pushes): field 1 equals the user-defined name of SIM 1 shown by the phone; behaviour with several SIMs not measured. Personal data, never logged, not read by the integration; form: PhoneSimInformation
     bytes batteryInformation = 32; // Observed 2026-11-15 (n=1 phone, 6 pushes answering phone action 4, three distinct values): field 1 equals the battery level in percent shown by the phone; form: PhoneBatteryInformation
     bytes phoneInformationField36 = 36; // Observed 2026-11-14 and 2026-11-15 (n=1 phone, 7 pushes): only in the push answering phone action 4; holds the phone's location, encrypted with the key of that request. Personal data, never logged; form: PhoneLocationEnvelope
+  }
+
+  // Form of field 10 (n=1 device, Pixel Buds Pro, 2026-11-12 and 2026-11-17). Its only
+  // sub-field is 11, in the shape of DeviceInformation: observed 10.11.1 (registration
+  // with name, image, key material and device type 26, Spot DEVICE_TYPE_EARBUDS) and
+  // 10.11.3 (access); 10.11.2 (location) was not observed, so the device list carries
+  // no location for this entry.
+  message FastPairInformation {
+    DeviceInformation information = 11;
   }
 }
 
@@ -235,7 +244,7 @@ message IdentitfierInformation {
   PhoneInformation phoneInformation = 1;
   IdentifierInformationType type = 2;
   CanonicIds canonicIds = 3;
-  bytes identifierField5 = 5; // Meaning unknown, observed 2026-11-10: nested message, 42 bytes. 2026-11-12 (n=1, Pixel Buds Pro, type 5): holds the canonical ID at 5.2.1.1, the shape of PhoneInformation (canonicIds = 2); not read by the integration
+  bytes fastPairInformation = 5; // form: FastPairInformation; observed 2026-11-10: nested message, 42 bytes. 2026-11-12 (n=1 device, Pixel Buds Pro, type 5): holds the canonical ID at 5.2.1.1; not read by the integration
 }
 
 enum IdentifierInformationType {
@@ -248,6 +257,12 @@ enum IdentifierInformationType {
 message PhoneInformation {
   CanonicIds canonicIds = 2;
   uint64 phoneInformationField1 = 1; // Meaning unknown, observed 2026-11-12 (n=1 phone): 19-digit decimal (62 bit), shape matches the GSF Android ID, not confirmed. Equal to DeviceMetadata.metadataField11 on phones; unchanged before, during and after one off/on cycle of the locate setting and equal in the lists of two accounts (n=1 phone, 2026-11-12). Personal data, never logged (Spot@55f87f62 names the message PhoneIdentifierInformation)
+}
+
+// Form of IdentitfierInformation field 5 on a Fast Pair entry (n=1 device, 2026-11-12):
+// the shape of PhoneInformation without field 1.
+message FastPairInformation {
+  CanonicIds canonicIds = 2;
 }
 
 message CanonicIds {

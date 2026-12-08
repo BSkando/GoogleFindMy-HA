@@ -409,7 +409,7 @@ class DeviceMetadata(Message, _MessageProto):
         "userDefinedDeviceName",
         "imageInformation",
         "metadataField8",
-        "metadataField10",
+        "fastPairInformation",
         "metadataField11",
         "fetchTime",
         "metadataField13",
@@ -493,6 +493,15 @@ class DeviceMetadata(Message, _MessageProto):
             phoneInformationField36: bytes | None = ...,
         ) -> None: ...
 
+    class FastPairInformation(Message, _MessageProto):
+        __slots__ = ("information",)
+        INFORMATION_FIELD_NUMBER: _ClassVar[int]
+        information: DeviceInformation
+        def __init__(
+            self,
+            information: DeviceInformation | _Mapping[str, _Any] | None = ...,
+        ) -> None: ...
+
     IDENTIFIERINFORMATION_FIELD_NUMBER: _ClassVar[int]
     SUPPORTEDACTIONS_FIELD_NUMBER: _ClassVar[int]
     PHONEINFORMATION_FIELD_NUMBER: _ClassVar[int]
@@ -500,7 +509,7 @@ class DeviceMetadata(Message, _MessageProto):
     USERDEFINEDDEVICENAME_FIELD_NUMBER: _ClassVar[int]
     IMAGEINFORMATION_FIELD_NUMBER: _ClassVar[int]
     METADATAFIELD8_FIELD_NUMBER: _ClassVar[int]
-    METADATAFIELD10_FIELD_NUMBER: _ClassVar[int]
+    FASTPAIRINFORMATION_FIELD_NUMBER: _ClassVar[int]
     METADATAFIELD11_FIELD_NUMBER: _ClassVar[int]
     FETCHTIME_FIELD_NUMBER: _ClassVar[int]
     METADATAFIELD13_FIELD_NUMBER: _ClassVar[int]
@@ -511,7 +520,7 @@ class DeviceMetadata(Message, _MessageProto):
     userDefinedDeviceName: str
     imageInformation: ImageInformation
     metadataField8: int
-    metadataField10: bytes
+    fastPairInformation: bytes
     metadataField11: bytes
     fetchTime: bytes
     metadataField13: bytes
@@ -526,7 +535,7 @@ class DeviceMetadata(Message, _MessageProto):
         userDefinedDeviceName: str | None = ...,
         imageInformation: ImageInformation | _Mapping[str, _Any] | None = ...,
         metadataField8: int | None = ...,
-        metadataField10: bytes | None = ...,
+        fastPairInformation: bytes | None = ...,
         metadataField11: bytes | None = ...,
         fetchTime: bytes | None = ...,
         metadataField13: bytes | None = ...,
@@ -635,22 +644,22 @@ class IdentitfierInformation(Message, _MessageProto):
         "phoneInformation",
         "type",
         "canonicIds",
-        "identifierField5",
+        "fastPairInformation",
     )
     PHONEINFORMATION_FIELD_NUMBER: _ClassVar[int]
     TYPE_FIELD_NUMBER: _ClassVar[int]
     CANONICIDS_FIELD_NUMBER: _ClassVar[int]
-    IDENTIFIERFIELD5_FIELD_NUMBER: _ClassVar[int]
+    FASTPAIRINFORMATION_FIELD_NUMBER: _ClassVar[int]
     phoneInformation: PhoneInformation
     type: IdentifierInformationType
     canonicIds: CanonicIds
-    identifierField5: bytes
+    fastPairInformation: bytes
     def __init__(
         self,
         phoneInformation: PhoneInformation | _Mapping[str, _Any] | None = ...,
         type: IdentifierInformationType | str | None = ...,
         canonicIds: CanonicIds | _Mapping[str, _Any] | None = ...,
-        identifierField5: bytes | None = ...,
+        fastPairInformation: bytes | None = ...,
     ) -> None: ...
 
 class PhoneInformation(Message, _MessageProto):
@@ -663,6 +672,15 @@ class PhoneInformation(Message, _MessageProto):
         self,
         canonicIds: CanonicIds | _Mapping[str, _Any] | None = ...,
         phoneInformationField1: int | None = ...,
+    ) -> None: ...
+
+class FastPairInformation(Message, _MessageProto):
+    __slots__ = ("canonicIds",)
+    CANONICIDS_FIELD_NUMBER: _ClassVar[int]
+    canonicIds: CanonicIds
+    def __init__(
+        self,
+        canonicIds: CanonicIds | _Mapping[str, _Any] | None = ...,
     ) -> None: ...
 
 class CanonicIds(Message, _MessageProto):

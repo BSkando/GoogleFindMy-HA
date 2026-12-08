@@ -677,10 +677,12 @@ class GoogleFindMyDeviceEntity(GoogleFindMyEntity):
         name = label if label and label != self._DEFAULT_DEVICE_LABEL else None
         # Tracker devices intentionally omit ``via_device`` so Home Assistant
         # can attach them to the correct parent device automatically.
+        # ``manufacturer`` and ``model`` stay out: Home Assistant writes every
+        # explicit value from ``device_info`` on each start, which would replace
+        # what the registry sync took from Google's device list. The sync owns
+        # both, including the fallback for a value Google leaves out.
         info: dict[str, Any] = {
             "identifiers": self._device_identifiers(),
-            "manufacturer": "Google",
-            "model": "Find My Device",
             "serial_number": self.device_id,
             "name": name,
         }
