@@ -307,6 +307,37 @@ def owned_phone_target(device: Any) -> tuple[str, int] | None:
     return (canonic_id, android_id) if offers_locate else None
 
 
+def _trimmed_or_none(value: Any) -> str | None:
+    """Return ``value`` without surrounding blanks, or ``None`` if nothing is left."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
+def phone_manufacturer_model(device: Any) -> tuple[str | None, str | None]:
+    """Return ``(manufacturer, model)`` from the phone record of a list entry.
+
+    Reads only ``manufacturer`` (field 4) and ``modelNumber`` (field 3) of
+    ``DeviceMetadata.phoneInformation``. The record also holds the codename, the
+    carrier and the IMEI; none of them leaves this function. A blank value counts as
+    missing, and a record that does not parse yields ``(None, None)``, so the row
+    keeps its other fields. Class only in the record: the message of an error raised
+    while parsing could carry a field value.
+    """
+    try:
+        record = DeviceUpdate_pb2.DeviceMetadata.PhoneInformation()
+        record.ParseFromString(bytes(getattr(device, "phoneInformation", b"") or b""))
+        manufacturer = _trimmed_or_none(record.manufacturer)
+        model = _trimmed_or_none(record.modelNumber)
+    except Exception as err:  # noqa: BLE001 - phone metadata must not break the row
+        _LOGGER.debug(
+            "Phone record of a device entry not readable (%s)", type(err).__name__
+        )
+        return (None, None)
+    return (manufacturer, model)
+
+
 def _guarded_action_numbers(device: Any) -> frozenset[int]:
     """Return ``supported_action_numbers(device)``, or no action when reading fails.
 
@@ -350,6 +381,7 @@ def _build_phone_row(
     row["image_url"] = image_url_of(device)
     row["locate_route"] = "phone"
     row["identifier_type"] = "android"
+    row["manufacturer"], row["model"] = phone_manufacturer_model(device)
     row["can_ring"] = 1 in actions
     row["can_stop_ring"] = 5 in actions
     return row
@@ -1934,6 +1966,13 @@ def get_devices_with_location(
                     "secrets_creation_date_source", "encrypted_user_secrets.proto"
                 )
             anchor_union["time_anchors_debug"] = dbg
+
+        # Only rows per canonical ID take these values here; a phone without one
+        # reads its record in ``_build_phone_row``, so it is parsed once.
+        if canonic_ids:
+            phone_manufacturer, phone_model = phone_manufacturer_model(device)
+            manufacturer = manufacturer or phone_manufacturer
+            model = model or phone_model
 
         # Emit **exactly one** row per canonic ID.
         emitted_for_device = 0

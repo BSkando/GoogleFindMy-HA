@@ -2035,7 +2035,9 @@ class TestBLEBatterySensorEdgeCases:
         info = sensor.device_info
         assert info is not None
         assert getattr(info, "identifiers", None) is not None
-        assert getattr(info, "manufacturer", None) == "Google"
+        # The registry sync owns manufacturer and model; device_info leaves both out.
+        assert getattr(info, "manufacturer", None) is None
+        assert getattr(info, "model", None) is None
 
     def test_real_init_constructor(self) -> None:
         """Exercise the real __init__ path via direct call."""
