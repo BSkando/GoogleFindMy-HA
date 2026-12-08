@@ -307,10 +307,12 @@ def owned_phone_target(device: Any) -> tuple[str, int] | None:
     return (canonic_id, android_id) if offers_locate else None
 
 
-def _trimmed_or_none(value: Any) -> str | None:
-    """Return ``value`` without surrounding blanks, or ``None`` if nothing is left."""
-    if not isinstance(value, str):
-        return None
+def _trimmed_or_none(value: str) -> str | None:
+    """Return ``value`` without surrounding blanks, or ``None`` if nothing is left.
+
+    Callers pass proto3 ``string`` fields, which read as ``str`` (``""`` when unset),
+    so no other type reaches this helper.
+    """
     value = value.strip()
     return value or None
 
