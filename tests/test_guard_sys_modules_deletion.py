@@ -13,7 +13,8 @@ sys.modules.pop(name))`` in a ``finally`` block, or ``monkeypatch.delitem``);
 Seen, anywhere in a file (module level, functions, fixtures, methods, nested
 functions, lambdas):
 
-* ``del <table>[...]``, also as one target of several in one ``del``;
+* ``del <table>[...]``, also as one target of several in one ``del`` and
+  inside a parenthesized or bracketed target list;
 * calls of ``__delitem__``, ``popitem`` and ``clear`` on the table;
 * ``<table>`` is ``sys.modules`` or an alias from ``import sys as <name>``,
   ``from sys import modules [as <name>]`` or a plain ``<name> = sys.modules``,
@@ -23,7 +24,9 @@ Not seen: ``pop`` with or without a used result (most such calls are
 legitimate), indirect access (``getattr(sys, "modules")``, ``vars(sys)``,
 ``operator.delitem``, ``dict.__delitem__(sys.modules, ...)``), other alias
 forms (``s = sys``, walrus, annotated or tuple assignment) and text inside
-strings or comments. An alias counts for the whole file, regardless of scope.
+strings or comments. An alias counts for the whole file, regardless of scope;
+the name ``sys`` counts as the module even where a parameter shadows it, and a
+deletion inside a decorator is reported under the decorated function.
 
 The one allowed deleter is the swap to the real Home Assistant modules in
 ``tests/conftest.py``; ``ALLOWED_DELETERS`` names it with its reason.
@@ -32,6 +35,7 @@ The one allowed deleter is the swap to the real Home Assistant modules in
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterator
 from pathlib import Path
 
 _DELETING_CALLS = frozenset({"__delitem__", "popitem", "clear"})
@@ -77,6 +81,16 @@ class _Aliases:
         )
 
 
+def _delete_targets(targets: list[ast.expr]) -> Iterator[ast.expr]:
+    """Yield each target of a ``del``, also inside parentheses or brackets."""
+
+    for target in targets:
+        if isinstance(target, (ast.Tuple, ast.List)):
+            yield from _delete_targets(target.elts)
+        else:
+            yield target
+
+
 class _DeletionFinder(ast.NodeVisitor):
     """Collect ``(line, enclosing scope)`` for every deletion from the table."""
 
@@ -100,7 +114,7 @@ class _DeletionFinder(ast.NodeVisitor):
     visit_ClassDef = _visit_scope
 
     def visit_Delete(self, node: ast.Delete) -> None:
-        for target in node.targets:
+        for target in _delete_targets(node.targets):
             if isinstance(target, ast.Subscript) and self._is_modules(target.value):
                 self.found.add((node.lineno, self._name()))
         self.generic_visit(node)
@@ -185,6 +199,8 @@ _FORMS = [
     "    def drop(self):",  # 21
     "        del sys.modules[key]",  # 22
     "reset = lambda: sys.modules.clear()",  # 23
+    "del (sys.modules[key],)",  # 24
+    "del [other[key], (sys.modules[a], table[b])]",  # 25
 ]
 
 
@@ -192,7 +208,7 @@ def test_detector_sees_every_deletion_form() -> None:
     """Positive control: each deletion form is reported on its line."""
 
     lines = [line for line, _name in find_sys_modules_deletions("\n".join(_FORMS))]
-    assert lines == [5, 6, 7, 8, 9, 10, 11, 12, 16, 19, 22, 23]
+    assert lines == [5, 6, 7, 8, 9, 10, 11, 12, 16, 19, 22, 23, 24, 25]
 
 
 def test_detector_names_the_enclosing_function() -> None:

@@ -150,8 +150,10 @@ def gfmy(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
         assert mod.dr is real_dr, "integration still bound to a stub device registry"
         yield mod
     finally:
-        # Every key the fresh import or the test created goes to monkeypatch,
-        # which removes it on teardown, also after a failed setup.
+        # Every integration key the fresh import or the test created goes to
+        # monkeypatch, which removes it on teardown, also after a failed setup.
+        # Such modules are bound to the real Home Assistant modules and would
+        # leak real timers into later tests.
         for name in sorted(_ours() - before):
             monkeypatch.setitem(sys.modules, name, sys.modules.pop(name))
 

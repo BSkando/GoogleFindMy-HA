@@ -89,8 +89,8 @@ def gfmy(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
         assert mod.dr is real_dr, "integration still bound to a stub device registry"
         yield mod
     finally:
-        # Every key the fresh import or the test created goes to monkeypatch,
-        # which removes it on teardown, also after a failed setup.
+        # Every integration key the fresh import or the test created goes to
+        # monkeypatch, which removes it on teardown, also after a failed setup.
         for name in sorted(_ours() - before):
             monkeypatch.setitem(sys.modules, name, sys.modules.pop(name))
 
