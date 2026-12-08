@@ -188,6 +188,19 @@ def _usable_id_count(entries: Iterable[object] | None) -> int:
     return count
 
 
+def _android_id_is_zero(value: Any) -> bool:
+    """Return whether ``value`` counts as an absent Android ID (proto3 default 0).
+
+    The comparison runs guarded: a value whose ``==`` raises, or whose result has no
+    truth value, counts as absent, so one hostile entry yields no phone instead of
+    breaking the list.
+    """
+    try:
+        return bool(value == 0)
+    except Exception:  # noqa: BLE001 - an unreadable Android ID counts as absent
+        return True
+
+
 def canonicless_android_id(device: Any) -> int | None:
     """Return the Android ID of a phone listed without a canonical ID, else ``None``.
 
@@ -219,7 +232,7 @@ def canonicless_android_id(device: Any) -> int | None:
         return None
     if isinstance(android_id, bool) or not isinstance(android_id, int):
         return None
-    return android_id if android_id != 0 else None
+    return None if _android_id_is_zero(android_id) else android_id
 
 
 def supported_action_numbers(device: Any) -> frozenset[int]:
@@ -280,11 +293,8 @@ def owned_phone_target(device: Any) -> tuple[str, int] | None:
         return None
     if not (isinstance(canonic_id, str) and canonic_id):
         return None
-    if (
-        isinstance(android_id, bool)
-        or not isinstance(android_id, int)
-        or android_id == 0
-    ):
+    zero = _android_id_is_zero(android_id)
+    if isinstance(android_id, bool) or not isinstance(android_id, int) or zero:
         return None
     try:
         offers_locate = _PHONE_LOCATE_ACTION in supported_action_numbers(device)
@@ -295,6 +305,23 @@ def owned_phone_target(device: Any) -> tuple[str, int] | None:
         )
         return None
     return (canonic_id, android_id) if offers_locate else None
+
+
+def _guarded_action_numbers(device: Any) -> frozenset[int]:
+    """Return ``supported_action_numbers(device)``, or no action when reading fails.
+
+    A malformed ``supportedActions`` element costs the entry its actions, never the
+    row and never the rest of the list. Class only in the record: the message of an
+    error raised while reading the entry could carry a field value.
+    """
+    try:
+        return supported_action_numbers(device)
+    except Exception as err:  # noqa: BLE001 - supported actions must not break the list
+        _LOGGER.debug(
+            "Supported actions of a device entry not readable (%s)",
+            type(err).__name__,
+        )
+        return frozenset()
 
 
 def _build_phone_row(
@@ -318,7 +345,7 @@ def _build_phone_row(
         return None
     if not (isinstance(phone_id, str) and phone_id.startswith(PHONE_ID_PREFIX)):
         return None
-    actions = supported_action_numbers(device)
+    actions = _guarded_action_numbers(device)
     row = _build_device_stub(device_name, phone_id)
     row["image_url"] = image_url_of(device)
     row["locate_route"] = "phone"
