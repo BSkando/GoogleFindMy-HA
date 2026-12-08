@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import importlib
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
@@ -62,11 +62,14 @@ _PKG = "custom_components.googlefindmy"
 
 
 @pytest.fixture
-def fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
+def fresh(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Import the coordinator and the entity fresh, bound to the real registry.
 
     A module imported earlier in the session may still hold the collection stubs;
-    the originals return to ``sys.modules`` after the test.
+    the originals return to ``sys.modules`` after the test. Every key the fresh
+    import creates goes to ``monkeypatch`` in a ``finally`` block, before the
+    binding check, so teardown removes it even when an import or that check
+    fails during setup.
     """
     import custom_components
 
@@ -81,17 +84,19 @@ def fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
         "googlefindmy",
         getattr(custom_components, "googlefindmy", None),
     )
-    coordinator: ModuleType = importlib.import_module(f"{_PKG}.coordinator")
-    registry: ModuleType = importlib.import_module(f"{_PKG}.coordinator.registry")
-    entity: ModuleType = importlib.import_module(f"{_PKG}.entity")
+    try:
+        coordinator: ModuleType = importlib.import_module(f"{_PKG}.coordinator")
+        registry: ModuleType = importlib.import_module(f"{_PKG}.coordinator.registry")
+        entity: ModuleType = importlib.import_module(f"{_PKG}.entity")
+    finally:
+        for name in sorted(_ours() - before):
+            monkeypatch.setitem(sys.modules, name, sys.modules.pop(name))
     assert registry.dr is _dr(), "registry sync still bound to a stub registry"
-    yield SimpleNamespace(
+    return SimpleNamespace(
         coordinator_cls=coordinator.GoogleFindMyCoordinator,
         metadata_cls=coordinator.SubentryMetadata,
         entity_cls=entity.GoogleFindMyDeviceEntity,
     )
-    for name in _ours() - before:
-        del sys.modules[name]
 
 
 @pytest.fixture(autouse=True)
