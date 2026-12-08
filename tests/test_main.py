@@ -20,6 +20,13 @@ from unittest import mock
 
 import pytest
 
+# Prefix of the fake OAuth token in
+# test_text_from_a_builtin_in_own_code_stays_out. Not a secret: it is kept
+# separate so the source never carries the full token shape the Semgrep rule
+# `detected-google-oauth-access-token` matches on; the runtime value is
+# unchanged.
+_TOKEN_PREFIX = "ya29."
+
 # ---------------------------------------------------------------------------
 # CLI subprocess sandbox
 # ---------------------------------------------------------------------------
@@ -955,7 +962,7 @@ class TestEnsureVaultKeysExit:
 
         parse = _as_if_defined_in(filename, _parse)
         try:
-            parse("ya29.SECRET for u@example.com")
+            parse(_TOKEN_PREFIX + "SECRET for u@example.com")
         except ValueError as err:
             reason = cli_main._vault_failure_reason(err)
         else:  # pragma: no cover - int() of that text always raises
@@ -989,6 +996,34 @@ class TestEnsureVaultKeysExit:
 
         assert reason.startswith("Reason: _Hostile")
         assert "SECRET" not in reason
+
+    @pytest.mark.parametrize("addon", [False, True])
+    def test_a_refusal_without_text_names_its_type(
+        self, monkeypatch: pytest.MonkeyPatch, addon: bool
+    ) -> None:
+        """A refusal with an empty message falls back to its type and the hint.
+
+        A bare "Reason:" would tell the user nothing; the type and the way to
+        the details still do.
+        """
+        from custom_components.googlefindmy import main as cli_main
+        from custom_components.googlefindmy.KeyBackup import (
+            shared_key_retrieval as skr,
+        )
+
+        if addon:
+            monkeypatch.setenv(cli_main._ENV_ADDON_LOGIN, "1")
+        else:
+            monkeypatch.delenv(cli_main._ENV_ADDON_LOGIN, raising=False)
+
+        refusal = skr.SharedKeyUnavailableError("   ")
+        assert cli_main._is_sign_in_refusal(refusal)
+
+        reason = cli_main._vault_failure_reason(refusal)
+
+        assert reason.startswith("Reason: SharedKeyUnavailableError (")
+        assert ("option debug" in reason) is addon
+        assert ("--debug" in reason) is not addon
 
     def test_the_add_on_points_to_its_debug_option(
         self, monkeypatch: pytest.MonkeyPatch

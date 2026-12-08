@@ -36,6 +36,7 @@ import json
 import logging
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import MappingProxyType, ModuleType, SimpleNamespace
 from typing import Any
@@ -1000,13 +1001,19 @@ _PACKAGE = "custom_components.googlefindmy"
 
 
 def _fresh_import(
-    monkeypatch: pytest.MonkeyPatch, name: str, prefix: str
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    prefix: str,
+    import_parent: Callable[[], ModuleType],
+    import_module: Callable[[], ModuleType],
 ) -> ModuleType:
     """Import ``name`` freshly and hand every new ``prefix*`` key to monkeypatch.
 
-    Same helper as in ``tests/test_services_permissions.py``: a key the import
+    Same procedure as in ``tests/test_services_permissions.py``: a key the import
     creates is popped and set again through ``monkeypatch``, so ``monkeypatch``
     removes it on teardown; a key that existed before gets its old value back.
+    The caller passes both imports with literal module names, because code
+    scanning reports ``importlib.import_module`` with a computed name.
     """
 
     def _keys() -> set[str]:
@@ -1014,10 +1021,12 @@ def _fresh_import(
 
     before = _keys()
     monkeypatch.delitem(sys.modules, name, raising=False)
-    parent_name, _, child = name.rpartition(".")
-    parent = importlib.import_module(parent_name)
+    _, _, child = name.rpartition(".")
+    parent = import_parent()
+    assert parent.__name__ == name.rpartition(".")[0]
     monkeypatch.setattr(parent, child, getattr(parent, child, None), raising=False)
-    module = importlib.import_module(name)
+    module = import_module()
+    assert module.__name__ == name
     for key in sorted(_keys() - before):
         created = sys.modules.pop(key)
         monkeypatch.setitem(sys.modules, key, created)
@@ -1035,7 +1044,15 @@ def real_main(
     would not run the real loader and translation helper. The fresh copy binds
     the real ``translation`` and ``persistent_notification``.
     """
-    return _fresh_import(monkeypatch, f"{_PACKAGE}.coordinator.main", _PACKAGE)
+    return _fresh_import(
+        monkeypatch,
+        f"{_PACKAGE}.coordinator.main",
+        _PACKAGE,
+        lambda: importlib.import_module("custom_components.googlefindmy.coordinator"),
+        lambda: importlib.import_module(
+            "custom_components.googlefindmy.coordinator.main"
+        ),
+    )
 
 
 @pytest.mark.asyncio

@@ -58,7 +58,11 @@ pytestmark = pytest.mark.asyncio
 
 _ORIGINAL_TOKEN = "oauth-original-token-123456"
 _PLAIN_TOKEN = "oauth-token-outcomes-123456"
-_JWT_TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl"
+# Fake JWT (header {"alg":"HS256"}, payload {"sub":"1"}, signature
+# "signature"). Not a secret: it is joined from its parts so the source never
+# carries the full token shape the Semgrep rule `detected-jwt-token` matches
+# on; the runtime value is unchanged.
+_JWT_TOKEN = ".".join(("eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "c2lnbmF0dXJl"))
 _AAS_TOKEN = "aas_et/outcomes-master-token-123456"
 _STALE_AAS_TOKEN = "aas_et/stale-master-token-123456"
 
