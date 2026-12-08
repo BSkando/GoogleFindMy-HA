@@ -221,14 +221,21 @@ class _World:
         )
 
     def phone_device(self, row: dict[str, Any]) -> Any:
-        device = self.registry.async_get_device_by_identifier(
-            self.namespaced_identifier(row["id"]), self.entry.entry_id
+        # Through the shared resolver, not ``async_get_device_by_identifier``
+        # directly: that method arrives in Core 2026.8, and this test also runs
+        # on the declared minimum (the ``declared floor`` axis of ``ci.yml``).
+        helpers = importlib.import_module(f"{_PKG}.coordinator.helpers.registry")
+        device = helpers.resolve_device_by_identifiers(
+            self.registry,
+            (self.namespaced_identifier(row["id"]),),
+            entry_id=self.entry.entry_id,
         )
         assert device is not None
         return device
 
 
 @_KINDS
+@pytest.mark.asyncio
 async def test_phone_registry_carries_list_manufacturer_and_model(
     hass: Any,
     stub_coordinator_factory: Callable[..., type[Any]],
@@ -253,6 +260,7 @@ async def test_phone_registry_carries_list_manufacturer_and_model(
     ],
     ids=["model-missing", "manufacturer-missing"],
 )
+@pytest.mark.asyncio
 async def test_missing_value_keeps_fallback_per_attribute(
     hass: Any,
     stub_coordinator_factory: Callable[..., type[Any]],
@@ -271,6 +279,7 @@ async def test_missing_value_keeps_fallback_per_attribute(
 
 
 @_KINDS
+@pytest.mark.asyncio
 async def test_existing_phone_keeps_ids_and_name(
     hass: Any,
     stub_coordinator_factory: Callable[..., type[Any]],
