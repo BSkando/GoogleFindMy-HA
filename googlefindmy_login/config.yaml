@@ -3,10 +3,10 @@
 # this folder; no image is published. The add-on runs the docker-login helper of
 # the installed integration and writes secrets.json to /share/googlefindmy/.
 name: Google Find My Device login
-version: "0.1.0"
+version: "0.1.1"
 slug: googlefindmy_login
 description: One-time Google sign-in for the Google Find My Device integration
-url: https://github.com/jleinenbach/GoogleFindMy-HA
+url: https://github.com/BSkando/GoogleFindMy-HA
 stage: experimental
 arch:
   - amd64

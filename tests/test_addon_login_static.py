@@ -20,6 +20,8 @@ the manifest and the build inputs:
 * A digest of the build inputs is paired with ``version``. Without a new version
   the Supervisor offers no update, so a changed build input that keeps the old
   version would never reach an installed add-on. The maintainer assigns versions.
+* The project link in ``config.yaml`` and the repository manifest name the
+  upstream repository, where the add-on is installed from.
 """
 
 from __future__ import annotations
@@ -65,6 +67,7 @@ DIGEST_PLACEHOLDER = "armed-together-with-run.sh"
 # maintainer assigns the version.
 PINNED_BUILD_DIGESTS = {
     "0.1.0": "579edd8ca77bafc9aa380e6f433cd8423872c489735f60a0f5744e0d11fc7b7e",
+    "0.1.1": "af74008cbce4d69e12114bc9d37703deb7cbc04b4932fb1061ca5d4392d20902",
 }
 
 # Build steps of docker-login/Dockerfile that the add-on Dockerfile repeats verbatim.
@@ -92,6 +95,10 @@ def test_repository_manifest_names_the_upstream_repository() -> None:
     assert data["name"]
     assert data["url"] == "https://github.com/BSkando/GoogleFindMy-HA"
     assert data["maintainer"]
+
+
+def test_addon_config_url_names_the_upstream_repository() -> None:
+    assert _config()["url"] == "https://github.com/BSkando/GoogleFindMy-HA"
 
 
 def test_addon_is_built_locally_without_extra_rights() -> None:
