@@ -225,6 +225,7 @@ async def async_spot_request(
     *,
     cache: TokenCache,
     transport: SpotGrpcTransport | None = None,
+    empty_reply_ok: bool = False,
 ) -> bytes:
     """
     Perform a SPOT unary gRPC request using grpclib.
@@ -235,6 +236,11 @@ async def async_spot_request(
     - Retry bounded times for transient statuses and rate limits.
     - Refresh authentication once before surfacing permanent failures.
     - Treat empty replies as transport anomalies before raising trailers-only.
+      ``empty_reply_ok`` is for methods whose reply message has no fields
+      (a write such as UploadPrecomputedPublicKeyIds): an OK reply with an
+      empty message is their success and is returned as ``b""`` without a
+      retry, so the write is not sent again. A reply without any message
+      (``None``) still counts as an anomaly.
 
     Retry budget:
     - Up to _SPOT_MAX_RETRIES (3) retries for transient errors.
@@ -378,6 +384,9 @@ async def async_spot_request(
                 continue
             await active_transport.reset(expected=channel)
             raise SpotNetworkError("Transport error after retries.") from err
+
+        if empty_reply_ok and reply_bytes is not None and len(reply_bytes) == 0:
+            return b""
 
         if reply_bytes is None or len(reply_bytes) == 0:
             if retries_used < _SPOT_MAX_RETRIES:

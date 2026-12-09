@@ -16,6 +16,7 @@ import json
 import logging
 import pathlib
 import string
+import uuid
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -147,13 +148,10 @@ class TestMaybeLogGuardOnce:
 
     def test_extras_are_appended(self, caplog: pytest.LogCaptureFixture) -> None:
         caplog.set_level(logging.INFO, logger=api_module._LOGGER.name)
-        _maybe_log_guard_once(
-            "device_list", email="user@example.com", entry_id="entry-1"
-        )
+        _maybe_log_guard_once("device_list", entry_id="entry-1")
         info = [r for r in caplog.records if r.levelno == logging.INFO]
         message = info[0].getMessage()
-        assert "email=user@example.com" in message
-        assert "entry_id=entry-1" in message
+        assert message.endswith(" (entry_id=entry-1)")
 
 
 class TestFcmProviderRegistration:
@@ -1906,39 +1904,48 @@ class TestAsyncStopSoundErrorMapping:
             is SoundDispatchOutcome.ACCEPTED
         )
 
-    def test_stop_without_uuid_does_not_claim_success(
+    def _capture_submit(self, monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+        """Patch the submitter; return the request UUIDs it was handed."""
+
+        sent: list[str | None] = []
+
+        async def _submit(*_a: Any, request_uuid: str | None = None, **_k: Any) -> Any:
+            sent.append(request_uuid)
+            return "CDEF"
+
+        monkeypatch.setattr(api_module, "async_submit_stop_sound_request", _submit)
+        return sent
+
+    def test_stop_without_uuid_generates_one_and_claims_nothing(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """An accepted POST without a cancel key is not a success message.
+        """Omitted UUID: a fresh one is sent, and the log claims no effect.
 
-        A non-empty Nova reply proves that the submission was accepted, never
-        that the device stopped. Without a cancel key the server cannot even
-        correlate the stop with a running ring, so an INFO reading
-        "submitted successfully" is misinformation (BSkando#195).
+        Every tracker stop carries a request UUID of its own (as Google's web
+        client does), so there is no "without a cancel key" warning any more.
+        A non-empty Nova reply still proves only that the submission was
+        accepted, so no INFO line says "successfully" (BSkando#195).
         """
 
         api = self._api_with_token(monkeypatch)
-        self._patch_submit(monkeypatch, "CDEF")
+        sent = self._capture_submit(monkeypatch)
 
         with caplog.at_level(logging.DEBUG):
             assert run_coro(api.async_stop_sound("d")) is SoundDispatchOutcome.ACCEPTED
 
+        (request_uuid,) = sent
+        assert request_uuid is not None
+        assert uuid.UUID(request_uuid).version == 4
         assert "successfully" not in caplog.text
-        warnings = [
-            record
-            for record in caplog.records
-            if record.levelno >= logging.WARNING
-            and "without a cancel key" in record.getMessage()
-        ]
-        assert warnings, "the uncorrelated submission must be logged as a warning"
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
-    def test_stop_with_uuid_logs_the_cancel_key_branch(
+    def test_stop_with_uuid_sends_it_verbatim(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Positive control: with a key the warning must NOT appear."""
+        """A UUID the caller passes is the UUID of this stop and goes out as is."""
 
         api = self._api_with_token(monkeypatch)
-        self._patch_submit(monkeypatch, "CDEF")
+        sent = self._capture_submit(monkeypatch)
 
         with caplog.at_level(logging.DEBUG):
             assert (
@@ -1946,27 +1953,26 @@ class TestAsyncStopSoundErrorMapping:
                 is SoundDispatchOutcome.ACCEPTED
             )
 
-        assert "cancel key present" in caplog.text
-        assert "without a cancel key" not in caplog.text
+        assert sent == ["uuid-5678"]
+        assert "(UUID: uuid-567)" in caplog.text
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
     @pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
-    def test_blank_uuid_logs_as_uncorrelated_not_as_a_key(
+    def test_blank_uuid_is_replaced_by_a_fresh_one(
         self,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
         blank: str,
     ) -> None:
-        """A blank key is dropped from the proto3 payload, so it is no key.
+        """A blank UUID counts as omitted: a fresh one is generated.
 
         This entry point is public and documented for non-HA contexts, so it can
-        be reached without the coordinator funnel that normalises blanks. Without
-        its own guard the log would announce a cancel key that never reaches the
-        wire -- the same unbacked claim, only in the log instead of the service
-        result.
+        be reached without the coordinator funnel. A blank value would be
+        dropped from the proto3 payload, so it must not reach the builder.
         """
 
         api = self._api_with_token(monkeypatch)
-        self._patch_submit(monkeypatch, "CDEF")
+        sent = self._capture_submit(monkeypatch)
 
         with caplog.at_level(logging.DEBUG):
             assert (
@@ -1974,8 +1980,10 @@ class TestAsyncStopSoundErrorMapping:
                 is SoundDispatchOutcome.ACCEPTED
             )
 
-        assert "cancel key present" not in caplog.text
-        assert "without a cancel key" in caplog.text
+        (request_uuid,) = sent
+        assert request_uuid is not None
+        assert uuid.UUID(request_uuid).version == 4
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
     @pytest.mark.parametrize(
         ("exc", "expected"),

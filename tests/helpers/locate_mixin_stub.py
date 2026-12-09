@@ -16,6 +16,7 @@ of scope here; they land in Phase 4.
 
 from __future__ import annotations
 
+import types
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -24,6 +25,7 @@ from custom_components.googlefindmy.const import (
     SoundDispatchOutcome,
 )
 from custom_components.googlefindmy.coordinator.locate import LocateOperations
+from custom_components.googlefindmy.coordinator.polling import PollingOperations
 
 
 def make_hass_stub(*, loop: Any | None = None) -> MagicMock:
@@ -62,7 +64,6 @@ class LocateStub(LocateOperations):
         self._device_caps: dict[str, dict[str, Any]] = {}
         self._device_action_locks: dict[str, Any] = {}
         self._locate_inflight: set[str] = set()
-        self._locate_cooldown_until: dict[str, float] = {}
         self._device_poll_cooldown_until: dict[str, float] = {}
         self._push_cooldown_until: float = 0.0
         self._device_location_data: dict[str, dict[str, Any]] = {}
@@ -114,9 +115,24 @@ class LocateStub(LocateOperations):
         self.claim_report_for_tally = MagicMock(return_value=True)
         self.note_error = MagicMock(return_value=None)
         self.push_updated = MagicMock(return_value=None)
+        # Owned by the polling mixin; a manual locate anchors its tracker.
+        self._reanchor_poll_schedule = MagicMock(return_value=None)
+        self._persist_poll_anchors = MagicMock(return_value=None)
+        # The new anchor moves the wake-up time of the account.
+        self._async_rearm_poll_wake = MagicMock(return_value=None)
         self._short_error_message = MagicMock(return_value="short-err")
         self._async_save_sound_uuids = AsyncMock(return_value=None)
         self.async_set_updated_data = MagicMock(return_value=None)
+        # A manual locate notifies the listeners without moving the tick.
+        self.async_update_listeners = MagicMock(return_value=None)
+        # The guarded request lives in the polling mixin; the real one runs
+        # here so the floor check under the device lock is exercised. Its
+        # release timer is a no-op unless a test replaces it.
+        self._async_guarded_request = types.MethodType(
+            PollingOperations._async_guarded_request, self
+        )
+        self._schedule_button_release = MagicMock(return_value=None)
+        self.is_on_phone_route = MagicMock(return_value=False)
         self.async_request_refresh = AsyncMock(return_value=None)
         self._note_push_transport_problem = MagicMock(return_value=None)
 

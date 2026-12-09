@@ -90,8 +90,9 @@ violation for a guard) live under `tests/fixtures/<name>/` with an
 `__init__.py` that says what they are for, each file carrying the
 repository-relative path header like every other test file. Keep the
 `test_*.py` and `*_test.py` naming away from them: pytest collects nothing
-there, `ruff` reads all of it. The three instances are `tests/fixtures/registry_guard_probe/`,
-`tests/fixtures/kill_probe/` and `tests/fixtures/map_tiles_probe/`; source held in a string literal inside a
+there, `ruff` reads all of it. The seven instances are `tests/fixtures/registry_guard_probe/`,
+`tests/fixtures/kill_probe/`, `tests/fixtures/map_tiles_probe/`, `tests/fixtures/stop_probe/`,
+`tests/fixtures/undefined_alias_probe/`, `tests/fixtures/socket_guard_probe/` and `tests/fixtures/semgrep_stub/`; source held in a string literal inside a
 test is read by no linter, and a typo there surfaces only as a broken child at
 run time.
 
@@ -484,6 +485,38 @@ Always author coroutine tests as `async def` with `@pytest.mark.asyncio`
 `await` the coroutine directly. This keeps event-loop handling centralized
 and avoids duplicated scaffolding in each test module.
 
+The converse holds as well: a marker must only reach coroutine tests. A plain
+`def test_*` under `@pytest.mark.asyncio`, a class marker or a module
+`pytestmark` is either made `async def` or moved out of the marker's reach.
+pytest-asyncio only warns about it, and that warning sat unread in a CI summary
+(PR #1515). `tests/test_guard_async_test_marker.py` finds such tests statically
+(no allowlist), and `filterwarnings` in `pyproject.toml` turns the warning into
+an error for any marker the scan cannot see.
+
+### Network access in tests
+
+Test setup and test bodies may connect to loopback only (`127.0.0.1`, `::1`,
+`localhost`, set in `tests/conftest.py`); pytest-socket lifts its restrictions
+before fixture finalizers run. It refuses `connect()` to anything else by
+raising, but code under test may swallow the refusal: Home Assistant's
+`network.util.async_get_source_ip` catches every exception, so such a test
+stayed green and the only trace was a warning in the Python 3.14 job. The
+guard `fail_on_blocked_socket` (a plugin registered in `pytest_configure`)
+records each refusal in the constructor of both pytest-socket errors and fails
+the setup or call phase it happened in (a phase that ends badly anyway, by an
+error, a skip or an expected failure, still reports it);
+`tests/test_guard_socket_blocked_fails.py` proves that with an inner run. It
+does not see fixture finalizers, `sendto()`, `connect_ex()`, refused host lookups (the Home
+Assistant plugin raises a plain `RuntimeError` for those) or subprocesses.
+When it fires, fix the cause (a missing mock, or a session patch lost because
+modules were imported again); never widen the allowed hosts.
+
+`use_real_homeassistant_modules` imports every `homeassistant.*` module again,
+which drops the session patches pytest-homeassistant-custom-component started
+on the old module objects. It re-applies those that keep tests off the network
+(`_NETWORK_SESSION_PATCHES`); a new fixture that purges modules must do the
+same.
+
 ### Async setup entry harness expectations
 
 The shared ``AsyncSetupEntryHarness`` in
@@ -596,6 +629,18 @@ a fixture, never at import time. `tests/test_services_permissions.py`
 (`_fresh_import`, `services_module`) is the reference, and
 `tests/test_services_permissions_teardown.py` sorts after it and checks from the
 stub world that `services` is bound to the stubs again.
+
+A fixture that keeps the fresh modules for the test body and also drops keys
+that the test imports lazily registers them after `yield`. Wrap the import, the
+binding checks and the `yield` in `try` and hand every new key to `monkeypatch`
+in the `finally` block, as the `gfmy` fixture in
+`tests/test_unload_keeps_registry.py` does: code after `yield` runs only when
+setup succeeded, so a plain `del sys.modules[...]` there leaves the modules of a
+failed import or binding check bound to the real Home Assistant modules for
+every later test. `tests/test_guard_sys_modules_deletion.py` reports every `del`
+on `sys.modules` and every call of `__delitem__`, `popitem` or `clear` on it in
+any file under `tests/`, with the same aliases as the import-time guard above;
+its docstring names the one allowed deleter and the forms it does not see.
 
 The same file also builds Home Assistant itself from a freshly imported
 `pytest_homeassistant_custom_component.common` instead of using the plugin's
@@ -847,6 +892,63 @@ Extend the stubs only when a test requires additional Home Assistant behavior,
 and document any new helpers or contract nuances here so future contributors can
 quickly understand the supported surface area.
 
+A test that expects automatic location requests for a tracker must store the
+choice "on" for it: a tracker without a stored choice is not polled
+automatically. Store it in the option ``automatic_polling_enabled`` when the
+test is about the switch or the default. A test that examines what an automatic
+request does, not the switch, may instead use the ``automatic_polling_on``
+fixture from ``tests/conftest.py`` (``pytestmark =
+pytest.mark.usefixtures("automatic_polling_on")``), which turns every tracker
+of the test on.
+
+#### Uptime clock fixture
+
+``tests/helpers/uptime_clock.py`` provides the fixture ``uptime_clock``. Load it
+with ``pytest_plugins = ("tests.helpers.uptime_clock",)`` and import
+``UptimeClock`` only under ``TYPE_CHECKING``. Every test that uses it runs
+twice: ``long_uptime`` (the monotonic clock reads the host's own reading plus
+1 000 000 s at the start) and ``early_uptime`` (100 s, as right after a boot),
+so a stamp near zero cannot pass on a long-running host and fail on a fresh CI
+runner. A stamp the test writes for the code under test comes from
+``uptime_clock.monotonic()``, never from the global ``time.monotonic()``: the
+long run is ahead of the real clock on every host, so a mixed stamp fails
+everywhere instead of only on a CI runner that has just booted. The fixture replaces
+only the module attribute ``time`` of the modules in ``CLOCK_MODULES`` with a
+stand-in that overrides ``monotonic``; never patch ``time.monotonic`` globally.
+A test with its own fake clock starts it at ``uptime_clock.start`` and installs
+it on ``uptime_clock.modules``.
+
+#### Poll wake-up recorder
+
+``tests/helpers/poll_wake.py`` stands in for the timer behind the poll wake-up:
+automatic location requests start only at the wake-up time of an account
+(``_async_on_poll_wake``), and a refresh only arms that time. ``WakeRecorder``
+keeps the one pending wake-up on the monotonic clock the coordinator reads, so
+it follows a fake clock installed on the coordinator modules; ``fire_due`` runs
+it once that clock has reached it, as the Home Assistant timer does.
+``install_wake_recorder`` sets it as ``_poll_call_later`` on a coordinator. Use
+the full import path; nothing is re-exported.
+
+#### Number platform stub
+
+``tests/conftest.py`` installs ``homeassistant.components.number`` with
+``NumberEntity``, ``NumberEntityDescription``, ``NumberMode`` and
+``async_set_value``. Like the core service handler, ``async_set_value`` checks
+only ``min_value`` and ``max_value`` (it raises ``ValueError`` where the core
+raises ``ServiceValidationError``) and does not check ``native_step``; a value
+between the steps therefore reaches ``async_set_native_value``, which is the
+case the poll interval number has to refuse itself.
+
+#### ``async_update_listeners`` on the coordinator stub
+
+The ``DataUpdateCoordinator`` stub in ``tests/conftest.py`` has
+``async_update_listeners`` with the core signature. The poll cycle calls it in
+the ``finally`` of each tracker, and the manual locate after releasing the
+device lock, so a refused or empty answer still refreshes the entities
+(``custom_components/googlefindmy/AGENTS.md``, "A refusal is not silence").
+The stub has no listeners to call; a test that needs the notification counts
+calls by replacing the method on its coordinator.
+
 #### Deferred subentry identifier assignment helper
 
 Use :func:`tests.helpers.homeassistant.deferred_subentry_entry_id_assignment` to
@@ -969,6 +1071,21 @@ call-tracking behavior without recreating ad-hoc ``SimpleNamespace`` objects.
 The helper returns a manager object exposing ``.flow`` for parity with Home
 Assistant's runtime contract—reuse that attribute instead of constructing
 inline wrappers in individual tests.
+
+#### Discovery cards through the real flow manager
+
+``tests/test_discovery_single_card_per_account.py`` starts discovery flows with
+``hass.config_entries.flow.async_init`` and answers them with
+``async_configure``. Some tests in the suite leave a stubbed
+``homeassistant.loader`` behind, so the fixture replaces only the two manager
+functions that read the loader, in the globals of
+``type(hass.config_entries.flow).async_create_flow``: ``_async_get_flow_handler``
+returns this integration's ``ConfigFlow``, and ``_support_single_config_entry_only``
+returns the manifest's answer (``False``), which core asks for as soon as an
+entry of the domain exists. Everything else stays Home Assistant's own code. Watcher tests run the real ``DiscoveryManager`` over files in
+``tmp_path`` and replace only ``discovery._trigger_cloud_discovery`` with a
+function that builds the payload through
+``discovery._assemble_cloud_discovery_payload`` and calls ``async_init``.
 
 #### Cloud discovery discovery-key fallback coverage
 
@@ -1202,6 +1319,30 @@ points into `tmp_path`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL` names an
 empty file, and the commit identity comes from `GIT_AUTHOR_*` and
 `GIT_COMMITTER_*`. A new test that drives a workflow step with real git should
 build its environment the same way.
+
+### Text guards for a launcher no test can run
+
+`docker-login/login.cmd` never runs here or in CI, so
+`tests/test_login_launcher_lang.py` pins it by its text: `_cmd_code_lines` drops
+blank lines and `rem`/`@rem`/`::` comments, and `_split_cmd_message` splits a
+message line into its conditions, its `echo`/`set /p` command and its redirect.
+Two rules came out of the review rounds of PR #1487:
+
+* **Ask the tool that decides, not a copy of its rules.** The check that
+  `login.cmd` is checked out with CRLF line ends first parsed `.gitattributes`
+  itself and accepted spellings git would treat differently. It now runs the
+  real `git check-attr` in a throwaway repository with its own `HOME`,
+  `GIT_CONFIG_NOSYSTEM=1` and an empty `GIT_CONFIG_GLOBAL`
+  (`test_login_cmd_is_checked_out_with_crlf_line_ends`), so git, not the test,
+  decides.
+* **Compare with the runnable sibling where there is one.** Which language tags
+  count as German is measured by running the real `login.sh --help` in the
+  launcher sandbox (`test_login_cmd_counts_the_same_tags_as_german_as_login_sh`), instead
+  of against a list the test keeps itself.
+
+Limit, stated so it is not mistaken for coverage: a text guard proves the form
+of `login.cmd`, not its behaviour under `cmd.exe`; that last proof is a manual
+run on Windows, which no test here provides.
 
 ## Device registry expectations
 

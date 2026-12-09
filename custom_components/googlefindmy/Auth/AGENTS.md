@@ -15,18 +15,36 @@ When the upstream stubs change, update this file and adjust the affected call si
 ## Classifying selenium failures in the login flow
 
 `auth_flow._describe_lost_session` decides whether a `WebDriverException` means
-"the user closed the window" (a finished run, `LoginAborted`, CLI status 130) or
-"the driver broke" (a defect, own type and traceback). Two rules hold it
+"the user closed the window" (no defect: `LoginWindowClosed`, a subclass of
+`LoginAborted`) or "the driver broke" (a defect, own type and traceback). Two rules hold it
 together. The first lives in `_describe_lost_session`, the second in
 `request_oauth_account_token_flow`; keep both when editing either. Everything
 stated below about selenium was measured against selenium 4.40.
 
+The verdict also decides whether the window comes back. `restart_on_closed_window`
+answers a `LoginWindowClosed` by opening the same sign-in window again, at most
+`max_restarts` (2) times per sign-in, each time with an `[AuthFlow] … opening it
+again (n of 2)` line; only the close after that propagates, and the CLI ends the
+run with the cancellation message and status 130. Every other loss is not that
+type and ends the run at once: a crash, an expired wait, and a window the
+program closes itself after a finished sign-in. A crash taken for a closed
+window would therefore be reopened twice before the user learns of the defect,
+which is why `_describe_lost_session` reads the crash markers first and returns
+`None` for them, so the caller re-raises the driver error instead of raising
+`LoginWindowClosed`. Sign-in 2 of 2 (`KeyBackup/shared_key_flow.py`) uses the
+same classifier through `describe_lost_session`. Tests:
+`tests/test_login_window_restart.py`, among them
+`test_a_closed_first_window_is_reopened_twice_then_aborts`,
+`test_a_crash_is_not_restarted`, `test_an_expired_wait_is_not_restarted` and
+`test_the_program_closing_the_window_never_restarts`.
+
 * **Chromedriver is not known to use the `timeout` error code to *report* a
-  gone window,** and the rule is written so that being wrong about that is the
-  cheap direction: a genuine cancellation would then be reported as a driver
-  fault with a traceback, rather than a driver fault being reported as a
-  cancellation the user never made. so a window phrase inside a `TimeoutException` message is not
-  evidence of one and the type is checked before any phrase matching. Note the
+  gone window,** so a window phrase inside a `TimeoutException` message is not
+  evidence of one and the type is checked before any phrase matching. The rule
+  is written so that being wrong about that is the cheap direction: a genuine
+  cancellation would then be reported as a driver fault with a traceback,
+  rather than a driver fault being reported as a cancellation the user never
+  made. Note the
   direction: a window that goes away mid-command often *causes* a timeout
   ("Timed out receiving message from renderer"), which is exactly why the text
   cannot be trusted there. Only two W3C codes map to `TimeoutException`
@@ -67,6 +85,44 @@ The supervisor in `fcm_receiver_ha.py` calls `FcmPushClient.stop()` before every
 - Every listener exit arm that ends the listener on its own (not cancellation), the generic `except Exception` arm included, sets `do_listen = False`.
 
 Regression tests: `tests/test_fcmpushclient_stop_task_cleanup.py`.
+
+### Dead push token detector
+
+Google can answer a locate request with HTTP 200 and still never deliver a push to the token named in that request. Measured on 2026-11-14 (issue 224 follow-up, two accounts in one Home Assistant): one account got no push at all over three restarts while every request was accepted; one `async_reregister_fcm` issued a new token (same Android id, about 4 s) and the next requests were answered by push within a second. On the healthy account 10 of 10 accepted requests were answered by push, also for a tracker with no location to report. Before upstream V1.7 all accounts shared one receiver and one token, so a dead token of one account could not show.
+
+`FcmReceiverHA` keeps the detector; keep these rules when changing it:
+
+- Only accepted requests count: the timeout branch of `get_location_data_for_device` calls `note_accepted_without_push(entry_id)` after `LOCATION_REQUEST_TIMEOUT_S` and still returns `[]`. A request that was not accepted (`LocationRequestNotAcceptedError`) never counts. The call is best effort (`getattr`, errors at DEBUG); the method is not part of `FcmReceiverProtocol`.
+- Every push on the entry's channel resets the count, matching a request or not, with or without an FMD payload. The reset is the first statement of `_handle_notification_async`, ahead of every early return. A timeout counts only if no push arrived on the channel since its request started: the request captures `dead_token_push_generation(entry_id)` when its token is ready and hands it back with the timeout, so a push during overlapping requests is not undone by their later timeouts.
+- At `FCM_DEAD_TOKEN_TIMEOUT_THRESHOLD` (3) the entry gets one re-registration through the throttled `Auth/token_refresh.async_regenerate_fcm_token` as its own tracked task, never inline in the locate path and never under `_refresh_lock` there. Its cooldown stays in force; the entry is then locked out for `FCM_DEAD_TOKEN_REREGISTER_LOCKOUT_S` (4 h, a setting). A refused re-registration (`False`) logs INFO and keeps the lockout.
+- Logging: one WARNING per trigger with `entry_id` and the count, never a token, e-mail address or device name; the running count only at DEBUG (root `AGENTS.md` section 5).
+- Count and lockout are in-memory and dropped in `_purge_entry_tokens`; a restart starts from zero.
+- It is not the data-starvation watchdog (`_is_data_starved`, `FCM_DATA_STARVATION_S`): after 900 s without data it stops the client and lets the supervisor rebuild it from the stored credentials, which normally keeps the token (a rebuild only re-registers when the stored registration is unusable), so it does not heal a token Google no longer delivers to. Do not merge the two.
+
+Regression tests: `tests/test_fcm_dead_token_detector.py`.
+
+### Phone channel readiness gate
+
+Phones that Google lists without a canonical ID are reached through phone actions 1 (ring), 4 (locate) and 5 (stop ring), addressed by their Android ID. A phone listed with a canonical ID whose entry offers action 4 uses action 4 for a manual locate only, through the same gate. Before any of the three is built, the API asks `FcmReceiverHA.async_ensure_phone_channel(entry_id, cache)`; `False` means nothing is sent. Keep these rules when changing it:
+
+- One set of readiness steps. `_async_ensure_entry_listening` (client, supervisor, token, the wait for `STARTED` within `_max_ready_wait_s()`, the one first-locate reconnect) is shared by the tracker registration `async_register_for_location_updates` and the phone gate. Change the steps there, never in a copy.
+- The phone gate never writes `_entry_last_locate_sent_monotonic` and registers no locate callback, and a phone timeout never calls `note_accepted_without_push`: a silent or switched-off phone says nothing about the push token, so it must feed neither the data-starvation watchdog nor the dead token detector. Only the tracker registration writes the stamp, ahead of the shared steps. Do not route the phone path through `async_register_for_location_updates`.
+- Readiness also requires the entry's own token (`get_entry_fcm_token`, no fallback to another entry). The phone path sends only that token.
+- Logging: entry id and the stage `phone_fcm_not_ready`, never a token or an Android ID (root `AGENTS.md` section 5).
+
+Regression tests: `tests/test_phone_ring_paths.py` (gate, stamp, the shared steps on the tracker side) and `tests/test_phone_locate_flow.py`.
+
+### Sound acknowledgement feed (ring events)
+
+Google answers every Play Sound and Stop Sound of this instance with three pushes that carry the request UUID in `fcmMetadata.requestUuid`; push 3 reports a start executed by the tracker or a stop that reached it (`docs/PLAY_SOUND_ARCHITECTURE.md`, Path B). `FcmReceiverHA` hands these pushes to the coordinator's ring sessions, which turn push 3 of an own request into the `ring_start_confirmed` or `stop_reached_tracker` event of the tracker's **Ring** entity. Keep these rules when changing it:
+
+- Order in `_handle_notification_async`: the dead-token reset stays the first statement (see above). After the canonical ID and the target entries are resolved, the locate callback `cb` is read from `location_update_callbacks`, then `await self._feed_sound_feedback(entry_id, canonic_id, hex_string)` runs, and only then the unchanged `if cb:` branch. The feed runs ahead of the callback branch, so a push 3 reaches the ring sessions while a locate for the same tracker is running, and the locate keeps running: the callback still gets the same push. `cb` is read before the `await`, so a locate that unregisters during the feed does not move its push to another branch.
+- Account scope: `_feed_sound_feedback` asks only `self._coordinators_for_entries({entry_id})`, the coordinators of the entry whose channel delivered the push, never every coordinator that knows `canonic_id`. Another account never sees this account's pushes.
+- Cost: it asks each of them `expects_sound_feedback(canonic_id)`, a read-only method of the coordinator mixin `LocateOperations` (`coordinator/locate.py`) that never raises, and keeps only those that answer exactly `True` (a `MagicMock` or partial coordinator does not count). Without one, nothing else happens: no executor job, no second parse. Otherwise it parses the push a second time in the executor (`decoder_module.parse_device_update_protobuf`), reads `decoder_module.sound_action_feedback_of` and the `requestUuid`, returns on `None` or an empty ID, and calls `coordinator.note_sound_feedback(canonic_id, request_uuid, feedback)` for each of them.
+- Errors stay local: the whole feed runs in one `try`/`except Exception` (`# noqa: BLE001 - never break the push path`). A failure logs one DEBUG line with the first eight characters of the canonical ID, the entry ID (a registry identifier, root `AGENTS.md` section 5 (b)) and `describe_exception(err)`, never the payload or a token (root `AGENTS.md` section 5); the request ID is not part of the record, and the push then takes its path of before (locate callback or background update).
+- Not fed: pushes that `_deliver_phone_push` takes and pushes without a canonical ID; phone rows have no ring sessions.
+
+Regression tests: `tests/test_sound_feedback_push_routing.py` (feed with and without a locate callback, read order of `cb`, entry scope, errors, the second parse only with an open window, `expects_sound_feedback`) and `tests/test_sound_acknowledgement_push.py`.
 
 ## Token lifecycle & standalone persistence
 
@@ -215,6 +271,8 @@ When reading cookies from external authentication flows (for example, Selenium-m
 
 * Do not attach a traceback in this package: no `exc_info=` value other than `False` or `None` (a name, `True`, an alias bound outside the handler, a tuple, `sys.exc_info()`) and no `logger.exception(...)`. The last rendered line of a traceback is `str(err)`, which for `gpsoauth`, `requests` or `aiohttp` may echo a token or a response body, and an exception this package raises `from` a foreign one renders the chained cause as well. Log `describe_exception(err)` and, for the location, `exception_origin(err)` instead.
 * When referencing account identifiers in logs, always mask them via `_mask_email_for_logs` (available from `aas_token_retrieval`) instead of embedding raw usernames or email addresses.
+* Every `error`, `warning` and `exception` line in `aas_token_retrieval.py`, `adm_token_retrieval.py` and `token_retrieval.py` starts with its own literal `"entry_id=%s: "` and takes `entry_label_for_log(cache)` (from `log_safety`) as the first argument; a cache without an entry logs `-`. Keep the prefix as a separate literal on the first line of the format string, so the credential-wording rule keeps passing. Pass the cache down to helpers that log; do not look it up globally. `tests/test_auth_log_entry_id.py` checks this statically.
+* The in-memory validation cache (`api._EphemeralCache`) declares `ephemeral = True`; `log_safety.is_ephemeral_cache` reads it. An `android_id` generated against such a cache is logged at debug level, because nothing is stored.
 
 ### Preferred logger pattern
 

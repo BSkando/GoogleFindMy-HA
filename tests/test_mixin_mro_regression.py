@@ -10,7 +10,7 @@ updates at runtime.
 
 These tests use AST/source analysis (no HA runtime imports needed) to
 ensure:
-1. _MixinBase does NOT define the three DataUpdateCoordinator methods
+1. _MixinBase does NOT define the four DataUpdateCoordinator methods
    at runtime (they must be guarded by TYPE_CHECKING).
 2. GoogleFindMyCoordinator's inheritance order keeps _MixinBase before
    DataUpdateCoordinator, making the guard essential.
@@ -34,13 +34,14 @@ _COORDINATOR_DIR = (
 _MIXIN_TYPING_PY = _COORDINATOR_DIR / "_mixin_typing.py"
 _MAIN_PY = _COORDINATOR_DIR / "main.py"
 
-# The three DataUpdateCoordinator methods that must NOT be defined at
+# The four DataUpdateCoordinator methods that must NOT be defined at
 # runtime in _MixinBase (otherwise they shadow the real implementations).
 _DANGEROUS_METHODS = frozenset(
     {
         "async_set_updated_data",
         "async_request_refresh",
         "async_set_update_error",
+        "async_update_listeners",
     }
 )
 
@@ -175,7 +176,7 @@ class TestMixinBaseNoRuntimeStubs:
     def test_dangerous_method_not_in_runtime_body(
         self, mixin_base_node: ast.ClassDef, method_name: str
     ) -> None:
-        """The three methods must not be defined at runtime in _MixinBase.
+        """The four methods must not be defined at runtime in _MixinBase.
 
         If they exist at runtime, they shadow DataUpdateCoordinator's
         real implementations due to MRO ordering.
@@ -192,7 +193,7 @@ class TestMixinBaseNoRuntimeStubs:
     def test_dangerous_method_in_type_checking_block(
         self, mixin_base_node: ast.ClassDef, method_name: str
     ) -> None:
-        """The three methods should exist in a TYPE_CHECKING block for mypy."""
+        """The four methods should exist in a TYPE_CHECKING block for mypy."""
         tc_methods = _get_type_checking_method_names(mixin_base_node)
         assert method_name in tc_methods, (
             f"'{method_name}' is not inside an 'if TYPE_CHECKING:' block "
@@ -293,7 +294,7 @@ class TestMixinBaseAudit:
             "async_refresh",
             "_async_refresh",
             "_async_update_data",
-            "_async_update_listeners",
+            "async_update_listeners",
             "async_add_listener",
             "async_remove_listener",
         }

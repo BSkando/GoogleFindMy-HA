@@ -153,6 +153,11 @@ duplicate containers, stale code after an update) for you.
   cd config\custom_components\googlefindmy\docker-login
   login.cmd
   ```
+  The release ZIP and a git checkout give `login.cmd` Windows (CRLF) line
+  ends. If you fetch the single file some other way (the *Raw* button on
+  GitHub, for example), it arrives with LF ends, and `cmd.exe` can then fail
+  with `The system cannot find the batch label specified - <label>`; take it
+  from the ZIP instead.
 
 Then follow [First run (Google login)](#first-run-google-login-required) from
 step 3.
@@ -255,6 +260,11 @@ read it as your host user. Docker Desktop (Windows/macOS) maps ownership for you
 
    Chrome may close and reopen once or twice along the way. That is expected:
    the sign-in and the encryption-key retrieval are separate browser sessions.
+   The second one prints its own instruction block with the same URL and
+   password (`[AuthFlow] Sign-in 2 of 2 needs you in the browser view:`), then
+   the terminal stays quiet for up to five minutes while it waits for you in
+   noVNC. Its lines are also the first `[AuthFlow]` lines a login prints when
+   it resumes from an incomplete `secrets.json`, which skips sign-in 1 of 2.
    Shorter flickers on top of those two are possible as well: when a browser
    cannot be started the usual way, the driver retries with a different strategy
    (the terminal then logs `Trying headless mode...`). The owner-key step needs
@@ -262,15 +272,35 @@ read it as your host user. Docker Desktop (Windows/macOS) maps ownership for you
 
 ## Language and keyboard
 
-Three different pieces of software show up on your screen during a login, and
-each takes its language from a different place. None of them is pinned to a
+Several pieces of software show up on your screen during a login, and each
+takes its language from a different place. None of them is pinned to a
 language by this container.
 
 | What you see | Where its language comes from | How to change it |
 | --- | --- | --- |
 | The noVNC viewer (toolbar, panels) | Your **own browser's** language, which noVNC reads from it directly | Change your browser's language |
-| Chrome inside the viewer, and the Google sign-in page it loads | `GFMY_LOCALE`, which the launchers fill in from your own locale; empty on a bare `docker compose run`, which reads no locale of its own | `GFMY_LOCALE=fr bash login.sh` |
+| Chrome inside the viewer, and the Google sign-in page it loads | `GFMY_LOCALE`, which the launchers fill in from your own locale; empty on a bare `docker compose run`, which reads no locale of its own | `bash login.sh --lang fr` or `GFMY_LOCALE=fr bash login.sh` |
+| The `[login]` lines and the help of `login.sh` and `login.cmd` | The same `GFMY_LOCALE`: German for a `de` tag (`de`, `de-DE`, `de_DE.UTF-8`), English for everything else. `login.cmd` writes its German without umlauts (`ae`, `oe` and so on for the umlauts, `ss` for sharp s), so it reads correctly on any Windows console | `bash login.sh --lang de`, `login.cmd --lang de` |
 | The `[entrypoint]` / `[AuthFlow]` lines in your terminal | English, like the rest of the project | — |
+
+`--lang <tag>` is the short name for `GFMY_LOCALE` on both launchers: `bash
+login.sh --lang de` is the same as `GFMY_LOCALE=de bash login.sh`, `login.cmd
+--lang de` the same as `set GFMY_LOCALE=de` before `login.cmd`, and it wins
+over a `GFMY_LOCALE` you inherited. A value that starts with `-` is taken as
+the next option and refused. An empty one differs between the two:
+`login.sh --lang=` means "no preference", like `GFMY_LOCALE=`, while
+`login.cmd` refuses it, because `cmd.exe` cannot hold an empty variable; use
+`--lang C` there. Because the launcher's own lines and Chrome read
+the same value, the terminal and the sign-in page always speak the same
+language. A bare `docker compose run` has no launcher and no flag; there,
+`GFMY_LOCALE=de` is the way.
+
+The noVNC viewer is the exception, deliberately: it follows your **browser**,
+not `GFMY_LOCALE`. noVNC's own German translation is also incomplete, so with a
+German browser you will still meet English text inside the viewer; the
+*Clipboard* panel, for example, shows a German heading above an English hint.
+That mix comes from noVNC, not from this container, and the clipboard box works
+the same in either language.
 
 The launchers fill `GFMY_LOCALE` in from your own environment: `login.sh` reads
 your shell locale (`LC_ALL` / `LC_MESSAGES` / `LANG`) and `login.cmd` asks
@@ -318,9 +348,21 @@ receive that stray AltGr *around* the character and produce nothing at all —
 which makes the login impossible, since every account name contains an "@".
 
 The container now tells its VNC server to resolve keys through XKEYBOARD and to
-drop the level-3 modifiers (`~/.x11vncrc`, written by `entrypoint.sh`), so the
-character arrives on its own. It is on by default; `GFMY_KEYBOARD_FIX=0`
-restores the base image's behaviour.
+drop the level-3 modifiers together with the right Alt key (`ISO_Level3_Shift`,
+`Mode_switch` and `Alt_R`, in `~/.x11vncrc`, written by `entrypoint.sh`), so the
+character arrives on its own. `Alt_R` is on the list because on some hosts AltGr
+arrives as the right Alt held down next to the finished "@", and Chrome then
+reads Alt+@ as a shortcut. The price is the right Alt key itself: inside the
+container it does nothing, which no login needs. It is on by default;
+`GFMY_KEYBOARD_FIX=0` restores the base image's behaviour, right Alt key included.
+
+The same line also maps the digits of the numeric keypad (`KP_0` to `KP_9`) to
+the ordinary digits `0` to `9`. noVNC sends a keypad digit as a keypad key of
+its own, and since Num Lock is off inside the container, that key used to arrive
+as a navigation key (Insert, End, an arrow and so on) and typed nothing, while
+`+`, `-` and Enter on the keypad already worked. With Num Lock off on your own
+keyboard, the keypad keys still move the cursor as before. `GFMY_KEYBOARD_FIX=0`
+switches this mapping off together with the rest.
 
 Two fallbacks, in the order worth trying:
 
@@ -338,39 +380,87 @@ Two fallbacks, in the order worth trying:
 
 ## Cancelling a login
 
-A login can end without a token in two ways that the flow itself names, and the
-line it prints says which one it was. (`Ctrl+C` is a third way out. It saves
-nothing either and ends with the same status, but it is the one cancellation
-that still prints a Python `KeyboardInterrupt` traceback instead of an
-`[AuthFlow]` line.)
+The login has two sign-ins, and each opens its own Chrome window. Sign-in 1 of
+2 gets the account token; sign-in 2 of 2 gets the key from the Google unlock page
+and is skipped when `secrets.json` already holds that key. A login can end early
+in four ways that the flow itself names, and the line it prints says which one it
+was. (`Ctrl+C` is a fifth way out. The container ends it with the same status,
+but it is the one cancellation without an `[AuthFlow]` line: during sign-in 1 of
+2 it prints a Python `KeyboardInterrupt` traceback, during sign-in 2 of 2
+`Exiting.`, often next to one warning that the browser driver is no longer
+reachable (the two come from different threads, so their order can vary). A
+`--reauth` run can also stop with that status before
+either window opens, at the question after its overwrite warning; see
+[Forcing a fresh login](#forcing-a-fresh-login).)
 
-Closing the Chrome window in the viewer:
+A window you close is opened again first, at most twice per sign-in (see
+[Browser closed by accident](#browser-closed-by-accident)). The two "closed"
+lines below therefore appear only on the third close.
+
+Closing the sign-in window 1 of 2 a third time, after it was opened again twice:
 
 ```
 [AuthFlow] Login cancelled: the browser window was closed before Google issued
 an account token. Nothing was saved; start the login again to retry.
 ```
 
-Walking away and letting the five-minute wait expire, with the window still
-open:
+Walking away from sign-in 1 of 2 and letting its five-minute wait expire, with
+the window still open:
 
 ```
 [AuthFlow] No login completed within 5 minutes, so no account token was
 received. Nothing was saved; start the login again when you are ready.
 ```
 
+Closing the sign-in window 2 of 2 a third time, after it was opened again twice:
+
+```
+[AuthFlow] The sign-in window 2 of 2 was closed before Google sent the key. The
+result of sign-in 1 of 2 is kept; run the login again to finish sign-in 2 of 2.
+```
+
+Pressing cancel on the Google unlock page during sign-in 2 of 2, which is not
+opened again because the page ended the step on purpose:
+
+```
+[AuthFlow] Sign-in 2 of 2 was cancelled on the Google page before it sent the
+key. The result of sign-in 1 of 2 is kept; run the login again to finish
+sign-in 2 of 2.
+```
+
 These are cancellations, not failures. The exit status is `130` ("cancelled by
 the user") on every one of them, which is deliberately distinct from the `1`/`2`
 the launcher uses for its own failures, so a script around this can tell "you
-stopped" from "it broke". No new credentials are stored on any of these paths,
-so re-running the login is the whole recovery procedure.
+stopped" from "it broke". Running out of time in sign-in 2 of 2 is not one of
+them: it ends with status `1` as a failed key step, and the window is not opened
+again. The line it prints when the time runs out:
+
+```
+[AuthFlow] Sign-in 2 of 2 was not finished within 5 minutes. The result of
+sign-in 1 of 2 is kept; run the login again to finish sign-in 2 of 2.
+```
+
+A cancelled sign-in 1 of 2 stores nothing. A cancelled sign-in 2 of 2 keeps what
+sign-in 1 of 2 stored, so `secrets.json` then holds the tokens without the key.
+Home Assistant does not offer such a file, and the container names it on its way
+out, with the path inside the container in brackets:
+
+```
+[entrypoint] The sign-in stopped before it finished. It left an incomplete credential file:
+[entrypoint]   data/secrets.json next to the launcher (/data/secrets.json inside the container).
+[entrypoint] Home Assistant does not offer this file. Run the login again to complete it, or delete the file.
+```
+
+Either way, re-running the login is the whole recovery procedure. After a
+cancelled sign-in 2 of 2 the re-run finds the stored tokens and opens only the
+second window.
 
 Cancelling a **re-authentication** costs nothing either. `--reauth` (passed
 through `GFMY_ARGS`, see [Forcing a fresh login](#forcing-a-fresh-login)) clears
 the cached tokens before it starts, because an empty cache is what makes the CLI
-open the login at all. If that login then ends without a token (you closed the
-window, the wait expired, you pressed `Ctrl+C`), the cleared tokens are put back
-and the run says so:
+open the login at all. If sign-in 1 of 2 then ends without a token (you closed
+its window a third time, the wait expired, you pressed `Ctrl+C`, the container
+was stopped), the cleared tokens are put back and the run says so:
 
 ```
 Login did not complete; restored 3 cached token(s).
@@ -378,12 +468,15 @@ Login did not complete; restored 3 cached token(s).
 
 (The number is whatever was cached; a used cache holds more than three keys.)
 
-A cancelled `--reauth` therefore leaves you signed in exactly as you were. Three
-cases cannot be undone, and each says so instead of pretending otherwise:
+A `--reauth` cancelled in sign-in 1 of 2 therefore leaves you signed in exactly
+as you were. A `--reauth` cancelled in sign-in 2 of 2 puts nothing back: sign-in
+1 of 2 has already stored the new sign-in, and running the login again (without
+`--reauth`) finishes the second step. Three cases cannot be undone, and each says
+so instead of pretending otherwise:
 
 * **The login already stored a new token** and was then cut short in the moment
-  between saving it and returning — a `Ctrl+C` or a broken pipe in that
-  narrow window. The cleared tokens are then *not* put back, because they belong to the
+  between saving it and returning — a `Ctrl+C`, a broken pipe or a stop from
+  outside in that narrow window. The cleared tokens are then *not* put back, because they belong to the
   sign-in the new one replaces and a mix of the two would send the next run back
   to the old account:
 
@@ -400,6 +493,85 @@ cases cannot be undone, and each says so instead of pretending otherwise:
 * **Writing the restored file failed** (a full or read-only disk). The run says
   so and leaves the cleared state on disk rather than replacing the reason it
   ended with a disk error; `--reauth` again is the recovery here too.
+
+Stopping the container from outside is a different ending. `docker stop` sends
+SIGTERM, and the run then ends with exit status `143` (128 + 15, the status a
+shell reports for a process that SIGTERM ended) in whatever step it was. A
+stop while sign-in 2 of 2 reads the account vault or waits for the push
+registration first saves what the run had read by then and says so:
+
+```
+The login was stopped (SIGTERM) during sign-in 2 of 2; whatever it had read by then was saved.
+```
+
+A stop before the key was read can leave the incomplete file shown further
+up, and the same notice then names it. Running the login again is the recovery
+here too.
+
+Under `--reauth`, a stop during sign-in 1 of 2 first puts the cleared tokens
+back, exactly as a cancelled sign-in 1 of 2 does (the restore line, or one of
+the three exceptions, shown above), and then ends with exit status `143` and
+this line:
+
+```
+The login was stopped (SIGTERM) during sign-in 1 of 2.
+```
+
+In the usual case you are then signed in exactly as before the run.
+
+## Browser closed by accident
+
+Closing a sign-in window before it finished does not end the login at once. The
+terminal names the window and opens it again, at most twice per sign-in.
+
+Closing the sign-in window 1 of 2 the first time:
+
+```
+[AuthFlow] The sign-in window 1 of 2 was closed before it finished; opening it
+again (1 of 2). Press Ctrl+C here to cancel.
+```
+
+Closing the sign-in window 2 of 2 the first time, also while it reads the
+account vault:
+
+```
+[AuthFlow] The sign-in window 2 of 2 was closed before it finished; opening it
+again (1 of 2). Press Ctrl+C here to cancel.
+```
+
+The second close says `(2 of 2)`. The third one ends the login with the line
+quoted under [Cancelling a login](#cancelling-a-login) and exit status `130`.
+Only a window you closed is opened again. A crashed browser, a wait that ran out
+and a cancel on the Google unlock page end the run as before.
+
+The program closes each window itself once its sign-in is done, and says so
+first, so a window that vanishes is not taken for a failure. Leave it to the
+program at that point. When sign-in 1 of 2 is done:
+
+```
+[AuthFlow] Sign-in 1 of 2 finished; this window closes now. Sign-in 2 of 2
+opens shortly unless the key is already stored.
+```
+
+When sign-in 2 of 2 is done:
+
+```
+[AuthFlow] Sign-in 2 of 2 finished; this window closes now.
+```
+
+When `secrets.json` already holds the key, sign-in 2 of 2 only reads the account
+vault for the owner-key versions (see
+[Owner-key versions from the account vault](#owner-key-versions-from-the-account-vault)).
+Its window is opened again the same way. Closing it a third time does not fail
+the login, because the bundle is complete without the versions; the run says why
+they are missing:
+
+```
+The sign-in window 2 of 2 was closed before the account vault was read.
+
+Note: owner-key versions were not saved (cause=window_closed, entries=0).
+This is non-fatal: the generated secrets.json is ready to use.
+```
 
 ## After the login (the menu, `q`, and the wrap-up)
 
@@ -509,8 +681,40 @@ Because HA and the login container run on the same box here, the produced
 ```bash
 bash login.sh       # or: docker compose run --service-ports --rm googlefindmy-login
 ```
-If `data/secrets.json` already holds valid tokens, the browser step is skipped
-and the CLI lists devices directly. You can ignore the noVNC link.
+If `data/secrets.json` already holds valid tokens and the owner-key version
+field (see below), the browser step is skipped and the CLI lists devices
+directly. You can ignore the noVNC link.
+
+A `secrets.json` written before that field existed does not have it yet. Then
+each run signs in to Google once more (no unlock page) to read the key vault,
+and waits up to 5 minutes for that sign-in, until one run has written the
+field. Open the noVNC link for it. Without a terminal (Container Station
+application) the CLI skips this step silently and lists devices as before.
+
+### Owner-key versions from the account vault
+
+Some trackers are encrypted with a newer owner-key version than the one Google's Spot service hands out. Home Assistant can still decrypt them when `secrets.json` carries the owner keys of every version, read from the account's key vault during the login run (field `owner_key_versions`).
+
+A login run writes this field when both conditions hold:
+
+- The vault was read in the same browser session. A full login (Google sign-in plus the unlock page) reads it together with the shared key; the unlock page waits up to 5 minutes for your PIN or pattern, then the run ends with a timeout. If the shared key is already cached but the field is missing, a normal run signs in to Google once more, without the unlock page, and reads only the vault.
+- A self-test passes: the vault entry of the version Spot serves right now must decrypt to the owner key Spot returns. If Spot's version is not in the vault, or the entry does not match, the field is not written and the run prints `Note: owner-key versions were not saved (cause=..., entries=...)`. The `secrets.json` stays usable either way.
+
+When a tracker needs a version that neither Spot nor the field can supply, Home Assistant raises a Repairs issue for that tracker instead of asking you to re-authenticate the whole account. Its text names one of two remedies:
+
+> A tracker needs owner key version {required_version}, but Google serves version {current_version} and the secrets bundle has no usable key for this version. Versions in the bundle: {bundle_versions}.
+>
+> Run the login tool again (Docker login helper or `main.py`) and import the new `secrets.json`. If the tool still keeps a `secrets.json` from an earlier login, delete that file first or start the tool with `--reauth` (Docker login helper: `GFMY_ARGS=--reauth`); otherwise it reuses the file and does not read the key vault again. Other trackers are not affected.
+
+> A tracker needs owner key version {required_version}, but Google serves version {current_version} and the key vault of this Google account did not hold this version when the login tool last read it. Versions in the bundle: {bundle_versions}.
+>
+> Google may add this version to the vault later; only a login run after that can fetch it. To try again, run the login tool (Docker login helper or `main.py`) and import the new `secrets.json`. If the tool still keeps a `secrets.json` from an earlier login, delete that file first or start the tool with `--reauth` (Docker login helper: `GFMY_ARGS=--reauth`); otherwise it reuses the file and does not read the key vault again. Until then the tracker's locations stay unavailable, unless Google starts serving version {required_version}. This issue disappears once the tracker can be decrypted again. Other trackers are not affected.
+
+To see what the vault and Spot report, run the read-only diagnosis. It prints domain, version and epoch of each vault entry, their count, a cause class and the versions Spot serves, never key material, and it never writes the owner-key version field. Like any login run, it signs in first and may refresh the login tokens in `secrets.json`:
+
+```bash
+GFMY_ARGS="--diagnose-owner-key-versions" bash login.sh
+```
 
 ## Forcing a fresh login
 
@@ -522,8 +726,61 @@ echo '{}' > data/secrets.json
 GFMY_ARGS="--reauth" bash login.sh
 ```
 
+There is only one `data/secrets.json`. If it still holds a bundle (for example
+from a first run for another account that Home Assistant has not imported yet),
+a `--reauth` run warns before it changes anything; the account is masked:
+
+```
+The credential file (data/secrets.json next to the launcher) still holds a bundle for u***@example.com.
+If Home Assistant has not imported it yet, this run replaces it: import it first, or copy the file.
+```
+
+At a terminal it then asks you to press Enter to go on. `Ctrl+C` (or the end of
+input) stops the run with exit status `130` and this line, and the file stays as
+it was:
+
+```
+Stopped. Nothing was changed.
+```
+
+Without a terminal (input not attached) the warning is printed and the run goes
+on, unless `GOOGLEFINDMY_ASSUME_INTERACTIVE=1` says someone is there (an IDE
+console that passes input through a pipe); then it asks as well. A file only knows that it holds a bundle, not whether Home Assistant has
+imported it already, so the warning also appears when the import has happened
+but the file could not be removed (a read-only mount).
+
+The login also checks that you sign in with the Google account the file is
+for: in sign-in 1 of 2, and in sign-in 2 of 2 when it fetches the key. The
+account is named masked, the same way as above. (A later run that only fetches
+the owner-key versions for a file that already has its key, and the vault
+sign-in of `--diagnose-owner-key-versions`, do not check the account yet; the
+first saves nothing for another account, the second saves nothing at all.) If
+sign-in 1 of 2 uses another account than the file names and the run has no
+`--reauth`, the login stops with exit status `3` before it saves anything
+and prints:
+
+```
+Sign-in 1 of 2 used the Google account b***@example.com, but the credential file (data/secrets.json next to the launcher) is for a***@example.com. Nothing was saved.
+To keep a***@example.com, run the login again and sign in with that account. To switch to b***@example.com, start the login with --reauth (Docker login helper: GFMY_ARGS=--reauth), or start over with an empty file: echo '{}' > data/secrets.json. If both are the same account and this check is wrong, add --no-account-check (Docker login helper: GFMY_ARGS=--no-account-check).
+```
+
+With `--reauth` the other account is what you asked for: the run goes on, keeps
+the new account and says in one line which account the file switched from and
+to. If sign-in 2 of 2 uses another account than the file names, the login
+stops with exit status `3` before it saves the key and prints:
+
+```
+Sign-in 2 of 2 used the Google account b***@example.com, but the credential file is for a***@example.com. The key was not saved; the result of sign-in 1 of 2 is kept. Run the login again and sign in with a***@example.com. If it is the same account and this check is wrong, add --no-account-check (Docker login helper: GFMY_ARGS=--no-account-check).
+```
+
+Upper and lower case and spaces around the
+address do not count as a difference; a dot inside a Gmail address does, and
+when the two masked addresses look the same, the message says that they differ
+in characters the mask hides. `--no-account-check` switches the check off for
+one run, for the rare case where Google names the same account in two ways.
+
 `GFMY_ARGS` is forwarded to `main.py`. Useful values: `--reauth` (force login),
-`--debug` (verbose bootstrap/FCM logging), `--entry <id>` (select one config
+`--no-account-check` (skip the account check above for one run), `--debug` (verbose bootstrap/FCM logging), `--entry <id>` (select one config
 entry when the cache holds several).
 
 ## Terminal handoff (optional, no manual copy of the file)
@@ -617,7 +874,9 @@ there is no separate image to rebuild for code changes.
   executable in the repository. `bash login.sh` needs no execute bit and survives
   every HACS update; that is why the commands above use this form.
 - **noVNC page won't load:** give the container a few seconds; check
-  `docker compose logs` for `[entrypoint] Display ready.`
+  `docker compose logs` for `[entrypoint] Display ready.` If it shows
+  `[entrypoint] ERROR: supervisord exited` instead, the lines above it name
+  the cause.
 - **A character will not type ("@", "\\", "|", "€"):** those are AltGr
   characters, which a VNC viewer handles differently from the rest. Paste them
   instead — the panel on the left edge of the noVNC window has a *Clipboard*
@@ -626,14 +885,31 @@ there is no separate image to rebuild for code changes.
   for the setting behind it.
 - **Everything appears in the wrong language:** the viewer follows your own
   browser, Chrome follows `GFMY_LOCALE` (taken from your shell locale unless you
-  set it). `GFMY_LOCALE=en bash login.sh` keeps the sign-in page in English. See
+  set it), and so do the launcher's own `[login]` lines.
+  `bash login.sh --lang en` (or `login.cmd --lang en`) keeps both in English. See
   [Language and keyboard](#language-and-keyboard).
 - **The run ended with exit status 130:** that is not an error, it is a
-  cancellation. If you closed the Chrome window or let the wait run out, the
-  line above it names which of the two it was; a `Ctrl+C` gets the same status
-  but ends in a `KeyboardInterrupt` traceback rather than an `[AuthFlow]` line.
-  Nothing was written on any of them; start the login again. The two messages
-  are quoted in full under [Cancelling a login](#cancelling-a-login).
+  cancellation. The `[AuthFlow]` line above it names which sign-in ended and
+  why: a window closed a third time, a wait that ran out, or a cancel on the
+  Google unlock page. A `Ctrl+C` gets the same status from the container but
+  no `[AuthFlow]` line: it ends in a `KeyboardInterrupt` traceback during
+  sign-in 1 of 2, and during sign-in 2 of 2 in `Exiting.`, often next to one
+  warning that the browser driver is no longer reachable. A `--reauth`
+  run that ends with `Stopped. Nothing was changed.` was stopped at the question
+  after its overwrite warning, before any window opened, and left `secrets.json`
+  as it was (see [Forcing a fresh login](#forcing-a-fresh-login)). Start the login
+  again; after a cancelled sign-in 2 of 2 it opens only the second window. The
+  messages are quoted in full under [Cancelling a login](#cancelling-a-login).
+- **The run ended with exit status 143:** the container was stopped from
+  outside, usually by `docker stop`, which sends SIGTERM. It is neither a
+  cancellation (`130`) nor a failed step (`1`). A stop at the tracker menu,
+  after the login finished, leaves a complete `secrets.json`; a stop before
+  that needs another run. What a stop during sign-in 2 of 2 keeps is described
+  under [Cancelling a login](#cancelling-a-login).
+- **The run ended with exit status 3:** you signed in with another Google
+  account than `data/secrets.json` is for. The message above the status names
+  both accounts masked, which sign-in it was, and what was kept; see
+  [Forcing a fresh login](#forcing-a-fresh-login) for the ways on.
 - **A `TimeoutException` traceback instead of an `[AuthFlow]` line:** that is
   the opposite case, and the exit status is *not* `130`. Chrome or ChromeDriver
   stopped answering while the login was still being waited for, so the run

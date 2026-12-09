@@ -57,8 +57,24 @@ from .identity import (
     store_if_value,
 )
 
-# locate_clock.py - 2 functions
-from .locate_clock import ensure_locate_stamps, stamp_on_dispatch
+# locate_clock.py - 3 functions + 1 class
+from .locate_clock import (
+    LocateCounts,
+    ensure_locate_counts,
+    ensure_locate_stamps,
+    stamp_on_dispatch,
+)
+
+# poll_schedule.py - 6 functions + 1 class
+from .poll_schedule import (
+    PollCandidate,
+    advance_anchor,
+    due_at,
+    eligible_at,
+    finite_or_none,
+    next_wake_at,
+    order_due_devices,
+)
 
 # polling.py - 3 functions
 from .polling import (
@@ -112,12 +128,11 @@ from .subentry import (
     sanitize_subentry_identifier,
 )
 
-# update.py - 6 functions
+# update.py - 5 functions
 from .update import (
     calculate_presence_ttl,
     filter_and_dedupe_devices,
     is_fatal_fcm_auth_error,
-    is_poll_cycle_due,
     normalize_device_list_payload,
     should_defer_empty_list,
 )
@@ -190,7 +205,6 @@ __all__ = [
     "calculate_presence_ttl",
     "filter_and_dedupe_devices",
     "is_fatal_fcm_auth_error",
-    "is_poll_cycle_due",
     "normalize_device_list_payload",
     "should_defer_empty_list",
     # stats.py
@@ -211,6 +225,16 @@ __all__ = [
     "get_age_log_level",
     "should_preserve_previous_coordinates",
     # locate_clock.py
+    "LocateCounts",
+    "ensure_locate_counts",
     "ensure_locate_stamps",
     "stamp_on_dispatch",
+    # poll_schedule.py
+    "PollCandidate",
+    "advance_anchor",
+    "due_at",
+    "eligible_at",
+    "finite_or_none",
+    "next_wake_at",
+    "order_due_devices",
 ]

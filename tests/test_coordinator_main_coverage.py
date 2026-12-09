@@ -1216,7 +1216,9 @@ def _push_ready(c: Any) -> dict[str, list[Any]]:
     ]
     c._refresh_subentry_index = sink["index"].append
     c._store_subentry_snapshots = sink["store"].append
-    c.async_set_updated_data = sink["set"].append
+    # push_updated sets ``data`` and notifies the listeners instead of calling
+    # ``async_set_updated_data``, which would move the 60 s tick.
+    c.async_update_listeners = lambda: sink["set"].append(c.data)
     return sink
 
 

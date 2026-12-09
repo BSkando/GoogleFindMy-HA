@@ -11,110 +11,24 @@ from typing import Any
 import pytest
 
 from custom_components.googlefindmy.KeyBackup import shared_key_flow
-
-
-class _FakeAlert:
-    """Selenium alert double exposing canned text and an ``accept`` recorder."""
-
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.accepted = False
-
-    def accept(self) -> None:
-        self.accepted = True
-
-
-class _FakeSwitchTo:
-    """``driver.switch_to`` shim returning the next queued alert."""
-
-    def __init__(self, driver: _FakeDriver) -> None:
-        self._driver = driver
-
-    @property
-    def alert(self) -> _FakeAlert:
-        return self._driver.current_alert
-
-
-class _FakeDriver:
-    """Scripted driver that feeds a sequence of alert payloads to the flow.
-
-    The ``WebDriverWait`` replacement consults ``alert_present`` to decide
-    whether an alert is pending. Each loop iteration pops the next payload and
-    arms ``current_alert`` so ``switch_to.alert`` returns it.
-    """
-
-    def __init__(self, payloads: list[str]) -> None:
-        self._payloads = list(payloads)
-        self.current_alert: _FakeAlert = _FakeAlert("")
-        self.visited_urls: list[str] = []
-        self.scripts: list[str] = []
-        self.quit_calls = 0
-        self.switch_to = _FakeSwitchTo(self)
-
-    def get(self, url: str) -> None:
-        self.visited_urls.append(url)
-
-    def execute_script(self, script: str) -> Any:
-        self.scripts.append(script)
-        return None
-
-    def quit(self) -> None:
-        self.quit_calls += 1
-
-    def arm_next_alert(self) -> bool:
-        """Load the next payload as the active alert; return False when drained."""
-
-        if not self._payloads:
-            return False
-        self.current_alert = _FakeAlert(self._payloads.pop(0))
-        return True
-
-
-class _FlowWait:
-    """WebDriverWait replacement driving both wait stages of the flow.
-
-    The first ``until`` (url_contains) returns immediately. Subsequent ``until``
-    calls (alert_is_present, 0.5s timeout) arm the next alert; once payloads run
-    out a ``TimeoutException`` would loop forever, so the driver instead raises
-    ``_StopFlow`` to break the otherwise infinite ``while True`` loop in a test.
-    """
-
-    def __init__(self, driver: _FakeDriver, timeout: float) -> None:
-        self.driver = driver
-        self.timeout = timeout
-
-    def until(self, _condition: Any) -> Any:
-        # The first stage waits on a URL; treat any condition with the long
-        # timeout as that stage and resolve instantly.
-        if self.timeout >= 1:
-            return True
-        if not self.driver.arm_next_alert():
-            raise _StopFlow
-        return True
-
-
-class _StopFlow(Exception):
-    """Sentinel used by tests to terminate the otherwise infinite alert loop."""
-
-
-def _patch_flow(
-    monkeypatch: pytest.MonkeyPatch,
-    driver: _FakeDriver,
-    *,
-    shared_key: bytes | None = None,
-) -> None:
-    """Patch driver creation, waits and the security URL/parser helpers."""
-
-    monkeypatch.setattr(shared_key_flow, "create_driver", lambda **kwargs: driver)
-    monkeypatch.setattr(shared_key_flow, "WebDriverWait", _FlowWait)
-    monkeypatch.setattr(
-        shared_key_flow, "get_security_domain_request_url", lambda: "https://sec"
-    )
-    if shared_key is not None:
-        monkeypatch.setattr(
-            shared_key_flow, "get_fmdn_shared_key", lambda _: shared_key
-        )
-
+from custom_components.googlefindmy.KeyBackup.vault_web_api import (
+    FETCH_SCRIPT,
+    FIND_MY_DEVICE_URL,
+    SharedKeyCancelledOnPage,
+    SharedKeyFlowDeadlineError,
+    VaultCause,
+    VaultFetchResult,
+)
+from tests.helpers.owner_key_vault_fixtures import VaultWorld, make_vault_world
+from tests.helpers.shared_key_flow_doubles import (
+    FakeClock,
+    FlowWait,
+    NoAlertWait,
+    vault_answer,
+)
+from tests.helpers.shared_key_flow_doubles import FakeDriver as _FakeDriver
+from tests.helpers.shared_key_flow_doubles import StopFlow as _StopFlow
+from tests.helpers.shared_key_flow_doubles import patch_flow as _patch_flow
 
 # ---------------------------------------------------------------------------
 # _parse_cli_args
@@ -190,13 +104,14 @@ def test_returns_shared_key_hex_on_set_vault_keys(
     assert driver.quit_calls == 1
 
 
-def test_close_view_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_close_view_raises_cancelled_on_page(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = json.dumps({"method": "closeView"})
     driver = _FakeDriver([payload])
     _patch_flow(monkeypatch, driver)
     monkeypatch.setattr(shared_key_flow, "safe_quit_driver", lambda _: None)
 
-    assert shared_key_flow.request_shared_key_flow() is None
+    with pytest.raises(SharedKeyCancelledOnPage):
+        shared_key_flow.request_shared_key_flow()
 
 
 def test_malformed_json_is_discarded_then_loop_continues(
@@ -207,7 +122,8 @@ def test_malformed_json_is_discarded_then_loop_continues(
     _patch_flow(monkeypatch, driver)
     monkeypatch.setattr(shared_key_flow, "safe_quit_driver", lambda _: None)
 
-    assert shared_key_flow.request_shared_key_flow() is None
+    with pytest.raises(SharedKeyCancelledOnPage):
+        shared_key_flow.request_shared_key_flow()
     assert "malformed alert payload" in " ".join(caplog.messages).lower()
 
 
@@ -220,7 +136,8 @@ def test_set_vault_keys_with_invalid_payload_continues(
     _patch_flow(monkeypatch, driver)
     monkeypatch.setattr(shared_key_flow, "safe_quit_driver", lambda _: None)
 
-    assert shared_key_flow.request_shared_key_flow() is None
+    with pytest.raises(SharedKeyCancelledOnPage):
+        shared_key_flow.request_shared_key_flow()
     assert "invalid vaultkeys" in " ".join(caplog.messages).lower()
 
 
@@ -236,7 +153,8 @@ def test_unhandled_method_is_logged_then_loop_continues(
     _patch_flow(monkeypatch, driver)
     monkeypatch.setattr(shared_key_flow, "safe_quit_driver", lambda _: None)
 
-    assert shared_key_flow.request_shared_key_flow() is None
+    with pytest.raises(SharedKeyCancelledOnPage):
+        shared_key_flow.request_shared_key_flow()
     assert "unhandled alert payload" in " ".join(caplog.messages).lower()
 
 
@@ -272,7 +190,8 @@ def test_timeout_exception_continues_loop(monkeypatch: pytest.MonkeyPatch) -> No
     )
     monkeypatch.setattr(shared_key_flow, "safe_quit_driver", lambda _: None)
 
-    assert shared_key_flow.request_shared_key_flow() is None
+    with pytest.raises(SharedKeyCancelledOnPage):
+        shared_key_flow.request_shared_key_flow()
     assert state["raised"] is True
 
 
@@ -314,7 +233,7 @@ def test_module_entrypoint_invokes_flow(monkeypatch: pytest.MonkeyPatch) -> None
 def test_the_command_reports_failure_in_its_exit_status(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`request_shared_key_flow` returns `None` for every failure.
+    """`request_shared_key_flow` returns `None` for most failures.
 
     A caller that ignores that return exits 0 on a run that retrieved nothing,
     and a script around it cannot tell success from failure. Missing browser
@@ -335,6 +254,50 @@ def test_the_command_reports_failure_in_its_exit_status(
 
     assert flow._main() == 1
     assert browser_deps.INSTALL_COMMAND in capsys.readouterr().err
+
+
+def test_the_command_reports_an_expired_unlock_page_without_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The unlock-page deadline ends the command with a message and exit 1."""
+
+    from custom_components.googlefindmy.KeyBackup import shared_key_flow as flow
+
+    def _expire(**_: Any) -> None:
+        raise flow.SharedKeyFlowDeadlineError("alert_deadline")
+
+    monkeypatch.setattr(
+        flow,
+        "_parse_cli_args",
+        lambda: SimpleNamespace(chrome_path=None, chrome_version=None),
+    )
+    monkeypatch.setattr(flow, "request_shared_key_flow", _expire)
+
+    assert flow._main() == 1
+    err = capsys.readouterr().err
+    assert f"within {flow.ALERT_DEADLINE_S // 60} minutes" in err
+    assert "Traceback" not in err
+
+
+def test_vault_flow_driver_init_failure_logs_the_type_only(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A driver error message may carry page content: log its type, no traceback."""
+
+    def _fail(**_: Any) -> None:
+        raise RuntimeError(_SECRET)
+
+    monkeypatch.setattr(shared_key_flow, "create_driver", _fail)
+
+    result = shared_key_flow.request_vault_entries_flow()
+
+    assert result.cause is VaultCause.HTTP_STATUS
+    assert result.entries == ()
+    records = [r for r in caplog.records if "vault entries flow" in r.getMessage()]
+    assert len(records) == 1
+    assert "RuntimeError" in records[0].getMessage()
+    assert _SECRET not in records[0].getMessage()
+    assert records[0].exc_info is None
 
 
 def test_the_command_succeeds_when_a_key_comes_back(
@@ -417,7 +380,8 @@ def test_malformed_payload_is_logged_by_shape_not_content(
     _patch_flow(monkeypatch, driver)
     monkeypatch.setattr(shared_key_flow, "safe_quit_driver", lambda _: None)
 
-    assert shared_key_flow.request_shared_key_flow() is None
+    with pytest.raises(SharedKeyCancelledOnPage):
+        shared_key_flow.request_shared_key_flow()
 
     logged = " ".join(caplog.messages)
     assert "malformed alert payload" in logged.lower()
@@ -436,7 +400,8 @@ def test_invalid_vault_keys_payload_is_redacted(
     _patch_flow(monkeypatch, driver)
     monkeypatch.setattr(shared_key_flow, "safe_quit_driver", lambda _: None)
 
-    assert shared_key_flow.request_shared_key_flow() is None
+    with pytest.raises(SharedKeyCancelledOnPage):
+        shared_key_flow.request_shared_key_flow()
 
     logged = " ".join(str(record.getMessage()) for record in caplog.records)
     assert "invalid vaultkeys" in logged.lower()
@@ -459,7 +424,8 @@ def test_unhandled_payload_is_redacted(
     _patch_flow(monkeypatch, driver)
     monkeypatch.setattr(shared_key_flow, "safe_quit_driver", lambda _: None)
 
-    assert shared_key_flow.request_shared_key_flow() is None
+    with pytest.raises(SharedKeyCancelledOnPage):
+        shared_key_flow.request_shared_key_flow()
 
     logged = " ".join(str(record.getMessage()) for record in caplog.records)
     assert "unhandled alert payload" in logged.lower()
@@ -485,7 +451,8 @@ def test_an_unexpected_key_is_not_logged_either(
     _patch_flow(monkeypatch, driver)
     monkeypatch.setattr(shared_key_flow, "safe_quit_driver", lambda _: None)
 
-    assert shared_key_flow.request_shared_key_flow() is None
+    with pytest.raises(SharedKeyCancelledOnPage):
+        shared_key_flow.request_shared_key_flow()
 
     logged = " ".join(str(record.getMessage()) for record in caplog.records)
     assert _SECRET not in logged
@@ -524,9 +491,767 @@ def test_cli_path_binds_the_redaction_helper_not_the_diagnostics_copy(
     _patch_flow(monkeypatch, driver)
     monkeypatch.setattr(shared_key_flow, "safe_quit_driver", lambda _: None)
 
-    assert shared_key_flow.request_shared_key_flow() is None
+    with pytest.raises(SharedKeyCancelledOnPage):
+        shared_key_flow.request_shared_key_flow()
     assert calls, "the unhandled branch must route through the redaction helper"
     assert "TRACED" in " ".join(str(r.getMessage()) for r in caplog.records)
 
     # the helper the module bound is the shared one, not a diagnostics-local copy
     assert redaction.describe_keys.__module__.endswith("redaction")
+
+
+# ---------------------------------------------------------------------------
+# vault fetch in the same session (vault_sink, fetch_vault_entries)
+# ---------------------------------------------------------------------------
+
+
+_CLOSE_VIEW = json.dumps({"method": "closeView"})
+_SET_KEYS = json.dumps({"method": "setVaultSharedKeys", "vaultKeys": "raw-keys"})
+
+
+@pytest.fixture
+def world() -> VaultWorld:
+    return make_vault_world(versions=(1, 2, 3), spot_version=1)
+
+
+def _quitting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shared_key_flow, "safe_quit_driver", lambda d: d and d.quit())
+
+
+def test_without_sink_the_vault_is_never_fetched(
+    monkeypatch: pytest.MonkeyPatch, world: VaultWorld
+) -> None:
+    driver = _FakeDriver([_SET_KEYS], async_answer=vault_answer(world))
+    _patch_flow(monkeypatch, driver, shared_key=world.shared_key)
+    _quitting(monkeypatch)
+
+    assert shared_key_flow.request_shared_key_flow() == world.shared_key.hex()
+    assert FIND_MY_DEVICE_URL not in driver.visited_urls
+    assert driver.async_scripts == []
+
+
+def test_sink_gets_the_entries_once_before_the_unlock_page(
+    monkeypatch: pytest.MonkeyPatch, world: VaultWorld
+) -> None:
+    driver = _FakeDriver([_SET_KEYS], async_answer=vault_answer(world))
+    _patch_flow(monkeypatch, driver, shared_key=world.shared_key)
+    _quitting(monkeypatch)
+    received: list[VaultFetchResult] = []
+
+    result = shared_key_flow.request_shared_key_flow(vault_sink=received.append)
+
+    assert result == world.shared_key.hex()
+    assert len(received) == 1
+    assert received[0].cause is None
+    assert {e.version: e.key for e in received[0].entries} == world.wrapped_owner_keys
+    assert driver.visited_urls == [
+        "https://accounts.google.com/",
+        FIND_MY_DEVICE_URL,
+        "https://sec",
+    ]
+    assert driver.quit_calls == 1
+
+
+def test_raising_sink_still_returns_the_shared_key(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    world: VaultWorld,
+) -> None:
+    """A sink that raises must not end the flow through the outer handler."""
+
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    driver = _FakeDriver([_SET_KEYS], async_answer=vault_answer(world))
+    _patch_flow(monkeypatch, driver, shared_key=world.shared_key)
+    _quitting(monkeypatch)
+
+    def _sink(_result: VaultFetchResult) -> None:
+        raise ValueError("sink exploded")
+
+    assert shared_key_flow.request_shared_key_flow(vault_sink=_sink) == (
+        world.shared_key.hex()
+    )
+    assert "https://sec" in driver.visited_urls
+    logged = " ".join(caplog.messages)
+    assert "Vault sink raised: ValueError" in logged
+    assert "sink exploded" not in logged
+    assert "terminated unexpectedly" not in logged
+
+
+def test_failed_fetch_reaches_the_sink_and_the_flow_goes_on(
+    monkeypatch: pytest.MonkeyPatch, world: VaultWorld
+) -> None:
+    driver = _FakeDriver([_SET_KEYS], async_answer=RuntimeError("script died"))
+    _patch_flow(monkeypatch, driver, shared_key=world.shared_key)
+    _quitting(monkeypatch)
+    received: list[VaultFetchResult] = []
+
+    result = shared_key_flow.request_shared_key_flow(vault_sink=received.append)
+
+    assert result == world.shared_key.hex()
+    assert [r.cause for r in received] == [VaultCause.HTTP_STATUS]
+    assert received[0].entries == ()
+
+
+def test_navigates_before_fetch(
+    world: VaultWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`get(FIND_MY_DEVICE_URL)` comes first, with exactly that constant."""
+
+    monkeypatch.setattr(shared_key_flow, "WebDriverWait", FlowWait)
+    driver = _FakeDriver(async_answer=vault_answer(world))
+
+    result = shared_key_flow.fetch_vault_entries(driver)  # type: ignore[arg-type]
+
+    assert result.cause is None
+    kinds = [kind for kind, _ in driver.calls]
+    assert kinds == ["get", "set_script_timeout", "execute_async_script"]
+    assert driver.calls[0] == ("get", FIND_MY_DEVICE_URL)
+    assert driver.calls[1] == (
+        "set_script_timeout",
+        shared_key_flow.VAULT_FETCH_TIMEOUT_S,
+    )
+    assert driver.calls[2] == ("execute_async_script", FETCH_SCRIPT)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(None, id="no_answer"),
+        pytest.param("text", id="not_a_dict"),
+        pytest.param({"ok": False, "error": "TypeError"}, id="script_error"),
+        pytest.param({"ok": False, "status": 403, "text": "denied"}, id="status_403"),
+        pytest.param({"ok": "yes", "status": 200, "text": "x"}, id="ok_not_true"),
+        pytest.param({"ok": True, "status": 200, "text": None}, id="text_missing"),
+    ],
+)
+def test_unusable_answer_is_http_status(
+    monkeypatch: pytest.MonkeyPatch, answer: object
+) -> None:
+    monkeypatch.setattr(shared_key_flow, "WebDriverWait", FlowWait)
+    driver = _FakeDriver(async_answer=answer)
+
+    result = shared_key_flow.fetch_vault_entries(driver)  # type: ignore[arg-type]
+
+    assert result == VaultFetchResult((), VaultCause.HTTP_STATUS)
+
+
+def test_answer_text_goes_through_the_parser(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shared_key_flow, "WebDriverWait", FlowWait)
+    driver = _FakeDriver(async_answer={"ok": True, "status": 200, "text": "<html>"})
+
+    result = shared_key_flow.fetch_vault_entries(driver)  # type: ignore[arg-type]
+
+    assert result == VaultFetchResult((), VaultCause.NO_FRAME)
+
+
+def test_navigation_failure_is_http_status_and_skips_the_fetch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(shared_key_flow, "WebDriverWait", FlowWait)
+    driver = _FakeDriver(async_answer={"ok": True, "text": ""})
+    driver.get_error = RuntimeError("net::ERR_NAME_NOT_RESOLVED")
+    driver.get_error_url = FIND_MY_DEVICE_URL
+
+    result = shared_key_flow.fetch_vault_entries(driver)  # type: ignore[arg-type]
+
+    assert result == VaultFetchResult((), VaultCause.HTTP_STATUS)
+    assert driver.async_scripts == []
+
+
+def test_page_readiness_timeout_is_http_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    from selenium.common.exceptions import TimeoutException
+
+    class _NeverReady:
+        def __init__(self, _driver: object, _timeout: float) -> None:
+            pass
+
+        def until(self, condition: Any) -> Any:
+            condition(driver)  # the readiness probe runs in the page
+            raise TimeoutException
+
+    monkeypatch.setattr(shared_key_flow, "WebDriverWait", _NeverReady)
+    driver = _FakeDriver(async_answer={"ok": True, "text": ""})
+
+    result = shared_key_flow.fetch_vault_entries(driver)  # type: ignore[arg-type]
+
+    assert result == VaultFetchResult((), VaultCause.HTTP_STATUS)
+    assert driver.scripts == [shared_key_flow._WIZ_READY_SCRIPT]
+    assert driver.async_scripts == []
+
+
+# ---------------------------------------------------------------------------
+# request_vault_entries_flow (sign-in only, no unlock page)
+# ---------------------------------------------------------------------------
+
+
+def _forbid_unlock_page(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    requested: list[int] = []
+
+    def _security_url() -> str:
+        requested.append(1)
+        return "https://sec"
+
+    monkeypatch.setattr(
+        shared_key_flow, "get_security_domain_request_url", _security_url
+    )
+    return requested
+
+
+def test_vault_entries_flow_skips_the_unlock_page(
+    monkeypatch: pytest.MonkeyPatch, world: VaultWorld
+) -> None:
+    driver = _FakeDriver(async_answer=vault_answer(world))
+    _patch_flow(monkeypatch, driver)
+    requested = _forbid_unlock_page(monkeypatch)
+    _quitting(monkeypatch)
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(
+        shared_key_flow,
+        "create_driver",
+        lambda **kwargs: captured.update(kwargs) or driver,
+    )
+
+    result = shared_key_flow.request_vault_entries_flow(
+        chrome_path="/opt/chrome", chrome_version=149
+    )
+
+    assert isinstance(result, VaultFetchResult)
+    assert result.cause is None
+    assert len(result.entries) == 3
+    assert requested == []
+    assert not any("setVaultSharedKeys" in script for script in driver.scripts)
+    assert "https://sec" not in driver.visited_urls
+    assert driver.visited_urls == ["https://accounts.google.com/", FIND_MY_DEVICE_URL]
+    assert captured == {"chrome_path": "/opt/chrome", "chrome_version": 149}
+    assert driver.quit_calls == 1
+
+
+def test_vault_entries_flow_sign_in_timeout_is_http_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from selenium.common.exceptions import TimeoutException
+
+    class _SignInTimesOut:
+        def __init__(self, _driver: object, _timeout: float) -> None:
+            pass
+
+        def until(self, _condition: Any) -> Any:
+            raise TimeoutException
+
+    driver = _FakeDriver(async_answer={"ok": True, "text": ""})
+    monkeypatch.setattr(shared_key_flow, "create_driver", lambda **_: driver)
+    monkeypatch.setattr(shared_key_flow, "WebDriverWait", _SignInTimesOut)
+    requested = _forbid_unlock_page(monkeypatch)
+    _quitting(monkeypatch)
+
+    result = shared_key_flow.request_vault_entries_flow()
+
+    assert result == VaultFetchResult((), VaultCause.HTTP_STATUS)
+    assert driver.visited_urls == ["https://accounts.google.com/"]
+    assert requested == []
+    assert driver.quit_calls == 1
+
+
+def test_vault_entries_flow_driver_failure_is_http_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _boom(**_: Any) -> Any:
+        raise RuntimeError("chrome crashed")
+
+    monkeypatch.setattr(shared_key_flow, "create_driver", _boom)
+
+    result = shared_key_flow.request_vault_entries_flow()
+
+    assert result == VaultFetchResult((), VaultCause.HTTP_STATUS)
+
+
+def test_vault_entries_flow_passes_unusable_packages_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from custom_components.googlefindmy import browser_deps
+
+    def _unusable(**_: Any) -> Any:
+        raise browser_deps.BrowserPackagesUnusable("uc installed but broken")
+
+    monkeypatch.setattr(shared_key_flow, "create_driver", _unusable)
+
+    with pytest.raises(browser_deps.BrowserPackagesUnusable):
+        shared_key_flow.request_vault_entries_flow()
+
+
+# ---------------------------------------------------------------------------
+# alert deadline
+# ---------------------------------------------------------------------------
+
+
+def test_alert_deadline_ends_the_flow_after_300_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """No usable alert within 300 s on the injected clock: deadline error, one quit.
+
+    The flow raises ``SharedKeyFlowDeadlineError`` only after the driver quit, so
+    the login tool can name the timeout instead of the browser installation.
+
+    The wait double advances the clock by each 0.5 s alert wait and stops a
+    loop without a deadline after 10 000 waits, so that mutant ends red here
+    instead of hanging.
+    """
+
+    clock = FakeClock()
+    wait = NoAlertWait(clock)
+    driver = _FakeDriver()
+    monkeypatch.setattr(shared_key_flow, "create_driver", lambda **_: driver)
+    monkeypatch.setattr(shared_key_flow, "WebDriverWait", wait)
+    monkeypatch.setattr(
+        shared_key_flow, "get_security_domain_request_url", lambda: "https://sec"
+    )
+    monkeypatch.setattr(shared_key_flow, "_monotonic", clock)
+    _quitting(monkeypatch)
+
+    with pytest.raises(SharedKeyFlowDeadlineError, match="within 300 s"):
+        shared_key_flow.request_shared_key_flow()
+
+    assert shared_key_flow.ALERT_DEADLINE_S == 300
+    assert 300 <= clock.now < 300 + 0.5 + 1e-9
+    assert wait.alert_waits == 600
+    assert driver.quit_calls == 1
+    logged = " ".join(caplog.messages)
+    assert "cause=alert_deadline" in logged
+    assert "terminated unexpectedly" not in logged
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert "alert" not in out.err.lower()
+
+
+def test_alert_deadline_is_not_reached_by_a_quick_answer(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Counterpart: an answer inside the deadline wins, no deadline cause."""
+
+    driver = _FakeDriver([_CLOSE_VIEW])
+    _patch_flow(monkeypatch, driver)
+    monkeypatch.setattr(shared_key_flow, "_monotonic", FakeClock())
+    _quitting(monkeypatch)
+
+    with pytest.raises(SharedKeyCancelledOnPage):
+        shared_key_flow.request_shared_key_flow()
+    assert "alert_deadline" not in " ".join(caplog.messages)
+    assert driver.quit_calls == 1
+
+
+# ---------------------------------------------------------------------------
+# terminal in sign-in 2 of 2: notice before the wait, no traceback for the two
+# known endings (host run 2026-11-27, F-H3 to F-H5)
+# ---------------------------------------------------------------------------
+
+_WAIT_MARK = "<<sign-in wait>>"
+
+
+class _MarkedWait:
+    """Sign-in waits print a marker, then behave as ``sign_in`` says.
+
+    ``sign_in`` is ``"pass"`` (signed in), ``"expire"`` (a new
+    ``TimeoutException`` like Selenium's deadline) or ``"predicate"`` (the
+    predicate runs, so a driver command that times out propagates). Alert waits
+    raise ``alert_error`` when set, else arm the next payload.
+    """
+
+    def __init__(self, sign_in: str = "pass", alert_error: BaseException | None = None):
+        self.sign_in = sign_in
+        self.alert_error = alert_error
+        self.sign_in_waits = 0
+
+    def __call__(self, driver: _FakeDriver, timeout: float) -> _MarkedWait:
+        self._driver = driver
+        self._timeout = timeout
+        return self
+
+    def until(self, condition: Any) -> Any:
+        from selenium.common.exceptions import TimeoutException  # noqa: PLC0415
+
+        if self._timeout == shared_key_flow.SIGN_IN_TIMEOUT_S:
+            self.sign_in_waits += 1
+            print(_WAIT_MARK)
+            if self.sign_in == "expire":
+                raise TimeoutException
+            if self.sign_in == "predicate":
+                return condition(self._driver)
+            return True
+        if self._timeout >= 1:
+            return True
+        if self.alert_error is not None:
+            raise self.alert_error
+        if not self._driver.arm_next_alert():
+            raise _StopFlow
+        return True
+
+
+def _container(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GOOGLEFINDMY_CONTAINER_LOGIN", "1")
+    monkeypatch.setenv("GOOGLEFINDMY_NOVNC_URL", "https://192.0.2.7:7900")
+    monkeypatch.setenv("GOOGLEFINDMY_NOVNC_PASSWORD", "pw-of-this-run")
+
+
+def _flow_with_wait(
+    monkeypatch: pytest.MonkeyPatch, driver: _FakeDriver, wait: _MarkedWait
+) -> list[int]:
+    created: list[int] = []
+
+    def _create(**_: Any) -> _FakeDriver:
+        created.append(1)
+        return driver
+
+    _patch_flow(monkeypatch, driver)
+    monkeypatch.setattr(shared_key_flow, "create_driver", _create)
+    monkeypatch.setattr(shared_key_flow, "WebDriverWait", wait)
+    _quitting(monkeypatch)
+    return created
+
+
+def test_step_two_names_viewer_and_password_right_before_its_wait(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """F-H4/F-H5: a resumed sign-in 2 of 2 must not wait in silence."""
+
+    _container(monkeypatch)
+    _flow_with_wait(monkeypatch, _FakeDriver([_CLOSE_VIEW]), _MarkedWait())
+
+    with pytest.raises(SharedKeyCancelledOnPage):
+        shared_key_flow.request_shared_key_flow()
+
+    out = capsys.readouterr().out
+    notice, mark, _ = out.partition(_WAIT_MARK)
+    assert mark, out
+    assert "[AuthFlow] Sign-in 2 of 2 needs you in the browser view:" in notice
+    assert (
+        "Open https://192.0.2.7:7900 in your browser (password: pw-of-this-run)."
+        in notice
+    )
+    assert "screen lock PIN" in notice
+    assert "stays quiet while the sign-in waits, for up to 5 minutes" in notice
+
+
+def test_step_two_prints_no_notice_outside_the_container(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Home Assistant never sets the container flag; its log gets no banner."""
+
+    monkeypatch.delenv("GOOGLEFINDMY_CONTAINER_LOGIN", raising=False)
+    _flow_with_wait(monkeypatch, _FakeDriver([_CLOSE_VIEW]), _MarkedWait())
+
+    with pytest.raises(SharedKeyCancelledOnPage):
+        shared_key_flow.request_shared_key_flow()
+
+    assert "[AuthFlow] ====" not in capsys.readouterr().out
+
+
+def test_vault_flow_names_viewer_before_its_wait(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The sign-in-only vault fetch waits just as silently; same notice."""
+
+    _container(monkeypatch)
+    _flow_with_wait(monkeypatch, _FakeDriver(), _MarkedWait(sign_in="expire"))
+
+    result = shared_key_flow._vault_entries_flow_once(
+        chrome_path=None, chrome_version=None
+    )
+
+    assert result.cause is VaultCause.HTTP_STATUS
+    notice, mark, _ = capsys.readouterr().out.partition(_WAIT_MARK)
+    assert mark
+    assert "One more Google sign-in is needed (no PIN this time):" in notice
+    assert "(password: pw-of-this-run)" in notice
+
+
+def test_expired_step_two_sign_in_ends_with_one_line_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """F-H3: running out of time is named, not dumped; the result stays None."""
+
+    driver = _FakeDriver([_CLOSE_VIEW])
+    _flow_with_wait(monkeypatch, driver, _MarkedWait(sign_in="expire"))
+
+    assert shared_key_flow.request_shared_key_flow() is None
+
+    out = capsys.readouterr().out
+    assert "[AuthFlow] Sign-in 2 of 2 was not finished within 5 minutes." in out
+    assert "run the login again to finish sign-in 2 of 2." in out
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    assert not [r for r in caplog.records if r.exc_info]
+    assert driver.quit_calls == 1
+
+
+def test_a_driver_command_timing_out_in_the_wait_keeps_its_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Counterpart: only the deadline is the user's; a stalled command is a defect."""
+
+    from selenium.common.exceptions import TimeoutException  # noqa: PLC0415
+
+    class _StalledDriver(_FakeDriver):
+        @property
+        def current_url(self) -> str:
+            raise TimeoutException("timeout: Timed out receiving message from renderer")
+
+    _flow_with_wait(monkeypatch, _StalledDriver(), _MarkedWait(sign_in="predicate"))
+
+    assert shared_key_flow.request_shared_key_flow() is None
+
+    assert "was not finished within" not in capsys.readouterr().out
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert [r.getMessage() for r in errors] == [
+        "Shared key flow terminated unexpectedly"
+    ]
+    assert errors[0].exc_info is not None
+
+
+def _refused_driver_error() -> BaseException:
+    """The error urllib3 raises after Ctrl+C ended the local ChromeDriver.
+
+    Built from the real urllib3 types in the order urllib3 itself links them:
+    ``MaxRetryError`` from ``NewConnectionError`` from ``ConnectionRefusedError``.
+    """
+
+    from urllib3.exceptions import MaxRetryError, NewConnectionError  # noqa: PLC0415
+
+    try:
+        try:
+            raise ConnectionRefusedError(111, "Connection refused")
+        except ConnectionRefusedError as refused:
+            raise NewConnectionError(
+                None,  # type: ignore[arg-type]
+                "Failed to establish a new connection: [Errno 111] Connection refused",
+            ) from refused
+    except NewConnectionError as wrapped:
+        try:
+            raise MaxRetryError(None, "/session/s/alert/text", wrapped) from wrapped
+        except MaxRetryError as err:
+            return err
+
+
+def test_unreachable_driver_ends_step_two_with_one_line_and_no_restart(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """F-H3: Ctrl+C kills ChromeDriver first; the worker must not dump a traceback."""
+
+    import logging  # noqa: PLC0415
+
+    caplog.set_level(logging.WARNING)
+    created = _flow_with_wait(
+        monkeypatch, _FakeDriver(), _MarkedWait(alert_error=_refused_driver_error())
+    )
+
+    assert shared_key_flow.request_shared_key_flow() is None
+
+    assert len(created) == 1
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    warnings = [r for r in caplog.records if "no longer reachable" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "(MaxRetryError)" in warnings[0].getMessage()
+    assert warnings[0].exc_info is None
+
+
+def test_unreachable_driver_detail_is_kept_for_debug(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The traceback of a driver that died on its own is still there with --debug."""
+
+    import logging  # noqa: PLC0415
+
+    caplog.set_level(logging.DEBUG, logger=shared_key_flow.LOGGER.name)
+    _flow_with_wait(
+        monkeypatch, _FakeDriver(), _MarkedWait(alert_error=_refused_driver_error())
+    )
+
+    shared_key_flow.request_shared_key_flow()
+
+    detail = [
+        r for r in caplog.records if r.getMessage() == "Unreachable driver detail"
+    ]
+    assert len(detail) == 1
+    assert detail[0].levelname == "DEBUG"
+    assert detail[0].exc_info is not None
+
+
+def test_a_failure_without_a_refused_connection_keeps_its_traceback(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Counterpart: any other failure in the loop stays on the traceback path."""
+
+    _flow_with_wait(
+        monkeypatch, _FakeDriver(), _MarkedWait(alert_error=RuntimeError("other"))
+    )
+
+    assert shared_key_flow.request_shared_key_flow() is None
+
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert [r.getMessage() for r in errors] == [
+        "Shared key flow terminated unexpectedly"
+    ]
+    assert errors[0].exc_info is not None
+
+
+def test_driver_unreachable_survives_a_cyclic_exception_chain() -> None:
+    """A chain that loops back on itself ends the walk instead of hanging."""
+
+    first = RuntimeError("a")
+    second = RuntimeError("b")
+    first.__context__ = second
+    second.__context__ = first
+
+    assert shared_key_flow._driver_unreachable(first) is False
+    assert shared_key_flow._driver_unreachable(_refused_driver_error()) is True
+
+
+# ---------------------------------------------------------------------------
+# Account check after sign-in 2 of 2
+#
+# The browser signs in from a fresh profile, so any Google account can end up
+# here. With ``expected_account`` the flow compares the signed-in address with
+# the credential file before it reads the vault or opens the unlock page.
+# Names introduced with the check are looked up inside the tests, so the red
+# probe against the old code fails on a call, not on the collection.
+# ---------------------------------------------------------------------------
+
+
+class _AccountDriver(_FakeDriver):
+    """Answers the account lookup of ``_extract_email_from_session``."""
+
+    def __init__(self, payloads: list[str], account: str | None) -> None:
+        super().__init__(payloads)
+        self.account = account
+        self.account_lookups = 0
+
+    def execute_script(self, script: str) -> Any:
+        if "querySelector" in script:
+            self.account_lookups += 1
+            return self.account
+        return super().execute_script(script)
+
+
+def _mismatch_type() -> type[Exception]:
+    from custom_components.googlefindmy.KeyBackup import vault_web_api  # noqa: PLC0415
+
+    mismatch: type[Exception] = vault_web_api.SignInAccountMismatch
+    return mismatch
+
+
+def test_another_signed_in_account_stops_before_vault_and_unlock_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another account raises, nothing is read, the window closes."""
+    driver = _AccountDriver([_SET_KEYS], "bob@example.com")
+    _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
+    _quitting(monkeypatch)
+    received: list[VaultFetchResult] = []
+
+    with pytest.raises(Exception) as excinfo:
+        shared_key_flow._shared_key_flow_once(
+            chrome_path=None,
+            chrome_version=None,
+            vault_sink=received.append,
+            expected_account="alice@example.com",
+        )
+
+    assert type(excinfo.value) is _mismatch_type()
+    assert received == []
+    assert driver.visited_urls == ["https://accounts.google.com/"]
+    assert FIND_MY_DEVICE_URL not in driver.visited_urls
+    assert driver.quit_calls == 1
+    message = str(excinfo.value)
+    assert "a***@example.com" in message
+    assert "b***@example.com" in message
+    assert "alice@example.com" not in message
+    assert "bob@example.com" not in message
+
+
+def test_the_same_account_in_another_spelling_returns_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Case and surrounding spaces do not count."""
+    driver = _AccountDriver([_SET_KEYS], " Alice@Example.com")
+    _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
+    _quitting(monkeypatch)
+
+    result = shared_key_flow.request_shared_key_flow(
+        expected_account="alice@example.com"
+    )
+
+    assert result == bytes(range(32)).hex()
+    assert driver.account_lookups >= 1
+
+
+def test_no_detected_account_returns_the_key(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Nothing detected is no reason to stop."""
+    driver = _AccountDriver([_SET_KEYS], None)
+    _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
+    _quitting(monkeypatch)
+    caplog.set_level("DEBUG", logger=shared_key_flow.LOGGER.name)
+
+    result = shared_key_flow.request_shared_key_flow(
+        expected_account="alice@example.com"
+    )
+
+    assert result == bytes(range(32)).hex()
+    assert "Account check after sign-in: not detected" in caplog.text
+    assert "alice@example.com" not in caplog.text
+
+
+def test_a_detected_value_that_is_no_address_counts_as_not_detected(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A cookie value with an "@" is no account: no stop, the key comes back."""
+    driver = _AccountDriver([_SET_KEYS], "AKx9@mail.example&sig=SECRETVALUE")
+    _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
+    _quitting(monkeypatch)
+    caplog.set_level("DEBUG", logger=shared_key_flow.LOGGER.name)
+
+    result = shared_key_flow.request_shared_key_flow(
+        expected_account="alice@example.com"
+    )
+
+    assert result == bytes(range(32)).hex()
+    assert "Account check after sign-in: not detected" in caplog.text
+    assert "SECRETVALUE" not in caplog.text
+
+
+def test_without_an_expected_account_nothing_is_looked_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The default keeps today's behaviour (the Home Assistant path)."""
+    driver = _AccountDriver([_SET_KEYS], "bob@example.com")
+    _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
+    _quitting(monkeypatch)
+
+    assert shared_key_flow.request_shared_key_flow() == bytes(range(32)).hex()
+    assert driver.account_lookups == 0
+
+
+def test_another_account_is_not_restarted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mismatch is no closed window; the browser starts once."""
+    started: list[_FakeDriver] = []
+    driver = _AccountDriver([_SET_KEYS], "bob@example.com")
+    _patch_flow(monkeypatch, driver, shared_key=bytes(range(32)))
+    _quitting(monkeypatch)
+    monkeypatch.setattr(
+        shared_key_flow,
+        "create_driver",
+        lambda **kwargs: started.append(driver) or driver,
+    )
+
+    with pytest.raises(Exception) as excinfo:
+        shared_key_flow.request_shared_key_flow(expected_account="alice@example.com")
+
+    assert type(excinfo.value) is _mismatch_type()
+    assert len(started) == 1

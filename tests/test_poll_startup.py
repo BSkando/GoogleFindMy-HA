@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import time
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -24,7 +24,26 @@ from custom_components.googlefindmy.coordinator import GoogleFindMyCoordinator
 from tests.helpers.config_entries_stub import make_config_entry
 from tests.test_coordinator_predictive_polling import coordinator as coordinator_fixture
 
+if TYPE_CHECKING:
+    from tests.helpers.uptime_clock import UptimeClock
+
+pytest_plugins = ("tests.helpers.uptime_clock",)
+
+# These tests examine what an automatic location request does, so every
+# tracker in them is turned on; without a stored choice none would be polled.
+pytestmark = pytest.mark.usefixtures("automatic_polling_on")
+
 coordinator = coordinator_fixture
+
+_WAIT_S = 1.0
+
+
+async def _expect(event: asyncio.Event, what: str) -> None:
+    """Wait a bounded time for ``event``; a miss fails with a message."""
+    try:
+        await asyncio.wait_for(event.wait(), timeout=_WAIT_S)
+    except TimeoutError:
+        raise AssertionError(f"{what} did not happen within {_WAIT_S} s") from None
 
 
 @pytest.mark.parametrize("entry_bound", [True, False])
@@ -33,9 +52,15 @@ async def test_pending_poll_does_not_block_startup_and_is_cancelled(
     hass: HomeAssistant,
     coordinator: GoogleFindMyCoordinator,
     monkeypatch: pytest.MonkeyPatch,
+    uptime_clock: UptimeClock,
     entry_bound: bool,
 ) -> None:
-    """Exercise real HA task tracking and startup with a held location request."""
+    """Exercise real HA task tracking and startup with a held location request.
+
+    The refresh only arms the wake-up of the account; the wake-up starts the
+    cycle. The tracker has no anchor, so it is due at once, on an early and
+    on a long host uptime alike.
+    """
     coord: Any = coordinator
     # The repository replaces registry modules with stubs. A separate real HA
     # instance exercises its startup barrier without the fixture's registry
@@ -52,8 +77,9 @@ async def test_pending_poll_does_not_block_startup_and_is_cancelled(
         )
     coord.config_entry = entry
     coord._last_device_list = [{"id": "dev-id"}]
-    coord._last_list_poll_mono = time.monotonic()
-    coord._last_poll_mono = 0.0
+    coord._last_list_poll_mono = uptime_clock.monotonic()
+    # No anchor for dev-id: due at once, whatever the host uptime.
+    assert "dev-id" not in coord._poll_anchor_mono
     coord._device_location_data["dev-id"] = {"last_seen": time.time()}
 
     monkeypatch.setattr(coord, "_ensure_service_device_exists", lambda: None)
@@ -78,7 +104,13 @@ async def test_pending_poll_does_not_block_startup_and_is_cancelled(
     monkeypatch.setattr(coord, "_async_start_poll_cycle", held_poll)
     try:
         await coord._async_update_data()
-        await asyncio.wait_for(poll_started.wait(), timeout=1)
+        # The refresh starts no cycle; it arms the wake-up for now.
+        assert coord._poll_cycle_task is None
+        wake = coord._poll_call_later
+        assert wake.pending_at is not None
+        assert wake.pending_at <= uptime_clock.monotonic()
+        assert wake.fire_due()
+        await _expect(poll_started, "the poll cycle start")
         poll_task = coord._poll_cycle_task
         assert poll_task is not None
         assert not poll_task.done()

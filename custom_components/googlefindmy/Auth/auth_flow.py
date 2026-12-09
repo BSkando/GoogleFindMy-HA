@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
 
 from custom_components.googlefindmy.browser_deps import missing_browser_dependency
@@ -27,6 +29,8 @@ except ImportError as _err:  # pragma: no cover - needs a selenium-less environm
 from custom_components.googlefindmy.chrome_driver import create_driver, safe_quit_driver
 
 if TYPE_CHECKING:  # pragma: no cover - import-time typing block
+    from collections.abc import Callable
+
     from selenium.webdriver.remote.webdriver import WebDriver
 
 # Opt-in for consoles that carry a user but report no tty (IDE run windows).
@@ -35,6 +39,14 @@ _ENV_ASSUME_INTERACTIVE = "GOOGLEFINDMY_ASSUME_INTERACTIVE"
 # How long the flow waits for the login to produce the ``oauth_token`` cookie.
 # Named so the timeout message can quote it without the two drifting apart.
 _LOGIN_WAIT_SECONDS = 300
+
+# True while ``restart_on_closed_window`` runs a step again after its window was
+# closed. The desktop gate reads it: the user already confirmed this sign-in
+# once, and the line printed before the restart promises a new window, not a
+# question. A context variable rather than a parameter, because the restart
+# loop knows it is reopening and the gate is two calls further down, inside the
+# step it runs (review F1, PR #1482).
+_REOPENING: ContextVar[bool] = ContextVar("googlefindmy_login_reopening", default=False)
 
 
 class LoginAborted(Exception):
@@ -52,6 +64,50 @@ class LoginAborted(Exception):
     ``RuntimeError`` to decide whether a missing browser package is to blame,
     and an abort has nothing to do with the driver install.
     """
+
+
+class LoginWindowClosed(LoginAborted):
+    """The user closed the sign-in window before the step had its result.
+
+    Kept apart from the other aborts (an expired wait) because it is the one a
+    caller may answer by opening the window again: closing it is often an
+    accident, and the step it belongs to has produced nothing yet. A crash never
+    arrives as this type; ``_describe_lost_session`` sends it down the traceback
+    path first.
+    """
+
+
+def restart_on_closed_window[T](
+    run: Callable[[], T],
+    *,
+    step: int,
+    total: int,
+    max_restarts: int = 2,
+) -> T:
+    """Run *run*; when its window is closed, say so and run it again.
+
+    At most ``max_restarts`` times. The loss after that propagates unchanged, so
+    the caller reports it with today's cancellation message and status. Only
+    ``LoginWindowClosed`` restarts: a crash, an expired wait or a window the
+    program closed itself never reach this handler as that type.
+    """
+    restarts = 0
+    while True:
+        reopening = _REOPENING.set(restarts > 0)
+        try:
+            return run()
+        except LoginWindowClosed:
+            if restarts >= max_restarts:
+                raise
+            restarts += 1
+            print(
+                f"[AuthFlow] The sign-in window {step} of {total} was closed before "
+                f"it finished; opening it again ({restarts} of {max_restarts}). "
+                "Press Ctrl+C here to cancel.",
+                flush=True,
+            )
+        finally:
+            _REOPENING.reset(reopening)
 
 
 # Evidence that the browser *died* rather than being closed. Chromedriver
@@ -80,6 +136,50 @@ _WINDOW_GONE_MARKERS = (
     "web view not found",
     "session deleted as the browser has closed the connection",
 )
+
+
+def in_container_login() -> bool:
+    """Return True inside the docker-login container.
+
+    The entrypoint sets ``GOOGLEFINDMY_CONTAINER_LOGIN=1`` there. Chrome then
+    runs in the container and is driven through the noVNC viewer, so the
+    terminal has to say where to look; Home Assistant never sets the variable.
+    """
+    return os.environ.get("GOOGLEFINDMY_CONTAINER_LOGIN") == "1"
+
+
+def container_sign_in_notice(
+    *, heading: str, last_step: str, notes: tuple[str, ...] = ()
+) -> str:
+    """Return the block that sends the user to the noVNC viewer.
+
+    One text for both sign-ins, so the viewer address and its password stand
+    directly above every wait, not only above the first one: a sign-in 2 of 2
+    that resumes from an incomplete file has no sign-in 1 of 2 before it, and
+    otherwise prints nothing while it waits up to five minutes (host run
+    2026-11-27, F-H4), and even after sign-in 1 of 2 the password line had
+    scrolled 22 to 94 lines up by then (F-H5).
+    """
+    url = os.environ.get("GOOGLEFINDMY_NOVNC_URL") or "http://localhost:7900"
+    # The entrypoint mints a per-run password and exports it here for a
+    # LAN-hardened bind; on the loopback default it stays unset and the
+    # base image's fixed "secret" is what the viewer actually accepts.
+    password = os.environ.get("GOOGLEFINDMY_NOVNC_PASSWORD", "secret")
+    lines = [
+        "==================================================",
+        heading,
+        f"  1. Open {url} in your browser (password: {password}).",
+        "  2. Chrome opens by itself in that view within a few seconds.",
+        f"  3. {last_step}",
+        *notes,
+        "--------------------------------------------------",
+        "If a character will not type (the '@' of your address is",
+        "the usual one), paste it instead: open the panel on the left",
+        "edge of the viewer, put the text in the Clipboard box, then",
+        "press Ctrl+V in the browser field.",
+        "==================================================",
+    ]
+    return "\n".join(f"[AuthFlow] {line}" for line in lines)
 
 
 def _describe_lost_session(err: WebDriverException) -> str | None:
@@ -113,6 +213,11 @@ def _describe_lost_session(err: WebDriverException) -> str | None:
     if isinstance(err, (NoSuchWindowException, InvalidSessionIdException)):
         return "the browser window was closed"
     return None
+
+
+# Sign-in 2 of 2 (`KeyBackup/shared_key_flow.py`) asks the same question about
+# its own window; one classifier keeps a crash on the traceback path there too.
+describe_lost_session = _describe_lost_session
 
 
 def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -187,35 +292,16 @@ def _announce_and_gate(*, headless: bool) -> None:
     # entrypoint sets GOOGLEFINDMY_CONTAINER_LOGIN=1 there, so without this signal
     # the user would be told to "install Chrome on your system" -- wrong for the
     # container, where they must open the noVNC URL.
-    is_container = os.environ.get("GOOGLEFINDMY_CONTAINER_LOGIN") == "1"
+    is_container = in_container_login()
 
     if not headless:
         if is_container:
-            novnc_url = (
-                os.environ.get("GOOGLEFINDMY_NOVNC_URL") or "http://localhost:7900"
-            )
-            # The entrypoint mints a per-run password and exports it here for a
-            # LAN-hardened bind; on the loopback default it stays unset and the
-            # base image's fixed "secret" is what the viewer actually accepts.
-            novnc_password = os.environ.get("GOOGLEFINDMY_NOVNC_PASSWORD", "secret")
             print(
-                "[AuthFlow] ==================================================\n"
-                "[AuthFlow] Action required to sign in to Google:\n"
-                f"[AuthFlow]   1. Open {novnc_url} in your browser "
-                f"(password: {novnc_password}).\n"
-                "[AuthFlow]   2. Chrome opens by itself in that view within a "
-                "few seconds.\n"
-                "[AuthFlow]   3. Sign in to Google there, then come back to "
-                "this terminal.\n"
-                "[AuthFlow] --------------------------------------------------\n"
-                "[AuthFlow] If a character will not type (the '@' of your "
-                "address is\n"
-                "[AuthFlow] the usual one), paste it instead: open the panel on "
-                "the left\n"
-                "[AuthFlow] edge of the viewer, put the text in the Clipboard "
-                "box, then\n"
-                "[AuthFlow] press Ctrl+V in the browser field.\n"
-                "[AuthFlow] =================================================="
+                container_sign_in_notice(
+                    heading="Action required to sign in to Google:",
+                    last_step="Sign in to Google there, then come back to this "
+                    "terminal.",
+                )
             )
             # No stdin gate in the container: Chrome runs *inside* the container
             # and the user drives it through noVNC. Blocking on input() here
@@ -224,6 +310,12 @@ def _announce_and_gate(*, headless: bool) -> None:
             # the pre-start prompt used to arrive before the display was ready.
             # The terminal still has to stay attached, because main.py asks for
             # the account e-mail on stdin when auto-detection fails.
+        elif _REOPENING.get():
+            # The window is opened again after the user closed it. They saw
+            # these instructions and pressed Enter for this sign-in already;
+            # asking again would leave the promised window unopened until they
+            # notice the prompt.
+            return
         else:
             print("""[AuthFlow] This script will now open Google Chrome on your device to login to your Google account.
 > Please make sure that Chrome is installed on your system.
@@ -367,7 +459,15 @@ def request_oauth_account_token_flow(
         if not headless:
             print("[AuthFlow] Retrieved Account Token successfully.")
             if email:
-                print(f"[AuthFlow] Detected account: {email}")
+                print(f"[AuthFlow] Detected account: {mask_account(email)}")
+            # The program closes this window itself in the ``finally`` below.
+            # Say so first: a window that vanishes without a word looks like a
+            # failure, and the user might close the next one in reaction.
+            print(
+                "[AuthFlow] Sign-in 1 of 2 finished; this window closes now. "
+                "Sign-in 2 of 2 opens shortly unless the key is already stored.",
+                flush=True,
+            )
 
         return oauth_token_value, email
 
@@ -387,11 +487,78 @@ def request_oauth_account_token_flow(
             f"[AuthFlow] Login cancelled: {reason} before Google issued an "
             "account token. Nothing was saved; start the login again to retry."
         )
-        raise LoginAborted(msg) from err
+        raise LoginWindowClosed(msg) from err
 
     finally:
         # Close the browser (safe_quit handles WinError 6 on Windows)
         safe_quit_driver(driver)
+
+
+# One address: a local part of RFC 5322 atext and dots, one "@", a domain of at
+# least two labels; letters outside ASCII count, as in internationalised
+# addresses. Cookie values never hold spaces (RFC 6265, cookie-octet) but may
+# hold an "@" followed by "&", "=" or "/", which no domain label contains, so the
+# whole value has to fit, not just its "@" count.
+_ACCOUNT_SHAPE = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def is_account_address(value: str | None) -> bool:
+    """Return whether ``value`` has the shape of one account address."""
+
+    return value is not None and _ACCOUNT_SHAPE.fullmatch(value.strip()) is not None
+
+
+def mask_account(account: str | None) -> str:
+    """Return the masked form of one account address for terminal output.
+
+    Only a value of address shape is masked (``is_account_address``); anything
+    else becomes ``<unknown>``. The session scan can return cookie values that
+    merely contain an ``@``, and the shared masker keeps everything after the
+    first ``@`` in clear text.
+    """
+
+    if not is_account_address(account):
+        return "<unknown>"
+    # Imported here so this module keeps its module-level import set: the
+    # browser boundary test crawls those imports from this file.
+    from custom_components.googlefindmy.Auth.aas_token_retrieval import (  # noqa: PLC0415
+        _mask_email_for_logs,
+    )
+
+    return _mask_email_for_logs(account)
+
+
+def same_account(first: str, second: str) -> bool:
+    """Return whether two account addresses name the same Google account.
+
+    Case and surrounding whitespace do not count. Dots in a Gmail address do:
+    Google ignores them, this check does not, because a false "different" has a
+    way out (``--no-account-check``) while a false "same" mixes two accounts in
+    one credential file. Both sign-ins compare through this one function.
+    """
+
+    return first.strip().casefold() == second.strip().casefold()
+
+
+def masked_account_pair(
+    file_account: str, signed_in_account: str
+) -> tuple[str, str, str]:
+    """Return both masked addresses and a note when the masks look alike.
+
+    The mask keeps the first character and the domain, so two different
+    addresses can print as the same (or nearly the same) text; the note tells
+    the reader that the difference sits in the hidden part.
+    """
+
+    file_mask = mask_account(file_account)
+    signed_in_mask = mask_account(signed_in_account)
+    note = (
+        " (the two addresses differ in characters hidden here)"
+        if file_mask.casefold() == signed_in_mask.casefold()
+        and file_mask != "<unknown>"
+        else ""
+    )
+    return file_mask, signed_in_mask, note
 
 
 def _extract_email_from_session(driver: WebDriver) -> str | None:
@@ -412,16 +579,17 @@ def _extract_email_from_session(driver: WebDriver) -> str | None:
                 "if (!el) return null;"
                 "return el.dataset.email || el.textContent || null;"
             )
-            if isinstance(result, str) and "@" in result:
+            if isinstance(result, str) and is_account_address(result):
                 return result.strip()
         except Exception:  # noqa: BLE001
             continue
 
-    # Strategy 2: scan all cookies for one that looks like an email
+    # Strategy 2: scan all cookies for one that is an address as a whole; a
+    # value that merely holds an "@" is skipped, not taken.
     try:
         for c in driver.get_cookies():
             val = c.get("value", "")
-            if isinstance(val, str) and "@" in val and "." in val.split("@")[-1]:
+            if isinstance(val, str) and is_account_address(val):
                 return val.strip()
     except Exception:  # noqa: BLE001
         pass

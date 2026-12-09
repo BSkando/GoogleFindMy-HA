@@ -430,7 +430,10 @@ jobs:
           PACKAGE_EXIT=${PIPESTATUS[0]}
           poetry run mypy --install-types --non-interactive --strict -p tests 2>&1 | tee -a mypy_output.txt
           TESTS_EXIT=${PIPESTATUS[0]}
+          poetry run mypy --install-types --non-interactive --strict -p script 2>&1 | tee -a mypy_output.txt
+          SCRIPT_EXIT=${PIPESTATUS[0]}
           EXIT_CODE=$(( PACKAGE_EXIT > TESTS_EXIT ? PACKAGE_EXIT : TESTS_EXIT ))
+          EXIT_CODE=$(( EXIT_CODE > SCRIPT_EXIT ? EXIT_CODE : SCRIPT_EXIT ))
           echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
           exit $EXIT_CODE
 
@@ -630,8 +633,10 @@ jobs:
       matrix:
         include:
           # The floor hacs.json actually declares. The stub constraints in the
-          # repository pin the poetry.lock release (2026.10.3, Python 3.14 only),
-          # which is a speed-up for local runs and not a compatibility claim;
+          # repository follow poetry.lock (enforced by
+          # tests/test_stub_constraints_contract.py; those releases need
+          # Python 3.14), which is a speed-up for local runs and not a
+          # compatibility claim;
           # testing there would leave the pre-2025.11
           # paths -- such as the `EntityCategory` import fallback in button.py --
           # unexercised by every axis. 0.13.278 is the plugin release that
@@ -714,6 +719,9 @@ jobs:
           printf 'pytest-homeassistant-custom-component==%s\n' "${{ matrix.plugin_pin }}" >> "$constraints"
           echo "Constraints for this axis:"
           cat "$constraints"
+          # The pins now differ from poetry.lock on purpose; the pin checks of
+          # tests/test_stub_constraints_contract.py skip for the rest of the job.
+          echo "GFMY_STUB_PINS_REWRITTEN=1" >> "$GITHUB_ENV"
 
       - name: Install dependencies without the Poetry lock
         run: |

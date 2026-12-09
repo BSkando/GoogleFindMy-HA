@@ -8,7 +8,7 @@ PR 1.A.3 (Phase 2, AP-B). Scope: ``coordinator/polling.py`` simple helpers
 ``_compute_type_cooldown_seconds``, ``_apply_report_type_cooldown``,
 ``is_polling``, ``get_fcm_acquire_duration_seconds``,
 ``get_last_poll_duration_seconds``, ``_clear_fcm_deferral``,
-``_nudge_fcm_supervisor``, ``_get_predicted_poll_time``,
+``_nudge_fcm_supervisor``, ``_get_predicted_poll_times``,
 ``_note_push_transport_problem``, ``force_poll_due``). The complex async
 methods (``_async_update_data``, ``_async_start_poll_cycle``,
 ``_handle_dr_event``, ``_dispatch_async_request_refresh``,
@@ -31,7 +31,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from custom_components.googlefindmy.const import DOMAIN
+from custom_components.googlefindmy.const import DOMAIN, PHONE_ID_PREFIX
 from custom_components.googlefindmy.coordinator.helpers.stats import (
     ApiStatus,
     FcmStatus,
@@ -411,40 +411,44 @@ class TestNudgeFcmSupervisor:
 
 
 # ---------------------------------------------------------------------------
-# T14 ``_get_predicted_poll_time``
+# T14 ``_get_predicted_poll_times``
 # ---------------------------------------------------------------------------
 
 
 class TestGetPredictedPollTime:
-    """B1: no history store → None; B2: empty store → None;
+    """B1: no history store → {}; B2: empty store → {};
     B3: histories with <2 entries skipped; B4: high stdev skipped;
-    B5: returns ``min(predictions)``."""
+    B5: one prediction per tracker, none folded into an account minimum."""
 
-    def test_no_history_attribute_returns_none(self, coord: PollingStub) -> None:
+    def test_no_history_attribute_returns_empty(self, coord: PollingStub) -> None:
         # Remove the attribute so getattr returns None.
         del coord._device_update_history
-        assert coord._get_predicted_poll_time() is None
+        assert coord._get_predicted_poll_times() == {}
 
-    def test_empty_history_returns_none(self, coord: PollingStub) -> None:
+    def test_empty_history_returns_empty(self, coord: PollingStub) -> None:
         coord._device_update_history = {}
-        assert coord._get_predicted_poll_time() is None
+        assert coord._get_predicted_poll_times() == {}
 
-    def test_only_short_histories_returns_none(self, coord: PollingStub) -> None:
+    def test_only_short_histories_returns_empty(self, coord: PollingStub) -> None:
         # len(history) < 2 → no intervals computable.
         coord._device_update_history = {"dev-1": deque([100.0])}
-        assert coord._get_predicted_poll_time() is None
+        assert coord._get_predicted_poll_times() == {}
 
     def test_steady_history_predicts_next_update(self, coord: PollingStub) -> None:
-        # Three samples spaced 60s apart → avg interval 60s → next at 220.0.
+        # Three samples spaced 60s apart → avg interval 60s → next at 280.0.
         coord._device_update_history = {"dev-1": deque([100.0, 160.0, 220.0])}
-        assert coord._get_predicted_poll_time() == pytest.approx(280.0)
+        assert coord._get_predicted_poll_times() == {"dev-1": pytest.approx(280.0)}
 
-    def test_chooses_earliest_prediction(self, coord: PollingStub) -> None:
+    def test_keeps_one_prediction_per_tracker(self, coord: PollingStub) -> None:
+        # The earlier prediction no longer stands for the whole account.
         coord._device_update_history = {
             "early": deque([0.0, 30.0, 60.0]),  # next at 90.0
             "late": deque([100.0, 160.0, 220.0]),  # next at 280.0
         }
-        assert coord._get_predicted_poll_time() == pytest.approx(90.0)
+        assert coord._get_predicted_poll_times() == {
+            "early": pytest.approx(90.0),
+            "late": pytest.approx(280.0),
+        }
 
     def test_high_stdev_history_is_skipped(self, coord: PollingStub) -> None:
         # Intervals [10, 1000] → stdev far above 300 → device excluded.
@@ -452,13 +456,13 @@ class TestGetPredictedPollTime:
             "noisy": deque([0.0, 10.0, 1010.0]),
             "calm": deque([100.0, 160.0, 220.0]),
         }
-        assert coord._get_predicted_poll_time() == pytest.approx(280.0)
+        assert coord._get_predicted_poll_times() == {"calm": pytest.approx(280.0)}
 
-    def test_all_high_stdev_returns_none(self, coord: PollingStub) -> None:
+    def test_all_high_stdev_returns_empty(self, coord: PollingStub) -> None:
         coord._device_update_history = {
             "noisy": deque([0.0, 10.0, 1010.0]),
         }
-        assert coord._get_predicted_poll_time() is None
+        assert coord._get_predicted_poll_times() == {}
 
 
 # ---------------------------------------------------------------------------
@@ -485,19 +489,19 @@ class TestNotePushTransportProblem:
 
 
 class TestForcePollDue:
-    """B1: backshift baseline by effective interval."""
+    """Every tracker due at once; cycle end and phone anchors are kept."""
 
-    def test_backshifts_last_poll_mono(self, coord: PollingStub) -> None:
-        coord.location_poll_interval = 90
-        coord.min_poll_interval = 60
+    def test_keeps_the_end_of_the_last_cycle(self, coord: PollingStub) -> None:
+        coord._last_poll_mono = 1234.5
         coord.force_poll_due()
-        # _last_poll_mono = now - max(90, 60) = now - 90.
-        elapsed_since_baseline = time.monotonic() - coord._last_poll_mono
-        assert elapsed_since_baseline >= 90 - 0.5  # tolerate skew
+        # The gap of ``device_poll_delay`` after the last cycle still holds.
+        assert coord._last_poll_mono == 1234.5
 
-    def test_uses_min_when_location_smaller(self, coord: PollingStub) -> None:
-        coord.location_poll_interval = 10
-        coord.min_poll_interval = 60
+    def test_clears_tracker_anchors_and_keeps_phone_anchors(
+        self, coord: PollingStub
+    ) -> None:
+        phone = f"{PHONE_ID_PREFIX}basics"
+        anchors = coord._poll_schedule_map("_poll_anchor_mono")
+        anchors.update({"trk-a": 10.0, phone: 20.0})
         coord.force_poll_due()
-        elapsed_since_baseline = time.monotonic() - coord._last_poll_mono
-        assert elapsed_since_baseline >= 60 - 0.5
+        assert coord._poll_schedule_map("_poll_anchor_mono") == {phone: 20.0}

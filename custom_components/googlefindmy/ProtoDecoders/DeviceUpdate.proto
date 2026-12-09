@@ -17,6 +17,8 @@ import "ProtoDecoders/Common.proto";
 // string. A wrong declared type there raises DecodeError and fails the whole
 // device list. The comment names the Spot form, which stays available as a
 // message; read such a field through a guarded helper only.
+//
+// Fields are named only when their meaning was observed; otherwise the name carries the field number and the comment the observation (ProtoDecoders/AGENTS.md).
 
 message GetEidInfoForE2eeDevicesResponse {
   bytes eidResponseField3 = 3; // Meaning unknown, observed 2026-11-10: length-delimited, 1 byte
@@ -74,12 +76,14 @@ message GcmCloudMessagingIdProtobuf {
 }
 
 // The set field number names the action: 30, 31, 32 on trackers; 1, 2, 4, 5, 6, 7,
-// 13, 14 on phones (observed 2026-11-10, each as an empty message, meaning unknown).
+// 13, 14 on phones (observed 2026-11-10, each as an empty message inside
+// `supportedActions`). Actions 1, 4 and 5 were sent to one phone on 2026-11-14 and
+// 2026-11-15 (n=1 phone); the other phone actions have no observed meaning.
 message ExecuteActionType {
-  ExecuteActionPhoneAction phoneActionField1 = 1;
+  ExecuteActionPhoneAction phoneActionField1 = 1; // Observed 2026-11-15 (n=1 phone): sent as an empty message, the phone starts ringing
   ExecuteActionPhoneAction phoneActionField2 = 2;
-  ExecuteActionPhoneAction phoneActionField4 = 4;
-  ExecuteActionPhoneAction phoneActionField5 = 5;
+  ExecuteActionPhoneLocate phoneActionField4 = 4; // Observed 2026-11-14 (n=1 phone): the phone answers with its encrypted location, see ExecuteActionPhoneLocate
+  ExecuteActionPhoneAction phoneActionField5 = 5; // Observed 2026-11-15 (n=1 phone): sent as an empty message, the phone stops ringing
   ExecuteActionPhoneAction phoneActionField6 = 6;
   ExecuteActionPhoneAction phoneActionField7 = 7;
   ExecuteActionPhoneAction phoneActionField13 = 13;
@@ -91,6 +95,11 @@ message ExecuteActionType {
 
 // Observed 2026-11-10 as an empty message; it carries no field yet.
 message ExecuteActionPhoneAction {
+}
+
+// Content of phone action 4. Inside `supportedActions` the field is an empty message.
+message ExecuteActionPhoneLocate {
+  bytes phoneLocateField1 = 1; // Observed 2026-11-14 and 2026-11-15 (n=1 phone): 16 random bytes, new for each request; the phone's answer (DeviceMetadata.PhoneInformation field 36) decrypts with them as AES-128-CBC key. Key material, never logged
 }
 
 message ExecuteActionLocateTrackerType {
@@ -118,6 +127,7 @@ enum DeviceComponent {
 }
 
 message ExecuteActionScope {
+    PhoneInformation phone = 1; // Observed 2026-11-14 (n=1 phone): with `phoneInformationField1` set and type ANDROID, a phone without a canonical ID answered a locate request; `device` stays unset then
     DeviceType type = 2;
     ExecuteActionDeviceIdentifier device = 3;
 }
@@ -139,11 +149,11 @@ message DeviceMetadata {
   DeviceInformation information = 4;
   string userDefinedDeviceName = 5;
   ImageInformation imageInformation = 6;
-  uint64 metadataField8 = 8; // Meaning unknown, observed 2026-11-10: varint, values 6, 7, 11
-  bytes metadataField10 = 10; // Meaning unknown, observed 2026-11-10: nested message (about 800 bytes, key-like shape), never opened
-  bytes metadataField11 = 11; // Meaning unknown, observed 2026-11-10: text, 19 or 44 characters
-  bytes metadataField12 = 12; // Meaning unknown, observed 2026-11-10; form: Time
-  bytes metadataField13 = 13; // Meaning unknown, observed 2026-11-10: text, 32 characters
+  uint64 metadataField8 = 8; // Meaning unknown, observed 2026-11-10: varint, values 6, 7, 11. 2026-11-12 (n=1 account): 7 (moto tag, Trackcard, Insta360), 6 (one moto tag 2), 11 (both Pixel Buds); does not match Spot's SpotDeviceType
+  bytes fastPairInformation = 10; // form: DeviceMetadata.FastPairInformation; observed 2026-11-10: nested message, about 800 bytes, key-like shape. 2026-11-12 and 2026-11-17 (n=1 device): only on one Fast Pair entry (Pixel Buds Pro, type 5). Key material, never logged; not read by the integration
+  bytes metadataField11 = 11; // Meaning unknown, observed 2026-11-10: text, 19 or 44 characters. 2026-11-12: phone (n=1): 19-digit decimal equal to PhoneInformation.phoneInformationField1; trackers (n=1 account): 44 characters URL-safe Base64 (32 bytes), distinct per device
+  bytes fetchTime = 12; // Observed equal to the request time (n=1 phone and the trackers of n=1 account, 2026-11-12); form: Time
+  bytes metadataField13 = 13; // Meaning unknown, observed 2026-11-10: text, 32 characters. 2026-11-12 (n=1 account): 32 hex characters, distinct per device (trackers and the phone); unchanged over one off/on cycle on the phone (n=1)
 
   // Spot@55f87f62, reverse-engineered, not confirmed by Google. The Spot form matches
   // the wire: `type` is an ExecuteActionType whose set field number names the action.
@@ -154,13 +164,69 @@ message DeviceMetadata {
 
   // Spot@55f87f62, reverse-engineered, not confirmed by Google.
   message PhoneInformation {
-    string modelNumber = 3;
-    string manufacturer = 4;
-    string codename = 5;
-    string carrier = 6;
-    int32 imei = 7;
-    DeviceInformation information = 26;
+    bytes firstRegistrationDate = 2; // Observed 2026-11-12 (n=1 phone): equals the first-registration date shown by the Find Hub app, read in the lists of two accounts; predates every canonical ID of that phone. Personal data, never logged; form: Time
+    string modelNumber = 3; // Spot@55f87f62; observed and confirmed 2026-11-12 (n=1 phone)
+    string manufacturer = 4; // Spot@55f87f62; observed and confirmed 2026-11-12 (n=1 phone)
+    string codename = 5; // Spot@55f87f62; observed and confirmed 2026-11-12 (n=1 phone)
+    string carrier = 6; // Spot@55f87f62; observed and confirmed 2026-11-12 (n=1 phone)
+    bytes imei = 7; // Spot@55f87f62 name; observed and confirmed 2026-11-12 (n=1 phone, matches the IMEI shown on the device). Spot declares int32; the wire carries the field length-delimited (22 of 22 records, 2026-11-12). Personal data, never logged
+    bytes phoneInformationField10 = 10; // Meaning unknown, observed 2026-11-12 (n=1 phone): changes on every fetch, time-like
+    uint64 phoneInformationField20 = 20; // Meaning unknown, observed 2026-11-12 (n=1 phone): numbers
+    uint64 phoneInformationField21 = 21; // Meaning unknown, observed 2026-11-12 (n=1 phone): numbers
+    bytes phoneInformationField23 = 23; // Meaning unknown, observed 2026-11-12 (n=1 phone): text, 32 hex characters, stability not measured
+    DeviceInformation information = 26; // Spot@55f87f62; observed and confirmed 2026-11-12 (n=1 phone): a copy of the account's device entry (canonical ID, name, secrets creation time, account e-mail address). Personal data
+    bytes wifiInformation = 30; // Observed 2026-11-14 and 2026-11-15 (n=1 phone, 7 pushes answering phone action 4): field 1 equals the name of the Wi-Fi network the phone is connected to, enclosed in double quotes. Personal data, never logged; form: PhoneWifiInformation
+    bytes simInformation = 31; // Observed 2026-11-15 (n=1 phone, 3 pushes): field 1 equals the user-defined name of SIM 1 shown by the phone; behaviour with several SIMs not measured. Personal data, never logged, not read by the integration; form: PhoneSimInformation
+    bytes batteryInformation = 32; // Observed 2026-11-15 (n=1 phone, 6 pushes answering phone action 4, three distinct values): field 1 equals the battery level in percent shown by the phone; form: PhoneBatteryInformation
+    bytes phoneInformationField36 = 36; // Observed 2026-11-14 and 2026-11-15 (n=1 phone, 7 pushes): only in the push answering phone action 4; holds the phone's location, encrypted with the key of that request. Personal data, never logged; form: PhoneLocationEnvelope
   }
+
+  // Form of field 10 (n=1 device, Pixel Buds Pro, 2026-11-12 and 2026-11-17). Its only
+  // sub-field is 11, in the shape of DeviceInformation: observed 10.11.1 (registration
+  // with name, image, key material and device type 26, Spot DEVICE_TYPE_EARBUDS) and
+  // 10.11.3 (access); 10.11.2 (location) was not observed, so the device list carries
+  // no location for this entry.
+  message FastPairInformation {
+    DeviceInformation information = 11;
+  }
+}
+
+// Forms of the phone record fields 30, 31, 32 and 36. They are read only from the
+// `bytes` fields above, never declared on the device-list parse path.
+message PhoneWifiInformation {
+  bytes ssid = 1; // Observed 2026-11-14 and 2026-11-15 (n=1 phone): the network name in double quotes. Personal data, never logged
+  uint64 phoneWifiInformationField2 = 2; // Meaning unknown, observed 2026-11-14 and 2026-11-15 (n=1 phone): small numbers
+}
+
+message PhoneSimInformation {
+  bytes simDisplayName = 1; // Observed 2026-11-15 (n=1 phone): the user-defined name of SIM 1. Personal data, never logged
+  uint64 phoneSimInformationField2 = 2; // Meaning unknown, observed 2026-11-15 (n=1 phone): small numbers; absent on 2026-11-14
+}
+
+message PhoneBatteryInformation {
+  uint64 batteryLevel = 1; // Observed 2026-11-15 (n=1 phone): percent, equal to the level shown by the phone in 5 of 5 pushes with a reference value
+}
+
+message PhoneLocationEnvelope {
+  bytes encrypted = 2; // Observed 2026-11-14 (n=1 phone): ciphertext and IV. Never logged; form: PhoneLocationCipher
+  uint64 phoneLocationEnvelopeField3 = 3; // Meaning unknown, observed 2026-11-14 and 2026-11-15 (n=1 phone): always 1
+  bytes time = 4; // Observed 2026-11-14 and 2026-11-15 (n=1 phone): the time of the location fix, up to a few minutes before the push; form: Time
+}
+
+message PhoneLocationCipher {
+  bytes ciphertext = 1; // Observed 2026-11-14 (n=1 phone): 32 bytes, AES-128-CBC with PKCS7 padding. Never logged
+  bytes iv = 2; // Observed 2026-11-14 (n=1 phone): 16 bytes. Never logged
+}
+
+// Decrypted content of PhoneLocationCipher.ciphertext (observed 2026-11-14 and 2026-11-15, n=1 phone).
+message PhoneLocationPlaintext {
+  PhoneLocationPosition position = 1;
+  float accuracyMeters = 2; // Observed 2026-11-15 (n=1 phone, 2 fixes): equal to the accuracy in metres reported by the phone for the same fix
+}
+
+message PhoneLocationPosition {
+  double latitude = 1; // Observed 2026-11-14 (n=1 phone): degrees, within a few metres of the phone's location. Never logged
+  double longitude = 2; // Observed 2026-11-14 (n=1 phone): degrees. Never logged
 }
 
 message ImageInformation {
@@ -178,18 +244,25 @@ message IdentitfierInformation {
   PhoneInformation phoneInformation = 1;
   IdentifierInformationType type = 2;
   CanonicIds canonicIds = 3;
-  bytes identifierField5 = 5; // Meaning unknown, observed 2026-11-10: nested message, 42 bytes
+  bytes fastPairInformation = 5; // form: FastPairInformation; observed 2026-11-10: nested message, 42 bytes. 2026-11-12 (n=1 device, Pixel Buds Pro, type 5): holds the canonical ID at 5.2.1.1; not read by the integration
 }
 
 enum IdentifierInformationType {
   IDENTIFIER_UNKNOWN = 0;
   IDENTIFIER_ANDROID = 1;
   IDENTIFIER_SPOT = 2;
+  IDENTIFIER_FASTPAIR = 5; // Observed 2026-11-12 (n=1 device) on one Pixel Buds Pro entry; number and name follow Spot's DeviceType FASTPAIR_DEVICE = 5
 }
 
 message PhoneInformation {
   CanonicIds canonicIds = 2;
-  uint64 phoneInformationField1 = 1; // Meaning unknown, observed 2026-11-11: varint above 255, once per account on a phone (Spot@55f87f62 names the message PhoneIdentifierInformation)
+  uint64 phoneInformationField1 = 1; // Meaning unknown, observed 2026-11-12 (n=1 phone): 19-digit decimal (62 bit), shape matches the GSF Android ID, not confirmed. Equal to DeviceMetadata.metadataField11 on phones; unchanged before, during and after one off/on cycle of the locate setting and equal in the lists of two accounts (n=1 phone, 2026-11-12). Personal data, never logged (Spot@55f87f62 names the message PhoneIdentifierInformation)
+}
+
+// Form of IdentitfierInformation field 5 on a Fast Pair entry (n=1 device, 2026-11-12):
+// the shape of PhoneInformation without field 1.
+message FastPairInformation {
+  CanonicIds canonicIds = 2;
 }
 
 message CanonicIds {
@@ -228,7 +301,7 @@ message DeviceRegistration {
   bytes canonicId = 1; // Spot@55f87f62 form: CanonicId
   DeviceTypeInformation deviceTypeInformation = 2;
   bytes capabilities = 11; // Spot@55f87f62 form: DeviceCapabilities
-  bool isShared = 14; // Spot@55f87f62
+  bool isShared = 14; // Spot@55f87f62. Name and meaning taken from Spot; not confirmed by an observation.
   EncryptedUserSecrets encryptedUserSecrets = 19;
   string manufacturer = 20;
   string fastPairModelId = 21;
@@ -236,23 +309,23 @@ message DeviceRegistration {
   int32 rotationExponent = 24; // Spot@55f87f62
   bytes ringKey = 25; // Spot@55f87f62, key material
   bytes recoveryKey = 26; // Spot@55f87f62, key material
-  bytes keyRotationInformation = 29; // Spot@55f87f62 form: DeviceRegistration.KeyRotationInformation
+  bytes keyRotationInformation = 29; // Spot@55f87f62 form: DeviceRegistration.KeyRotationInformation; Name and meaning taken from Spot; not confirmed by an observation.
   DeviceEncryptionScheme deviceEncryptionScheme = 30; // Spot@55f87f62
   bytes unwantedTrackingKey = 31; // Spot@55f87f62, key material
   bytes lostModeInformation = 32; // Spot@55f87f62 form: DeviceRegistration.LostModeInformation
-  bytes firstSecretsCreationDate = 33; // Spot@55f87f62 form: Time
+  bytes firstSecretsCreationDate = 33; // Spot@55f87f62 form: Time; Name and meaning taken from Spot; not confirmed by an observation. Observed 2026-11-12 (n=1 phone, two off/on cycles of the locate setting): carried the minute the setting was turned back on; meaning not confirmed.
   string model = 34;
   bytes registrationField15 = 15; // Meaning unknown, observed 2026-11-10: text, 36 characters
   uint64 registrationField22 = 22; // Meaning unknown, observed 2026-11-10: varint, value 1
   bytes registrationField38 = 38; // Meaning unknown, observed 2026-11-10: text, 7 or 11 characters
   bytes registrationField40 = 40; // Meaning unknown, observed 2026-11-10; form: Time
 
-  // Spot@55f87f62, reverse-engineered, not confirmed by Google.
+  // Spot@55f87f62, reverse-engineered, not confirmed by Google. Name and meaning taken from Spot; not confirmed by an observation.
   message KeyRotationInformation {
     repeated RotatedEIK rotatedEIKs = 2;
     bool keyRotationNeeded = 3;
 
-    // Spot@55f87f62, reverse-engineered, not confirmed by Google.
+    // Spot@55f87f62, reverse-engineered, not confirmed by Google. Name and meaning taken from Spot; not confirmed by an observation.
     message RotatedEIK {
       bytes encryptedEIK = 1;
       Time creationDate = 8;
@@ -272,13 +345,21 @@ message EncryptedUserSecrets {
   bytes encryptedAccountKey = 4;
   bytes sharingKeys = 6; // Spot@55f87f62 form: SharingKeys
   Time creationDate = 8;
-  bytes previousEikDate = 9; // Spot@55f87f62 form: Time
+  bytes previousEikDate = 9; // Spot@55f87f62 form: Time; Name and meaning taken from Spot; not confirmed by an observation. Spot itself notes: "May be wrong, because we never saw UserSecrets with the new EIK encrypted with the old EIK."
   bool encryptedWithSharedSecret = 10; // Spot@55f87f62
   bytes encryptedSha256AccountKeyPublicAddress = 11;
 }
 
 message LocationInformation {
+  bytes locationInformationField1 = 1; // Meaning unknown, observed 2026-11-30 to 2026-12-01 (n=2 models, 4 rings): present in sound acknowledgement pushes; field 1 after start, field 2 after stop and after a start that did not ring; inner #1 len=2 accepted, inner #3 executed (start len=3, stop len=0); after the failed start field 2 len=6 with inner #2 len=4 (one model); form: LocationInformationActionStatus
+  bytes locationInformationField2 = 2; // Meaning unknown, observed 2026-11-30 to 2026-12-01 (n=2 models, 4 rings): present in sound acknowledgement pushes; field 1 after start, field 2 after stop and after a start that did not ring; inner #1 len=2 accepted, inner #3 executed (start len=3, stop len=0); after the failed start field 2 len=6 with inner #2 len=4 (one model); form: LocationInformationActionStatus
   LocationsAndTimestampsWrapper reports = 3;
+}
+
+// Form of the two outer fields 1 and 2 of `LocationInformation` (sound acknowledgement).
+// Declared without fields on purpose: the inner fields stay unknown, so the schema-drift
+// log shows their numbers, wire types and lengths. Read only by `sound_action_feedback_of`.
+message LocationInformationActionStatus {
 }
 
 message LocationsAndTimestampsWrapper {

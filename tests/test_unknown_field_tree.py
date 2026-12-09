@@ -272,16 +272,16 @@ def build_device_list(devices: int) -> Any:
         device.identifierInformation.canonicIds.canonicId.add().id = secrets.token_hex(
             16
         )
-        device.identifierInformation.identifierField5 = _ld(
+        device.identifierInformation.fastPairInformation = _ld(
             1, secrets.token_bytes(20)
         ) + _ld(2, secrets.token_bytes(18))
         device.metadataField8 = 6 + index % 6
         if index % 6 == 0:
-            device.metadataField10 = _ld(1, secrets.token_bytes(400)) + _ld(
+            device.fastPairInformation = _ld(1, secrets.token_bytes(400)) + _ld(
                 2, secrets.token_bytes(390)
             )
         device.metadataField11 = secrets.token_urlsafe(33).encode()
-        device.metadataField12 = _time_bytes(1_700_000_000 + index, 123_456_789)
+        device.fetchTime = _time_bytes(1_700_000_000 + index, 123_456_789)
         device.metadataField13 = secrets.token_hex(16).encode()
         device.supportedActions.append(_locate_action())
         device.supportedActions.append(_supported_action(31))
@@ -577,8 +577,10 @@ _EXPECTED_FORM_FIELDS = frozenset(
         "DeviceRegistration.capabilities",
         "DeviceRegistration.firstSecretsCreationDate",
         "DeviceRegistration.lostModeInformation",
-        "DeviceMetadata.metadataField12",
+        "DeviceMetadata.fetchTime",
         "DeviceRegistration.registrationField40",
+        "LocationInformation.locationInformationField1",
+        "LocationInformation.locationInformationField2",
     }
 )
 
@@ -633,6 +635,49 @@ def test_known_forms_produce_no_entries() -> None:
     assert uft.describe_unknown_fields(device) == []
 
 
+_SOUND_STATUS_PATH = "DeviceUpdate.deviceMetadata.information.locationInformation"
+
+
+def _sound_update(field_name: str, inner: bytes) -> DeviceUpdate_pb2.DeviceUpdate:
+    update = DeviceUpdate_pb2.DeviceUpdate()
+    setattr(update.deviceMetadata.information.locationInformation, field_name, inner)
+    return update
+
+
+@pytest.mark.parametrize(
+    ("field_name", "inner_hex", "number", "display"),
+    [
+        # Synthetic payloads: 0xa5 is neither printable text nor a clean parse.
+        pytest.param("locationInformationField1", "0a02a5a5", 1, "len=2", id="F1-i1"),
+        pytest.param(
+            "locationInformationField1", "1a03a5a5a5", 3, "len=3", id="F1-i3-len3"
+        ),
+        pytest.param("locationInformationField2", "1a00", 3, "len=0", id="F2-i3-len0"),
+    ],
+)
+def test_sound_status_inner_field_shows_number_and_length_only(
+    field_name: str, inner_hex: str, number: int, display: str
+) -> None:
+    """The form keeps the inner fields unknown: number, wire type, length (A8)."""
+    _free(DeviceUpdate_pb2.LocationInformationActionStatus, number)
+    update = _sound_update(field_name, bytes.fromhex(inner_hex))
+    assert uft.describe_unknown_fields(update) == [
+        (f"{_SOUND_STATUS_PATH}.{field_name}.#{number}", "len", display)
+    ]
+
+
+def test_sound_status_inner_field_never_shows_its_bytes() -> None:
+    """A parseable inner payload adds one schemaless level, still without values."""
+    number = _free(DeviceUpdate_pb2.LocationInformationActionStatus, 3)
+    inner = _ld(number, _vf(5, 200))
+    update = _sound_update("locationInformationField1", inner)
+    ((path, wire, display),) = uft.describe_unknown_fields(update)
+    assert path == f"{_SOUND_STATUS_PATH}.locationInformationField1.#3"
+    assert wire == "len"
+    assert display == "len=3 msg{#5=varint}"
+    assert "200" not in display
+
+
 def test_unknown_action_shows_path() -> None:
     action = _free(DeviceUpdate_pb2.ExecuteActionType, 99)
     device = DeviceUpdate_pb2.DeviceMetadata()
@@ -674,14 +719,43 @@ def test_nested_forms_report_unknown_inside() -> None:
     ]
 
 
-def test_metadata_field12_opened_with_time() -> None:
+def test_fetch_time_opened_with_time() -> None:
     number = _free(Common_pb2.Time, 3)
     device = DeviceUpdate_pb2.DeviceMetadata()
-    device.metadataField12 = _time_bytes(1_700_000_000, 5) + _vf(number, 1)
+    device.fetchTime = _time_bytes(1_700_000_000, 5) + _vf(number, 1)
 
     assert _render(uft.describe_unknown_fields(device)) == [
-        "DeviceMetadata.metadataField12.#3=varint:1"
+        "DeviceMetadata.fetchTime.#3=varint:1"
     ]
+
+
+def test_t_p2_phone_record_stays_closed(caplog: pytest.LogCaptureFixture) -> None:
+    """T-P2: the phone record is never opened, its values never reach the log."""
+    _debug(caplog)
+    imei = b"350000000000017"
+    seconds = 1_234_567_891
+    field23 = b"5e" * 16
+    record = DeviceUpdate_pb2.DeviceMetadata.PhoneInformation(
+        imei=imei,
+        firstRegistrationDate=_time_bytes(seconds, 0),
+        phoneInformationField23=field23,
+    )
+    unknown = _free(DeviceUpdate_pb2.DeviceMetadata.PhoneInformation, 99)
+    device = DeviceUpdate_pb2.DeviceMetadata(
+        phoneInformation=record.SerializeToString() + _vf(unknown, 7)
+    )
+    device.fetchTime = _time_bytes(1_700_000_000, 5) + _vf(_free(Common_pb2.Time, 3), 1)
+
+    entries = uft.describe_unknown_fields(device)
+    assert entries
+    assert not [path for path, _wire, _display in entries if "phoneInformation" in path]
+
+    uft.log_unknown_fields("device_list", secrets.token_hex(16), "Tag", [device])
+
+    assert caplog.records
+    for value in (imei, imei.hex(), str(seconds), field23, field23.hex()):
+        text = value.decode() if isinstance(value, bytes) else value
+        assert text not in caplog.text
 
 
 # --------------------------------------------------------------------------
@@ -707,7 +781,7 @@ def test_key_field_with_parsing_cipher_not_opened() -> None:
 def test_unlisted_bytes_field_not_opened() -> None:
     cipher, _big = _fake_cipher()
     device = DeviceUpdate_pb2.DeviceMetadata()
-    device.metadataField10 = cipher + _vf(99, 1)
+    device.fastPairInformation = cipher + _vf(99, 1)
     device.information.deviceRegistration.canonicId = _ld(1, cipher)
 
     assert uft.describe_unknown_fields(device) == []

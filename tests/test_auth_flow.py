@@ -280,6 +280,7 @@ def test_desktop_gate_refuses_a_pipe_without_consuming_it(
 
 def test_request_oauth_flow_prints_on_the_attended_desktop_path(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The attended desktop path (``headless=False``) walks print and input."""
 
@@ -296,11 +297,17 @@ def test_request_oauth_flow_prints_on_the_attended_desktop_path(
     token, email = request_oauth_account_token_flow(headless=False)
 
     assert token == "tok"
+    # The caller stores the full address as ``username``; only the terminal
+    # line is masked.
     assert email == "user@example.com"
+    out = capsys.readouterr().out
+    assert "[AuthFlow] Detected account: u***@example.com" in out
+    assert "user@example.com" not in out
 
 
 def test_request_oauth_flow_without_email_skips_account_line(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The attended path with no detected email skips the 'Detected account' print."""
 
@@ -315,6 +322,50 @@ def test_request_oauth_flow_without_email_skips_account_line(
 
     assert token == "tok"
     assert email is None
+    assert "Detected account" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("user@example.com", "u***@example.com"),
+        ("sid=1; tok@x y", "<unknown>"),
+        ("a@b@c", "<unknown>"),
+        # A cookie value has no spaces (RFC 6265, cookie-octet) and can still
+        # carry one "@": the shape, not the "@" count, decides.
+        ("AKx9@mail.example&sig=SECRETVALUE", "<unknown>"),
+        ("tok@nodot", "<unknown>"),
+        ("first.last+tag@sub.example.co", "f***@sub.example.co"),
+        # Addresses outside ASCII and with rarer atext characters are accounts
+        # too; refusing them would switch the check off without a word.
+        ("bob@café.fr", "b***@café.fr"),
+        ("josé@example.com", "j***@example.com"),
+        ("o&m@example.com", "o***@example.com"),
+        ("bob@xn--bcher-kva.de", "b***@xn--bcher-kva.de"),
+        ("", "<unknown>"),
+        (None, "<unknown>"),
+    ],
+)
+def test_mask_account_rejects_non_address_values(
+    value: str | None, expected: str
+) -> None:
+    """Only one address-shaped value is masked; anything else prints nothing of it.
+
+    The session scan also returns cookie values that merely contain an ``@``,
+    and the shared masker prints everything after the first ``@`` verbatim.
+    """
+
+    assert auth_flow.mask_account(value) == expected
+
+
+def test_masks_that_are_both_unknown_get_no_note() -> None:
+    """The note explains a hidden difference; two unknown values hide nothing."""
+
+    assert auth_flow.masked_account_pair("sid=1", "tok@x y") == (
+        "<unknown>",
+        "<unknown>",
+        "",
+    )
 
 
 def test_request_oauth_flow_headless_skips_prompts(
@@ -564,6 +615,22 @@ def test_extract_email_from_cookie_scan() -> None:
         cookies=[
             {"value": 123},
             {"value": "plain"},
+            {"value": "found@example.com"},
+        ],
+    )
+    assert (
+        auth_flow._extract_email_from_session(driver)  # type: ignore[arg-type]
+        == "found@example.com"
+    )
+
+
+def test_extract_email_skips_values_that_only_contain_an_at_sign() -> None:
+    """A cookie value with an "@" is skipped; the address behind it is found."""
+
+    driver = _ScriptDriver(
+        script_results=["sid=1; tok@x.y z", None],
+        cookies=[
+            {"value": "AKx9@mail.example&sig=SECRETVALUE"},
             {"value": "found@example.com"},
         ],
     )
@@ -1096,21 +1163,25 @@ _DOCKER_LOGIN_README = (
 # "is the message somewhere in the file" check stayed green.
 _CANCELLATION_PATHS = {
     "closed window": (
-        "Closing the Chrome window in the viewer:",
+        "Closing the sign-in window 1 of 2 a third time, after it was opened "
+        "again twice:",
         auth_flow.NoSuchWindowException("no such window: target window already closed"),
     ),
     "expired wait": (
-        "Walking away and letting the five-minute wait expire, with the window "
-        "still open:",
+        "Walking away from sign-in 1 of 2 and letting its five-minute wait "
+        "expire, with the window still open:",
         auth_flow.TimeoutException("timed out"),
     ),
 }
 
 
-def _documented_quotes() -> list[tuple[str, str]]:
-    """Return (lead-in prose, quoted block) pairs from the "Cancelling a login" section.
+def _documented_quotes(heading: str = "Cancelling a login") -> list[tuple[str, str]]:
+    """Return (lead-in prose, quoted block) pairs from one ``##`` section of the guide.
 
     Both halves are whitespace-collapsed so the guide may wrap however it likes.
+    ``heading`` defaults to "Cancelling a login"; the guard for "Browser closed
+    by accident" in ``tests/test_login_window_restart.py`` reads its own section
+    through the same function, so both apply one pairing rule.
 
     Pairing the prose with the fenced block that follows it is the whole point,
     and two earlier shapes of this guard were measurably weaker. Searching the
@@ -1124,11 +1195,10 @@ def _documented_quotes() -> list[tuple[str, str]]:
     stated.
     """
     text = _DOCKER_LOGIN_README.read_text(encoding="utf-8")
-    marker = "\n## Cancelling a login\n"
+    marker = f"\n## {heading}\n"
     assert marker in text, (
-        f"{_DOCKER_LOGIN_README} no longer has a '## Cancelling a login' "
-        "section. This guard and the #cancelling-a-login link in the "
-        "troubleshooting list both anchor on that heading."
+        f"{_DOCKER_LOGIN_README} no longer has a '## {heading}' section. The "
+        "README guards and the links to it in the guide anchor on that heading."
     )
     body = text[text.index(marker) + len(marker) :]
     end = body.find("\n## ")
@@ -1140,7 +1210,7 @@ def _documented_quotes() -> list[tuple[str, str]]:
     # this guard is supposed to enforce.
     parts = section.split("```")
     assert len(parts) % 2 == 1, (
-        "unbalanced ``` fences in the 'Cancelling a login' section: "
+        f"unbalanced ``` fences in the '{heading}' section: "
         f"{len(parts) - 1} delimiters found"
     )
     return [
@@ -1324,3 +1394,80 @@ def test_the_typed_abort_does_not_depend_on_the_message(
         request_oauth_account_token_flow(headless=True)
 
     assert driver.quit_calls == 1
+
+
+_SIGN_IN_ONE_NOTICE = """\
+[AuthFlow] ==================================================
+[AuthFlow] Action required to sign in to Google:
+[AuthFlow]   1. Open {url} in your browser (password: {password}).
+[AuthFlow]   2. Chrome opens by itself in that view within a few seconds.
+[AuthFlow]   3. Sign in to Google there, then come back to this terminal.
+[AuthFlow] --------------------------------------------------
+[AuthFlow] If a character will not type (the '@' of your address is
+[AuthFlow] the usual one), paste it instead: open the panel on the left
+[AuthFlow] edge of the viewer, put the text in the Clipboard box, then
+[AuthFlow] press Ctrl+V in the browser field.
+[AuthFlow] =================================================="""
+
+
+@pytest.mark.parametrize(
+    ("url", "password", "shown_url", "shown_password"),
+    [
+        (None, None, "http://localhost:7900", "secret"),
+        (
+            "http://192.0.2.10:7900",
+            "s3cr3t-run",
+            "http://192.0.2.10:7900",
+            "s3cr3t-run",
+        ),
+        ("", None, "http://localhost:7900", "secret"),
+    ],
+)
+def test_sign_in_one_notice_keeps_its_exact_text(
+    monkeypatch: pytest.MonkeyPatch,
+    url: str | None,
+    password: str | None,
+    shown_url: str,
+    shown_password: str,
+) -> None:
+    """The shared notice builder prints sign-in 1 of 2 exactly as before.
+
+    The block moved into ``container_sign_in_notice`` so that sign-in 2 of 2
+    can reuse it; a fixed expected text pins every line, indent and rule.
+    """
+
+    for name, value in (
+        ("GOOGLEFINDMY_NOVNC_URL", url),
+        ("GOOGLEFINDMY_NOVNC_PASSWORD", password),
+    ):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+    notice = auth_flow.container_sign_in_notice(
+        heading="Action required to sign in to Google:",
+        last_step="Sign in to Google there, then come back to this terminal.",
+    )
+
+    assert notice == _SIGN_IN_ONE_NOTICE.format(url=shown_url, password=shown_password)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "same"),
+    [
+        ("alice@example.com", "alice@example.com", True),
+        ("Alice@Example.com", "alice@example.com", True),
+        ("  alice@example.com ", "alice@example.com", True),
+        # Gmail ignores dots, this check does not: a false "different"
+        # has a way out (--no-account-check), a false "same" mixes accounts.
+        ("firstlast@gmail.com", "first.last@gmail.com", False),
+        ("alice@example.com", "bob@example.com", False),
+    ],
+)
+def test_same_account_ignores_case_and_surrounding_spaces_only(
+    first: str, second: str, same: bool
+) -> None:
+    """The one comparison both sign-ins use."""
+
+    assert auth_flow.same_account(first, second) is same

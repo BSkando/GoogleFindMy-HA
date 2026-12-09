@@ -31,7 +31,8 @@ rules:
       status: done
       evidence:
         - "custom_components/googlefindmy/coordinator/main.py:GoogleFindMyCoordinator.__init__"
-        - "custom_components/googlefindmy/coordinator/polling.py:PollingOperations._async_update_data"
+        - "custom_components/googlefindmy/coordinator/polling.py:PollingOperations._async_rearm_poll_wake"
+        - "custom_components/googlefindmy/number.py:GoogleFindMyPollIntervalNumber"
     - id: brands
       status: done
       evidence:

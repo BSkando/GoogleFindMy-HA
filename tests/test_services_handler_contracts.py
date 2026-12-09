@@ -21,10 +21,11 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import pathlib
 import string
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest import mock
 
 import pytest
@@ -33,7 +34,6 @@ from custom_components.googlefindmy import services
 from custom_components.googlefindmy.const import (
     PlaySoundOutcome,
     StopSoundOutcome,
-    StopSoundUncorrelatedReason,
 )
 from custom_components.googlefindmy.services import (
     HomeAssistantError,
@@ -41,6 +41,15 @@ from custom_components.googlefindmy.services import (
 )
 from tests.helpers.config_entries_stub import make_config_entry
 from tests.helpers.service_doubles import FakeServiceCall, FakeServiceRegistry
+from tests.test_stop_sound_fresh_request_uuid import _DEV as HARNESS_DEVICE
+from tests.test_stop_sound_fresh_request_uuid import _PLAY as HARNESS_PLAY
+from tests.test_stop_sound_fresh_request_uuid import _STOP_AT as HARNESS_STOP_AT
+from tests.test_stop_sound_fresh_request_uuid import (
+    Harness,
+    _assert_fresh_uuid,
+    _harness,
+    _play,
+)
 
 # ---------------------------------------------------------------------------
 # Shared fixtures
@@ -395,10 +404,13 @@ class TestResolverDispatch:
     async def test_stop_sound_passes_request_uuid_through(
         self, full_ctx: dict[str, Any], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A valid ``request_uuid`` is forwarded verbatim to the coordinator."""
+        """A valid ``request_uuid`` is forwarded verbatim to the coordinator.
+
+        The coordinator ignores it (V-3); the handler neither drops nor
+        rewrites it, so the DEBUG line "ignored" stays in one place.
+        """
         coord = SimpleNamespace(
             async_stop_sound=mock.AsyncMock(return_value=StopSoundOutcome.CANCELLED),
-            classify_stop_correlation=mock.Mock(return_value=None),
             get_device_display_name=mock.Mock(return_value="Tag"),
         )
         hass = _hass_with_coordinator(coord)
@@ -414,35 +426,6 @@ class TestResolverDispatch:
         coord.async_stop_sound.assert_awaited_once_with("CANON", "req-7")
 
     @pytest.mark.asyncio
-    async def test_uncorrelated_stop_is_reported_not_swallowed(
-        self, full_ctx: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A stop without a cancel key must not be reported as plain success.
-
-        The submission was accepted, but nothing proves an effect on the
-        device. Returning silently would tell the user the ring was stopped
-        when it may well keep playing (BSkando#195).
-        """
-
-        coord = SimpleNamespace(
-            async_stop_sound=mock.AsyncMock(return_value=StopSoundOutcome.UNCORRELATED),
-            classify_stop_correlation=mock.Mock(return_value=None),
-            get_device_display_name=mock.Mock(return_value="Tag"),
-        )
-        hass = _hass_with_coordinator(coord)
-        monkeypatch.setattr(
-            services.dr,
-            "async_get",
-            lambda _h: SimpleNamespace(async_get=lambda _d: None),
-        )
-        handlers = _register(hass, full_ctx)
-        with pytest.raises(ServiceValidationError) as excinfo:
-            await handlers[services.SERVICE_STOP_SOUND](
-                _FakeCall({"device_id": "dev1"})
-            )
-        assert excinfo.value.translation_key == "stop_sound_uncorrelated"
-
-    @pytest.mark.asyncio
     async def test_suppressed_stop_reports_its_own_cause(
         self, full_ctx: dict[str, Any], monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -454,7 +437,6 @@ class TestResolverDispatch:
 
         coord = SimpleNamespace(
             async_stop_sound=mock.AsyncMock(return_value=StopSoundOutcome.SUPPRESSED),
-            classify_stop_correlation=mock.Mock(return_value=None),
             get_device_display_name=mock.Mock(return_value="Tag"),
         )
         hass = _hass_with_coordinator(coord)
@@ -472,7 +454,10 @@ class TestResolverDispatch:
 
     @pytest.mark.asyncio
     async def test_an_unknown_outcome_is_never_reported_as_success(
-        self, full_ctx: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+        self,
+        full_ctx: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """The enum is a closed set, so its handling is closed too.
 
@@ -481,11 +466,20 @@ class TestResolverDispatch:
         this call site -- fell through silently and reached the user as a
         successful stop. That is BSkando#195 reintroduced by omission, so the
         default must be an error.
+
+        The error claims nothing about the device: its key is the neutral
+        ``stop_sound_unknown_outcome``, and the unexpected value appears only
+        in a DEBUG line, never in the message shown to the user (P-4, M5-4).
         """
 
+        class _Unexpected:
+            def __repr__(self) -> str:
+                return "<unexpected-outcome>"
+
+            __str__ = __repr__
+
         coord = SimpleNamespace(
-            async_stop_sound=mock.AsyncMock(return_value=True),
-            classify_stop_correlation=mock.Mock(return_value=None),
+            async_stop_sound=mock.AsyncMock(return_value=_Unexpected()),
             get_device_display_name=mock.Mock(return_value="Tag"),
         )
         hass = _hass_with_coordinator(coord)
@@ -495,11 +489,24 @@ class TestResolverDispatch:
             lambda _h: SimpleNamespace(async_get=lambda _d: None),
         )
         handlers = _register(hass, full_ctx)
+        caplog.set_level(logging.DEBUG, logger=services._LOGGER.name)
         with pytest.raises(ServiceValidationError) as excinfo:
             await handlers[services.SERVICE_STOP_SOUND](
                 _FakeCall({"device_id": "dev1"})
             )
-        assert excinfo.value.translation_key == "stop_sound_uncorrelated"
+        assert excinfo.value.translation_key == "stop_sound_unknown_outcome"
+        assert excinfo.value.translation_placeholders == {"device_id": "dev1"}
+        # The English fallback equals en.json, and names no outcome.
+        assert str(excinfo.value.args[0]) == (
+            "Stop Sound for dev1 ended with an unexpected internal result. "
+            "Check the Home Assistant log for details."
+        )
+        debug = [
+            r
+            for r in caplog.records
+            if r.name == services._LOGGER.name and r.levelno == logging.DEBUG
+        ]
+        assert any("<unexpected-outcome>" in r.getMessage() for r in debug)
 
     @pytest.mark.asyncio
     async def test_rejected_stop_does_not_borrow_the_suppressed_advice(
@@ -516,7 +523,6 @@ class TestResolverDispatch:
 
         coord = SimpleNamespace(
             async_stop_sound=mock.AsyncMock(return_value=StopSoundOutcome.FAILED),
-            classify_stop_correlation=mock.Mock(return_value=None),
             get_device_display_name=mock.Mock(return_value="Tag"),
         )
         hass = _hass_with_coordinator(coord)
@@ -671,11 +677,8 @@ class TestSoundTranslationPlaceholders:
                 "stop_sound_suppressed",
             ),
             ({"device_id": "dev1"}, StopSoundOutcome.FAILED, "stop_sound_rejected"),
-            (
-                {"device_id": "dev1"},
-                StopSoundOutcome.UNCORRELATED,
-                "stop_sound_uncorrelated",
-            ),
+            # A value outside the closed set (a stale test double's bool).
+            ({"device_id": "dev1"}, True, "stop_sound_unknown_outcome"),
             ({"device_id": "dev1"}, RuntimeError("boom"), "stop_sound_failed"),
         ],
     )
@@ -695,7 +698,6 @@ class TestSoundTranslationPlaceholders:
             stop = mock.AsyncMock(return_value=outcome)
         coord = SimpleNamespace(
             async_stop_sound=stop,
-            classify_stop_correlation=mock.Mock(return_value=None),
             get_device_display_name=mock.Mock(return_value="Tag"),
         )
         hass = _hass_with_coordinator(coord)
@@ -1166,81 +1168,77 @@ class TestNoSuspensionBetweenCheckAndDispatch:
 
 
 # ---------------------------------------------------------------------------
-# K10: an uncorrelated stop names its case
+# V-3: the deprecated ``request_uuid`` field, end to end
 # ---------------------------------------------------------------------------
+#
+# These two run the handler against the real coordinator, the real
+# ``GoogleFindMyAPI`` and the real stop builder; only the Nova request is
+# faked, and it decodes the protobuf it is handed (harness of
+# ``tests/test_stop_sound_fresh_request_uuid.py``).
 
-_STOP_REASON_KEYS = {
-    StopSoundUncorrelatedReason.NO_KEY: "stop_sound_no_cancel_key",
-    StopSoundUncorrelatedReason.AGED_KEY: "stop_sound_cancel_key_aged",
-    StopSoundUncorrelatedReason.FOREIGN_KEY: "stop_sound_cancel_key_foreign",
-}
 
+def _register_for_harness(
+    h: Harness, full_ctx: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """Register the services against one entry whose coordinator is ``h``'s."""
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("reason", "translation_key"), list(_STOP_REASON_KEYS.items()))
-async def test_handler_raises_the_key_of_the_case(
-    full_ctx: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-    reason: StopSoundUncorrelatedReason,
-    translation_key: str,
-) -> None:
-    """Each case reaches the user as its own error, never as success."""
-
-    order: list[str] = []
-
-    def _classify(device_id: str, request_uuid: str | None) -> Any:
-        order.append(f"classify:{device_id}:{request_uuid}")
-        return reason
-
-    async def _stop(device_id: str, request_uuid: str | None) -> StopSoundOutcome:
-        order.append(f"stop:{device_id}:{request_uuid}")
-        return StopSoundOutcome.UNCORRELATED
-
-    coord = SimpleNamespace(
-        async_stop_sound=_stop,
-        classify_stop_correlation=_classify,
-        get_device_display_name=mock.Mock(return_value="Tag"),
-    )
-    hass = _hass_with_coordinator(coord)
+    cast(Any, h.coordinator).get_device_display_name = lambda _cid: "Tag"
+    full_ctx["resolve_canonical"] = mock.Mock(return_value=(HARNESS_DEVICE, "Tag"))
     monkeypatch.setattr(
         services.dr, "async_get", lambda _h: SimpleNamespace(async_get=lambda _d: None)
     )
-    handlers = _register(hass, full_ctx)
-
-    with pytest.raises(ServiceValidationError) as excinfo:
-        await handlers[services.SERVICE_STOP_SOUND](
-            _FakeCall({"device_id": "dev1", "request_uuid": "k"})
-        )
-
-    assert excinfo.value.translation_key == translation_key
-    # Read before the stop, with the same arguments the stop receives.
-    assert order == ["classify:CANON:k", "stop:CANON:k"]
-    message = json.loads(
-        (pathlib.Path(services.__file__).parent / "strings.json").read_text(
-            encoding="utf-8"
-        )
-    )["exceptions"][translation_key]["message"]
-    required = {f for _, f, _, _ in string.Formatter().parse(message) if f}
-    assert required <= set(excinfo.value.translation_placeholders or {})
+    return _register(_hass_with_coordinator(h.coordinator), full_ctx)
 
 
 @pytest.mark.asyncio
-async def test_a_correlated_stop_ignores_the_case(
+async def test_stop_sound_accepts_and_ignores_request_uuid(
     full_ctx: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The case only selects a message; a CANCELLED stop still succeeds."""
+    """V-3: the field is still accepted, and the payload carries a fresh UUID.
 
-    coord = SimpleNamespace(
-        async_stop_sound=mock.AsyncMock(return_value=StopSoundOutcome.CANCELLED),
-        classify_stop_correlation=mock.Mock(
-            return_value=StopSoundUncorrelatedReason.NO_KEY
-        ),
-        get_device_display_name=mock.Mock(return_value="Tag"),
-    )
-    hass = _hass_with_coordinator(coord)
-    monkeypatch.setattr(
-        services.dr, "async_get", lambda _h: SimpleNamespace(async_get=lambda _d: None)
-    )
-    handlers = _register(hass, full_ctx)
+    No validation error and no error outcome: the call succeeds. What reaches
+    Nova is neither the caller's value nor the play UUID of our own ring.
+    """
 
-    await handlers[services.SERVICE_STOP_SOUND](_FakeCall({"device_id": "dev1"}))
+    h = _harness(monkeypatch)
+    await _play(h)
+    handlers = _register_for_harness(h, full_ctx, monkeypatch)
+    h.clock.now = HARNESS_STOP_AT
+
+    await handlers[services.SERVICE_STOP_SOUND](
+        _FakeCall({"device_id": "dev1", "request_uuid": "caller-uuid-1"})
+    )
+
+    (sent,) = h.wire
+    _assert_fresh_uuid(sent)
+    assert sent not in ("caller-uuid-1", HARNESS_PLAY)
+
+
+@pytest.mark.asyncio
+async def test_foreign_uuid_during_cooldown_follows_own_play(
+    full_ctx: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CA-10b, V-3: a foreign UUID passes a self-inflicted cooldown like no UUID.
+
+    Our own fresh play exists, so the stop may break the push cooldown that
+    play started. The caller's UUID used to make it ``SUPPRESSED`` there; now
+    it is ignored, the stop goes out with a fresh UUID and the call succeeds.
+    """
+
+    h = _harness(monkeypatch)
+    await _play(h)
+    handlers = _register_for_harness(h, full_ctx, monkeypatch)
+    h.clock.now = HARNESS_STOP_AT
+    coordinator = cast(Any, h.coordinator)
+    coordinator._api_push_ready = lambda: False
+    coordinator._push_cooldown_until = HARNESS_STOP_AT + 90.0
+
+    await handlers[services.SERVICE_STOP_SOUND](
+        _FakeCall({"device_id": "dev1", "request_uuid": "foreign-uuid"})
+    )
+
+    (sent,) = h.wire
+    _assert_fresh_uuid(sent)
+    assert sent not in ("foreign-uuid", HARNESS_PLAY)
+    # The play UUID is not evicted by the caller's string.
+    assert coordinator._sound_request_uuids[HARNESS_DEVICE] == HARNESS_PLAY

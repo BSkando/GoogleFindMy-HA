@@ -1,0 +1,35 @@
+# Home Assistant add-on: one-time Google sign-in for the Google Find My Device
+# integration. The Supervisor builds the image locally from the Dockerfile in
+# this folder; no image is published. The add-on runs the docker-login helper of
+# the installed integration and writes secrets.json to /share/googlefindmy/.
+name: Google Find My Device login
+version: "0.1.0"
+slug: googlefindmy_login
+description: One-time Google sign-in for the Google Find My Device integration
+url: https://github.com/jleinenbach/GoogleFindMy-HA
+stage: experimental
+arch:
+  - amd64
+  - aarch64
+boot: manual
+init: false
+map:
+  - type: homeassistant_config
+    read_only: true
+  - type: share
+    read_only: false
+ports:
+  7900/tcp: 7900
+ports_description:
+  7900/tcp: noVNC viewer for the Google sign-in (open it in a browser)
+options:
+  google_email: ""
+  reauth: false
+  debug: false
+schema:
+  google_email: email
+  reauth: bool
+  debug: bool
+  novnc_host: str?
+  keyboard_layout: str?
+  locale: str?

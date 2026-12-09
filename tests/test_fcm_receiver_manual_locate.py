@@ -139,11 +139,13 @@ def test_process_background_update_uses_thread(
     schedule_calls: list[tuple[str, str]] = []
     decode_calls: list[tuple[str, str]] = []
 
-    async def decode_stub(entry_id: str, payload_hex: str) -> dict[str, Any]:
+    async def decode_stub(
+        entry_id: str, payload_hex: str
+    ) -> tuple[dict[str, Any], bool]:
         decode_calls.append((entry_id, payload_hex))
-        return {"latitude": 1.0, "payload": payload_hex, "entry_id": entry_id}
+        return {"latitude": 1.0, "payload": payload_hex, "entry_id": entry_id}, True
 
-    monkeypatch.setattr(receiver, "_decode_background_location_async", decode_stub)
+    monkeypatch.setattr(receiver, "_decode_background_update_async", decode_stub)
     monkeypatch.setattr(receiver, "_schedule_flush", schedule_calls.append)
 
     async def _run() -> None:
@@ -159,6 +161,7 @@ def test_process_background_update_uses_thread(
     assert receiver._pending_targets[key] == {"entry-1", "entry-2"}
     assert schedule_calls == [key]
     assert decode_calls == [("entry-1", "c0ffee")]
+    assert receiver._pending_anchor_map() == {key: True}
 
 
 # ---------------------------------------------------------------------------
@@ -1048,15 +1051,15 @@ async def test_manual_locate_refresh_stays_entry_scoped_across_accounts(
 ) -> None:
     """Multi-account: the post-reconnect refresh stays strictly entry-scoped.
 
-    Regression (Codex #1150 follow-up): ``get_fcm_token``'s cross-entry fallback
-    returns the first token across all accounts.  If the forced reconnect leaves
-    *this* entry momentarily tokenless while a *different* entry still holds a
-    token, reading via ``get_fcm_token`` would hand the foreign account's token to
-    this entry (routed and returned).  The refresh must read strictly entry-scoped
-    and fail closed instead.
+    Regression (Codex #1150 follow-up): a cross-entry lookup (``get_fcm_token``
+    had one before it became entry-scoped) returns the first token across all
+    accounts.  If the forced reconnect leaves *this* entry momentarily tokenless
+    while a *different* entry still holds a token, such a lookup would hand the
+    foreign account's token to this entry (routed and returned).  The refresh
+    must read strictly entry-scoped and fail closed instead.
 
     Uses real creds and the real ``_entry_scoped_fcm_token`` (unstubbed), so a
-    revert to ``get_fcm_token`` turns this test red.
+    revert to a cross-entry lookup turns this test red.
     """
     receiver = FcmReceiverHA()
     entry_id = "entry-1"

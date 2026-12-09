@@ -8,7 +8,8 @@
 #
 # On the first run (no cached tokens) main.py launches the Chrome login flow;
 # once a usable secrets.json exists it returns early and just lists devices —
-# no browser step. Pass extra flags via the GFMY_ARGS environment variable,
+# no browser step. Exception: a secrets.json without the owner-key version
+# field makes each attended run sign in once more to read the key vault. Pass extra flags via the GFMY_ARGS environment variable,
 # e.g. GFMY_ARGS="--reauth" to force a fresh login, or "--debug" for verbose
 # bootstrap/FCM logging.
 set -e
@@ -233,8 +234,20 @@ fi
 #             which is the documented remedy "if there are still keymapping
 #             problems when using -modtweak by itself".
 #   remap  -- drop the level-3 modifiers entirely ("To disable a keysym [...]
-#             remap it to NoSymbol"). Nothing is lost: the character keysym
-#             already carries the meaning, and no login needs AltGr shortcuts.
+#             remap it to NoSymbol"), and the right Alt with them: on the host,
+#             AltGr arrives as `Alt_R` held down next to the finished `at`, and
+#             Chrome reads Alt+@ as a shortcut. The character keysym already
+#             carries the meaning. The price is the real right Alt key inside
+#             the container; no login needs it, and GFMY_KEYBOARD_FIX=0 brings
+#             it back.
+#           The same line maps the keypad digits `KP_0`..`KP_9` to the digits
+#           `0`..`9`. noVNC sends a keypad digit as its own keysym
+#           (core/input/domkeytable.js), x11vnc does not set Num Lock for it,
+#           and Num Lock is off in Xvfb, so the key landed on its navigation
+#           level (`KP_Insert`, `KP_Begin`, ...) and typed nothing. With Num
+#           Lock off on the host, noVNC sends `KP_End` and friends instead of
+#           digits, so those keys still navigate. Switching Num Lock on inside
+#           the container was rejected: it turns `KP_End` into "1".
 #
 # Written here, at runtime, rather than baked into the image, so it sits next to
 # every other viewer decision and can be switched off in one place. x11vnc reads
@@ -249,11 +262,12 @@ if [ "${GFMY_KEYBOARD_FIX:-1}" = "1" ]; then
     '# Written by GoogleFindMy-HA docker-login/entrypoint.sh.' \
     '# Disable with GFMY_KEYBOARD_FIX=0.' \
     'xkb' \
-    'remap ISO_Level3_Shift-NoSymbol,Mode_switch-NoSymbol' \
+    'remap ISO_Level3_Shift-NoSymbol,Mode_switch-NoSymbol,Alt_R-NoSymbol,KP_0-0,KP_1-1,KP_2-2,KP_3-3,KP_4-4,KP_5-5,KP_6-6,KP_7-7,KP_8-8,KP_9-9' \
     > "${HOME:-/home/seluser}/.x11vncrc" 2>/dev/null; then
     echo "[entrypoint] WARNING: could not write ~/.x11vncrc; AltGr characters" >&2
     echo "[entrypoint] may not reach the browser. Paste them via the noVNC" >&2
-    echo "[entrypoint] clipboard panel instead." >&2
+    echo "[entrypoint] clipboard panel instead. Keypad digits may type nothing" >&2
+    echo "[entrypoint] either; use the digit row above the letters." >&2
   fi
 else
   # An explicit opt-out must also undo a file left by an earlier run, or the
@@ -262,6 +276,14 @@ else
   echo "[entrypoint] Keyboard fix disabled (GFMY_KEYBOARD_FIX=0)."
 fi
 
+# Selenium images built since 2026-11-20 ship the video stage's recorder.conf,
+# whose [program:video-ready] reads %(ENV_SE_VIDEO_READY_ENABLED)s. The image's
+# own entry_point.sh exports it; this entrypoint replaces that script, so it
+# must export it too, or supervisord rejects its whole config and no display
+# starts (BSkando/GoogleFindMy-HA#248). The helper never records video, hence
+# the default false; an explicit value from the environment still wins. Older
+# images without recorder.conf never read it.
+export SE_VIDEO_READY_ENABLED="${SE_VIDEO_READY_ENABLED:-false}"
 "${VENV_PATH}/bin/supervisord" --configuration /etc/supervisord.conf &
 SUPERVISOR_PID=$!
 
@@ -285,9 +307,47 @@ CHILD_PID=""
 # 0 (main.py does exactly that on SIGINT), leaving no trace in the wait status.
 # Read by exit_if_terminating below, which every wait is followed by.
 _terminating=""
+# Set once main.py has been started. A run that ends before that (the X display
+# never came up, a signal while waiting for it) did not touch secrets.json, so a
+# file found then is left over from an earlier run and must not be reported as
+# the one this run left behind.
+_login_ran=""
+
+# Partial-bundle notice: a run that ends early (closed window, Ctrl+C, a failed
+# key step) can leave a secrets.json that has tokens but no shared_key. Home
+# Assistant does not offer such a file, so without this the user finds a file on
+# disk, sees no card, and cannot tell why. cleanup calls it with the script's exit
+# status, because cleanup is the one place every exit passes through: a closed
+# login window ends main.py with 130, and exit_if_terminating leaves at once for
+# any status above 128, so a notice placed after the wait would never be printed
+# in the most common case. It reads the path itself: cleanup reassigns the global
+# _secrets_path with a different default.
+function notice_partial_bundle {
+  local status="${1:-0}"
+  local path="${GOOGLEFINDMY_SECRETS_PATH:-/data/secrets.json}"
+  [ -n "${_login_ran}" ] || return 0
+  [ "${status}" -ne 0 ] || return 0
+  # 3 is main.py's account check, which names what it kept; sign-in 1 of 2
+  # stops there before any write, so "it left" would blame this run.
+  [ "${status}" -ne 3 ] || return 0
+  [ -f "${path}" ] || return 0
+  if grep -q '"shared_key"' "${path}" 2>/dev/null; then
+    return 0
+  fi
+  echo "[entrypoint] The sign-in stopped before it finished. It left an incomplete credential file:" >&2
+  # The Home Assistant add-on has no launcher; its own lines name the file by path.
+  if [ "${GOOGLEFINDMY_ADDON_LOGIN:-}" = 1 ]; then
+    echo "[entrypoint]   ${path}" >&2
+  else
+    echo "[entrypoint]   data/secrets.json next to the launcher (${path} inside the container)." >&2
+  fi
+  echo "[entrypoint] Home Assistant does not offer this file. Run the login again to complete it, or delete the file." >&2
+}
 function cleanup {
+  local status=$?
   [ "${_cleaned}" = 1 ] && return
   _cleaned=1
+  notice_partial_bundle "${status}"
 
   # Ownership handoff: main.py writes secrets.json 0600 owned by the container
   # user. Hand the produced credentials back to the *host* user (UID/GID passed
@@ -388,10 +448,19 @@ for i in $(seq 1 "${_display_wait_secs}"); do
     _display_ready=1
     break
   fi
+  # supervisord runs in the foreground (nodaemon=true) for the whole login, so
+  # a dead one failed to start (e.g. a rejected config): no display can come.
+  if ! kill -0 "${SUPERVISOR_PID}" 2>/dev/null; then
+    echo "[entrypoint] ERROR: supervisord exited before display ${DISPLAY} came up;" >&2
+    echo "[entrypoint] no virtual display, VNC or noVNC can start. Its error is" >&2
+    echo "[entrypoint] printed above (docker compose logs)." >&2
+    exit 1
+  fi
   sleep 1
 done
-# Not fatal -- Chrome may still come up moments later, and aborting here would
-# turn a slow start into a failed login. But it must not be silent either: a
+# Not fatal while supervisord is alive (a dead one aborted inside the loop) --
+# Chrome may still come up moments later, and aborting here would turn a slow
+# start into a failed login. But it must not be silent either: a
 # keyboard layout that will not apply and a browser that never appears are both
 # symptoms of this, and nothing else in the run names it. (Not the only possible
 # cause of a missing browser: the grid wait below can expire too, and still does
@@ -407,7 +476,8 @@ fi
 # actionable instruction block (open the URL, sign in to the Chrome window that
 # comes up there) is printed by the login flow (auth_flow.py) right before it
 # starts Chrome, and ONLY on a real login -- a second run with an existing
-# secrets.json returns early and shows no such block. Uses the real URL passed
+# secrets.json returns early and shows no such block, unless the file lacks
+# the owner-key version field and the run signs in again to read the vault. Uses the real URL passed
 # via compose (LAN address with --ip, else
 # loopback); a manual `docker run` falls back to localhost.
 echo "[entrypoint] noVNC available at ${GOOGLEFINDMY_NOVNC_URL:-http://localhost:7900} (password: ${GOOGLEFINDMY_NOVNC_PASSWORD:-secret})."
@@ -544,6 +614,7 @@ cd /app/gfmy
 # shellcheck disable=SC2086 -- GFMY_ARGS is an intentional word-split flag list.
 ( trap - INT QUIT; exec python3 main.py ${GFMY_ARGS:-} ) <&0 &
 CHILD_PID=$!
+_login_ran=1
 
 # Capture the child's status without tripping `set -e`, then propagate it via the
 # final `exit` so the EXIT trap runs cleanup() (ownership handoff to the host user,

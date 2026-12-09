@@ -166,7 +166,15 @@ async def test_reconfigure_reload_recreates_subentries_and_platforms() -> None:
     assert setup_calls_first, "Subentry setup should record config_subentry_id"
     assert setup_calls_first == created_ids
 
-    expected_platforms = ("binary_sensor", "button", "device_tracker", "sensor")
+    expected_platforms = (
+        "binary_sensor",
+        "button",
+        "device_tracker",
+        "event",
+        "number",
+        "sensor",
+        "switch",
+    )
     assert hass.config_entries.forward_setup_calls == [(entry, expected_platforms)]
 
     hass.config_entries.forward_setup_calls.clear()
@@ -1487,3 +1495,55 @@ async def test_reconfigure_releases_when_no_release_point_ran() -> None:
     assert _latch_is_free(flow.hass, entry.entry_id), (
         "no release point ran, so the claim this path took must go back"
     )
+
+
+@pytest.mark.asyncio
+async def test_deferred_reload_is_scheduled_as_a_callback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The timer action of the deferred reload carries the ``@callback`` mark.
+
+    Without it Home Assistant runs a timer action in its executor, off the
+    event loop, where ``async_reload`` must not be called. The core stub's
+    ``callback`` returns the function unchanged, so the test installs one that
+    marks it the way the core does.
+    """
+
+    def _marking_callback(func: Any) -> Any:
+        func._hass_callback = True
+        return func
+
+    monkeypatch.setattr(config_flow, "callback", _marking_callback)
+    entry = make_config_entry(
+        entry_id="entry-1",
+        title="Find My",
+        subentries={},
+        runtime_data=SimpleNamespace(),
+    )
+    entry.data[CONF_GOOGLE_EMAIL] = "existing@example.com"
+
+    flow = config_flow.ConfigFlow()
+    hass = SimpleNamespace(tasks=[])
+
+    class _ConfigEntries:
+        def async_reload(self, entry_id: str) -> Any:
+            raise config_flow.OperationNotAllowed()
+
+        def async_schedule_reload(self, entry_id: str) -> None:
+            return None
+
+    hass.config_entries = _ConfigEntries()
+    hass.async_create_task = asyncio.ensure_future
+    actions: list[Callable[[Any], None]] = []
+
+    def _record_call_later(_hass: Any, _delay: Any, action: Callable[[Any], None]):
+        actions.append(action)
+        return lambda: None
+
+    monkeypatch.setattr(config_flow, "async_call_later", _record_call_later)
+    flow.hass = hass  # type: ignore[assignment]
+
+    await flow._async_reload_entry_after_reconfigure(entry)  # type: ignore[attr-defined]
+
+    assert len(actions) == 1
+    assert getattr(actions[0], "_hass_callback", False) is True

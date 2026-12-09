@@ -46,10 +46,22 @@ from custom_components.googlefindmy.const import (
 from tests.helpers.config_entries_stub import make_config_entry
 from tests.helpers.config_flow import (
     ConfigEntriesDomainUniqueIdLookupMixin,
+    _ensure_flow_handler_default,
     attach_config_entries_flow_manager,
     prepare_flow_hass_config_entries,
     set_config_flow_unique_id,
 )
+
+
+@pytest.fixture(autouse=True)
+def _flow_handler_is_the_domain() -> None:
+    """Give every ``ConfigFlow()`` the domain as ``handler``, as the flow manager does.
+
+    Tests here build the flow directly. Without this fixture they only see a
+    handler if an earlier test on the same xdist worker went through
+    ``prepare_flow_hass_config_entries``, so the result depended on test order.
+    """
+    _ensure_flow_handler_default()
 
 
 def test_config_flow_import_without_gpsoauth(
@@ -1451,7 +1463,8 @@ async def test_async_step_reconfigure_legacy_update_preserves_options(
         flow._auth_data[DATA_AUTH_METHOD] = config_flow._AUTH_METHOD_INDIVIDUAL
         result = await flow.async_step_device_selection(
             {
-                OPT_LOCATION_POLL_INTERVAL: 120,
+                # The form takes minutes: 10 min are stored as 600 s.
+                OPT_LOCATION_POLL_INTERVAL: 10,
                 OPT_DEVICE_POLL_DELAY: 5,
                 OPT_MAP_VIEW_TOKEN_EXPIRATION: True,
             }
@@ -1476,7 +1489,7 @@ async def test_async_step_reconfigure_legacy_update_preserves_options(
     assert fallback_kwargs["data"][OPT_MAP_VIEW_TOKEN_EXPIRATION] is True
 
     assert entry.options[OPT_OPTIONS_SCHEMA_VERSION] == 2
-    assert entry.options[OPT_LOCATION_POLL_INTERVAL] == 120
+    assert entry.options[OPT_LOCATION_POLL_INTERVAL] == 600
     assert entry.options[OPT_MAP_VIEW_TOKEN_EXPIRATION] is True
     assert hass.config_entries.reloaded == [entry.entry_id]
 
@@ -2116,6 +2129,54 @@ async def test_creating_the_entry_hands_the_preflight_delete_to_the_gate(
     assert [job.imported_digest for job in jobs] == [scanned.digest]
     # Staged, not executed: only the durability gate may remove the file.
     assert bundle.exists()
+
+
+@pytest.mark.asyncio
+async def test_an_entry_from_the_preview_records_the_imported_bundle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The preview imports a watched bundle, so the entry records it like a card.
+
+    Without the record an older bundle of the account, left where the delete
+    hook cannot remove it, would come back as a discovery card and replace the
+    credentials the preview imported.
+    """
+
+    from custom_components.googlefindmy import discovery  # noqa: PLC0415
+
+    bundle = _write_local_bundle(
+        tmp_path / "Auth" / "secrets.json", email="recorded@example.com"
+    )
+    os.utime(bundle, (2_000, 2_000))
+    _pin_watch_paths(monkeypatch, [bundle])
+
+    async def _pick(
+        hass: Any,
+        email: str,
+        candidates: list[tuple[str, str]],
+        *,
+        secrets_bundle: dict[str, Any] | None = None,
+    ) -> str | None:
+        return candidates[0][1] if candidates else None
+
+    monkeypatch.setattr(config_flow, "async_pick_working_token", _pick)
+
+    flow = config_flow.ConfigFlow()
+    flow.hass = _preflight_hass([])  # type: ignore[assignment]
+    flow.context = {}
+    set_config_flow_unique_id(flow, None)
+
+    await flow.async_step_user(None)
+    await flow.async_step_found_local_bundle({"use_found_bundle": True})
+    created = await flow.async_step_device_selection({})
+    if inspect.isawaitable(created):
+        created = await created
+
+    scanned = discovery.read_secrets_bundle(bundle)
+    assert scanned is not None
+    assert created["type"] == "create_entry"
+    assert created["data"][config_flow.DATA_DISCOVERY_IMPORTED_DIGEST] == scanned.digest
+    assert created["data"][config_flow.DATA_DISCOVERY_IMPORTED_MTIME] == 2_000
 
 
 @pytest.mark.asyncio

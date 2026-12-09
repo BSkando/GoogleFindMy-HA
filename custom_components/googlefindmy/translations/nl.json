@@ -5,6 +5,7 @@
     }
   },
   "config": {
+    "flow_title": "{email}",
     "step": {
       "user": {
         "title": "Google Find My Device – Aanmelding",
@@ -46,15 +47,18 @@
       },
       "device_selection": {
         "title": "Polling-instellingen",
-        "description": "Nieuw ontdekte apparaten verschijnen uitgeschakeld en kunnen worden ingeschakeld in de apparaatinstellingen. Configureer hier de algemene pollingparameters:\n• Locatie-pollinginterval: Hoe vaak een nieuwe pollingcyclus wordt gestart (60–3600 seconden)\n• Apparaat-pollingvertraging: Vertraging tussen het pollen van individuele apparaten binnen een cyclus (1–60 seconden)\n\nGoogle Home-filter: Standaard ingeschakeld met trefwoorden nest/google/home/mini/hub/display/chromecast/speaker. Voor Google/Nest/Chromecast-detecties worden de coördinaten van de Thuiszone ingevuld en worden herhaalde \"thuis\"-meldingen 15 minuten lang onderdrukt. Pas de trefwoorden hier aan als je apparaten andere namen gebruiken.",
+        "description": "Nieuw ontdekte apparaten verschijnen uitgeschakeld en kunnen worden ingeschakeld in de apparaatinstellingen. Configureer hier de algemene pollingparameters:\n• Standaard pollinginterval: Geldt voor elke tracker zonder eigen interval (5–1440 minuten)\n• Apparaat-pollingvertraging: Vertraging tussen het pollen van individuele apparaten binnen een cyclus (1–60 seconden)\n\nGoogle Home-filter: Standaard ingeschakeld met trefwoorden nest/google/home/mini/hub/display/chromecast/speaker. Voor Google/Nest/Chromecast-detecties worden de coördinaten van de Thuiszone ingevuld en worden herhaalde \"thuis\"-meldingen 15 minuten lang onderdrukt. Pas de trefwoorden hier aan als je apparaten andere namen gebruiken.",
         "data": {
-          "location_poll_interval": "Locatie-pollinginterval (s)",
+          "location_poll_interval": "Standaard pollinginterval voor trackers (min)",
           "device_poll_delay": "Apparaat-pollingvertraging (s)",
           "google_home_filter_enabled": "Google Home-apparaten filteren",
           "google_home_filter_keywords": "Filtertrefwoorden (kommagescheiden)",
           "enable_stats_entities": "Statistiekentiteiten aanmaken",
           "map_view_token_expiration": "Kaartweergave-tokenverloopdatum inschakelen",
           "map_view_enabled": "Kaartweergave inschakelen"
+        },
+        "data_description": {
+          "location_poll_interval": "Geldt voor elke tracker zonder eigen interval; op de apparaatpagina kun je per tracker een eigen waarde instellen met \"Locatie-pollinginterval\". De kleinste waarde is 5 minuten: ver van je eigen telefoon levert een frequenter verzoek zelden iets nieuws op, omdat Google meldingen van vinders voor een tracker beperkt tot één per 5 of 10 minuten. Meldingen van telefoons van anderen (het zoeknetwerk) komen bijna alleen als antwoord op een verzoek; een lang interval vertraagt ze tot het volgende verzoek. Geen interval is korter dan ingesteld; elk verzoek kan vertraagd worden met de tijd die dit account nodig heeft voor de trackers die eerder aan de beurt zijn: tot 65 s per tracker voor het antwoord van Google (ongeveer 30 s als er geen vinder in de buurt is) plus de vertraging tussen apparaten. Een locatie-update tussendoor (push of handmatig lokaliseren) start het interval opnieuw. De knop \"Nu lokaliseren\" is alleen uitgeschakeld zolang er voor deze tracker een locatieverzoek loopt, tot 5 minuten nadat zijn laatste verzoek Google heeft bereikt, en zolang de tracker als afwezig geldt. Als het account niet al zijn trackers kan bedienen, worden de intervallen langer; het attribuut \"Laatste automatische interval\" toont de gemeten waarde."
         }
       },
       "select_hub_for_visibility": {
@@ -100,6 +104,7 @@
       "already_configured": "Google Find My Device is al geconfigureerd.",
       "credentials_updated": "De opgeslagen inloggegevens voor dit account zijn vervangen door de gevonden gegevens.",
       "credentials_kept": "De opgeslagen inloggegevens zijn behouden. Er is niets gewijzigd.",
+      "bundle_older_than_imported": "Deze aanmeldgegevens zijn niet nieuwer dan de al geïmporteerde. Er is niets gewijzigd.",
       "cannot_connect": "Kan geen verbinding maken met Google Find My Device.",
       "dependency_not_ready": "Google Find My Device-afhankelijkheden zijn niet geïnstalleerd. Installeer de vereisten en probeer het opnieuw.",
       "invalid_discovery_info": "De discovery-payload was ongeldig. Controleer de inloggegevens en probeer het opnieuw.",
@@ -112,7 +117,10 @@
     },
     "progress": {
       "discovery_secrets_new": "Auth/secrets.json gedetecteerd voor {email}",
-      "discovery_secrets_update": "Nieuwe inloggegevens gedetecteerd voor {email}"
+      "discovery_secrets_update": "Nieuwe inloggegevens gedetecteerd voor {email}",
+      "automatic_polling_notice_title": "Automatische locatie-polling ingeschakeld voor {device}",
+      "automatic_polling_notice_phone": "Via het gekoppelde Google-account kan deze telefoon alleen worden gevonden door hem opnieuw te lokaliseren. Elke keer toont de telefoon zelf een melding dat hij is gevonden, bij de automatische polling net zo goed als bij \"Nu lokaliseren\". Zolang automatische locatie-polling is ingeschakeld, verschijnt die melding daarom regelmatig op de telefoon. Wil je dat niet, schakel het dan weer uit; \"Nu lokaliseren\" blijft mogelijk.",
+      "automatic_polling_notice_tracker": "Trackers zijn bedoeld om verloren voorwerpen terug te vinden, niet om mensen heimelijk te volgen. Google en Apple beschermen hiertegen met waarschuwingen voor onbekende trackers: beweegt een tracker zich een tijdje zonder zijn eigenaar met een andere persoon mee, dan waarschuwt de telefoon van die persoon, en de tracker kan een geluid afspelen. Ter bescherming tegen misbruik kijkt Google onder meer naar wanneer je de locatie van je voorwerpen opvraagt. Of frequente automatische polling zo'n waarschuwing activeert, is niet bekend; uitsluiten kan niet, ook als het voorwerp niet verloren is. Vraag de locatie alleen zo vaak op als je echt nodig hebt, en lokaliseer alleen je eigen voorwerpen. Je kunt automatische locatie-polling op elk moment weer uitschakelen."
     }
   },
   "config_subentries": {
@@ -267,15 +275,16 @@
       },
       "settings": {
         "title": "Opties",
-        "description": "Locatie-instellingen aanpassen:\n• Locatie-pollinginterval: Hoe vaak locaties worden gepolld (60–3600 seconden)\n• Apparaat-pollingvertraging: Vertraging tussen apparaat-polls (1–60 seconden)\n• Verouderingsdrempel: Na deze tijd zonder updates wordt de trackerstatus onbekend\n\nGoogle Home-filter:\n• Schakel in om detecties van Google Home-apparaten te koppelen aan de Thuiszone\n• Trefwoorden ondersteunen gedeeltelijke overeenkomsten (kommagescheiden)\n• Voorbeeld: \"nest\" komt overeen met \"Keuken Nest Mini\"",
+        "description": "Locatie-instellingen aanpassen:\n• Standaard pollinginterval: Geldt voor elke tracker zonder eigen interval (5–1440 minuten)\n• Apparaat-pollingvertraging: Vertraging tussen apparaat-polls (1–60 seconden)\n• Verouderingsdrempel: Na deze tijd zonder updates wordt de trackerstatus onbekend\n\nGoogle Home-filter:\n• Schakel in om detecties van Google Home-apparaten te koppelen aan de Thuiszone\n• Trefwoorden ondersteunen gedeeltelijke overeenkomsten (kommagescheiden)\n• Voorbeeld: \"nest\" komt overeen met \"Keuken Nest Mini\"",
         "data": {
-          "location_poll_interval": "Locatie-pollinginterval (s)",
+          "location_poll_interval": "Standaard pollinginterval voor trackers (min)",
           "device_poll_delay": "Apparaat-pollingvertraging (s)",
           "stale_threshold": "Verouderingsdrempel (s)",
           "show_location_age": "Locatie-leeftijd attribuut weergeven",
           "speed_gate_enabled": "Onmogelijke locatiesprongen weigeren",
           "roundtrip_confirm_enabled": "Legitieme retourritten herstellen",
           "accuracy_gate_enabled": "Onnauwkeurige locatie negeren die een betere zou verdringen",
+          "outlier_hold_enabled": "Een enkele onnauwkeurige melding die een zone zou verlaten vasthouden",
           "google_home_filter_enabled": "Google Home-apparaten filteren",
           "google_home_filter_keywords": "Filtertrefwoorden (kommagescheiden)",
           "enable_stats_entities": "Statistiekentiteiten aanmaken",
@@ -291,11 +300,13 @@
           "speed_gate_enabled": "Wanneer ingeschakeld (standaard) wordt een locatiebepaling die een fysiek onmogelijke snelheid zou vereisen (bijvoorbeeld een crowdsourced rapport dat de tracker binnen enkele seconden honderden km verderop plaatst) geweigerd in plaats van de tracker te teleporteren. Eigen GPS-rapporten worden altijd doorgelaten. Schakel dit alleen uit als legitieme snelle bewegingen worden genegeerd.",
           "roundtrip_confirm_enabled": "Wanneer ingeschakeld (standaard) wordt een crowd-locatiebepaling die de snelheidsfilter als teleportatie zou weigeren, toch geaccepteerd als deze weer dicht bij de positie van vlak vóór een eerder geaccepteerde lange sprong terechtkomt, binnen ongeveer 15 minuten. Dit herstelt een legitieme retourrit in plaats van de tracker achter te laten op de verre positie. Het geldt alleen daar waar de snelheidsfilter anders zou weigeren. Schakel dit uit als je ziet dat de tracker heen en weer springt tussen twee plaatsen.",
           "accuracy_gate_enabled": "Wanneer dit is ingeschakeld (standaard), wordt een binnenkomende locatie genegeerd als die duidelijk buiten de onzekerheidscirkel van de opgeslagen positie valt, minstens vier keer onnauwkeuriger is dan die, minstens 200 m onnauwkeurig is en die opgeslagen positie zowel betrouwbaar als recent is. Er wordt nooit iets genegeerd zonder een beter alternatief: een onnauwkeurige locatie wordt altijd geaccepteerd bij een koude start, of wanneer de opgeslagen positie onbetrouwbaar of verouderd is. Zo verplaatst een ruime melding uit het netwerk de tracker niet en meldt Home Assistant hem niet ten onrechte als thuis, doordat het de nauwkeurigheidsstraal als zonetolerantie gebruikt. Schakel dit alleen uit als je vermoedt dat deze controle zelf een probleem veroorzaakt. De sensor 'Genegeerde onnauwkeurige locatie' van het apparaat toont de genegeerde locatie totdat een even recente of nieuwere locatie wordt geaccepteerd, de genegeerde locatie ouder is dan de verouderingsdrempel of de integratie opnieuw wordt geladen (zoals bij een herstart van Home Assistant); de rest van de tijd toont deze sensor 'onbekend', en dat is normaal.",
+          "outlier_hold_enabled": "Wanneer dit is ingeschakeld (standaard), wordt een enkele melding uit het netwerk vastgehouden in plaats van getoond als die onnauwkeuriger is dan 75 m, minstens vier keer onnauwkeuriger dan de huidige positie, niet verder weg ligt dan tien keer de eigen onnauwkeurigheid en de tracker uit de zone zou halen waarin hij zich bevindt. De volgende melding beslist: ligt die ook buiten die zone, dan wordt die getoond en de vastgehouden melding verworpen; ligt die weer in de zone, dan wordt de vastgehouden melding verworpen. Komt er binnen 30 minuten geen melding, dan wordt de vastgehouden melding getoond en markeert de sensor 'Vasthoudstatus' van het apparaat die als onbevestigd tot de volgende melding. Meldingen van het apparaat zelf worden nooit vastgehouden en de optie 'Onnauwkeurige locatie negeren die een betere zou verdringen' blijft ongemoeid. Als je een instelling wijzigt, ook als je deze optie uitschakelt, wordt een vastgehouden melding verworpen.",
           "delete_caches_on_remove": "Verwijder gecachete tokens en apparaatmetadata wanneer dit item wordt verwijderd.",
           "map_view_token_expiration": "Indien ingeschakeld, verlopen kaartweergavetokens na 1 week. Indien uitgeschakeld (standaard), verlopen tokens niet.",
           "map_view_enabled": "Standaard ingeschakeld. Indien uitgeschakeld worden kaartweergave-verzoeken geweigerd als bij een ongeldig token en worden apparaatlinks gewist. Vernieuwt bestaande links niet; als een link mogelijk is gelekt, gebruik 'Kaartweergave-tokenverloopdatum inschakelen' (tot twee weken indien al ingeschakeld).",
           "contributor_mode": "Kies hoe je apparaat bijdraagt aan het Google-netwerk (standaard Alle gebieden voor crowdsourced rapportage, of alleen drukbezochte gebieden).",
-          "secrets_extra_watch_paths": "Optioneel. Extra absolute paden naar secrets.json-bestanden die de integratie moet bewaken voor automatische overname, één per regel. Laat leeg om alleen de standaardlocaties te bewaken."
+          "secrets_extra_watch_paths": "Optioneel. Extra absolute paden naar secrets.json-bestanden die de integratie moet bewaken voor automatische overname, één per regel. Laat leeg om alleen de standaardlocaties te bewaken.",
+          "location_poll_interval": "Geldt voor elke tracker zonder eigen interval; op de apparaatpagina kun je per tracker een eigen waarde instellen met \"Locatie-pollinginterval\". De kleinste waarde is 5 minuten: ver van je eigen telefoon levert een frequenter verzoek zelden iets nieuws op, omdat Google meldingen van vinders voor een tracker beperkt tot één per 5 of 10 minuten. Meldingen van telefoons van anderen (het zoeknetwerk) komen bijna alleen als antwoord op een verzoek; een lang interval vertraagt ze tot het volgende verzoek. Geen interval is korter dan ingesteld; elk verzoek kan vertraagd worden met de tijd die dit account nodig heeft voor de trackers die eerder aan de beurt zijn: tot 65 s per tracker voor het antwoord van Google (ongeveer 30 s als er geen vinder in de buurt is) plus de vertraging tussen apparaten. Een locatie-update tussendoor (push of handmatig lokaliseren) start het interval opnieuw. De knop \"Nu lokaliseren\" is alleen uitgeschakeld zolang er voor deze tracker een locatieverzoek loopt, tot 5 minuten nadat zijn laatste verzoek Google heeft bereikt, en zolang de tracker als afwezig geldt. Als het account niet al zijn trackers kan bedienen, worden de intervallen langer; het attribuut \"Laatste automatische interval\" toont de gemeten waarde."
         }
       },
       "visibility": {
@@ -390,6 +401,10 @@
         "device_id": {
           "name": "Apparaat",
           "description": "Selecteer een Google Find My-apparaat (of geef een canoniek ID door via Ontwikkelaarstools)."
+        },
+        "request_uuid": {
+          "name": "Request-UUID (verouderd)",
+          "description": "Verouderd en genegeerd. Elke stop krijgt een nieuwe request-UUID, net als op de Find Hub-website van Google."
         }
       }
     },
@@ -688,6 +703,12 @@
       "ble_battery": {
         "name": "BLE-batterij"
       },
+      "phone_battery": {
+        "name": "Batterij"
+      },
+      "phone_wifi_ssid": {
+        "name": "Wifi-netwerk"
+      },
       "plus_code": {
         "name": "Plus Code",
         "state_attributes": {
@@ -716,6 +737,14 @@
           "coarse_accuracy": {
             "name": "Nauwkeurigheid van de onnauwkeurige locatie (m)"
           }
+        }
+      },
+      "outlier_hold": {
+        "name": "Vasthoudstatus",
+        "state": {
+          "none": "Geen",
+          "held": "Vastgehouden",
+          "unconfirmed": "Onbevestigd"
         }
       },
       "last_seen": {
@@ -771,7 +800,8 @@
           "ok": "OK",
           "shared_key_invalid": "Ongeldig (herauthenticatie vereist)",
           "shared_key_missing": "Ontbreekt (onvolledige bundel)",
-          "tracker_key_outdated": "Trackersleutel verouderd"
+          "tracker_key_outdated": "Trackersleutel verouderd",
+          "owner_key_version_unavailable": "Versie van eigenaarssleutel niet beschikbaar"
         }
       },
       "stat_background_updates": {
@@ -794,6 +824,37 @@
       },
       "stat_fused_updates": {
         "name": "Gefuseerde locatie-updates"
+      }
+    },
+    "number": {
+      "location_poll_interval": {
+        "name": "Locatie-pollinginterval",
+        "state_attributes": {
+          "next_automatic_poll": {
+            "name": "Volgende automatische poll"
+          },
+          "last_automatic_interval_s": {
+            "name": "Laatste automatische interval"
+          }
+        }
+      }
+    },
+    "switch": {
+      "automatic_location_polling": {
+        "name": "Automatische locatie-polling"
+      }
+    },
+    "event": {
+      "ring": {
+        "name": "Rinkelen",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring_start_confirmed": "Start van rinkelen bevestigd",
+              "stop_reached_tracker": "Stop aangekomen bij tracker"
+            }
+          }
+        }
       }
     }
   },
@@ -851,6 +912,26 @@
     "tracker_attributes_frozen_no_automations": {
       "title": "Tracker-attributen behouden nu de waarde van de laatste waarneming",
       "description": "De apparaattrackers van **{entry_title}** werken de attributen `location_age` en `location_status` niet meer bij tussen twee waarnemingen: ze behouden de waarde van de laatste waarneming en veranderen pas bij de volgende (bijvoorbeeld een nieuwe locatie, de overgang naar 'Verouderd' of een wijziging van de beschikbaarheid). De hoofdtracker behoudt de `coarse_*`-attributen op dezelfde manier, en de tracker 'Laatste locatie' heeft ze niet meer. Zo lijkt een tracker zonder nieuwe locatie niet langer actueler dan een andere, bijvoorbeeld voor een persoon.\n\nGebruik voor de actuele waarden deze entiteiten:\n{replacement_sensors}\n\nDeze attributen worden verwijderd, uiterlijk met de eerste release van de integratie vanaf Home Assistant {breaks_version}."
+    },
+    "owner_key_version_login_required": {
+      "title": "Een tracker heeft een nieuwere eigenaarssleutel nodig",
+      "description": "Een tracker heeft versie {required_version} van de eigenaarssleutel nodig, maar Google levert versie {current_version} en de geheimenbundel bevat geen bruikbare sleutel voor deze versie. Versies in de bundel: {bundle_versions}.\n\nVoer de inlogtool opnieuw uit (Docker-inloghulp of `main.py`) en importeer het nieuwe `secrets.json`. Bewaart de tool nog een `secrets.json` van een eerdere aanmelding, verwijder dat bestand dan eerst of start de tool met `--reauth` (Docker-inloghulp: `GFMY_ARGS=--reauth`); anders gebruikt hij het bestand opnieuw en leest hij de sleutelkluis niet opnieuw. Andere trackers worden niet beïnvloed."
+    },
+    "owner_key_version_not_in_vault": {
+      "title": "Versie van de eigenaarssleutel ontbreekt in de kluis van het account",
+      "description": "Een tracker heeft versie {required_version} van de eigenaarssleutel nodig, maar Google levert versie {current_version} en de sleutelkluis van dit Google-account bevatte deze versie niet toen de inlogtool hem voor het laatst las. Versies in de bundel: {bundle_versions}.\n\nGoogle kan deze versie later aan de kluis toevoegen; alleen een aanmelding daarna kan hem ophalen. Om het opnieuw te proberen, voer je de inlogtool uit (Docker-inloghulp of `main.py`) en importeer je het nieuwe `secrets.json`. Bewaart de tool nog een `secrets.json` van een eerdere aanmelding, verwijder dat bestand dan eerst of start de tool met `--reauth` (Docker-inloghulp: `GFMY_ARGS=--reauth`); anders gebruikt hij het bestand opnieuw en leest hij de sleutelkluis niet opnieuw. Tot die tijd blijven de locaties van de tracker onbeschikbaar, tenzij Google versie {required_version} gaat leveren. Deze melding verdwijnt zodra de tracker weer ontsleuteld kan worden. Andere trackers worden niet beïnvloed."
+    },
+    "automatic_polling_default_off": {
+      "title": "Automatische locatie-polling staat nu uit voor trackers die je niet hebt ingeschakeld",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Automatische locatie-polling staat nu uit",
+            "description": "Sinds deze update vraagt de integratie een tracker alleen nog automatisch op als je de schakelaar *Automatische locatie-polling* ervan inschakelt. Trackers van dit account die niet meer automatisch worden opgevraagd: {count}. Deze melding betekent niet dat een locatie verouderd is of dat een tracker defect is; handmatig lokaliseren blijft werken. Om een tracker weer op te vragen, open je de apparaatpagina en schakel je de schakelaar in. Selecteer **Begrepen** om deze melding te sluiten.",
+            "submit": "Begrepen"
+          }
+        }
+      }
     }
   },
   "exceptions": {
@@ -882,19 +963,10 @@
       "message": "Stop Sound voor {device_id} kon niet worden voltooid. De logregel van deze poging noemt de reden; meestal is dat een verlopen aanmelding, een ontbrekend token, een server- of netwerkfout, of een snelheidslimiet."
     },
     "stop_sound_suppressed": {
-      "message": "Stop Sound voor {device_id} is niet verzonden. Home Assistant kan het apparaat op dit moment niet bereiken; probeer het zo meteen opnieuw."
+      "message": "Stop Sound voor {device_id} is niet verzonden. Home Assistant kan het apparaat op dit moment niet bereiken, of de integratie wordt afgesloten of Home Assistant stopt; probeer het zo meteen opnieuw."
     },
-    "stop_sound_uncorrelated": {
-      "message": "Stop Sound voor {device_id} is verzonden, maar kon niet aan het lopende belsignaal worden gekoppeld: het is elders gestart, of de sleutel die deze installatie heeft is te oud om voor in te staan. Google kan de stop mogelijk niet koppelen, dus het apparaat kan blijven afspelen. Druk op de knop op de tracker of wacht tot het belsignaal vanzelf stopt."
-    },
-    "stop_sound_no_cancel_key": {
-      "message": "Stop Sound voor {device_id} is verzonden, maar deze installatie heeft geen sleutel voor een belsignaal op dit apparaat. Het belsignaal is waarschijnlijk elders gestart, bijvoorbeeld in de app Find Hub, dus Google kan de stop mogelijk niet koppelen en het apparaat kan blijven afspelen. Stop het waar het gestart is, druk op de knop op de tracker of wacht tot het belsignaal vanzelf stopt."
-    },
-    "stop_sound_cancel_key_aged": {
-      "message": "Stop Sound voor {device_id} is verzonden met de sleutel van het laatste belsignaal dat deze installatie startte, maar die sleutel is ouder dan 30 minuten en kan niet instaan voor het huidige belsignaal, dus het apparaat kan blijven afspelen. Druk op de knop op de tracker of wacht tot het belsignaal vanzelf stopt."
-    },
-    "stop_sound_cancel_key_foreign": {
-      "message": "Stop Sound voor {device_id} is verzonden met de opgegeven request-UUID, maar die hoort bij geen enkel belsignaal dat deze installatie startte. Niets bewijst dat de stop bij het lopende belsignaal hoort, dus het apparaat kan blijven afspelen. Laat de request-UUID leeg om de eigen sleutel van deze installatie te gebruiken, druk op de knop op de tracker of wacht tot het belsignaal vanzelf stopt."
+    "stop_sound_unknown_outcome": {
+      "message": "De actie Geluid stoppen voor {device_id} eindigde met een onverwacht intern resultaat. Bekijk het logboek van Home Assistant voor details."
     },
     "missing_token_cache": {
       "message": "Tokencache ontbreekt. Geef de item-specifieke TokenCache op (bijvoorbeeld entry.runtime_data.token_cache)."
@@ -939,10 +1011,10 @@
       "message": "Er is een time-out opgetreden bij het locatieverzoek voor apparaat {device_id}."
     },
     "locate_not_accepted": {
-      "message": "In deze ronde is het locatieverzoek van geen enkel apparaat geaccepteerd ({not_accepted} niet geaccepteerd, {rejected} geweigerd)."
+      "message": "Van geen enkel apparaat is het laatste locatieverzoek geaccepteerd ({not_accepted} niet geaccepteerd, {rejected} geweigerd)."
     },
     "locate_all_rejected": {
-      "message": "De server heeft het locatieverzoek in deze ronde voor alle apparaten ({rejected}) geweigerd."
+      "message": "De server heeft het laatste locatieverzoek van alle apparaten ({rejected}) geweigerd."
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
@@ -958,6 +1030,9 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "poll_interval_not_whole_minutes": {
+      "message": "Het locatie-pollinginterval moet een geheel aantal minuten zijn; {value} is dat niet."
     }
   },
   "system_health": {

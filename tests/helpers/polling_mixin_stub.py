@@ -8,13 +8,16 @@ PR 1.A.3 (Phase 2, AP-B): exercise the simple polling mixin methods
 ``_apply_report_type_cooldown``, ``is_polling``,
 ``get_fcm_acquire_duration_seconds``, ``get_last_poll_duration_seconds``,
 ``_clear_fcm_deferral``, ``_nudge_fcm_supervisor``,
-``_get_predicted_poll_time``, ``_note_push_transport_problem``,
+``_get_predicted_poll_times``, ``_note_push_transport_problem``,
 ``force_poll_due``) without the full coordinator. ``_MixinBase`` is
 runtime-empty, so a minimal subclass seeds every attribute the mixin reads
 and pre-mocks cross-mixin methods (``_entry_id``, ``get_metric``,
 ``_get_duration``, ``async_set_updated_data``,
-``_reindex_poll_targets_from_device_registry``) to dodge the
-``NotImplementedError`` traps that come from ``_MixinBase``.
+``_reindex_poll_targets_from_device_registry``, and what the prediction
+reads to skip a tracker, ``_get_ignored_set`` and
+``is_automatic_polling_enabled``) to dodge the ``NotImplementedError`` traps
+that come from ``_MixinBase``. Every tracker of the stub is turned on, so the
+prediction sees each history it is given.
 
 The complex async methods (``_async_update_data``,
 ``_async_start_poll_cycle``, ``_handle_dr_event``,
@@ -117,6 +120,9 @@ class PollingStub(PollingOperations):
         self._get_duration = MagicMock(return_value=None)
         self.async_set_updated_data = MagicMock(return_value=None)
         self._reindex_poll_targets_from_device_registry = MagicMock(return_value=None)
+        # Owned by the main coordinator; read by ``_get_predicted_poll_times``.
+        self._get_ignored_set = MagicMock(return_value=set())
+        self.is_automatic_polling_enabled = MagicMock(return_value=True)
 
 
 __all__ = ["PollingStub", "make_hass_stub"]

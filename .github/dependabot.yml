@@ -33,6 +33,29 @@ updates:
       - dependency-name: "python-semantic-release"
         versions: ["10.6.2"]
     groups:
+      # ruff, codespell and bandit are also pinned as a pre-commit hook rev and
+      # in script/local_verify.py, so their update needs a manual follow-up
+      # (AGENTS.md, "Configuration alignment") and gets a PR of its own.
+      # Dependabot puts a dependency into the first group that matches, so this
+      # group must stay above python-minor and must not set update-types,
+      # applies-to or dependency-type; the precommit contract test
+      # checks the group, its position and its keys.
+      pre-commit-tools:
+        patterns:
+          - "ruff"
+          - "codespell"
+          - "bandit"
+      # homeassistant and the pytest plugin are also pinned in
+      # custom_components/googlefindmy/constraints-test-stubs.txt, which
+      # tests/test_stub_constraints_contract.py keeps equal to poetry.lock, so
+      # their update needs a manual follow-up and gets a PR of its own. The
+      # group deliberately sets no update-types: Dependabot counts the yearly
+      # step of the calendar version (2026.x to 2027.1) as a major update, and
+      # that step must arrive here too. Keep it above python-minor.
+      ha-test-stack:
+        patterns:
+          - "homeassistant"
+          - "pytest-homeassistant-custom-component"
       # Group minor/patch updates together
       python-minor:
         patterns:

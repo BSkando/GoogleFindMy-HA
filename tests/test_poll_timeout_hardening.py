@@ -51,6 +51,10 @@ from custom_components.googlefindmy.coordinator.polling import (
 )
 from tests.helpers import drain_loop
 
+# These tests examine what an automatic location request does, so every
+# tracker in them is turned on; without a stored choice none would be polled.
+pytestmark = pytest.mark.usefixtures("automatic_polling_on")
+
 _POLLING_LOGGER = "custom_components.googlefindmy.coordinator.polling"
 
 
@@ -82,6 +86,7 @@ class _DummyHass:
     def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
         self.bus = _DummyBus()
+        self.data: dict[str, object] = {}
 
     def async_create_task(self, coro, *, name: str | None = None):  # noqa: D401
         return self.loop.create_task(coro, name=name)

@@ -5,6 +5,7 @@
     }
   },
   "config": {
+    "flow_title": "{email}",
     "step": {
       "user": {
         "title": "Autenticazione Google Find My Device",
@@ -46,15 +47,18 @@
       },
       "device_selection": {
         "title": "Impostazioni di interrogazione",
-        "description": "I nuovi dispositivi rilevati appaiono disattivati e possono essere attivati nelle impostazioni del dispositivo. Configura qui i parametri generali di polling:\n• Intervallo di polling posizione: frequenza di avvio di un nuovo ciclo (60–3600 secondi)\n• Ritardo tra interrogazioni dei dispositivi: intervallo tra le richieste per ciascun dispositivo all’interno di un ciclo (1–60 secondi)\n\nFiltro Google Home: attivo per impostazione predefinita con le parole chiave nest/google/home/mini/hub/display/chromecast/speaker. Sostituisce le coordinate della zona Home per i rilevamenti Google/Nest/Chromecast e ignora le segnalazioni ripetute di \"home\" per 15 minuti. Regola qui le parole chiave se i tuoi dispositivi usano altri nomi.",
+        "description": "I nuovi dispositivi rilevati appaiono disattivati e possono essere attivati nelle impostazioni del dispositivo. Configura qui i parametri generali di polling:\n• Intervallo di polling predefinito: vale per ogni tracker senza un intervallo proprio (5–1440 minuti)\n• Ritardo tra interrogazioni dei dispositivi: intervallo tra le richieste per ciascun dispositivo all’interno di un ciclo (1–60 secondi)\n\nFiltro Google Home: attivo per impostazione predefinita con le parole chiave nest/google/home/mini/hub/display/chromecast/speaker. Sostituisce le coordinate della zona Home per i rilevamenti Google/Nest/Chromecast e ignora le segnalazioni ripetute di \"home\" per 15 minuti. Regola qui le parole chiave se i tuoi dispositivi usano altri nomi.",
         "data": {
-          "location_poll_interval": "Intervallo di polling posizione (s)",
+          "location_poll_interval": "Intervallo di polling predefinito per i tracker (min)",
           "device_poll_delay": "Ritardo tra interrogazioni dei dispositivi (s)",
           "google_home_filter_enabled": "Filtra dispositivi Google Home",
           "google_home_filter_keywords": "Parole chiave del filtro (separate da virgole)",
           "enable_stats_entities": "Crea entità statistiche",
           "map_view_token_expiration": "Abilita scadenza dei token della vista mappa",
           "map_view_enabled": "Abilita la vista mappa"
+        },
+        "data_description": {
+          "location_poll_interval": "Vale per ogni tracker senza un intervallo proprio; nella pagina del dispositivo puoi impostare un valore proprio per ciascun tracker con «Intervallo di polling della posizione». Il valore minimo è 5 minuti: lontano dal tuo telefono, una richiesta più frequente porta raramente qualcosa di nuovo, perché Google limita i rapporti dei dispositivi di ricerca per un tracker a uno ogni 5 o 10 minuti. I rapporti dei telefoni di altre persone (la rete di ricerca) arrivano quasi solo come risposta a una richiesta; un intervallo lungo li ritarda fino alla richiesta successiva. Nessun intervallo è più breve di quello impostato; ogni richiesta può ritardare del tempo che questo account impiega per i tracker in scadenza prima di essa: fino a 65 s per tracker per la risposta di Google (circa 30 s se non c’è nessun dispositivo di ricerca nelle vicinanze) più il ritardo tra i dispositivi. Un aggiornamento della posizione nel frattempo (push o localizzazione manuale) fa ripartire l’intervallo. Il pulsante «Localizza ora» è disattivato solo mentre è in corso una richiesta di posizione per questo tracker, fino a 5 minuti dopo che la sua ultima richiesta ha raggiunto Google e finché il tracker è considerato assente. Se l’account non riesce a gestire tutti i suoi tracker, gli intervalli si allungano; l’attributo «Ultimo intervallo automatico» mostra il valore misurato."
         }
       },
       "select_hub_for_visibility": {
@@ -100,6 +104,7 @@
       "already_configured": "Google Find My Device è già configurato.",
       "credentials_updated": "Le credenziali salvate per questo account sono state sostituite con quelle trovate.",
       "credentials_kept": "Le credenziali salvate sono state mantenute. Non è stato modificato nulla.",
+      "bundle_older_than_imported": "Questi dati di accesso non sono più recenti di quelli già importati. Non è stato modificato nulla.",
       "cannot_connect": "Impossibile connettersi a Google Find My Device.",
       "dependency_not_ready": "Le dipendenze di Google Find My Device non sono installate. Installa i requisiti e riprova.",
       "invalid_discovery_info": "Il payload di rilevamento non è valido. Controlla le credenziali e riprova.",
@@ -112,7 +117,10 @@
     },
     "progress": {
       "discovery_secrets_new": "Auth/secrets.json rilevato per {email}",
-      "discovery_secrets_update": "Nuove credenziali rilevate per {email}"
+      "discovery_secrets_update": "Nuove credenziali rilevate per {email}",
+      "automatic_polling_notice_title": "Polling automatico della posizione attivato per {device}",
+      "automatic_polling_notice_phone": "Tramite l’account Google collegato, questo telefono può essere trovato solo localizzandolo di nuovo. Ogni volta il telefono stesso mostra un messaggio che indica che è stato trovato, sia durante il polling automatico sia con \"Localizza ora\". Finché il polling automatico della posizione è attivo, questo messaggio comparirà quindi regolarmente sul telefono. Se non lo vuoi, disattivalo di nuovo; \"Localizza ora\" resta disponibile.",
+      "automatic_polling_notice_tracker": "I tracker servono a ritrovare oggetti smarriti, non a seguire le persone di nascosto. Google e Apple proteggono da questo con gli avvisi sui tracker sconosciuti: se un tracker si sposta per un po’ con un’altra persona senza il suo proprietario, il telefono di quella persona la avvisa e il tracker può riprodurre un suono. Per proteggere dagli abusi, Google valuta, tra le altre cose, quando richiedi la posizione dei tuoi oggetti. Non è noto se un polling automatico frequente faccia scattare un avviso di questo tipo; non si può escludere, anche se l’oggetto non è smarrito. Richiedi la posizione solo con la frequenza di cui hai davvero bisogno e localizza solo i tuoi oggetti. Puoi disattivare di nuovo il polling automatico della posizione in qualsiasi momento."
     }
   },
   "config_subentries": {
@@ -267,15 +275,16 @@
       },
       "settings": {
         "title": "Opzioni",
-        "description": "Regola le impostazioni di localizzazione:\n• Intervallo di polling della posizione: Frequenza di polling delle posizioni (60–3600 secondi)\n• Ritardo di polling dei dispositivi: Ritardo tra i polling dei dispositivi (1–60 secondi)\n• Soglia di obsolescenza: Dopo questo tempo senza aggiornamenti, lo stato del tracker diventa sconosciuto\n\nFiltro Google Home:\n• Attiva per associare i rilevamenti dei dispositivi Google Home alla zona Casa\n• Le parole chiave supportano la corrispondenza parziale (separate da virgola)\n• Esempio: \"nest\" corrisponde a \"Kitchen Nest Mini\"",
+        "description": "Regola le impostazioni di localizzazione:\n• Intervallo di polling predefinito: Vale per ogni tracker senza un intervallo proprio (5–1440 minuti)\n• Ritardo di polling dei dispositivi: Ritardo tra i polling dei dispositivi (1–60 secondi)\n• Soglia di obsolescenza: Dopo questo tempo senza aggiornamenti, lo stato del tracker diventa sconosciuto\n\nFiltro Google Home:\n• Attiva per associare i rilevamenti dei dispositivi Google Home alla zona Casa\n• Le parole chiave supportano la corrispondenza parziale (separate da virgola)\n• Esempio: \"nest\" corrisponde a \"Kitchen Nest Mini\"",
         "data": {
-          "location_poll_interval": "Intervallo di polling posizione (s)",
+          "location_poll_interval": "Intervallo di polling predefinito per i tracker (min)",
           "device_poll_delay": "Ritardo tra interrogazioni dei dispositivi (s)",
           "stale_threshold": "Soglia di obsolescenza (s)",
           "show_location_age": "Mostra attributo età della posizione",
           "speed_gate_enabled": "Rifiuta salti di posizione impossibili",
           "roundtrip_confirm_enabled": "Recupera i viaggi di ritorno legittimi",
           "accuracy_gate_enabled": "Scarta una posizione imprecisa che sostituirebbe una migliore",
+          "outlier_hold_enabled": "Trattieni una singola segnalazione imprecisa che farebbe uscire da una zona",
           "google_home_filter_enabled": "Filtra dispositivi Google Home",
           "google_home_filter_keywords": "Parole chiave del filtro (separate da virgole)",
           "enable_stats_entities": "Crea entità statistiche",
@@ -291,11 +300,13 @@
           "speed_gate_enabled": "Se abilitato (impostazione predefinita), una posizione che richiederebbe una velocità fisicamente impossibile (ad esempio una segnalazione crowdsourced che colloca il tracker a centinaia di km di distanza in pochi secondi) viene rifiutata invece di teletrasportare il tracker. Le segnalazioni GPS del proprio dispositivo passano sempre. Disabilitalo solo se vengono scartati movimenti rapidi legittimi.",
           "roundtrip_confirm_enabled": "Se abilitato (impostazione predefinita), una posizione della comunità che il controllo di velocità rifiuterebbe come teletrasporto viene invece accettata se si colloca di nuovo vicino alla posizione immediatamente precedente a un salto lungo accettato in precedenza, entro circa 15 minuti. Questo recupera un legittimo viaggio di ritorno invece di lasciare il tracker bloccato nella posizione lontana. Si applica solo dove il controllo di velocità rifiuterebbe altrimenti. Disabilitalo se vedi il tracker oscillare tra due luoghi.",
           "accuracy_gate_enabled": "Quando è attivo (impostazione predefinita), una posizione in arrivo viene scartata se si trova chiaramente al di fuori del cerchio di incertezza della posizione in cache, se è almeno quattro volte meno precisa di essa, ha un'imprecisione di almeno 200 m e quella posizione in cache è al tempo stesso affidabile e recente. Non viene mai scartato nulla senza un'alternativa migliore: una posizione imprecisa viene sempre accettata all'avvio a freddo, oppure quando la posizione in cache non è affidabile o è obsoleta. In questo modo una segnalazione ampia della rete non sposta il tracker e, poiché Home Assistant usa il raggio di precisione come tolleranza della zona, non lo segnala erroneamente come a casa. Disattivalo solo se sospetti che sia questo controllo a causare un problema. Il sensore 'Posizione imprecisa scartata' del dispositivo mostra la posizione scartata finché non viene accettata una posizione altrettanto recente o più recente, la posizione scartata supera la soglia di obsolescenza o l'integrazione viene ricaricata (come al riavvio di Home Assistant); per il resto del tempo il sensore mostra sconosciuto, ed è normale.",
+          "outlier_hold_enabled": "Quando è attivo (impostazione predefinita), una singola segnalazione proveniente dalla rete viene trattenuta invece di essere mostrata se è più imprecisa di 75 m, almeno quattro volte meno precisa della posizione attuale, non più lontana di dieci volte la propria imprecisione e farebbe uscire il tracker dalla zona in cui si trova. La segnalazione successiva decide: se si trova anch'essa fuori da quella zona, viene mostrata e quella trattenuta viene scartata; se è di nuovo nella zona, quella trattenuta viene scartata. Se entro 30 minuti non arriva nessuna segnalazione, quella trattenuta viene mostrata e il sensore 'Stato di trattenimento' del dispositivo la segnala come non confermata fino alla segnalazione successiva. Le segnalazioni del dispositivo stesso non vengono mai trattenute e l'opzione 'Scarta una posizione imprecisa che sostituirebbe una migliore' non è interessata. Se modifichi un'impostazione, anche disattivando questa opzione, una segnalazione trattenuta viene scartata.",
           "delete_caches_on_remove": "Elimina i token memorizzati in cache e i metadati dei dispositivi quando questa voce viene rimossa.",
           "map_view_token_expiration": "Se abilitato, i token della vista mappa scadono dopo 1 settimana. Se disabilitato (predefinito), non scadono.",
           "map_view_enabled": "Abilitata per impostazione predefinita. Se disabilitata, le richieste alla vista mappa vengono rifiutate come con un token non valido e i link dei dispositivi vengono cancellati. Non ruota i link esistenti; se un link potrebbe essere trapelato, usare 'Abilita scadenza dei token della vista mappa' (fino a due settimane se già abilitata).",
           "contributor_mode": "Scegli come il dispositivo contribuisce alla rete di Google (per impostazione predefinita Tutte le aree per un contributo collaborativo oppure solo Aree ad alto traffico).",
-          "secrets_extra_watch_paths": "Facoltativo. Percorsi assoluti aggiuntivi ai file secrets.json che l'integrazione deve monitorare per l'importazione automatica, uno per riga. Lascia vuoto per monitorare solo le posizioni predefinite."
+          "secrets_extra_watch_paths": "Facoltativo. Percorsi assoluti aggiuntivi ai file secrets.json che l'integrazione deve monitorare per l'importazione automatica, uno per riga. Lascia vuoto per monitorare solo le posizioni predefinite.",
+          "location_poll_interval": "Vale per ogni tracker senza un intervallo proprio; nella pagina del dispositivo puoi impostare un valore proprio per ciascun tracker con «Intervallo di polling della posizione». Il valore minimo è 5 minuti: lontano dal tuo telefono, una richiesta più frequente porta raramente qualcosa di nuovo, perché Google limita i rapporti dei dispositivi di ricerca per un tracker a uno ogni 5 o 10 minuti. I rapporti dei telefoni di altre persone (la rete di ricerca) arrivano quasi solo come risposta a una richiesta; un intervallo lungo li ritarda fino alla richiesta successiva. Nessun intervallo è più breve di quello impostato; ogni richiesta può ritardare del tempo che questo account impiega per i tracker in scadenza prima di essa: fino a 65 s per tracker per la risposta di Google (circa 30 s se non c’è nessun dispositivo di ricerca nelle vicinanze) più il ritardo tra i dispositivi. Un aggiornamento della posizione nel frattempo (push o localizzazione manuale) fa ripartire l’intervallo. Il pulsante «Localizza ora» è disattivato solo mentre è in corso una richiesta di posizione per questo tracker, fino a 5 minuti dopo che la sua ultima richiesta ha raggiunto Google e finché il tracker è considerato assente. Se l’account non riesce a gestire tutti i suoi tracker, gli intervalli si allungano; l’attributo «Ultimo intervallo automatico» mostra il valore misurato."
         }
       },
       "visibility": {
@@ -390,6 +401,10 @@
         "device_id": {
           "name": "Dispositivo",
           "description": "Seleziona un dispositivo Google Find My (oppure passa un ID canonico tramite Strumenti per sviluppatori)."
+        },
+        "request_uuid": {
+          "name": "UUID della richiesta (deprecato)",
+          "description": "Deprecato e ignorato. Ogni arresto porta un nuovo UUID della richiesta, come sul sito web Find Hub di Google."
         }
       }
     },
@@ -688,6 +703,12 @@
       "ble_battery": {
         "name": "Batteria BLE"
       },
+      "phone_battery": {
+        "name": "Batteria"
+      },
+      "phone_wifi_ssid": {
+        "name": "Rete Wi-Fi"
+      },
       "plus_code": {
         "name": "Plus Code",
         "state_attributes": {
@@ -716,6 +737,14 @@
           "coarse_accuracy": {
             "name": "Precisione della posizione imprecisa (m)"
           }
+        }
+      },
+      "outlier_hold": {
+        "name": "Stato di trattenimento",
+        "state": {
+          "none": "Nessuna",
+          "held": "Trattenuta",
+          "unconfirmed": "Non confermata"
         }
       },
       "last_seen": {
@@ -771,7 +800,8 @@
           "ok": "OK",
           "shared_key_invalid": "Non valida (riautenticazione necessaria)",
           "shared_key_missing": "Mancante (bundle incompleto)",
-          "tracker_key_outdated": "Chiave del tracker obsoleta"
+          "tracker_key_outdated": "Chiave del tracker obsoleta",
+          "owner_key_version_unavailable": "Versione della chiave del proprietario non disponibile"
         }
       },
       "stat_background_updates": {
@@ -794,6 +824,37 @@
       },
       "stat_fused_updates": {
         "name": "Aggiornamenti di posizione fusi"
+      }
+    },
+    "number": {
+      "location_poll_interval": {
+        "name": "Intervallo di polling della posizione",
+        "state_attributes": {
+          "next_automatic_poll": {
+            "name": "Prossimo polling automatico"
+          },
+          "last_automatic_interval_s": {
+            "name": "Ultimo intervallo automatico"
+          }
+        }
+      }
+    },
+    "switch": {
+      "automatic_location_polling": {
+        "name": "Polling automatico della posizione"
+      }
+    },
+    "event": {
+      "ring": {
+        "name": "Squillo",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring_start_confirmed": "Inizio dello squillo confermato",
+              "stop_reached_tracker": "Arresto ricevuto dal tracker"
+            }
+          }
+        }
       }
     }
   },
@@ -851,6 +912,26 @@
     "tracker_attributes_frozen_no_automations": {
       "title": "Gli attributi del tracciatore mantengono ora il valore dell'ultima osservazione",
       "description": "I tracciatori dei dispositivi di **{entry_title}** non aggiornano più gli attributi `location_age` e `location_status` tra due osservazioni: mantengono il valore dell'ultima osservazione e cambiano solo con la successiva (ad esempio una nuova posizione, il passaggio a 'Obsoleta' o un cambio di disponibilità). Il tracciatore principale mantiene allo stesso modo gli attributi `coarse_*`, e il tracciatore 'Ultima posizione' non li ha più. Così un tracciatore senza una nuova posizione non sembra più aggiornato di un altro, ad esempio per una persona.\n\nPer i valori attuali, usa queste entità:\n{replacement_sensors}\n\nQuesti attributi verranno rimossi, al più tardi con la prima versione dell'integrazione a partire da Home Assistant {breaks_version}."
+    },
+    "owner_key_version_login_required": {
+      "title": "Un tracker richiede una chiave del proprietario più recente",
+      "description": "Un tracker richiede la versione {required_version} della chiave del proprietario, ma Google fornisce la versione {current_version} e il bundle dei segreti non contiene una chiave utilizzabile per questa versione. Versioni nel bundle: {bundle_versions}.\n\nEsegui di nuovo lo strumento di accesso (assistente di accesso Docker o `main.py`) e importa il nuovo `secrets.json`. Se lo strumento conserva ancora un `secrets.json` di un accesso precedente, elimina prima quel file oppure avvia lo strumento con `--reauth` (assistente di accesso Docker: `GFMY_ARGS=--reauth`); altrimenti riutilizza il file e non rilegge l'archivio delle chiavi. Gli altri tracker non sono interessati."
+    },
+    "owner_key_version_not_in_vault": {
+      "title": "Versione della chiave del proprietario assente dall'archivio dell'account",
+      "description": "Un tracker richiede la versione {required_version} della chiave del proprietario, ma Google fornisce la versione {current_version} e l'archivio delle chiavi di questo account Google non conteneva questa versione quando lo strumento di accesso lo ha letto l'ultima volta. Versioni nel bundle: {bundle_versions}.\n\nGoogle potrebbe aggiungere questa versione all'archivio in seguito; solo un accesso successivo potrà recuperarla. Per riprovare, esegui lo strumento di accesso (assistente di accesso Docker o `main.py`) e importa il nuovo `secrets.json`. Se lo strumento conserva ancora un `secrets.json` di un accesso precedente, elimina prima quel file oppure avvia lo strumento con `--reauth` (assistente di accesso Docker: `GFMY_ARGS=--reauth`); altrimenti riutilizza il file e non rilegge l'archivio delle chiavi. Fino ad allora le posizioni del tracker restano non disponibili, a meno che Google non inizi a fornire la versione {required_version}. Questa segnalazione scompare non appena il tracker può essere di nuovo decifrato. Gli altri tracker non sono interessati."
+    },
+    "automatic_polling_default_off": {
+      "title": "Il polling automatico della posizione ora è disattivato per i tracker che non hai attivato",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Il polling automatico della posizione ora è disattivato",
+            "description": "Da questo aggiornamento, l'integrazione interroga automaticamente un tracker solo se attivi il suo interruttore *Polling automatico della posizione*. Tracker di questo account che non vengono più interrogati automaticamente: {count}. Questo avviso non significa che una posizione sia obsoleta o che un tracker sia guasto; la localizzazione manuale continua a funzionare. Per interrogare di nuovo un tracker, apri la sua pagina del dispositivo e attiva l'interruttore. Seleziona **Ho capito** per chiudere questo avviso.",
+            "submit": "Ho capito"
+          }
+        }
+      }
     }
   },
   "exceptions": {
@@ -882,19 +963,10 @@
       "message": "Non è stato possibile completare Stop Sound per {device_id}. La voce di log di questo tentativo ne indica il motivo; di solito è un accesso scaduto, un token mancante, un errore del server o di rete, oppure un limite di frequenza."
     },
     "stop_sound_suppressed": {
-      "message": "Stop Sound per {device_id} non è stato inviato. Home Assistant al momento non riesce a raggiungere il dispositivo; riprova tra un istante."
+      "message": "Stop Sound per {device_id} non è stato inviato. Home Assistant al momento non riesce a raggiungere il dispositivo, oppure l'integrazione viene arrestata o Home Assistant si sta spegnendo; riprova tra un istante."
     },
-    "stop_sound_uncorrelated": {
-      "message": "Stop Sound per {device_id} è stato inviato, ma non è stato possibile associarlo alla suoneria in corso: è stata avviata altrove, oppure la chiave di cui dispone questa istanza è troppo vecchia per garantirla. Google potrebbe non riuscire ad associare l'arresto alla suoneria, quindi il dispositivo potrebbe continuare a suonare. Premi il pulsante sul tracker o attendi che la suoneria termini."
-    },
-    "stop_sound_no_cancel_key": {
-      "message": "Stop Sound per {device_id} è stato inviato, ma questa istanza non ha alcuna chiave per una suoneria su questo dispositivo. Probabilmente la suoneria è stata avviata altrove, ad esempio nell'app Find Hub, quindi Google potrebbe non riuscire ad associare l'arresto e il dispositivo potrebbe continuare a suonare. Fermala dove è stata avviata, premi il pulsante sul tracker o attendi che la suoneria termini."
-    },
-    "stop_sound_cancel_key_aged": {
-      "message": "Stop Sound per {device_id} è stato inviato con la chiave dell'ultima suoneria avviata da questa istanza, ma la chiave ha più di 30 minuti e non può garantire la suoneria attuale, quindi il dispositivo potrebbe continuare a suonare. Premi il pulsante sul tracker o attendi che la suoneria termini."
-    },
-    "stop_sound_cancel_key_foreign": {
-      "message": "Stop Sound per {device_id} è stato inviato con il request UUID indicato, ma non appartiene a nessuna suoneria avviata da questa istanza, quindi nulla garantisce che l'arresto corrisponda alla suoneria in corso e il dispositivo potrebbe continuare a suonare. Lascia vuoto il request UUID per usare la chiave di questa istanza, premi il pulsante sul tracker o attendi che la suoneria termini."
+    "stop_sound_unknown_outcome": {
+      "message": "L'azione Interrompi suono per {device_id} si è conclusa con un risultato interno imprevisto. Controlla il log di Home Assistant per i dettagli."
     },
     "missing_token_cache": {
       "message": "Cache del token mancante. Fornisci il TokenCache specifico della voce (ad esempio entry.runtime_data.token_cache)."
@@ -939,10 +1011,10 @@
       "message": "La richiesta di localizzazione per il dispositivo {device_id} è scaduta."
     },
     "locate_not_accepted": {
-      "message": "In questo ciclo non è stata accettata la richiesta di localizzazione di alcun dispositivo ({not_accepted} non accettate, {rejected} rifiutate)."
+      "message": "L'ultima richiesta di localizzazione non è stata accettata per alcun dispositivo ({not_accepted} non accettate, {rejected} rifiutate)."
     },
     "locate_all_rejected": {
-      "message": "Il server ha rifiutato la richiesta di localizzazione per tutti i dispositivi ({rejected}) in questo ciclo."
+      "message": "Il server ha rifiutato l'ultima richiesta di localizzazione di tutti i dispositivi ({rejected})."
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
@@ -958,6 +1030,9 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "poll_interval_not_whole_minutes": {
+      "message": "L’intervallo di polling della posizione deve essere un numero intero di minuti; {value} non lo è."
     }
   },
   "system_health": {

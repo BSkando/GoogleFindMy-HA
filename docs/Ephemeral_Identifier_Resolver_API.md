@@ -49,7 +49,7 @@ The **EID Resolver API** exposes this knowledge to other integrations so that, g
 * The owning **config entry** (`config_entry_id`).
 * The device’s **canonical integration ID** (`canonical_id`).
 
-The resolver precomputes EIDs for sliding windows around the current rotation (past, present, and future) to absorb rotation jitter and clock drift, then stores them in an in-memory lookup table. Resolution is a constant-time map lookup and never performs cryptographic work on the hot path.
+The resolver precomputes EIDs for sliding windows around the current rotation (past, present, and future) to absorb rotation jitter and clock drift, then stores them in an in-memory lookup table. DIY microcontroller trackers (`is_mcu_tracker`) additionally get one fixed window at counter 0 (`mcu_static`), because their firmware advertises a constant EID. Resolution is a constant-time map lookup and never performs cryptographic work on the hot path.
 
 ---
 
@@ -102,6 +102,8 @@ The returned `EIDMatch` carries:
 * `canonical_id` — Stable device identifier within the integration.
 * `time_offset` — Seconds between the rotation timestamp used for the match and the current wall time (negative for past windows, positive for future/precomputed windows).
 * `is_reversed` — `True` when the advertisement used reversed byte order; the resolver stores both forward and reversed variants.
+* `component` — The FMDN component series the EID belongs to, `None` for the EIK series.
+* `static_eid` — `True` when the hit came from the fixed counter-0 window of a DIY microcontroller tracker (`mcu_static` in the lookup metadata's `timestamp_bases`). Neither its EID nor its BLE MAC rotates, so a caller that logs either must withhold the EID and mask the MAC (root `AGENTS.md`, section 5, "Static EIDs are not class (a)"). Set on the returned match only; defaults to `False`.
 
 ### Example usage inside another integration (Bermuda)
 
@@ -171,7 +173,7 @@ if resolver:
 | `battery_pct` | `int \| None` | Mapped percentage: 100, 25, 5, or None (unsupported) |
 | `uwt_mode` | `bool` | `True` if Unwanted Tracking protection is active |
 | `decoded_flags` | `int` | Fully decoded flags byte (after XOR) |
-| `observed_at_wall` | `float` | Wall-clock time of the BLE observation, i.e. of the advertisement (`observed_at` passed to `resolve_eid`), not of its processing; on a history replay this is the original sighting |
+| `observed_at_wall` | `float` | Wall-clock time of the BLE observation: of the advertisement when the caller passes `observed_at` to `resolve_eid` (on a history replay this is the original sighting), otherwise of the call; Bermuda passes no `observed_at`, so there it is the processing time |
 | `observed_at_monotonic` | `float` | The same observation on the `time.monotonic()` clock; the ordering key by which the writer keeps the newest sighting (default `-inf` for states built elsewhere) |
 
 ### Identity model — which ID to use
@@ -363,6 +365,7 @@ Callers of `resolve_eid` do **not** need to distinguish between wrapped and raw 
 To tolerate real-world behavior (rotation jitter, clock drift, DST shifts, and timebase differences between devices that track Unix time vs. “seconds since provisioning”), the resolver:
 
 * Precomputes **previous, current, and future** rotation windows around each anchor (Unix, `pair_date`, `secrets_creation_date`).
+* Adds one fixed counter-0 window (`mcu_static`) for DIY microcontroller trackers, whose firmware advertises a constant EID; it is not an anchor and does not move with the clock.
 * Expands the window count based on device age (drift), timezone offsets, and configurable safety nets.
 * Caches both forward and reversed advertisements for each variant.
 

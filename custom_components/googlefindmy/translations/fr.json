@@ -5,6 +5,7 @@
     }
   },
   "config": {
+    "flow_title": "{email}",
     "step": {
       "user": {
         "title": "Authentification Google Find My Device",
@@ -46,15 +47,18 @@
       },
       "device_selection": {
         "title": "Paramètres d’interrogation",
-        "description": "Les nouveaux appareils détectés apparaissent désactivés et peuvent être activés dans les paramètres de l’appareil. Configurez ici les paramètres généraux d’interrogation :\n• Intervalle d’interrogation de position : fréquence de démarrage d’un nouveau cycle (60–3600 secondes)\n• Délai entre les interrogations d’appareil : intervalle entre les requêtes pour chaque appareil au sein d’un cycle (1–60 secondes)\n\nFiltre Google Home : activé par défaut avec les mots-clés nest/google/home/mini/hub/display/chromecast/speaker. Remplace les coordonnées de la zone Home pour les détections Google/Nest/Chromecast et ignore les rapports \"home\" répétés pendant 15 minutes. Ajustez ici les mots-clés si vos appareils utilisent d’autres noms.",
+        "description": "Les nouveaux appareils détectés apparaissent désactivés et peuvent être activés dans les paramètres de l’appareil. Configurez ici les paramètres généraux d’interrogation :\n• Intervalle d’interrogation par défaut : s’applique à chaque traceur sans intervalle propre (5–1440 minutes)\n• Délai entre les interrogations d’appareil : intervalle entre les requêtes pour chaque appareil au sein d’un cycle (1–60 secondes)\n\nFiltre Google Home : activé par défaut avec les mots-clés nest/google/home/mini/hub/display/chromecast/speaker. Remplace les coordonnées de la zone Home pour les détections Google/Nest/Chromecast et ignore les rapports \"home\" répétés pendant 15 minutes. Ajustez ici les mots-clés si vos appareils utilisent d’autres noms.",
         "data": {
-          "location_poll_interval": "Intervalle d’interrogation de position (s)",
+          "location_poll_interval": "Intervalle d’interrogation par défaut des traceurs (min)",
           "device_poll_delay": "Délai entre les interrogations d’appareil (s)",
           "google_home_filter_enabled": "Filtrer les appareils Google Home",
           "google_home_filter_keywords": "Mots-clés du filtre (séparés par des virgules)",
           "enable_stats_entities": "Créer des entités de statistiques",
           "map_view_token_expiration": "Activer l’expiration du jeton de la vue carte",
           "map_view_enabled": "Activer la vue carte"
+        },
+        "data_description": {
+          "location_poll_interval": "S’applique à chaque traceur sans intervalle propre ; sur la page de l’appareil, vous pouvez définir une valeur propre pour chaque traceur avec « Intervalle d’interrogation de position ». La valeur minimale est de 5 minutes : loin de votre propre téléphone, une interrogation plus fréquente apporte rarement du nouveau, car Google limite les rapports des appareils détecteurs pour un traceur à un toutes les 5 ou 10 minutes. Les rapports des téléphones d’autres personnes (le réseau de localisation) n’arrivent presque qu’en réponse à une interrogation ; un intervalle long les retarde jusqu’à la suivante. Aucun intervalle n’est plus court que la valeur définie ; chaque interrogation peut être retardée du temps dont ce compte a besoin pour les traceurs à interroger avant elle : jusqu’à 65 s par traceur pour la réponse de Google (environ 30 s si aucun appareil détecteur n’est à proximité) plus le délai entre les appareils. Une mise à jour de position entre-temps (push ou localisation manuelle) relance l’intervalle. Le bouton « Localiser maintenant » n’est grisé que pendant qu’une demande de localisation est en cours pour ce traceur, jusqu’à 5 minutes après que sa dernière demande a atteint Google, et tant que le traceur est considéré comme absent. Si le compte ne peut pas traiter tous ses traceurs, les intervalles s’allongent ; l’attribut « Dernier intervalle automatique » indique la valeur mesurée."
         }
       },
       "select_hub_for_visibility": {
@@ -100,6 +104,7 @@
       "already_configured": "Google Find My Device est déjà configuré.",
       "credentials_updated": "Les identifiants enregistrés pour ce compte ont été remplacés par ceux qui ont été trouvés.",
       "credentials_kept": "Les identifiants enregistrés ont été conservés. Rien n'a été modifié.",
+      "bundle_older_than_imported": "Ces données de connexion ne sont pas plus récentes que celles déjà importées. Rien n'a été modifié.",
       "cannot_connect": "Échec de la connexion à Google Find My Device.",
       "dependency_not_ready": "Les dépendances de Google Find My Device ne sont pas installées. Installez les dépendances requises puis réessayez.",
       "invalid_discovery_info": "La charge de découverte est invalide. Vérifiez les identifiants et réessayez.",
@@ -112,7 +117,10 @@
     },
     "progress": {
       "discovery_secrets_new": "Fichier Auth/secrets.json détecté pour {email}",
-      "discovery_secrets_update": "Nouvelles informations d'identification détectées pour {email}"
+      "discovery_secrets_update": "Nouvelles informations d'identification détectées pour {email}",
+      "automatic_polling_notice_title": "Interrogation automatique de position activée pour {device}",
+      "automatic_polling_notice_phone": "Via le compte Google associé, ce téléphone ne peut être trouvé qu’en le localisant à nouveau. À chaque fois, le téléphone lui-même affiche un message indiquant qu’il a été trouvé, lors des interrogations automatiques comme avec « Localiser maintenant ». Tant que l’interrogation automatique de position est activée, ce message apparaîtra donc régulièrement sur le téléphone. Si vous ne le souhaitez pas, désactivez-la ; « Localiser maintenant » reste disponible.",
+      "automatic_polling_notice_tracker": "Les traceurs servent à retrouver des objets perdus, et non à suivre des personnes à leur insu. Google et Apple protègent contre cela avec des alertes de traceurs inconnus : si un traceur se déplace un certain temps avec une autre personne sans son propriétaire, le téléphone de cette personne l’avertit, et le traceur peut émettre un son. Pour lutter contre les abus, Google analyse entre autres le moment où vous demandez la position de vos objets. On ne sait pas si des interrogations automatiques fréquentes déclenchent une telle alerte ; on ne peut pas l’exclure, même si l’objet n’est pas perdu. N’interrogez la position que lorsque vous en avez réellement besoin et ne localisez que vos propres objets. Vous pouvez désactiver l’interrogation automatique de position à tout moment."
     }
   },
   "config_subentries": {
@@ -267,15 +275,16 @@
       },
       "settings": {
         "title": "Options",
-        "description": "Ajuster les paramètres de localisation :\n• Intervalle de sondage de localisation : Fréquence de sondage des localisations (60–3600 secondes)\n• Délai entre les sondages d’appareils : Délai entre les sondages d’appareils (1–60 secondes)\n• Seuil d’obsolescence : Au-delà de ce délai sans mise à jour, l’état du traceur passe à inconnu\n\nFiltre Google Home :\n• Activer pour associer les détections d’appareils Google Home à la zone Domicile\n• Les mots-clés prennent en charge la correspondance partielle (séparés par des virgules)\n• Exemple : « nest » correspond à « Kitchen Nest Mini »",
+        "description": "Ajuster les paramètres de localisation :\n• Intervalle d’interrogation par défaut : S’applique à chaque traceur sans intervalle propre (5–1440 minutes)\n• Délai entre les sondages d’appareils : Délai entre les sondages d’appareils (1–60 secondes)\n• Seuil d’obsolescence : Au-delà de ce délai sans mise à jour, l’état du traceur passe à inconnu\n\nFiltre Google Home :\n• Activer pour associer les détections d’appareils Google Home à la zone Domicile\n• Les mots-clés prennent en charge la correspondance partielle (séparés par des virgules)\n• Exemple : « nest » correspond à « Kitchen Nest Mini »",
         "data": {
-          "location_poll_interval": "Intervalle d'interrogation de position (s)",
+          "location_poll_interval": "Intervalle d’interrogation par défaut des traceurs (min)",
           "device_poll_delay": "Délai entre les interrogations d'appareil (s)",
           "stale_threshold": "Seuil d'obsolescence (s)",
           "show_location_age": "Afficher l'attribut d'ancienneté de l'emplacement",
           "speed_gate_enabled": "Rejeter les sauts de position impossibles",
           "roundtrip_confirm_enabled": "Récupérer les trajets de retour légitimes",
           "accuracy_gate_enabled": "Rejeter une position imprécise qui remplacerait une meilleure",
+          "outlier_hold_enabled": "Retenir un signalement imprécis isolé qui sortirait d'une zone",
           "google_home_filter_enabled": "Filtrer les appareils Google Home",
           "google_home_filter_keywords": "Mots-clés du filtre (séparés par des virgules)",
           "enable_stats_entities": "Créer des entités de statistiques",
@@ -291,11 +300,13 @@
           "speed_gate_enabled": "Lorsqu'elle est activée (par défaut), une position qui nécessiterait une vitesse physiquement impossible (par exemple un rapport participatif plaçant le traceur à des centaines de km en quelques secondes) est rejetée au lieu de téléporter le traceur. Les rapports GPS propres passent toujours. Ne la désactivez que si des déplacements rapides légitimes sont écartés.",
           "roundtrip_confirm_enabled": "Lorsqu'elle est activée (par défaut), une position participative que le filtre de vitesse rejetterait comme une téléportation est acceptée si elle revient près de la position occupée juste avant un long saut accepté précédemment, dans un délai d'environ 15 minutes. Cela permet de récupérer un trajet de retour légitime au lieu de laisser le traceur bloqué à la position lointaine. Cela ne s'applique que là où le filtre de vitesse rejetterait autrement la position. Désactivez cette option si vous voyez le traceur osciller entre deux endroits.",
           "accuracy_gate_enabled": "Lorsque cette option est activée (par défaut), une position entrante est rejetée si elle se situe nettement en dehors du cercle d'incertitude de la position en cache, si elle est au moins quatre fois moins précise qu'elle, si son imprécision atteint au moins 200 m et si cette position en cache est à la fois fiable et récente. Rien n'est jamais rejeté sans meilleure solution de rechange : une position imprécise est toujours acceptée au démarrage à froid, ou lorsque la position en cache n'est pas fiable ou est périmée. Cela empêche un signalement large du réseau de déplacer le traceur et, comme Home Assistant utilise le rayon de précision comme tolérance de zone, de le signaler à tort comme étant à la maison. À désactiver uniquement si vous soupçonnez que ce filtre est lui-même à l'origine d'un problème. Le capteur 'Position imprécise rejetée' de l'appareil affiche la position rejetée jusqu'à ce qu'une position aussi récente ou plus récente soit acceptée, que la position rejetée dépasse le seuil d'obsolescence ou que l'intégration soit rechargée (comme lors d'un redémarrage de Home Assistant) ; le reste du temps, ce capteur affiche inconnu, ce qui est normal.",
+          "outlier_hold_enabled": "Lorsque cette option est activée (par défaut), un signalement isolé provenant du réseau est retenu au lieu d'être affiché s'il est plus imprécis que 75 m, au moins quatre fois moins précis que la position actuelle, pas plus éloigné que dix fois sa propre imprécision et s'il faisait sortir le traceur de la zone dans laquelle il se trouve. Le signalement suivant tranche : s'il se trouve lui aussi en dehors de cette zone, il est affiché et le signalement retenu est abandonné ; s'il est de nouveau dans la zone, le signalement retenu est abandonné. Si aucun signalement n'arrive dans les 30 minutes, le signalement retenu est affiché, et le capteur 'État de la rétention' de l'appareil l'indique comme non confirmé jusqu'au signalement suivant. Les signalements de l'appareil lui-même ne sont jamais retenus, et l'option 'Rejeter une position imprécise qui remplacerait une meilleure' n'est pas concernée. Modifier un réglage, y compris désactiver cette option, abandonne un signalement retenu.",
           "delete_caches_on_remove": "Supprime les jetons mis en cache et les métadonnées des appareils lors de la suppression de cette entrée.",
           "map_view_token_expiration": "Lorsqu'elle est activée, les jetons de la vue carte expirent après 1 semaine. Lorsqu'elle est désactivée (par défaut), ils n'expirent pas.",
           "map_view_enabled": "Activée par défaut. Si désactivée, les requêtes de la vue carte sont refusées comme avec un jeton invalide et les liens des appareils sont effacés. Ne fait pas tourner les liens existants ; si un lien a pu fuiter, utilisez « Activer l'expiration du jeton de la vue carte » (jusqu'à deux semaines si déjà activée).",
           "contributor_mode": "Choisissez comment votre appareil contribue au réseau Google (par défaut Toutes les zones pour une contribution participative ou uniquement les zones à forte affluence).",
-          "secrets_extra_watch_paths": "Facultatif. Chemins absolus supplémentaires vers des fichiers secrets.json que l'intégration doit surveiller pour une prise en charge automatique, un par ligne. Laissez vide pour ne surveiller que les emplacements par défaut."
+          "secrets_extra_watch_paths": "Facultatif. Chemins absolus supplémentaires vers des fichiers secrets.json que l'intégration doit surveiller pour une prise en charge automatique, un par ligne. Laissez vide pour ne surveiller que les emplacements par défaut.",
+          "location_poll_interval": "S’applique à chaque traceur sans intervalle propre ; sur la page de l’appareil, vous pouvez définir une valeur propre pour chaque traceur avec « Intervalle d’interrogation de position ». La valeur minimale est de 5 minutes : loin de votre propre téléphone, une interrogation plus fréquente apporte rarement du nouveau, car Google limite les rapports des appareils détecteurs pour un traceur à un toutes les 5 ou 10 minutes. Les rapports des téléphones d’autres personnes (le réseau de localisation) n’arrivent presque qu’en réponse à une interrogation ; un intervalle long les retarde jusqu’à la suivante. Aucun intervalle n’est plus court que la valeur définie ; chaque interrogation peut être retardée du temps dont ce compte a besoin pour les traceurs à interroger avant elle : jusqu’à 65 s par traceur pour la réponse de Google (environ 30 s si aucun appareil détecteur n’est à proximité) plus le délai entre les appareils. Une mise à jour de position entre-temps (push ou localisation manuelle) relance l’intervalle. Le bouton « Localiser maintenant » n’est grisé que pendant qu’une demande de localisation est en cours pour ce traceur, jusqu’à 5 minutes après que sa dernière demande a atteint Google, et tant que le traceur est considéré comme absent. Si le compte ne peut pas traiter tous ses traceurs, les intervalles s’allongent ; l’attribut « Dernier intervalle automatique » indique la valeur mesurée."
         }
       },
       "visibility": {
@@ -390,6 +401,10 @@
         "device_id": {
           "name": "Appareil",
           "description": "Sélectionnez un appareil Google Find My (ou transmettez un ID canonique via les Outils de développement)."
+        },
+        "request_uuid": {
+          "name": "UUID de requête (obsolète)",
+          "description": "Obsolète et ignoré. Chaque arrêt porte un nouvel UUID de requête, comme sur le site web Find Hub de Google."
         }
       }
     },
@@ -688,6 +703,12 @@
       "ble_battery": {
         "name": "Batterie BLE"
       },
+      "phone_battery": {
+        "name": "Batterie"
+      },
+      "phone_wifi_ssid": {
+        "name": "Réseau Wi-Fi"
+      },
       "plus_code": {
         "name": "Plus Code",
         "state_attributes": {
@@ -716,6 +737,14 @@
           "coarse_accuracy": {
             "name": "Précision de la position imprécise (m)"
           }
+        }
+      },
+      "outlier_hold": {
+        "name": "État de la rétention",
+        "state": {
+          "none": "Aucun",
+          "held": "Retenu",
+          "unconfirmed": "Non confirmé"
         }
       },
       "last_seen": {
@@ -771,7 +800,8 @@
           "ok": "OK",
           "shared_key_invalid": "Invalide (ré-authentification requise)",
           "shared_key_missing": "Manquante (lot incomplet)",
-          "tracker_key_outdated": "Clé du traceur obsolète"
+          "tracker_key_outdated": "Clé du traceur obsolète",
+          "owner_key_version_unavailable": "Version de la clé de propriétaire indisponible"
         }
       },
       "stat_background_updates": {
@@ -794,6 +824,37 @@
       },
       "stat_fused_updates": {
         "name": "Mises à jour de position fusionnées"
+      }
+    },
+    "number": {
+      "location_poll_interval": {
+        "name": "Intervalle d’interrogation de position",
+        "state_attributes": {
+          "next_automatic_poll": {
+            "name": "Prochaine interrogation automatique"
+          },
+          "last_automatic_interval_s": {
+            "name": "Dernier intervalle automatique"
+          }
+        }
+      }
+    },
+    "switch": {
+      "automatic_location_polling": {
+        "name": "Interrogation automatique de position"
+      }
+    },
+    "event": {
+      "ring": {
+        "name": "Sonnerie",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring_start_confirmed": "Début de la sonnerie confirmé",
+              "stop_reached_tracker": "Arrêt reçu par le traceur"
+            }
+          }
+        }
       }
     }
   },
@@ -851,6 +912,26 @@
     "tracker_attributes_frozen_no_automations": {
       "title": "Les attributs du traceur conservent désormais la valeur de la dernière observation",
       "description": "Les traceurs d'appareil de **{entry_title}** ne mettent plus à jour les attributs `location_age` et `location_status` entre deux observations : ils conservent la valeur de la dernière observation et ne changent qu'avec la suivante (par exemple nouvelle position, passage à « Obsolète » ou changement de disponibilité). Le traceur principal conserve de la même manière les attributs `coarse_*`, et le traceur « Dernière position » ne les a plus. Ainsi, un traceur sans nouvelle position ne passe plus pour plus récent qu'un autre, par exemple pour une personne.\n\nPour les valeurs actuelles, utilisez ces entités :\n{replacement_sensors}\n\nCes attributs seront supprimés, au plus tard avec la première version de l'intégration à partir de Home Assistant {breaks_version}."
+    },
+    "owner_key_version_login_required": {
+      "title": "Un traceur a besoin d'une clé de propriétaire plus récente",
+      "description": "Un traceur a besoin de la version {required_version} de la clé de propriétaire, mais Google fournit la version {current_version} et le lot de secrets ne contient aucune clé utilisable pour cette version. Versions dans le lot : {bundle_versions}.\n\nExécutez à nouveau l'outil de connexion (assistant de connexion Docker ou `main.py`) et importez le nouveau `secrets.json`. Si l'outil conserve encore un `secrets.json` d'une connexion précédente, supprimez d'abord ce fichier ou lancez l'outil avec `--reauth` (assistant de connexion Docker : `GFMY_ARGS=--reauth`) ; sinon, il réutilise le fichier et ne relit pas le coffre de clés. Les autres traceurs ne sont pas concernés."
+    },
+    "owner_key_version_not_in_vault": {
+      "title": "Version de la clé de propriétaire absente du coffre du compte",
+      "description": "Un traceur a besoin de la version {required_version} de la clé de propriétaire, mais Google fournit la version {current_version} et le coffre de clés de ce compte Google ne contenait pas cette version lors de sa dernière lecture par l'outil de connexion. Versions dans le lot : {bundle_versions}.\n\nGoogle peut ajouter cette version au coffre plus tard ; seule une connexion ultérieure pourra alors la récupérer. Pour réessayer, exécutez l'outil de connexion (assistant de connexion Docker ou `main.py`) et importez le nouveau `secrets.json`. Si l'outil conserve encore un `secrets.json` d'une connexion précédente, supprimez d'abord ce fichier ou lancez l'outil avec `--reauth` (assistant de connexion Docker : `GFMY_ARGS=--reauth`) ; sinon, il réutilise le fichier et ne relit pas le coffre de clés. D'ici là, les positions du traceur restent indisponibles, sauf si Google commence à fournir la version {required_version}. Ce problème disparaît dès que le traceur peut de nouveau être déchiffré. Les autres traceurs ne sont pas concernés."
+    },
+    "automatic_polling_default_off": {
+      "title": "L'interrogation automatique de position est désormais désactivée pour les traceurs que vous n'avez pas activés",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "L'interrogation automatique de position est désormais désactivée",
+            "description": "Depuis cette mise à jour, l'intégration n'interroge automatiquement un traceur que si vous activez son interrupteur *Interrogation automatique de position*. Traceurs de ce compte qui ne sont plus interrogés automatiquement : {count}. Cet avis ne signifie pas qu'une position est obsolète ni qu'un traceur est défectueux ; la localisation manuelle continue de fonctionner. Pour interroger à nouveau un traceur, ouvrez sa page d'appareil et activez l'interrupteur. Sélectionnez **Compris** pour fermer cet avis.",
+            "submit": "Compris"
+          }
+        }
+      }
     }
   },
   "exceptions": {
@@ -882,19 +963,10 @@
       "message": "Stop Sound pour {device_id} n'a pas pu être mené à bien. L'entrée de journal de cette tentative en indique la raison; il s'agit le plus souvent d'une connexion expirée, d'un jeton manquant, d'une erreur serveur ou réseau, ou d'une limite de débit."
     },
     "stop_sound_suppressed": {
-      "message": "Stop Sound pour {device_id} n'a pas été envoyé. Home Assistant ne parvient pas à joindre l'appareil pour le moment ; réessayez dans un instant."
+      "message": "Stop Sound pour {device_id} n'a pas été envoyé. Home Assistant ne parvient pas à joindre l'appareil pour le moment, ou l'intégration est en cours d'arrêt ou Home Assistant s'arrête ; réessayez dans un instant."
     },
-    "stop_sound_uncorrelated": {
-      "message": "Stop Sound pour {device_id} a été envoyé, mais n'a pas pu être associé à la sonnerie en cours: elle a été déclenchée ailleurs, ou la clé dont dispose cette instance est trop ancienne pour en répondre. Google risque de ne pas pouvoir associer l'arrêt à la sonnerie, l'appareil peut donc continuer à sonner. Appuyez sur le bouton du traceur ou attendez la fin de la sonnerie."
-    },
-    "stop_sound_no_cancel_key": {
-      "message": "Stop Sound pour {device_id} a été envoyé, mais cette instance ne dispose d'aucune clé pour une sonnerie sur cet appareil. La sonnerie a probablement été déclenchée ailleurs, par exemple dans l'application Find Hub, Google risque donc de ne pas pouvoir associer l'arrêt et l'appareil peut continuer à sonner. Arrêtez-la là où elle a été déclenchée, appuyez sur le bouton du traceur ou attendez la fin de la sonnerie."
-    },
-    "stop_sound_cancel_key_aged": {
-      "message": "Stop Sound pour {device_id} a été envoyé avec la clé de la dernière sonnerie déclenchée par cette instance, mais cette clé date de plus de 30 minutes et ne peut pas répondre de la sonnerie actuelle, l'appareil peut donc continuer à sonner. Appuyez sur le bouton du traceur ou attendez la fin de la sonnerie."
-    },
-    "stop_sound_cancel_key_foreign": {
-      "message": "Stop Sound pour {device_id} a été envoyé avec le request UUID fourni, mais celui-ci n'appartient à aucune sonnerie déclenchée par cette instance : rien ne prouve que l'arrêt corresponde à la sonnerie en cours, l'appareil peut donc continuer à sonner. Laissez le request UUID vide pour utiliser la clé propre à cette instance, appuyez sur le bouton du traceur ou attendez la fin de la sonnerie."
+    "stop_sound_unknown_outcome": {
+      "message": "L'action « Arrêter le son » pour {device_id} s'est terminée par un résultat interne inattendu. Consultez le journal de Home Assistant pour plus de détails."
     },
     "missing_token_cache": {
       "message": "Cache de jetons manquant. Fournissez le TokenCache spécifique à l’entrée (par exemple entry.runtime_data.token_cache)."
@@ -939,10 +1011,10 @@
       "message": "La demande de localisation de l'appareil {device_id} a expiré."
     },
     "locate_not_accepted": {
-      "message": "Aucune demande de localisation n'a été acceptée lors de ce cycle ({not_accepted} non acceptées, {rejected} refusées)."
+      "message": "Aucun appareil n'a vu sa dernière demande de localisation acceptée ({not_accepted} non acceptées, {rejected} refusées)."
     },
     "locate_all_rejected": {
-      "message": "Le serveur a refusé la demande de localisation pour tous les appareils ({rejected}) lors de ce cycle."
+      "message": "Le serveur a refusé la dernière demande de localisation de tous les appareils ({rejected})."
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
@@ -958,6 +1030,9 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "poll_interval_not_whole_minutes": {
+      "message": "L’intervalle d’interrogation de position doit être un nombre entier de minutes ; {value} ne l’est pas."
     }
   },
   "system_health": {

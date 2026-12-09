@@ -12,10 +12,13 @@ import logging
 import math
 import os
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from importlib import import_module
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from urllib.parse import urlsplit
+
+from google.protobuf.unknown_fields import UnknownFieldSet
 
 from google.protobuf.message import DecodeError, Message
 
@@ -27,9 +30,11 @@ except ImportError:
 if TYPE_CHECKING:
     from custom_components.googlefindmy.Auth.token_cache import TokenCache
 
+from custom_components.googlefindmy.const import PHONE_ID_PREFIX
 from custom_components.googlefindmy.NovaApi.nova_request import (
     NovaProtobufDecodeError,
 )
+from custom_components.googlefindmy.proto3_defaults import proto3_number_or_none
 from custom_components.googlefindmy.ProtoDecoders import (
     Common_pb2,
     DeviceUpdate_pb2,
@@ -183,6 +188,207 @@ def _usable_id_count(entries: Iterable[object] | None) -> int:
     return count
 
 
+def _android_id_is_zero(value: Any) -> bool:
+    """Return whether ``value`` counts as an absent Android ID (proto3 default 0).
+
+    The comparison runs guarded: a value whose ``==`` raises, or whose result has no
+    truth value, counts as absent, so one hostile entry yields no phone instead of
+    breaking the list.
+    """
+    try:
+        return bool(value == 0)
+    except Exception:  # noqa: BLE001 - an unreadable Android ID counts as absent
+        return True
+
+
+def canonicless_android_id(device: Any) -> int | None:
+    """Return the Android ID of a phone listed without a canonical ID, else ``None``.
+
+    The one predicate for such a phone: the row in ``get_devices_with_location``
+    and the target table in ``api`` both follow it. An entry qualifies when its type
+    is ``IDENTIFIER_ANDROID``, it carries no usable canonical ID (neither under
+    ``phoneInformation`` nor directly) and its Android ID
+    (``phoneInformation.phoneInformationField1``, a proto3 scalar without presence,
+    so 0 means absent) is set. The value is personal data: callers keep it in a local
+    variable or the target table and never log it.
+    """
+    try:
+        ident = device.identifierInformation
+        if ident.type != DeviceUpdate_pb2.IDENTIFIER_ANDROID:
+            return None
+        phone_info = ident.phoneInformation
+        if _usable_id_count(phone_info.canonicIds.canonicId) or _usable_id_count(
+            ident.canonicIds.canonicId
+        ):
+            return None
+        android_id = phone_info.phoneInformationField1
+    except Exception as err:  # noqa: BLE001 - an unreadable entry is not a phone row
+        # Class only: the message of an error raised while reading the entry
+        # could carry a field value.
+        _LOGGER.debug(
+            "Device entry not readable as a phone without canonical ID (%s)",
+            type(err).__name__,
+        )
+        return None
+    if isinstance(android_id, bool) or not isinstance(android_id, int):
+        return None
+    return None if _android_id_is_zero(android_id) else android_id
+
+
+def supported_action_numbers(device: Any) -> frozenset[int]:
+    """Return the action numbers a list entry offers in ``supportedActions``.
+
+    Each element is a serialized ``DeviceMetadata.SupportedActions`` whose ``type``
+    sets one field of ``ExecuteActionType``; the field number names the action.
+    Observed for one phone without canonical ID (2026-11-14): actions 1, 2, 4, 5, 6, 7, 13 and 14.
+    An element that does not parse is skipped.
+    """
+    numbers: set[int] = set()
+    for raw in getattr(device, "supportedActions", ()) or ():
+        action = DeviceUpdate_pb2.DeviceMetadata.SupportedActions()
+        try:
+            action.ParseFromString(bytes(raw))
+        except (DecodeError, TypeError, ValueError):
+            continue
+        if action.HasField("type"):
+            numbers.update(field.number for field, _ in action.type.ListFields())
+    return frozenset(numbers)
+
+
+# Field number of ``ExecuteActionType.phoneActionField4``, the phone locate action
+# (the request side sets it in ``phone_action_request``).
+_PHONE_LOCATE_ACTION = DeviceUpdate_pb2.ExecuteActionType.DESCRIPTOR.fields_by_name[
+    "phoneActionField4"
+].number
+
+
+def owned_phone_target(device: Any) -> tuple[str, int] | None:
+    """Return ``(canonic_id, android_id)`` of a phone that the locate action can reach.
+
+    The predicate for an Android phone listed with a canonical ID: its type is
+    ``IDENTIFIER_ANDROID``, the first entry of ``phoneInformation.canonicIds`` carries
+    a non-empty ID (the same entry the row in ``get_devices_with_location`` uses, so
+    the returned ID is that row's ``id``), its Android ID
+    (``phoneInformation.phoneInformationField1``, 0 means absent) is set and the entry
+    offers the phone locate action in ``supportedActions``. A phone without a usable
+    first canonical ID is not covered here; ``canonicless_android_id`` handles the
+    phone without any canonical ID. The Android ID is personal data: callers keep it
+    in a local variable or the target table and never log it.
+    """
+    try:
+        ident = device.identifierInformation
+        if ident.type != DeviceUpdate_pb2.IDENTIFIER_ANDROID:
+            return None
+        phone_info = ident.phoneInformation
+        first = phone_info.canonicIds.canonicId[:1]
+        canonic_id = getattr(first[0], "id", None) if first else None
+        android_id = phone_info.phoneInformationField1
+    except Exception as err:  # noqa: BLE001 - an unreadable entry is no locate target
+        # Class only: the message of an error raised while reading the entry
+        # could carry a field value.
+        _LOGGER.debug(
+            "Device entry not readable as a phone with canonical ID (%s)",
+            type(err).__name__,
+        )
+        return None
+    if not (isinstance(canonic_id, str) and canonic_id):
+        return None
+    zero = _android_id_is_zero(android_id)
+    if isinstance(android_id, bool) or not isinstance(android_id, int) or zero:
+        return None
+    try:
+        offers_locate = _PHONE_LOCATE_ACTION in supported_action_numbers(device)
+    except Exception as err:  # noqa: BLE001 - one entry must not break the list
+        _LOGGER.debug(
+            "Device entry not readable as a phone with canonical ID (%s)",
+            type(err).__name__,
+        )
+        return None
+    return (canonic_id, android_id) if offers_locate else None
+
+
+def _trimmed_or_none(value: str) -> str | None:
+    """Return ``value`` without surrounding blanks, or ``None`` if nothing is left.
+
+    Callers pass proto3 ``string`` fields, which read as ``str`` (``""`` when unset),
+    so no other type reaches this helper.
+    """
+    value = value.strip()
+    return value or None
+
+
+def phone_manufacturer_model(device: Any) -> tuple[str | None, str | None]:
+    """Return ``(manufacturer, model)`` from the phone record of a list entry.
+
+    Reads only ``manufacturer`` (field 4) and ``modelNumber`` (field 3) of
+    ``DeviceMetadata.phoneInformation``. The record also holds the codename, the
+    carrier and the IMEI; none of them leaves this function. A blank value counts as
+    missing, and a record that does not parse yields ``(None, None)``, so the row
+    keeps its other fields. Class only in the record: the message of an error raised
+    while parsing could carry a field value.
+    """
+    try:
+        record = DeviceUpdate_pb2.DeviceMetadata.PhoneInformation()
+        record.ParseFromString(bytes(getattr(device, "phoneInformation", b"") or b""))
+        manufacturer = _trimmed_or_none(record.manufacturer)
+        model = _trimmed_or_none(record.modelNumber)
+    except Exception as err:  # noqa: BLE001 - phone metadata must not break the row
+        _LOGGER.debug(
+            "Phone record of a device entry not readable (%s)", type(err).__name__
+        )
+        return (None, None)
+    return (manufacturer, model)
+
+
+def _guarded_action_numbers(device: Any) -> frozenset[int]:
+    """Return ``supported_action_numbers(device)``, or no action when reading fails.
+
+    A malformed ``supportedActions`` element costs the entry its actions, never the
+    row and never the rest of the list. Class only in the record: the message of an
+    error raised while reading the entry could carry a field value.
+    """
+    try:
+        return supported_action_numbers(device)
+    except Exception as err:  # noqa: BLE001 - supported actions must not break the list
+        _LOGGER.debug(
+            "Supported actions of a device entry not readable (%s)",
+            type(err).__name__,
+        )
+        return frozenset()
+
+
+def _build_phone_row(
+    device: Any, device_name: str, phone_id_for: Callable[[int], str]
+) -> dict[str, Any] | None:
+    """Return the row of a phone listed without a canonical ID, or ``None``.
+
+    The row id comes from ``phone_id_for`` (a keyed hash, ``phone_identity``); the
+    Android ID stays in this frame. A failing or malformed ``phone_id_for`` result
+    yields no row, so the entry drops as before.
+    """
+    android_id = canonicless_android_id(device)
+    if android_id is None:
+        return None
+    try:
+        phone_id = phone_id_for(android_id)
+    except Exception as err:  # noqa: BLE001 - never let one entry break the list
+        _LOGGER.debug(
+            "No row id for a phone without canonical ID (%s)", type(err).__name__
+        )
+        return None
+    if not (isinstance(phone_id, str) and phone_id.startswith(PHONE_ID_PREFIX)):
+        return None
+    actions = _guarded_action_numbers(device)
+    row = _build_device_stub(device_name, phone_id)
+    row["image_url"] = image_url_of(device)
+    row["locate_route"] = "phone"
+    row["identifier_type"] = "android"
+    row["manufacturer"], row["model"] = phone_manufacturer_model(device)
+    row["can_ring"] = 1 in actions
+    row["can_stop_ring"] = 5 in actions
+    return row
+
+
 def _identifier_structure(device: object) -> tuple[str, bool, int, int]:
     """Shape of a device's identifier block.
 
@@ -247,6 +453,8 @@ class _DecryptLocationsCallable(Protocol):
 # listed here nor explained there. Only scalar fields count: `phoneInformation`
 # on `IdentitfierInformation` is a message that holds the canonical ids, and a
 # message of a listed name shows its fields one by one.
+# The phone record (DeviceMetadata.PhoneInformation) holds the IMEI, the first
+# registration date and the account e-mail address: never logged, not even truncated.
 _SECRET_PROTO_FIELDS: frozenset[str] = frozenset(
     {
         "contactInfo",
@@ -260,17 +468,38 @@ _SECRET_PROTO_FIELDS: frozenset[str] = frozenset(
         "encryptedEIK",
         "infoMessage",
         "encryptedPrivateKeyWrapper",
-        "identifierField5",
+        "fastPairInformation",  # withholds both Fast Pair fields by name
+        "firstRegistrationDate",
         "imei",
         "inviteeKey",
         "inviterKey",
         "keyRotationInformation",
-        "metadataField10",
         "metadataField11",
         "metadataField13",
-        # Observed on 2026-11-11, meaning unknown: a varint above 255 on a phone's identifier message.
+        # 19-digit decimal (62 bit) on phones; shape matches the GSF Android ID, not confirmed.
         "phoneInformationField1",
+        # Fields of the phone record, meaning unknown (observed 2026-11-12, n=1 phone).
+        "phoneInformationField10",
+        "phoneInformationField20",
+        "phoneInformationField21",
+        "phoneInformationField23",
         "phoneInformation",
+        # Phone record fields seen in the answer to a locate request (observed
+        # 2026-11-14 and 2026-11-15, n=1 phone): Wi-Fi network name, SIM name and
+        # the encrypted location, with their forms. The two numbers of unknown
+        # meaning stay hidden like the other unknown fields of the phone record.
+        "wifiInformation",
+        "ssid",
+        "phoneWifiInformationField2",
+        "simInformation",
+        "simDisplayName",
+        "phoneSimInformationField2",
+        "phoneInformationField36",
+        "encrypted",
+        "ciphertext",
+        "iv",
+        # The AES key sent with a locate request; it decrypts the answer.
+        "phoneLocateField1",
         "phoneNumber",
         "privateKey",
         "recoveryKey",
@@ -541,6 +770,126 @@ def trackable_components_of(registration: object) -> int | None:
         return None
     count = capabilities.trackableComponents
     return count if count > 0 else None
+
+
+# Inner fields of `LocationInformation.locationInformationField1/2` (observed
+# 2026-11-30, n=2 models, 3 rings): #1 = accepted by Google, #3 = executed by
+# the tracker. Only these lengths of #3 were measured as executed; every other
+# shape stays undecided (`executed=None`). The field comments in
+# DeviceUpdate.proto cover a longer span (2026-11-30 to 2026-12-01) that also
+# includes a start that did not ring: its push carried field 2 with an inner #2
+# of length 4, one sample on one model, which is not enough for a rule.
+_SOUND_INNER_ACCEPTED = 1
+_SOUND_INNER_EXECUTED = 3
+_SOUND_EXECUTED_LENGTH: dict[str, int] = {"start": 3, "stop": 0}
+_WIRE_TYPE_LEN = 2
+
+
+@dataclass(frozen=True, slots=True)
+class SoundActionFeedback:
+    """What one sound acknowledgement push says about a Play or Stop Sound.
+
+    Attributes:
+        phase: ``"start"`` for outer field 1, ``"stop"`` for outer field 2.
+            Field 2 also follows a Play Sound that did not ring (inner field
+            2, length 4, so ``executed`` is ``None``); callers match the push
+            to their own request instead of trusting the phase alone.
+        accepted: the inner field 1 is present (accepted by Google).
+        executed: ``True`` for the measured shape of inner field 3 (start:
+            length 3, stop: length 0), ``False`` without inner field 3, and
+            ``None`` for any other shape.
+    """
+
+    phase: Literal["start", "stop"]
+    accepted: bool
+    executed: bool | None
+
+
+def _inner_shape(fields: UnknownFieldSet) -> str:
+    """Numbers, wire types and lengths of the inner fields, never a value."""
+    items: list[str] = []
+    for field in fields:
+        if field.wire_type == _WIRE_TYPE_LEN:
+            items.append(f"#{field.field_number}:len={len(field.data)}")
+        else:
+            items.append(f"#{field.field_number}:wire={field.wire_type}")
+    return ", ".join(items)
+
+
+def sound_action_feedback_of(device_update: object) -> SoundActionFeedback | None:
+    """Read the sound acknowledgement of a ``DeviceUpdate`` push, if it has one.
+
+    The outer fields ``locationInformationField1`` (start) and
+    ``locationInformationField2`` (stop) are declared ``bytes`` (type rule in
+    ``ProtoDecoders/AGENTS.md``); this guarded helper is their only reader. It
+    parses the inner bytes into the field-less form
+    ``LocationInformationActionStatus`` and reads the unknown fields by number,
+    wire type and length. If both outer fields are set, field 2 wins.
+
+    Args:
+        device_update: a parsed ``DeviceUpdate`` or any stand-in object.
+
+    Returns:
+        The feedback, or ``None`` when no outer field is set, the bytes do not
+        parse, or the object is not shaped like a ``DeviceUpdate``.
+
+    Never raises an Exception and never logs payload content: a DEBUG line
+    carries only the phase and the numbers, wire types and lengths.
+    """
+    try:
+        metadata = getattr(device_update, "deviceMetadata", None)
+        information = getattr(metadata, "information", None)
+        location = getattr(information, "locationInformation", None)
+        start_raw = getattr(location, "locationInformationField1", None)
+        stop_raw = getattr(location, "locationInformationField2", None)
+        if isinstance(stop_raw, bytes) and stop_raw:
+            phase: Literal["start", "stop"] = "stop"
+            raw = stop_raw
+            if isinstance(start_raw, bytes) and start_raw:
+                _LOGGER.debug(
+                    "Sound feedback carries both outer fields; reading field 2"
+                )
+        elif isinstance(start_raw, bytes) and start_raw:
+            phase = "start"
+            raw = start_raw
+        else:
+            return None
+        status = DeviceUpdate_pb2.LocationInformationActionStatus()
+        try:
+            status.ParseFromString(raw)
+        except DecodeError:
+            _LOGGER.debug(
+                "Sound feedback (%s): outer field len=%d does not parse",
+                phase,
+                len(raw),
+            )
+            return None
+        fields = UnknownFieldSet(status)
+        accepted = False
+        executed_lengths: list[int] = []
+        other = False
+        for field in fields:
+            number = field.field_number
+            is_len = field.wire_type == _WIRE_TYPE_LEN
+            if number == _SOUND_INNER_ACCEPTED and is_len:
+                accepted = True
+            elif number == _SOUND_INNER_EXECUTED and is_len:
+                executed_lengths.append(len(field.data))
+            else:
+                other = True
+        executed: bool | None
+        if executed_lengths == [_SOUND_EXECUTED_LENGTH[phase]] and not other:
+            executed = True
+        elif not executed_lengths and not other:
+            executed = False
+        else:
+            executed = None
+            _LOGGER.debug(
+                "Sound feedback (%s): unmeasured shape %s", phase, _inner_shape(fields)
+            )
+        return SoundActionFeedback(phase=phase, accepted=accepted, executed=executed)
+    except Exception:  # noqa: BLE001 - a foreign object must not break the push path
+        return None
 
 
 # Hosts of Google's device images. Only this one was measured (2026-11-10): https,
@@ -1209,6 +1558,7 @@ def get_devices_with_location(
     *,
     cache: TokenCache | None = None,
     emit_canonicless_diagnostics: bool = False,
+    phone_id_for: Callable[[int], str] | None = None,
 ) -> list[dict[str, Any]]:
     """Extract one consolidated row per canonic device ID from a device list.
 
@@ -1234,14 +1584,19 @@ def get_devices_with_location(
         cache: Optional ``TokenCache``; when provided, encrypted payloads are
             decrypted, otherwise sanitized stubs are returned.
         emit_canonicless_diagnostics: Command-Query-Separation gate. The function
-            runs more than once per poll (a capability probe at ``api.py:361`` and
-            the main poll at ``api.py:702``). Only the main poll passes ``True`` and
+            runs more than once per poll (a capability probe in ``_build_can_ring_index`` and
+            the main poll in ``_process_device_list_response``). Only the main poll passes ``True`` and
             is allowed to emit the canonicless drop diagnostics (DEBUG lines, the
             aggregate count WARNING) and to mutate the module-level visibility/count
             guards. The probe pass keeps the default ``False`` and stays silent and
             side-effect free, so the main poll reads the genuine previous-poll
             visibility set instead of one the probe already overwrote. Pure row
             extraction (the query) is identical for both values.
+        phone_id_for: Maps the Android ID of a phone listed without a canonical ID
+            (``canonicless_android_id``) to its row id. With it, such a phone gets
+            one row (``locate_route="phone"``) that counts as visible and not as a
+            canonicless drop. Without it (capability probe, CLI, no per-entry key)
+            the phone drops as before.
 
     Returns:
         A list of device data dictionaries. Fields may be `None` if no valid
@@ -1433,7 +1788,11 @@ def get_devices_with_location(
 
             # NOTE: In Proto3, non-optional scalar fields (int32) do not support
             # HasField(). Accessing them directly returns 0 if unset.
-            owner_key_version = encrypted_user_secrets.ownerKeyVersion
+            # The default 0 means "unset" and becomes None, as the
+            # candidate union above already does.
+            owner_key_version = proto3_number_or_none(
+                encrypted_user_secrets.ownerKeyVersion
+            )
 
             if registration.HasField("deviceTypeInformation"):
                 device_type = registration.deviceTypeInformation.deviceType
@@ -1610,6 +1969,13 @@ def get_devices_with_location(
                 )
             anchor_union["time_anchors_debug"] = dbg
 
+        # Only rows per canonical ID take these values here; a phone without one
+        # reads its record in ``_build_phone_row``, so it is parsed once.
+        if canonic_ids:
+            phone_manufacturer, phone_model = phone_manufacturer_model(device)
+            manufacturer = manufacturer or phone_manufacturer
+            model = model or phone_model
+
         # Emit **exactly one** row per canonic ID.
         emitted_for_device = 0
         for canonic in canonic_ids:
@@ -1650,6 +2016,12 @@ def get_devices_with_location(
 
             results.append(row)
             emitted_for_device += 1
+
+        if emitted_for_device == 0 and phone_id_for is not None:
+            phone_row = _build_phone_row(device, device_name, phone_id_for)
+            if phone_row is not None:
+                results.append(phone_row)
+                emitted_for_device = 1
 
         if emitted_for_device > 0:
             # Remember this device as visible this run so a later disappearance can be
@@ -1715,9 +2087,9 @@ def get_devices_with_location(
                 # for a report with the IDENTIFIER STRUCTURE line logged above.
                 _LOGGER.debug(
                     "Device '%s' was returned without a canonical ID in this listing "
-                    "and is not shown as its own entity. This is common for Android "
-                    "phones (located via the owner's Locate flow) and for accessories "
-                    "listed without an 'information' block. If this device is not a "
+                    "and is not shown as its own entity. This happens for Android phones "
+                    "without a usable Android ID or before the per-account phone key is "
+                    "available, and for accessories listed without an 'information' block. If this device is not a "
                     "phone or tablet and Find My Device can locate or ring it on its "
                     "own, please open an issue and include the 'IDENTIFIER STRUCTURE' "
                     "line for it.",

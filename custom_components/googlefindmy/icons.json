@@ -54,6 +54,12 @@
       "ble_battery": {
         "default": "mdi:battery"
       },
+      "phone_battery": {
+        "default": "mdi:battery"
+      },
+      "phone_wifi_ssid": {
+        "default": "mdi:wifi"
+      },
       "last_seen": {
         "default": "mdi:clock-outline"
       },
@@ -70,6 +76,13 @@
       },
       "coarse_fix": {
         "default": "mdi:map-marker-radius"
+      },
+      "outlier_hold": {
+        "default": "mdi:map-marker-question-outline",
+        "state": {
+          "held": "mdi:map-marker-alert-outline",
+          "unconfirmed": "mdi:map-marker-question"
+        }
       },
       "semantic_labels": {
         "default": "mdi:format-list-text"
@@ -105,6 +118,24 @@
       },
       "last_location": {
         "default": "mdi:map-marker-path"
+      }
+    },
+    "number": {
+      "location_poll_interval": {
+        "default": "mdi:timer-cog-outline"
+      }
+    },
+    "switch": {
+      "automatic_location_polling": {
+        "default": "mdi:radar",
+        "state": {
+          "off": "mdi:radar-off"
+        }
+      }
+    },
+    "event": {
+      "ring": {
+        "default": "mdi:volume-high"
       }
     }
   }

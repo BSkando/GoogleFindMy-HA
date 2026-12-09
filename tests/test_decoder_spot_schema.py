@@ -8,8 +8,11 @@ length-delimited fields on this path are therefore ``bytes``.
 
 from __future__ import annotations
 
+import base64
+import functools
 import logging
 import re
+import struct
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +29,7 @@ from custom_components.googlefindmy.ProtoDecoders import (
 from google.protobuf import descriptor as _descriptor
 from google.protobuf.descriptor import Descriptor
 from google.protobuf.message import DecodeError, Message
+from tests.helpers import fastpair_wire
 
 _TYPE_MESSAGE = _descriptor.FieldDescriptor.TYPE_MESSAGE
 _TYPE_STRING = _descriptor.FieldDescriptor.TYPE_STRING
@@ -81,10 +85,11 @@ _NEW_BYTES_FIELDS: dict[str, tuple[str, ...]] = {
     "DeviceMetadata": (
         "supportedActions",
         "phoneInformation",
+        # Observed on 2026-11-10; named after the Fast Pair entry that carries it.
+        "fastPairInformation",
         # Observed on 2026-11-10, meaning unknown.
-        "metadataField10",
         "metadataField11",
-        "metadataField12",
+        "fetchTime",
         "metadataField13",
     ),
     "ImageInformation": ("componentImages",),
@@ -111,8 +116,10 @@ _NEW_BYTES_FIELDS: dict[str, tuple[str, ...]] = {
     ),
     "EncryptedUserSecrets": ("sharingKeys", "previousEikDate"),
     "SemanticLocation": ("semanticLocationIdentifier",),
-    # Observed on 2026-11-10, meaning unknown.
-    "IdentitfierInformation": ("identifierField5",),
+    # Observed on 2026-11-10; named after the Fast Pair entry that carries it.
+    "IdentitfierInformation": ("fastPairInformation",),
+    # Observed on 2026-11-30 in sound acknowledgement pushes, meaning unknown.
+    "LocationInformation": ("locationInformationField1", "locationInformationField2"),
 }
 
 # Foreign content: invalid UTF-8, then a truncated length-delimited field.
@@ -285,10 +292,13 @@ _NOT_SECRET_NAMES = frozenset(
         "publicKeyId",
         # No personal data of their own.
         "thisAccount",
+        # Always 1 on the phone's location answer (2026-11-14 and 2026-11-15).
+        "phoneLocationEnvelopeField3",
         # Empty action messages of `ExecuteActionType` on phones (2026-11-10):
         # the field number names the action, there is no content to hide.
         "phoneActionField1",
         "phoneActionField2",
+        # Holds `ExecuteActionPhoneLocate`, whose key field is listed as secret.
         "phoneActionField4",
         "phoneActionField5",
         "phoneActionField6",
@@ -297,6 +307,8 @@ _NOT_SECRET_NAMES = frozenset(
         "phoneActionField14",
         # Containers: their leaves are checked one by one.
         "accessInformation",
+        # `ExecuteActionScope.phone`: its only field `phoneInformationField1` is secret.
+        "phone",
         "phoneIdentifierInformation",
         "cookies",
         "e2eePublicKeyRegistration",
@@ -655,7 +667,7 @@ _OBSERVED: tuple[tuple[str, int, bytes, str, object], ...] = (
         "DeviceMetadata",
         10,
         _len_field(10, _NESTED_SHAPE),
-        "metadataField10",
+        "fastPairInformation",
         _NESTED_SHAPE,
     ),
     (
@@ -665,7 +677,7 @@ _OBSERVED: tuple[tuple[str, int, bytes, str, object], ...] = (
         "metadataField11",
         b"synthetic-text",
     ),
-    ("DeviceMetadata", 12, _len_field(12, _TIME_SHAPE), "metadataField12", _TIME_SHAPE),
+    ("DeviceMetadata", 12, _len_field(12, _TIME_SHAPE), "fetchTime", _TIME_SHAPE),
     ("DeviceMetadata", 13, _len_field(13, b"t" * 32), "metadataField13", b"t" * 32),
     (
         "DeviceRegistration",
@@ -694,7 +706,7 @@ _OBSERVED: tuple[tuple[str, int, bytes, str, object], ...] = (
         "IdentitfierInformation",
         5,
         _len_field(5, _NESTED_SHAPE),
-        "identifierField5",
+        "fastPairInformation",
         _NESTED_SHAPE,
     ),
     ("LocationsAndTimestampsWrapper", 5, _varint_field(5, 2), "reportsField5", 2),
@@ -734,7 +746,109 @@ _OBSERVED: tuple[tuple[str, int, bytes, str, object], ...] = (
         "phoneInformationField1",
         2**40 + 7,
     ),
+    (
+        "DeviceMetadata.PhoneInformation",
+        2,
+        _len_field(2, _TIME_SHAPE),
+        "firstRegistrationDate",
+        _TIME_SHAPE,
+    ),
+    (
+        "DeviceMetadata.PhoneInformation",
+        7,
+        _len_field(7, b"350000000000017"),
+        "imei",
+        b"350000000000017",
+    ),
+    (
+        "DeviceMetadata.PhoneInformation",
+        10,
+        _len_field(10, _TIME_SHAPE),
+        "phoneInformationField10",
+        _TIME_SHAPE,
+    ),
+    (
+        "DeviceMetadata.PhoneInformation",
+        20,
+        _varint_field(20, 3),
+        "phoneInformationField20",
+        3,
+    ),
+    (
+        "DeviceMetadata.PhoneInformation",
+        21,
+        _varint_field(21, 4),
+        "phoneInformationField21",
+        4,
+    ),
+    (
+        "DeviceMetadata.PhoneInformation",
+        23,
+        _len_field(23, b"0123456789abcdef" * 2),
+        "phoneInformationField23",
+        b"0123456789abcdef" * 2,
+    ),
+    # Answer to phone action 4 (2026-11-14 and 2026-11-15, n=1 phone).
+    (
+        "DeviceMetadata.PhoneInformation",
+        30,
+        _len_field(30, _len_field(1, b'"example-net"') + _varint_field(2, 3)),
+        "wifiInformation",
+        _len_field(1, b'"example-net"') + _varint_field(2, 3),
+    ),
+    (
+        "DeviceMetadata.PhoneInformation",
+        31,
+        _len_field(31, _len_field(1, b"SIM-A") + _varint_field(2, 1)),
+        "simInformation",
+        _len_field(1, b"SIM-A") + _varint_field(2, 1),
+    ),
+    (
+        "DeviceMetadata.PhoneInformation",
+        32,
+        _len_field(32, _varint_field(1, 73)),
+        "batteryInformation",
+        _varint_field(1, 73),
+    ),
+    (
+        "DeviceMetadata.PhoneInformation",
+        36,
+        _len_field(36, _NESTED_SHAPE),
+        "phoneInformationField36",
+        _NESTED_SHAPE,
+    ),
+    (
+        "PhoneWifiInformation",
+        1,
+        _len_field(1, b'"example-net"'),
+        "ssid",
+        b'"example-net"',
+    ),
+    ("PhoneWifiInformation", 2, _varint_field(2, 4), "phoneWifiInformationField2", 4),
+    ("PhoneSimInformation", 1, _len_field(1, b"SIM-A"), "simDisplayName", b"SIM-A"),
+    ("PhoneSimInformation", 2, _varint_field(2, 2), "phoneSimInformationField2", 2),
+    ("PhoneBatteryInformation", 1, _varint_field(1, 77), "batteryLevel", 77),
+    ("PhoneLocationEnvelope", 2, _len_field(2, b"c" * 20), "encrypted", b"c" * 20),
+    ("PhoneLocationEnvelope", 3, _varint_field(3, 1), "phoneLocationEnvelopeField3", 1),
+    ("PhoneLocationEnvelope", 4, _len_field(4, _TIME_SHAPE), "time", _TIME_SHAPE),
+    ("PhoneLocationCipher", 1, _len_field(1, b"x" * 32), "ciphertext", b"x" * 32),
+    ("PhoneLocationCipher", 2, _len_field(2, b"y" * 16), "iv", b"y" * 16),
+    (
+        "ExecuteActionPhoneLocate",
+        1,
+        _len_field(1, b"k" * 16),
+        "phoneLocateField1",
+        b"k" * 16,
+    ),
 )
+
+
+def _message_class(dotted_name: str) -> type[Message]:
+    """Resolve ``Outer.Inner`` in ``DeviceUpdate_pb2`` (nested messages)."""
+    resolved: type[Message] = functools.reduce(
+        getattr, dotted_name.split("."), DeviceUpdate_pb2
+    )
+    return resolved
 
 
 @pytest.mark.parametrize(
@@ -745,7 +859,7 @@ _OBSERVED: tuple[tuple[str, int, bytes, str, object], ...] = (
 def test_observed_fields_parse_with_live_wire_types(
     message_name: str, number: int, wire: bytes, field_name: str, expected: object
 ) -> None:
-    message_cls = getattr(DeviceUpdate_pb2, message_name)
+    message_cls = _message_class(message_name)
     parsed = message_cls.FromString(wire)
     assert message_cls.DESCRIPTOR.fields_by_name[field_name].number == number
     value = getattr(parsed, field_name)
@@ -761,7 +875,7 @@ def test_observed_fields_leave_no_unknown_field(
     message_name: str, number: int, wire: bytes, field_name: str, expected: object
 ) -> None:
     del field_name, expected
-    parsed = getattr(DeviceUpdate_pb2, message_name).FromString(wire)
+    parsed = _message_class(message_name).FromString(wire)
     assert [f.field_number for f in UnknownFieldSet(parsed)] == [], number
 
 
@@ -806,15 +920,20 @@ def test_component_detail_carries_component_information() -> None:
 @pytest.mark.parametrize(
     "field_name",
     [
-        "metadataField10",
+        "fastPairInformation",
         "metadataField11",
         "metadataField13",
         "registrationField15",
         "registrationField38",
-        "identifierField5",
         "eidResponseField3",
         "eidResponseField5",
         "phoneInformationField1",
+        "firstRegistrationDate",
+        "imei",
+        "phoneInformationField10",
+        "phoneInformationField20",
+        "phoneInformationField21",
+        "phoneInformationField23",
     ],
 )
 def test_observed_text_fields_are_redacted(field_name: str) -> None:
@@ -822,9 +941,31 @@ def test_observed_text_fields_are_redacted(field_name: str) -> None:
     assert field_name in decoder._SECRET_PROTO_FIELDS
 
 
+# The only field observed to carry a battery level: the phone record's field 32
+# (2026-11-15, n=1 phone, six measurements against the level the phone showed).
+_BATTERY_LINES = (
+    "bytes batteryInformation = 32;",
+    "message PhoneBatteryInformation {",
+    "uint64 batteryLevel = 1;",
+)
+
+
 def test_no_battery_wording_in_schema() -> None:
-    """No observed field is a cloud battery level (three measurements)."""
-    assert "batter" not in _PROTO_PATH.read_text(encoding="utf-8").lower()
+    """Battery wording only on the phone's measured field 32, never on trackers.
+
+    `recentField11` does not follow the charge state shown in the app (three
+    measurements on trackers), so no tracker field may read like a battery level.
+    """
+    lines = [
+        line.strip()
+        for line in _PROTO_PATH.read_text(encoding="utf-8").splitlines()
+        if "batter" in line.lower()
+    ]
+    assert len(lines) == len(_BATTERY_LINES)
+    for line, start in zip(lines, _BATTERY_LINES, strict=True):
+        assert line.startswith(start), line
+    recent = DeviceUpdate_pb2.RecentLocationAndNetworkLocations.DESCRIPTOR
+    assert "recentField11" in recent.fields_by_name
 
 
 def test_form_comments_are_qualified() -> None:
@@ -868,3 +1009,361 @@ def test_fmdn_s8_5_lists_every_neutral_field() -> None:
     )
     assert declared
     assert listed == declared
+
+
+# --------------------------------------------------------------------------
+# Phone record and Fast Pair identifier (observed 2026-11-12)
+# --------------------------------------------------------------------------
+
+_PHONE_IMEI = b"350000000000017"  # synthetic, 15 ASCII digits as on the wire
+_PHONE_REGISTRATION_SECONDS = 1_234_567_891
+_PHONE_FIELD23 = b"5e" * 16
+_PHONE_FIELD1 = 2**61 + 12_345
+_PHONE_SECRETS = (
+    "firstRegistrationDate",
+    "imei",
+    "phoneInformationField10",
+    "phoneInformationField20",
+    "phoneInformationField21",
+    "phoneInformationField23",
+)
+
+
+def _phone_record() -> DeviceUpdate_pb2.DeviceMetadata.PhoneInformation:
+    return DeviceUpdate_pb2.DeviceMetadata.PhoneInformation(
+        firstRegistrationDate=_varint_field(1, _PHONE_REGISTRATION_SECONDS),
+        modelNumber="SM-TEST",
+        imei=_PHONE_IMEI,
+        phoneInformationField10=_TIME_SHAPE,
+        phoneInformationField20=987_654_321,
+        phoneInformationField21=123_456_789,
+        phoneInformationField23=_PHONE_FIELD23,
+    )
+
+
+def test_t_p1_phone_record_values_never_reach_developer_output() -> None:
+    """T-P1: every field of the phone record shows its length only."""
+    record = _phone_record()
+    text = decoder.custom_message_formatter(record, "", False)
+    for name in _PHONE_SECRETS:
+        assert f"{name}: <redacted len=" in text
+    leaks = (
+        _PHONE_IMEI.decode(),
+        _PHONE_IMEI.hex(),
+        str(_PHONE_REGISTRATION_SECONDS),
+        _varint_field(1, _PHONE_REGISTRATION_SECONDS).hex(),
+        "987654321",
+        "123456789",
+        _PHONE_FIELD23.decode(),
+        _PHONE_FIELD23.hex(),
+    )
+    for value in leaks:
+        assert value not in text
+    assert "SM-TEST" in text
+
+    redacted = decoder._redacted_copy(record)
+    for name in _PHONE_SECRETS:
+        assert not getattr(redacted, name), name
+    assert redacted.modelNumber == "SM-TEST"
+
+    identifier = DeviceUpdate_pb2.PhoneInformation(phoneInformationField1=_PHONE_FIELD1)
+    identifier_text = decoder.custom_message_formatter(identifier, "", False)
+    assert "phoneInformationField1: <redacted len=1>" in identifier_text
+    assert str(_PHONE_FIELD1) not in identifier_text
+    assert format(_PHONE_FIELD1, "x") not in identifier_text
+
+    device = DeviceUpdate_pb2.DeviceMetadata(
+        phoneInformation=record.SerializeToString()
+    )
+    device_text = decoder.custom_message_formatter(device, "", False)
+    assert "phoneInformation: <redacted len=" in device_text
+    assert _PHONE_IMEI.hex() not in device_text
+
+
+def test_t_p3_fastpair_identifier_type() -> None:
+    """T-P3: type 5 has a name, the same number as Spot's FASTPAIR_DEVICE."""
+    assert DeviceUpdate_pb2.IDENTIFIER_FASTPAIR == 5 == DeviceUpdate_pb2.FASTPAIR_DEVICE
+    device = DeviceUpdate_pb2.DeviceMetadata()
+    device.identifierInformation.type = DeviceUpdate_pb2.IDENTIFIER_FASTPAIR
+    assert decoder._identifier_structure(device)[0] == "IDENTIFIER_FASTPAIR"
+
+
+def test_t_p4_fastpair_identifier_keeps_todays_canonic_id_reading() -> None:
+    """T-P4: naming type 5 changes no ID; field 5 stays unread (follow-up plan)."""
+    device_list = DeviceUpdate_pb2.DevicesList()
+    only_field5 = device_list.deviceMetadata.add(userDefinedDeviceName="buds")
+    only_field5.identifierInformation.type = DeviceUpdate_pb2.IDENTIFIER_FASTPAIR
+    only_field5.identifierInformation.fastPairInformation = _len_field(
+        2, _len_field(1, _len_field(1, b"cid-in-field-5"))
+    )
+    assert decoder.get_canonic_ids(device_list) == []
+
+    with_field3 = device_list.deviceMetadata.add(userDefinedDeviceName="buds-3")
+    with_field3.identifierInformation.type = DeviceUpdate_pb2.IDENTIFIER_FASTPAIR
+    with_field3.identifierInformation.canonicIds.canonicId.add(id="cid-3")
+    assert decoder.get_canonic_ids(device_list) == [("buds-3", "cid-3")]
+
+
+# --------------------------------------------------------------------------
+# Fast Pair blocks: identifier field 5 and metadata field 10 (observed 2026-11-12)
+# --------------------------------------------------------------------------
+
+# (message, field number, qualified form named in the field comment)
+_FAST_PAIR_FORMS = (
+    ("DeviceMetadata", 10, "DeviceMetadata.FastPairInformation"),
+    ("IdentitfierInformation", 5, "FastPairInformation"),
+)
+
+
+def _form_descriptor(form: str) -> Descriptor | None:
+    """Resolve a qualified ``form:`` name of ``DeviceUpdate.proto``."""
+    head, *rest = form.split(".")
+    descriptor = DeviceUpdate_pb2.DESCRIPTOR.message_types_by_name.get(head)
+    for part in rest:
+        if descriptor is None:
+            return None
+        descriptor = descriptor.nested_types_by_name.get(part)
+    return descriptor
+
+
+def _declared_form(field_name: str, number: int) -> str | None:
+    """Return the ``form:`` name in the comment of one declared field."""
+    lines = [
+        line
+        for line in _PROTO_PATH.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith(f"bytes {field_name} = {number};")
+    ]
+    assert len(lines) == 1, lines
+    match = re.search(r"\bform: ([A-Za-z_][A-Za-z0-9_.]*)", lines[0])
+    return match.group(1).rstrip(".") if match else None
+
+
+def _fast_pair_device() -> Message:
+    device_list = DeviceUpdate_pb2.DevicesList.FromString(
+        fastpair_wire.devices_list(fastpair_wire.fast_pair_entry())
+    )
+    assert len(device_list.deviceMetadata) == 1
+    return device_list.deviceMetadata[0]
+
+
+def test_fast_pair_fields_are_bytes_with_qualified_form() -> None:
+    """Both Fast Pair blocks are `bytes` on the parse path and name a form that fits."""
+    for message, number, form in _FAST_PAIR_FORMS:
+        descriptor = getattr(DeviceUpdate_pb2, message).DESCRIPTOR
+        assert "fastPairInformation" in descriptor.fields_by_name, message
+        field = descriptor.fields_by_name["fastPairInformation"]
+        assert field.number == number
+        assert field.type == _TYPE_BYTES
+        assert _declared_form("fastPairInformation", number) == form
+        assert _form_descriptor(form) is not None, form
+
+    device = _fast_pair_device()
+    identifier_form = getattr(DeviceUpdate_pb2, "FastPairInformation", None)
+    metadata_form = getattr(
+        DeviceUpdate_pb2.DeviceMetadata, "FastPairInformation", None
+    )
+    assert identifier_form is not None
+    assert metadata_form is not None
+    identifier = identifier_form.FromString(
+        device.identifierInformation.fastPairInformation
+    )
+    assert [item.id for item in identifier.canonicIds.canonicId] == [
+        fastpair_wire.FAST_PAIR_ID
+    ]
+    assert list(UnknownFieldSet(identifier)) == []
+    metadata = metadata_form.FromString(device.fastPairInformation)
+    registration = metadata.information.deviceRegistration
+    assert (
+        registration.encryptedUserSecrets.encryptedIdentityKey
+        == fastpair_wire.FAST_PAIR_KEY
+    )
+    assert not metadata.information.HasField("locationInformation")
+    assert list(UnknownFieldSet(metadata)) == []
+
+
+def test_developer_output_withholds_fast_pair_blocks() -> None:
+    """Neither the ID at 1.5.2.1.1 nor the key at 10.11.1.19 reaches developer output."""
+    device = _fast_pair_device()
+    key = fastpair_wire.FAST_PAIR_KEY
+    leaks = (
+        fastpair_wire.FAST_PAIR_ID,
+        key.decode(),
+        key.hex(),
+        base64.b64encode(key).decode(),
+        base64.urlsafe_b64encode(key).decode(),
+    )
+    text = decoder.custom_message_formatter(device, "", False)
+    assert fastpair_wire.FAST_PAIR_NAME in text
+    for value in leaks:
+        assert value not in text
+
+    redacted = decoder._redacted_copy(device).SerializeToString()
+    assert fastpair_wire.FAST_PAIR_ID.encode() not in redacted
+    assert key not in redacted
+
+
+def test_schema_comment_names_the_unobserved_location() -> None:
+    """The form of metadata field 10 says that no location was observed at 10.11.2."""
+    lines = _PROTO_PATH.read_text(encoding="utf-8").splitlines()
+    starts = [
+        index
+        for index, line in enumerate(lines[:-1])
+        if line.strip() == "message FastPairInformation {"
+        and lines[index + 1].strip() == "DeviceInformation information = 11;"
+    ]
+    assert len(starts) == 1
+    comment: list[str] = []
+    index = starts[0] - 1
+    while index >= 0 and lines[index].strip().startswith("//"):
+        comment.insert(0, lines[index].strip().removeprefix("//").strip())
+        index -= 1
+    text = " ".join(comment)
+    assert "10.11.2 (location) was not observed" in text
+    assert "a copy of the device entry" not in "\n".join(lines)
+
+
+# --------------------------------------------------------------------------
+# Locate answer of a phone without canonical ID (observed 2026-11-14/15, n=1)
+# --------------------------------------------------------------------------
+#
+# Shape of the measured push, rebuilt with synthetic values: field 36 of the phone
+# record holds `{2: {1: ciphertext (32 bytes), 2: IV (16 bytes)}, 3: 1, 4: Time}`;
+# the plaintext is `{1: {1: double, 2: double}, 2: float}` (25 bytes).
+
+_PHONE_LOCATE_NEW_FIELDS = (
+    "wifiInformation",
+    "simInformation",
+    "batteryInformation",
+    "phoneInformationField36",
+)
+
+
+def _double_field(number: int, value: float) -> bytes:
+    return _varint(number << 3 | 1) + struct.pack("<d", value)
+
+
+def _float_field(number: int, value: float) -> bytes:
+    return _varint(number << 3 | 5) + struct.pack("<f", value)
+
+
+def _phone_locate_envelope() -> bytes:
+    cipher = _len_field(1, b"\xc1" * 32) + _len_field(2, b"\x1f" * 16)
+    return _len_field(2, cipher) + _varint_field(3, 1) + _len_field(4, _TIME_SHAPE)
+
+
+def test_phone_locate_envelope_parses_in_the_measured_shape() -> None:
+    record = DeviceUpdate_pb2.DeviceMetadata.PhoneInformation.FromString(
+        _len_field(36, _phone_locate_envelope())
+    )
+    envelope = DeviceUpdate_pb2.PhoneLocationEnvelope.FromString(
+        record.phoneInformationField36
+    )
+    cipher = DeviceUpdate_pb2.PhoneLocationCipher.FromString(envelope.encrypted)
+    assert (len(cipher.ciphertext), len(cipher.iv)) == (32, 16)
+    assert envelope.phoneLocationEnvelopeField3 == 1
+    assert envelope.time == _TIME_SHAPE
+    for message in (record, envelope, cipher):
+        assert list(UnknownFieldSet(message)) == []
+
+    plaintext = _len_field(
+        1, _double_field(1, 1.5) + _double_field(2, -2.25)
+    ) + _float_field(2, 11.5)
+    assert len(plaintext) == 25
+    parsed = DeviceUpdate_pb2.PhoneLocationPlaintext.FromString(plaintext)
+    assert (parsed.position.latitude, parsed.position.longitude) == (1.5, -2.25)
+    assert parsed.accuracyMeters == 11.5
+    assert list(UnknownFieldSet(parsed)) == []
+
+
+@pytest.mark.parametrize("garbage", _GARBAGE)
+def test_foreign_content_in_phone_locate_fields_keeps_the_device_list(
+    garbage: bytes,
+) -> None:
+    """Type rule: a wrong shape in fields 30 to 36 fails neither list nor record."""
+    record = b"".join(
+        _len_field(number, garbage) for number in (30, 31, 32, 36)
+    ) + _varint_field(36, 5)
+    device_list = DeviceUpdate_pb2.DevicesList.FromString(
+        _len_field(2, _len_field(3, record) + _len_field(5, b"phone"))
+    )
+    raw = device_list.deviceMetadata[0].phoneInformation
+    parsed = DeviceUpdate_pb2.DeviceMetadata.PhoneInformation.FromString(raw)
+    assert parsed.wifiInformation == garbage
+    assert parsed.phoneInformationField36 == garbage
+    assert [f.field_number for f in UnknownFieldSet(parsed)] == [36]
+
+
+def test_phone_record_locate_fields_are_bytes() -> None:
+    """The record is read from `bytes`, but its new fields follow the type rule too."""
+    fields = DeviceUpdate_pb2.DeviceMetadata.PhoneInformation.DESCRIPTOR.fields_by_name
+    for name in _PHONE_LOCATE_NEW_FIELDS:
+        assert fields[name].type == _TYPE_BYTES, name
+
+
+def test_phone_locate_values_never_reach_developer_output() -> None:
+    """Wi-Fi name, SIM name, envelope and key show their length only."""
+    ssid, sim, key = b'"example-net"', b"SIM-A", b"\x6b" * 16
+    record = DeviceUpdate_pb2.DeviceMetadata.PhoneInformation(
+        wifiInformation=_len_field(1, ssid) + _varint_field(2, 3),
+        simInformation=_len_field(1, sim) + _varint_field(2, 1),
+        batteryInformation=_varint_field(1, 73),
+        phoneInformationField36=_phone_locate_envelope(),
+    )
+    text = decoder.custom_message_formatter(record, "", False)
+    for name in ("wifiInformation", "simInformation", "phoneInformationField36"):
+        assert f"{name}: <redacted len=" in text
+    for value in (ssid.decode(), ssid.hex(), sim.decode(), sim.hex(), "c1" * 32):
+        assert value not in text
+
+    forms = (
+        DeviceUpdate_pb2.PhoneWifiInformation(ssid=ssid, phoneWifiInformationField2=3),
+        DeviceUpdate_pb2.PhoneSimInformation(
+            simDisplayName=sim, phoneSimInformationField2=1
+        ),
+        DeviceUpdate_pb2.PhoneLocationCipher(ciphertext=b"\xc1" * 32, iv=b"\x1f" * 16),
+        DeviceUpdate_pb2.ExecuteActionPhoneLocate(phoneLocateField1=key),
+    )
+    for form in forms:
+        form_text = decoder.custom_message_formatter(form, "", False)
+        for value in (ssid.decode(), sim.decode(), "c1" * 32, "1f" * 16, key.hex()):
+            assert value not in form_text
+        redacted = decoder._redacted_copy(form)
+        assert all(
+            not getattr(redacted, field.name) for field in form.DESCRIPTOR.fields
+        ), type(form).__name__
+
+    envelope = DeviceUpdate_pb2.PhoneLocationEnvelope.FromString(
+        _phone_locate_envelope()
+    )
+    envelope_text = decoder.custom_message_formatter(envelope, "", False)
+    assert "encrypted: <redacted len=" in envelope_text
+    assert "c1" * 32 not in envelope_text
+    redacted_envelope = decoder._redacted_copy(envelope)
+    assert not redacted_envelope.encrypted
+    assert redacted_envelope.phoneLocationEnvelopeField3 == 1
+
+    battery = DeviceUpdate_pb2.PhoneBatteryInformation(batteryLevel=73)
+    assert "batteryLevel: 73" in decoder.custom_message_formatter(battery, "", False)
+
+
+def test_locate_request_reaches_a_phone_by_its_identifier() -> None:
+    """Scope field 1 and action 4 as sent on 2026-11-14; the identifier stays hidden."""
+    scope = DeviceUpdate_pb2.ExecuteActionScope(
+        phone=DeviceUpdate_pb2.PhoneInformation(phoneInformationField1=_PHONE_FIELD1),
+        type=DeviceUpdate_pb2.ANDROID_DEVICE,
+    )
+    action = DeviceUpdate_pb2.ExecuteActionType(
+        phoneActionField4=DeviceUpdate_pb2.ExecuteActionPhoneLocate(
+            phoneLocateField1=b"\x6b" * 16
+        )
+    )
+    wire = scope.SerializeToString()
+    assert wire.startswith(_len_field(1, _varint_field(1, _PHONE_FIELD1)))
+    assert not DeviceUpdate_pb2.ExecuteActionScope.FromString(wire).HasField("device")
+    assert action.SerializeToString() == _len_field(4, _len_field(1, b"\x6b" * 16))
+    text = decoder.custom_message_formatter(scope, "", False)
+    assert str(_PHONE_FIELD1) not in text
+    field4 = DeviceUpdate_pb2.ExecuteActionType.DESCRIPTOR.fields_by_name[
+        "phoneActionField4"
+    ]
+    assert field4.message_type.name == "ExecuteActionPhoneLocate"

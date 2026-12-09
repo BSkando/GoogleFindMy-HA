@@ -3,7 +3,7 @@
 # tests/test_precommit_config_contract.py fails when they drift apart.
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.3
+    rev: v0.17.6
     hooks:
       - id: ruff-check
         args:
@@ -29,7 +29,7 @@ repos:
       # the hook instead of passing it.
       - id: mypy
         name: mypy
-        entry: mypy --strict -p custom_components.googlefindmy -p tests
+        entry: mypy --strict -p custom_components.googlefindmy -p tests -p script
         language: system
         pass_filenames: false
         types: [python]

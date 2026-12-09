@@ -52,6 +52,10 @@ from tests.helpers.config_entries_stub import make_config_entry
 from tests.helpers.locate_mixin_stub import LocateStub, make_hass_stub
 from tests.helpers.registry_mixin_stub import RegistryStub
 
+# These tests examine what an automatic location request does, so every
+# tracker in them is turned on; without a stored choice none would be polled.
+pytestmark = pytest.mark.usefixtures("automatic_polling_on")
+
 
 class _DummyCache:
     async def async_get_cached_value(self, _key: str) -> None:  # pragma: no cover
@@ -77,6 +81,7 @@ class _DummyHass:
     def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
         self.bus = _DummyBus()
+        self.data: dict[str, Any] = {}
 
     def async_create_task(self, coro: Any, *, name: str | None = None) -> Any:
         return self.loop.create_task(coro, name=name)
@@ -246,7 +251,8 @@ async def test_poll_cycle_stamps_only_at_the_hand_over(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("previous", [None, 900.0], ids=["first", "earlier"])
+# The earlier stamp lies beyond the floor (300 s), or the locate is refused.
+@pytest.mark.parametrize("previous", [None, 600.0], ids=["first", "earlier"])
 @pytest.mark.parametrize(
     ("hand_over", "outcome"),
     [case[1:] for case in _ENDINGS],
@@ -442,6 +448,24 @@ async def test_purge_device_drops_the_stamp(monkeypatch: pytest.MonkeyPatch) -> 
     coordinator.purge_device("dev-gone")
     assert coordinator.locate_requested_mono("dev-gone") is None
     assert coordinator.locate_requested_mono("dev-kept") == 6.0
+
+
+@pytest.mark.asyncio
+async def test_purge_device_forgets_its_ring_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A removed tracker keeps no ring session, so no push is fed for it."""
+    loop = asyncio.get_running_loop()
+    coordinator = _make_coordinator(monkeypatch, loop, object(), [])
+    coordinator._is_on_hass_loop = lambda: True
+    coordinator._ring_sessions().note_stop_sent("dev-gone", "stop-gone")
+    coordinator._ring_sessions().note_stop_sent("dev-kept", "stop-kept")
+    assert coordinator.expects_sound_feedback("dev-gone") is True
+
+    coordinator.purge_device("dev-gone")
+
+    assert coordinator.expects_sound_feedback("dev-gone") is False
+    assert coordinator.expects_sound_feedback("dev-kept") is True
 
 
 def test_reader_answers_none_on_a_coordinator_built_without_init() -> None:

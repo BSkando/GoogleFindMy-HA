@@ -19,6 +19,11 @@ Flags:
                package configures no logging otherwise, so bootstrap/FCM diagnostics
                are invisible without this flag.  May also be enabled via the
                ``GOOGLEFINDMY_DEBUG`` environment variable.
+    --no-account-check
+               Do not compare the signed-in Google account with the ``username``
+               of the credential file.  Without it, sign-in 1 of 2 with another
+               account ends with status 3 and writes nothing (``--reauth``
+               switches the file to the signed-in account instead).
 
 Run as a script, the module always runs the full token-bootstrap pipeline and
 writes ``secrets.json``, regardless of flat vs. repo directory layout.  When a
@@ -30,15 +35,27 @@ directory name legitimately determines.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
+import signal
+import socket
 import sys
 import types
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, NoReturn, cast
 
 if TYPE_CHECKING:  # pragma: no cover - import-time typing block
     import argparse
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+
+    from custom_components.googlefindmy.KeyBackup.vault_web_api import (
+        VaultCause,
+        VaultEntry,
+        VaultFetchResult,
+    )
 
 _this_dir = Path(__file__).resolve().parent
 _standalone = not (
@@ -327,12 +344,22 @@ def _register_file_cache(entry_id: str = "") -> object:
             self._data: dict[str, object] = {}
             self._soft_invalidated: set[str] = set()
             self._load_failed = False
+            # Depth of nested ``deferred_writes`` blocks; while it is above
+            # zero ``_save`` only records that a write is owed.
+            self._defer_depth = 0
+            self._dirty = False
+            # The content as last loaded from or written to the file; a set()
+            # that leaves the content equal to it does not write. Compared as
+            # text, not by object: ``get`` hands out the stored object, and a
+            # caller may change it in place before storing it again.
+            self._on_disk: str | None = None
             if path.is_file():
                 try:
                     with open(path, encoding="utf-8") as fh:
                         raw = json.load(fh)
                     if isinstance(raw, dict):
                         self._data = raw
+                        self._on_disk = self._snapshot()
                 except Exception:  # noqa: BLE001
                     import logging  # noqa: PLC0415
 
@@ -344,10 +371,60 @@ def _register_file_cache(entry_id: str = "") -> object:
                     self._load_failed = True
 
         def _save(self) -> None:
+            if self._defer_depth:
+                self._dirty = True
+                return
+            self._write_now()
+
+        def _write_now(self) -> None:
             if self._load_failed and not self._data:
                 return  # Don't overwrite valid file with empty data
             self._load_failed = False
             _atomic_write_json(self._path, self._data)
+            self._on_disk = self._snapshot()
+
+        def _snapshot(self) -> str | None:
+            try:
+                return json.dumps(self._data, sort_keys=True)
+            except (TypeError, ValueError):
+                return None  # not comparable: treat any write as a change
+
+        @contextlib.contextmanager
+        def deferred_writes(self) -> Iterator[None]:
+            """Collapse every write inside the block into one write at its end.
+
+            The login stores the vault keys, the owner-key versions and the
+            push credentials one after the other. Written one by one, the file
+            changed several times within a minute and Home Assistant's watcher
+            offered a card for each stage, the first ones without ``shared_key``.
+            Inside this block ``_save`` only notes that a write is owed; leaving
+            the block -- normally, by an exception or by ``SystemExit`` --
+            writes once, and only if the content differs from what it was on
+            entry, because the file's modification time is what the watcher
+            compares.
+            """
+            outermost = self._defer_depth == 0
+            # Compared with the file's content: an object changed in place
+            # before the block already differs from the file, not from memory.
+            before = (self._on_disk or self._snapshot()) if outermost else None
+            if outermost:
+                self._dirty = False
+            self._defer_depth += 1
+            try:
+                yield
+            finally:
+                self._defer_depth -= 1
+                if outermost and self._dirty:
+                    self._dirty = False
+                    after = self._snapshot()
+                    if before is None or after is None or after != before:
+                        # Everything the block collected hangs on this one
+                        # write. A second Ctrl+C (the container delivers two)
+                        # raises ``KeyboardInterrupt`` from asyncio's handler
+                        # wherever it lands, so it waits until the write is
+                        # done (AP17 review, finding 2).
+                        with _hold_stop_signals():
+                            self._write_now()
 
         # --- async interface expected by nbe_list_devices / nova_request ---
 
@@ -367,6 +444,13 @@ def _register_file_cache(entry_id: str = "") -> object:
             else:
                 self._data[name] = value
                 self._soft_invalidated.discard(name)
+                if not self._defer_depth and self._on_disk is not None:
+                    if self._snapshot() == self._on_disk:
+                        # The file already holds it; a rewrite would only move
+                        # the modification time, and Home Assistant offers a
+                        # card for every move (the receiver stores its
+                        # registration again at each start).
+                        return
             self._save()
 
         async def async_get_cached_value(self, name: str) -> object:
@@ -430,6 +514,81 @@ def _register_file_cache(entry_id: str = "") -> object:
 # wait). Kept apart from 1/2, which login.sh spends on its own failures.
 _EXIT_LOGIN_ABORTED = 130
 
+# Exit status for a sign-in with another Google account than the credential
+# file. Neither "you stopped" (130) nor "it broke" (1); login.sh spends 1 and 2
+# on its own failures, and nothing in the login chain uses 3.
+_EXIT_ACCOUNT_MISMATCH: Final = 3
+
+# Set by the Home Assistant login add-on (googlefindmy_login/run.sh). The add-on
+# has no command line and no GFMY_ARGS; its own "[addon]" lines name the options
+# to change, so the remedies below that only work in a terminal or in the Docker
+# login helper are left out. Only the exact string "1" opts in, like
+# GOOGLEFINDMY_CONTAINER_LOGIN.
+_ENV_ADDON_LOGIN: Final = "GOOGLEFINDMY_ADDON_LOGIN"
+
+
+def _is_addon_login() -> bool:
+    """Return True when the Home Assistant login add-on runs this tool."""
+
+    return os.environ.get(_ENV_ADDON_LOGIN) == "1"
+
+
+def _is_sign_in_refusal(err: BaseException) -> bool:
+    """Return True when the vault step refused to open a browser here.
+
+    Looked up in ``sys.modules`` instead of imported: an instance of the class
+    means its module is loaded, and the caller runs on the event loop, where an
+    import would be file-system work.
+    """
+
+    module = sys.modules.get(
+        "custom_components.googlefindmy.KeyBackup.shared_key_retrieval"
+    )
+    refusal = getattr(module, "SharedKeyUnavailableError", None)
+    return isinstance(refusal, type) and isinstance(err, refusal)
+
+
+def _vault_failure_reason(err: BaseException) -> str:
+    """Name why the vault step failed without echoing foreign text.
+
+    Only the refusal of ``shared_key_retrieval`` is shown word for word: each
+    of its messages is a fixed sentence that names no address and no token. Any
+    other text may come from a library or a builtin and is left out, even when
+    our own code raised it; the type and the way to the details remain. Where
+    the error came from is not asked: a builtin called from our code raises
+    with our frame, so the frame proves nothing about the text.
+    """
+
+    hint = (
+        "enable the add-on option debug for details"
+        if _is_addon_login()
+        else "run with --debug for details"
+    )
+    try:
+        if _is_sign_in_refusal(err):
+            text = str(err).strip()
+            if text:
+                return f"Reason: {text}"
+    except Exception:  # noqa: BLE001 - the reason must never replace the error
+        pass
+    return f"Reason: {type(err).__name__} ({hint})."
+
+
+@dataclass(frozen=True, slots=True)
+class _RunOptions:
+    """Command-line switches the sign-in steps need, set once by ``_main``."""
+
+    reauth: bool = False
+    account_check: bool = True
+    diagnosis: bool = False
+
+
+# Read only in this module and only in the main task: a worker thread of the
+# event loop sees the default, not the value ``_main`` set.
+_RUN_OPTIONS: ContextVar[_RunOptions] = ContextVar(
+    "googlefindmy_cli_run_options", default=_RunOptions()
+)
+
 
 def _run_oauth_flow_or_exit(
     flow: Callable[[], tuple[str, str | None]],
@@ -457,10 +616,13 @@ def _run_oauth_flow_or_exit(
     # the time anything reaches this line, selenium is present.
     from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
         LoginAborted,
+        restart_on_closed_window,
     )
 
     try:
-        return flow()
+        # A sign-in window closed by accident is opened again, at most twice;
+        # the third loss arrives here as LoginAborted with today's message.
+        return restart_on_closed_window(flow, step=1, total=2)
     except LoginAborted as err:
         # A cancelled login is a finished run, not a crash: the user closed the
         # window or let the wait expire. Print the flow's own sentence and stop
@@ -473,16 +635,16 @@ def _run_oauth_flow_or_exit(
         # broke" for anything scripting this run, and login.sh already spends 1
         # and 2 on its own failures, so reusing those would make the two
         # indistinguishable.
-        print(f"\n{err}\n")
+        print(f"\n{err}\n", flush=True)
         raise SystemExit(_EXIT_LOGIN_ABORTED) from err
     except BrowserPackagesUnusable as err:
         # The typed case: the packages are there but unusable, and the type
         # carried that through the strategy chain unchanged.
-        print(f"\n{err}\n")
+        print(f"\n{err}\n", flush=True)
         raise SystemExit(1) from err
     except RuntimeError as err:
         if INSTALL_COMMAND in str(err):
-            print(f"\n{err}\n")
+            print(f"\n{err}\n", flush=True)
             raise SystemExit(1) from err
         # The hint does not always survive the trip. `chrome_driver.py` ends its
         # strategy chain in a generic "Failed to start ChromeDriver" message, so
@@ -495,24 +657,215 @@ def _run_oauth_flow_or_exit(
         # install command would answer a question that user did not ask, and
         # they would install the packages and fail again for the same reason.
         if browser_packages_missing():
-            print(f"\n{err}\n")
+            print(f"\n{err}\n", flush=True)
             print(
                 "The browser packages are also missing, so this run could not "
                 "have succeeded either way:\n"
-                f"\n{MISSING_BROWSER_PACKAGES_HINT}\n"
+                f"\n{MISSING_BROWSER_PACKAGES_HINT}\n",
+                flush=True,
             )
             raise SystemExit(1) from err
         raise
 
 
-def _ensure_authenticated() -> None:
+def _same_account(first: str, second: str) -> bool:
+    """The comparison of ``auth_flow``; imported late like the flow itself."""
+
+    from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
+        same_account,
+    )
+
+    return same_account(first, second)
+
+
+def _is_account_address(value: str | None) -> bool:
+    """The address shape of ``auth_flow``; imported late like the flow itself."""
+
+    from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
+        is_account_address,
+    )
+
+    return is_account_address(value)
+
+
+def _report_account_switch(file_account: str, signed_in_account: str) -> None:
+    """Say on stdout that ``--reauth`` switched the account; masked only."""
+
+    from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
+        masked_account_pair,
+    )
+
+    file_mask, signed_in_mask, note = masked_account_pair(
+        file_account, signed_in_account
+    )
+    print(
+        f"Sign-in 1 of 2 switched the credential file from {file_mask} to "
+        f"{signed_in_mask}{note}.",
+        flush=True,
+    )
+
+
+def _check_sign_in_one_account(
+    data: dict[str, object],
+    detected_email: str | None,
+    secrets_path: Path,
+    *,
+    reauth: bool,
+    diagnosis: bool,
+) -> None:
+    """Stop or switch when sign-in 1 of 2 used another account than the file.
+
+    Nothing to compare (no ``username`` yet, or no address detected; a value
+    without address shape counts as none) leaves ``data`` as it is. Another
+    account ends the run before anything is written unless ``reauth`` is set
+    outside the read-only diagnosis; then the signed-in account replaces
+    ``username`` (only that key: the bug-fix minimum, other per-account keys
+    stay).
+    """
+
+    file_account = data.get("username")
+    if (
+        not isinstance(file_account, str)
+        or not file_account
+        or detected_email is None
+        or not _is_account_address(detected_email)
+        or _same_account(file_account, detected_email)
+    ):
+        return
+    if not reauth or diagnosis:
+        _report_sign_in_one_mismatch(
+            file_account, detected_email, secrets_path, diagnosis=diagnosis
+        )
+        sys.exit(_EXIT_ACCOUNT_MISMATCH)
+    data["username"] = detected_email
+    _report_account_switch(file_account, detected_email)
+
+
+def _report_sign_in_two_mismatch(err: Exception, file_account: object) -> None:
+    """Explain on stderr why sign-in 2 of 2 stopped; masked addresses only."""
+
+    from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
+        mask_account,
+    )
+    from custom_components.googlefindmy.chrome_driver import (  # noqa: PLC0415
+        _is_container_login,
+    )
+
+    if _is_addon_login():
+        # The add-on's own lines name the option to check.
+        print(
+            f"\n{err} The key was not saved; the result of sign-in 1 of 2 is kept.\n",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    file_mask = mask_account(file_account if isinstance(file_account, str) else None)
+    way_out = "add --no-account-check" + (
+        " (Docker login helper: GFMY_ARGS=--no-account-check)"
+        if _is_container_login()
+        else ""
+    )
+    print(
+        f"\n{err} The key was not saved; the result of sign-in 1 of 2 is kept. "
+        f"Run the login again and sign in with {file_mask}. If it is the same "
+        f"account and this check is wrong, {way_out}.\n",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _credential_file_location(bundle_path: Path) -> str:
+    """Name the credential file the way the reader knows it."""
+
+    from custom_components.googlefindmy.chrome_driver import (  # noqa: PLC0415
+        _is_container_login,
+    )
+
+    # The launcher's own wording for the same file (entrypoint.sh). The add-on
+    # has no launcher; its log names the file by its path, like its own lines.
+    if _is_container_login() and not _is_addon_login():
+        return "data/secrets.json next to the launcher"
+    return str(bundle_path)
+
+
+def _report_sign_in_one_mismatch(
+    file_account: str, signed_in_account: str, bundle_path: Path, *, diagnosis: bool
+) -> None:
+    """Explain on stderr why sign-in 1 of 2 stopped; masked addresses only."""
+
+    from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
+        masked_account_pair,
+    )
+    from custom_components.googlefindmy.chrome_driver import (  # noqa: PLC0415
+        _is_container_login,
+    )
+
+    file_mask, signed_in_mask, note = masked_account_pair(
+        file_account, signed_in_account
+    )
+    container = _is_container_login()
+    location = _credential_file_location(bundle_path)
+    if _is_addon_login() and not diagnosis:
+        # The add-on's own lines name the options to change.
+        print(
+            f"\nSign-in 1 of 2 used the Google account {signed_in_mask}, but the "
+            f"credential file ({location}) is for {file_mask}{note}. Nothing was "
+            "saved.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    if diagnosis:
+        switch = (
+            f"To switch to {signed_in_mask}, run the login without "
+            "--diagnose-owner-key-versions first."
+        )
+    elif container:
+        switch = (
+            f"To switch to {signed_in_mask}, start the login with --reauth "
+            "(Docker login helper: GFMY_ARGS=--reauth), or start over with an "
+            "empty file: echo '{}' > data/secrets.json."
+        )
+    else:
+        switch = (
+            f"To switch to {signed_in_mask}, start the login with --reauth, or "
+            f"start over with an empty file: write {{}} into {location}."
+        )
+    way_out = "add --no-account-check" + (
+        " (Docker login helper: GFMY_ARGS=--no-account-check)" if container else ""
+    )
+    print(
+        f"\nSign-in 1 of 2 used the Google account {signed_in_mask}, but the "
+        f"credential file ({location}) is for {file_mask}{note}. Nothing was "
+        "saved.\n"
+        f"To keep {file_mask}, run the login again and sign in with that "
+        f"account. {switch} If both are the same account and this check is "
+        f"wrong, {way_out}.",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _ensure_authenticated(
+    *, reauth: bool | None = None, account_check: bool | None = None
+) -> None:
     """Run the Chrome-based OAuth login when no credentials exist yet.
 
     This replicates the original GoogleFindMyTools first-run experience:
     Chrome opens for Google login, the user enters their e-mail, and both
     the OAuth token and username are persisted to ``Auth/secrets.json``.
+
+    When the file already names an account and the browser signed in with
+    another one, the run ends with ``_EXIT_ACCOUNT_MISMATCH`` (3) before anything
+    is written, unless ``--reauth`` is set outside the read-only diagnosis; then
+    the signed-in account replaces ``username``. ``--no-account-check`` skips the
+    comparison. The switches come from ``_RUN_OPTIONS`` unless passed here.
     """
     import json  # noqa: PLC0415
+
+    options = _RUN_OPTIONS.get()
+    reauth = options.reauth if reauth is None else reauth
+    account_check = options.account_check if account_check is None else account_check
 
     secrets_path = _resolve_secrets_path()
     data: dict[str, object] = {}
@@ -563,11 +916,23 @@ def _ensure_authenticated() -> None:
         request_oauth_account_token_flow
     )
 
+    # 1b) Compare the signed-in account with the file before anything is
+    #     written: keeping the file's ``username`` with a token of another
+    #     account mixed two accounts in one bundle.
+    if account_check:
+        _check_sign_in_one_account(
+            data,
+            detected_email,
+            secrets_path,
+            reauth=reauth,
+            diagnosis=options.diagnosis,
+        )
+
     # 2) Set the Google account e-mail (needed for gpsoauth exchange).
     #    Prefer the email extracted from the Chrome session; fall back to
     #    a CLI prompt only when extraction failed.
     if not has_user:
-        if detected_email:
+        if detected_email and _is_account_address(detected_email):
             data["username"] = detected_email
         else:
             email = input("\nEnter your Google account email: ").strip()
@@ -647,31 +1012,163 @@ async def _ensure_aas_token(cache: object) -> None:
         sys.exit(1)
 
 
-async def _ensure_shared_key(cache: object) -> None:
+class _VaultSink:
+    """Collects the owner-key vault fetch of one CLI run, in memory only.
+
+    Holds at most one ``VaultFetchResult``; nothing is written to the cache
+    before the self-test in ``_ensure_owner_key_versions`` has passed.
+    ``browser_ran`` says a fetch result arrived, ``shared_key_refreshed`` that
+    this run obtained a new shared key through the unlock page.
+    """
+
+    __slots__ = ("browser_ran", "results", "shared_key_refreshed")
+
+    def __init__(self) -> None:
+        self.results: list[VaultFetchResult] = []
+        self.browser_ran = False
+        self.shared_key_refreshed = False
+
+    def __call__(self, result: VaultFetchResult) -> None:
+        self.browser_ran = True
+        if not self.results:
+            self.results.append(result)
+
+    def __repr__(self) -> str:
+        # `VaultFetchResult.__repr__` renders counts and the cause only.
+        results = ", ".join(repr(result) for result in self.results)
+        return (
+            f"_VaultSink(results=[{results}], browser_ran={self.browser_ran}, "
+            f"shared_key_refreshed={self.shared_key_refreshed})"
+        )
+
+    __str__ = __repr__
+
+
+def _print_vault_cause(cause: VaultCause, count: int, hint: str | None = None) -> None:
+    """Report why no owner-key version field was written: cause class and count only."""
+    from custom_components.googlefindmy.KeyBackup.vault_web_api import (  # noqa: PLC0415
+        VaultCause,
+    )
+
+    if hint is None and cause is VaultCause.WINDOW_CLOSED:
+        # Not a failed request: the user closed the window, so name it.
+        hint = "The sign-in window 2 of 2 was closed before the account vault was read."
+    lead = f"\n{hint}\n" if hint else ""
+    print(
+        f"{lead}\nNote: owner-key versions were not saved "
+        f"(cause={cause.value}, entries={count}).\n"
+        "This is non-fatal: the generated secrets.json is ready to use.\n",
+        file=sys.stderr,
+    )
+
+
+async def _fetch_vault_for_cached_shared_key(
+    cache: object, vault_sink: _VaultSink
+) -> None:
+    """Fetch the vault entries when the shared key is cached but the field is not.
+
+    Only the Google sign-in runs, never the unlock page, so the cached shared key
+    is neither requested nor written. Every failure ends here; the bundle and the
+    exit code stay as they would be without this fetch.
+
+    The fetch is retried on every run while the field is missing, so a bundle
+    from before the field existed gains it without the PIN. A run whose fetch
+    keeps failing therefore signs in to Google again each time; that cost is
+    accepted, because skipping the retry would leave such a bundle without the
+    field for good.
+
+    A present field is never refreshed here, so a run that reuses an old
+    ``secrets.json`` does not read the vault again. A switch such as
+    ``--refresh-owner-key-versions`` could drop the early return below for one
+    run. It was left out on purpose: ``--reauth``, or a run without the old
+    file, reads the vault anyway and reaches the same state, and the Repairs
+    texts name exactly that.
+    """
+    from custom_components.googlefindmy.browser_deps import (  # noqa: PLC0415
+        BrowserPackagesUnusable,
+    )
+    from custom_components.googlefindmy.KeyBackup.shared_key_retrieval import (  # noqa: PLC0415
+        SharedKeyUnavailableError,
+        async_fetch_vault_entries_interactive,
+    )
+    from custom_components.googlefindmy.KeyBackup.vault_web_api import (  # noqa: PLC0415
+        OWNER_KEY_VERSIONS_FIELD,
+        VaultCause,
+    )
+
+    try:
+        if await cache.get(OWNER_KEY_VERSIONS_FIELD) is not None:  # type: ignore[attr-defined]
+            return
+        result = await async_fetch_vault_entries_interactive(
+            on_start=lambda: print(
+                "Fetching owner-key versions from the account vault "
+                "(Google sign-in only, no PIN)...\n"
+            )
+        )
+    except SharedKeyUnavailableError:
+        # No attended command-line session: no browser, no fetch, nothing to say.
+        return
+    except BrowserPackagesUnusable as exc:
+        _print_vault_cause(VaultCause.HTTP_STATUS, 0, hint=str(exc))
+        return
+    except Exception:  # noqa: BLE001
+        _print_vault_cause(VaultCause.HTTP_STATUS, 0)
+        return
+    vault_sink(result)
+
+
+async def _ensure_shared_key(
+    cache: object, vault_sink: _VaultSink | None = None
+) -> None:
     """Obtain the shared key from Google's vault if not already cached.
 
     Called eagerly during CLI startup (before any location requests) to avoid
     triggering the browser flow lazily during decryption, which can conflict
     with ChromeDriver file locks on Windows.
+
+    With ``vault_sink``, the browser flow also fetches the owner-key vault
+    entries; a cached shared key without the owner-key version field triggers a
+    sign-in-only fetch instead (``_fetch_vault_for_cached_shared_key``).
     """
     existing = await cache.get("shared_key")  # type: ignore[attr-defined]
     if existing:
+        if vault_sink is not None:
+            await _fetch_vault_for_cached_shared_key(cache, vault_sink)
         return
     # Check user-scoped legacy key too
     username = await cache.get("username")  # type: ignore[attr-defined]
     if isinstance(username, str) and username:
         legacy = await cache.get(f"shared_key_{username}")  # type: ignore[attr-defined]
         if legacy:
+            if vault_sink is not None:
+                await _fetch_vault_for_cached_shared_key(cache, vault_sink)
             return
     print("Retrieving encryption key from Google Key Backup vault...\n")
     from custom_components.googlefindmy.KeyBackup.shared_key_retrieval import (  # noqa: PLC0415
         async_get_shared_key,
     )
 
+    account = username if isinstance(username, str) and username else None
+    if account is not None:
+        from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
+            mask_account,
+        )
+
+        # The browser starts from a fresh profile, so any account can sign in.
+        print(
+            "Sign in with the account of the credential file: "
+            f"{mask_account(account)}\n"
+        )
+    # Read here, in the main task: a worker thread sees only the default.
+    expected = account if _RUN_OPTIONS.get().account_check else None
     await async_get_shared_key(
         cache=cache,  # type: ignore[arg-type]
-        username=username if isinstance(username, str) else None,
+        username=account,
+        vault_sink=vault_sink,
+        expected_account=expected,
     )
+    if vault_sink is not None:
+        vault_sink.shared_key_refreshed = True
     print("Encryption key saved.\n")
 
 
@@ -712,6 +1209,132 @@ async def _ensure_owner_key(cache: object) -> None:
     print("Owner key saved.\n")
 
 
+async def _read_run_shared_key(cache: object) -> bytes | None:
+    """Return the shared key this run works with, read like ``_ensure_shared_key``.
+
+    ``shared_key`` first, then ``shared_key_<username>``. Decoded locally, so a
+    missing key never starts a browser and a base64 value is never rewritten.
+    """
+    from custom_components.googlefindmy.KeyBackup.shared_key_retrieval import (  # noqa: PLC0415
+        _decode_base64_like_32,
+        _decode_hex_32,
+    )
+
+    value = await cache.get("shared_key")  # type: ignore[attr-defined]
+    if not (isinstance(value, str) and value.strip()):
+        username = await cache.get("username")  # type: ignore[attr-defined]
+        value = None
+        if isinstance(username, str) and username:
+            value = await cache.get(f"shared_key_{username}")  # type: ignore[attr-defined]
+    if not (isinstance(value, str) and value.strip()):
+        return None
+    try:
+        return _decode_hex_32(value)
+    except ValueError:
+        try:
+            return _decode_base64_like_32(value)
+        except ValueError:
+            return None
+
+
+async def _owner_key_versions_self_test(
+    cache: object, entries: tuple[VaultEntry, ...]
+) -> bool:
+    """Return True when the vault entry of version M matches Spot's owner key.
+
+    The entry of the current Spot version M is opened with the run's shared key
+    and compared byte for byte with the owner key Spot serves in this run. A
+    missing shared key, an unavailable Spot owner key, a missing entry M or a
+    blob that does not open all fail the test. Never writes the owner-key
+    version field; the Spot request may refresh its token in the cache.
+    """
+    import hmac  # noqa: PLC0415
+
+    from custom_components.googlefindmy.KeyBackup.cloud_key_decryptor import (  # noqa: PLC0415
+        decrypt_owner_key,
+    )
+    from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices.get_owner_key import (  # noqa: PLC0415
+        async_fetch_owner_key_uncached,
+    )
+
+    shared_key = await _read_run_shared_key(cache)
+    if shared_key is None:
+        return False
+    username = await cache.get("username")  # type: ignore[attr-defined]
+    try:
+        spot = await async_fetch_owner_key_uncached(
+            cache=cache,  # type: ignore[arg-type]
+            username=username if isinstance(username, str) else None,
+        )
+    except Exception:  # noqa: BLE001
+        return False
+    current = next((e for e in entries if e.version == spot.version), None)
+    if spot.version is None or current is None:
+        return False
+    try:
+        opened = decrypt_owner_key(shared_key, current.key)
+    except Exception:  # noqa: BLE001
+        return False
+    return hmac.compare_digest(bytes(opened), bytes(spot.key))
+
+
+async def _write_owner_key_versions(
+    cache: object, result: VaultFetchResult
+) -> VaultCause | None:
+    """Write the field after a passed self-test; return the cause otherwise.
+
+    Until the self-test has passed the entries stay in memory; the field is then
+    written with exactly one ``cache.set``.
+    """
+    from custom_components.googlefindmy.KeyBackup.vault_web_api import (  # noqa: PLC0415
+        OWNER_KEY_VERSIONS_FIELD,
+        VaultCause,
+        select_finder_hw,
+        to_bundle_field,
+    )
+
+    if result.cause is not None:
+        return result.cause
+    entries = select_finder_hw(result.entries)
+    if not await _owner_key_versions_self_test(cache, entries):
+        return VaultCause.SELF_TEST_FAILED
+    await cache.set(OWNER_KEY_VERSIONS_FIELD, to_bundle_field(entries))  # type: ignore[attr-defined]
+    print(f"Owner-key versions saved ({len(entries)} version(s)).\n")
+    return None
+
+
+async def _ensure_owner_key_versions(cache: object, sink: _VaultSink) -> None:
+    """Write the owner-key version field after a passed self-test, else report once.
+
+    The only writer of the field. A run that obtained a new shared key without a
+    usable fetch removes an existing field, so the bundle never pairs a new
+    shared key with entries of an old one. Never raises ``Exception``; the exit
+    code stays as without the fetch.
+    """
+    from custom_components.googlefindmy.KeyBackup.vault_web_api import (  # noqa: PLC0415
+        OWNER_KEY_VERSIONS_FIELD,
+        VaultCause,
+        select_finder_hw,
+    )
+
+    if sink.results:
+        result = sink.results[0]
+        try:
+            cause = await _write_owner_key_versions(cache, result)
+        except Exception:  # noqa: BLE001
+            cause = VaultCause.SELF_TEST_FAILED
+        if cause is None:
+            return
+        _print_vault_cause(cause, len(select_finder_hw(result.entries)))
+    if not sink.shared_key_refreshed:
+        return
+    try:
+        if await cache.get(OWNER_KEY_VERSIONS_FIELD) is not None:  # type: ignore[attr-defined]
+            await cache.set(OWNER_KEY_VERSIONS_FIELD, None)  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001, S110
+        pass
+
+
 async def _ensure_vault_keys(cache: object) -> None:
     """Eagerly obtain the vault keys with a per-key criticality boundary.
 
@@ -737,14 +1360,33 @@ async def _ensure_vault_keys(cache: object) -> None:
     expensive full OAuth login on the next run.
     """
     # Shared key: essential and browser-bound. Failure is fatal.
+    sink = _VaultSink()
     try:
-        await _ensure_shared_key(cache)
+        await _ensure_shared_key(cache, vault_sink=sink)
     except Exception as err:  # noqa: BLE001
         from custom_components.googlefindmy.browser_deps import (  # noqa: PLC0415
             INSTALL_COMMAND,
             MISSING_BROWSER_PACKAGES_HINT,
             browser_packages_missing,
         )
+        from custom_components.googlefindmy.KeyBackup.vault_web_api import (  # noqa: PLC0415
+            SharedKeyStepAborted,
+            SignInAccountMismatch,
+        )
+
+        # Another account signed in to sign-in 2 of 2: its key would not open
+        # the vault of the account in the file, so it was not saved.
+        if isinstance(err, SignInAccountMismatch):
+            _report_sign_in_two_mismatch(err, await cache.get("username"))  # type: ignore[attr-defined]
+            sys.exit(_EXIT_ACCOUNT_MISMATCH)
+
+        # The user closed sign-in 2 of 2 or cancelled it on the Google page.
+        # Its message names the step and what is kept; the advice below would
+        # send them back to a browser problem they do not have. Status 130 like
+        # a cancelled sign-in 1 of 2.
+        if isinstance(err, SharedKeyStepAborted):
+            print(f"\n{err}\n", file=sys.stderr, flush=True)
+            sys.exit(130)
 
         # The browser packages are optional (they are not in manifest.json), so
         # "they are not installed" is a normal way for this to fail, and the
@@ -764,12 +1406,20 @@ async def _ensure_vault_keys(cache: object) -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
+        # Say why: on its own, the generic sentence hid that sign-in 2 of 2 was
+        # refused before Chrome opened (add-on probe, 2026-12-07). A refusal
+        # names its own remedy, and re-running cannot help against it.
+        advice = (
+            ""
+            if _is_sign_in_refusal(err)
+            else "\nPlease re-run the tool and complete the Google sign-in when "
+            "the browser opens.\n"
+        )
         print(
             "\nError: vault key retrieval failed.\n"
             "Could not obtain the encryption key from Google's vault.\n"
-            "\n"
-            "Please re-run the tool and complete the Google sign-in when the "
-            "browser opens.\n",
+            f"{_vault_failure_reason(err)}\n"
+            f"{advice}",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -787,6 +1437,9 @@ async def _ensure_vault_keys(cache: object) -> None:
             "on first use. The generated secrets.json is ready to use.\n",
             file=sys.stderr,
         )
+
+    # Owner-key versions: optional, self-tested before the single write.
+    await _ensure_owner_key_versions(cache, sink)
 
 
 async def _clear_stale_adm_token(cache: object) -> None:
@@ -839,7 +1492,7 @@ async def _setup_fcm_receiver(cache: object) -> Any:
             _standalone_loc_data.__setitem__(device_id, payload)
         ),
         increment_stat=lambda _name: None,
-        push_updated=lambda _ids: None,
+        push_updated=lambda _ids, **_kw: None,
     )
     fcm.register_coordinator(coordinator_stub)
 
@@ -896,6 +1549,72 @@ def _credential_is_present(value: object) -> bool:
     same reason.
     """
     return isinstance(value, str) and bool(value.strip())
+
+
+def _warn_before_replacing_unconsumed_bundle() -> None:
+    """Warn before ``--reauth`` replaces a bundle Home Assistant may not have imported.
+
+    There is one ``secrets.json``. A bundle in it that Home Assistant has not
+    imported yet is gone once ``--reauth`` clears the file and the sign-in
+    writes new keys, possibly for another account: a second run for a second
+    account is the usual way to get there, from ``login.sh``, ``login.cmd`` or a
+    plain ``docker compose run`` alike. The file cannot tell whether the import
+    happened (Home Assistant cannot delete it from a read-only mount), so the
+    warning says "if". It runs before anything is written and before the stop
+    handler of sign-in 1 of 2 is set, so a stop here costs nothing. When
+    ``auth_flow._stdin_is_attended`` sees someone (a terminal, or an IDE console
+    with ``GOOGLEFINDMY_ASSUME_INTERACTIVE=1``) it waits for Enter; Ctrl+C or the end of input ends the
+    run with ``_EXIT_LOGIN_ABORTED`` and leaves the file as it was.
+    """
+    import json  # noqa: PLC0415
+
+    bundle_path = _resolve_secrets_path()
+    try:
+        with open(bundle_path, encoding="utf-8") as fh:
+            stored = json.load(fh)
+    except (OSError, ValueError):
+        return
+    if not isinstance(stored, dict):
+        return
+    # The same keys _clear_stale_tokens_for_reauth removes: ``shared_key`` and
+    # its older per-user form ``shared_key_<username>``.
+    if not any(
+        key.startswith("shared_key") and _credential_is_present(value)
+        for key, value in stored.items()
+    ):
+        return
+
+    from custom_components.googlefindmy.Auth.aas_token_retrieval import (  # noqa: PLC0415
+        _mask_email_for_logs,
+    )
+    from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
+        _stdin_is_attended,
+    )
+
+    username = stored.get("username")
+    account = _mask_email_for_logs(username if isinstance(username, str) else None)
+    location = _credential_file_location(bundle_path)
+    print(
+        f"\nThe credential file ({location}) still holds a bundle for {account}.\n"
+        "If Home Assistant has not imported it yet, this run replaces it: "
+        "import it first, or copy the file.",
+        file=sys.stderr,
+        flush=True,
+    )
+    # The same test as the sign-in prompts: a terminal, or an IDE console that
+    # sets GOOGLEFINDMY_ASSUME_INTERACTIVE=1; a closed stdin counts as nobody.
+    if not _stdin_is_attended():
+        return
+    try:
+        input("Press Enter to continue, or Ctrl+C to stop. ")
+    except (KeyboardInterrupt, EOFError):
+        # Ctrl+C reaches the whole process group in the container, and the
+        # entrypoint forwards another one; a second KeyboardInterrupt must not
+        # cut the message short.
+        with contextlib.suppress(ValueError):
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+        print("\nStopped. Nothing was changed.", file=sys.stderr, flush=True)
+        sys.exit(_EXIT_LOGIN_ABORTED)
 
 
 def _clear_stale_tokens_for_reauth() -> Callable[[], None] | None:
@@ -956,9 +1675,14 @@ def _clear_stale_tokens_for_reauth() -> Callable[[], None] | None:
     removed = {k: data.pop(k) for k in keys_to_remove}
     _atomic_write_json(secrets_path, data)
 
-    print(
-        f"Cleared {len(keys_to_remove)} cached token(s). Re-authentication required.\n"
-    )
+    # The tokens are gone from the file now. A failing print (closed stdout,
+    # ``BrokenPipeError``) must not keep the caller from getting the callable
+    # that puts them back (AP17 review, finding 5).
+    with contextlib.suppress(OSError, ValueError):
+        print(
+            f"Cleared {len(keys_to_remove)} cached token(s). "
+            "Re-authentication required.\n"
+        )
 
     def _restore_cleared_tokens() -> None:
         """Put the cleared tokens back after a login that produced none."""
@@ -1049,6 +1773,328 @@ def _resolve_effective_entry_id(cli_entry: str | None, env_entry: str | None) ->
     return ""
 
 
+def _deferred_writes(cache: object) -> contextlib.AbstractContextManager[None]:
+    """Return the cache's ``deferred_writes`` block, or a no-op for other caches.
+
+    Only the file-backed cache of the standalone CLI writes on every change;
+    a cache without the method is left as it is.
+    """
+    method = getattr(cache, "deferred_writes", None)
+    if callable(method):
+        return cast("contextlib.AbstractContextManager[None]", method())
+    return contextlib.nullcontext()
+
+
+# How long the login waits for the push registration before it saves the keys
+# without it. The receiver registers in a background task, over the network; a
+# reachable endpoint answers within seconds.
+_PUSH_REGISTRATION_WAIT_S: Final = 60.0
+_PUSH_REGISTRATION_POLL_S: Final = 0.2
+# Once the registration carries its token, the receiver stores the token's
+# routing entry in a task of this process, without network; it is best-effort,
+# so its absence costs this grace and nothing else.
+_ROUTING_ENTRY_GRACE_S: Final = 2.0
+
+
+def _push_token(credentials: object) -> str | None:
+    """Return the push token of a stored registration, or ``None``.
+
+    Like the receiver, a registration stored as JSON text is read as well.
+    """
+    if isinstance(credentials, str):
+        import json  # noqa: PLC0415
+
+        try:
+            credentials = json.loads(credentials)
+        except ValueError:
+            return None
+    if not isinstance(credentials, dict):
+        return None
+    fcm = credentials.get("fcm")
+    registration = fcm.get("registration") if isinstance(fcm, dict) else None
+    token = registration.get("token") if isinstance(registration, dict) else None
+    return token if isinstance(token, str) and token else None
+
+
+async def _await_push_credentials(cache: object) -> None:
+    """Wait until the push receiver has stored its registration in ``cache``.
+
+    ``_setup_fcm_receiver`` returns before the registration exists: the
+    receiver's supervisor runs as a task and stores ``fcm_credentials`` once
+    Google has answered. Leaving the write block earlier published the keys
+    without push data, and the push data followed in a second write (Codex,
+    PR #1482). When the wait runs out it says so in the terminal and returns;
+    the keys are saved then and the push data follow on their own. A cache
+    without ``get`` is not waited for.
+
+    The registration counts as finished once it carries its push token; push
+    data from an earlier run or a registration in progress without the token
+    do not end the wait. The block then also waits, for at most
+    ``_ROUTING_ENTRY_GRACE_S``, until the receiver has stored the token's
+    routing entry, which it does in a task of its own; with push data from an
+    earlier run that entry otherwise followed in a write after the block
+    (review of PR #1482). The receiver storing the same registration again
+    leaves the file alone, because the cache skips unchanged values.
+    """
+    get = getattr(cache, "get", None)
+    if not callable(get):
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _PUSH_REGISTRATION_WAIT_S
+    while (token := _push_token(await get("fcm_credentials"))) is None:
+        if loop.time() >= deadline:
+            print(
+                "The push registration did not finish within "
+                f"{_PUSH_REGISTRATION_WAIT_S:.0f} s; saving the keys now. The "
+                "push data are saved when the registration completes.",
+                flush=True,
+            )
+            return
+        await asyncio.sleep(_PUSH_REGISTRATION_POLL_S)
+    grace = loop.time() + _ROUTING_ENTRY_GRACE_S
+    while token not in (await get("fcm_routing_tokens") or ()):
+        if loop.time() >= grace:
+            return
+        await asyncio.sleep(_PUSH_REGISTRATION_POLL_S)
+
+
+# ``docker stop`` sends SIGTERM; a run that ends on it reports 128 + 15, as the
+# shell does for a process the signal killed.
+_EXIT_TERMINATED: Final = 143
+
+
+def _end_process_now(code: int) -> NoReturn:
+    """End the process with ``code`` without waiting for executor threads.
+
+    The browser flow of sign-in 2 runs in an executor thread that cancelling
+    the task cannot stop. Ending through ``SystemExit`` let ``asyncio.run``
+    wait for that thread, up to the sign-in deadline, and ``docker stop``
+    killed the container before ``entrypoint.sh`` handed the file over (Codex,
+    PR #1482). The file is written by then, so nothing else is left to save.
+    ``os._exit`` drops buffered output, so stdout is flushed first (stderr is
+    line-buffered, and the stop message is flushed where it is printed). A
+    closed stdout must not keep the process from ending.
+    """
+    with contextlib.suppress(OSError, ValueError):
+        sys.stdout.flush()
+    os._exit(code)
+
+
+class _StopRequest:
+    """Whether the SIGTERM handler of ``_cancel_on_sigterm`` has fired."""
+
+    def __init__(self) -> None:
+        self.fired = False
+
+
+# Windows' event loop has no signal handlers, and the login there never had a
+# SIGTERM handler during sign-in 2 of 2; it keeps running as it did.
+_CANCEL_ON_SIGTERM_SUPPORTED: Final = sys.platform != "win32"
+
+
+def _wake_loop_on_signals(loop: asyncio.AbstractEventLoop) -> Callable[[], None]:
+    """Let a caught signal wake ``loop`` out of ``select``; return the undo.
+
+    A Python signal handler runs in the main thread, between two bytecodes. The
+    C-level handler only marks the signal, and while the loop sleeps in
+    ``select`` nothing runs the Python one unless the system call is
+    interrupted. It is not when the kernel hands the signal to another thread
+    (the process-directed SIGTERM of ``docker stop`` goes to any thread that
+    does not block it), and not when it lands just before the loop enters
+    ``select``. The handler then ran only when the next timer woke the loop,
+    up to a whole poll step later (60.1 s in CI, PR #1515).
+    ``signal.set_wakeup_fd`` closes both gaps: the C-level handler writes a
+    byte to that socket in whatever thread it runs, and the loop watches the
+    other end. asyncio sets such a socket only in ``add_signal_handler``,
+    which ``_cancel_on_sigterm`` does not use (see its docstring).
+
+    A wakeup socket that is already set stays as it is: in the main thread it
+    usually belongs to the running loop's ``add_signal_handler``, which already
+    wakes that loop. One that code inside the block sets is left in place too.
+    Outside the main thread ``set_wakeup_fd`` refuses; nothing changes then.
+    """
+    reader, writer = socket.socketpair()
+    reader.setblocking(False)
+    writer.setblocking(False)
+
+    def _close() -> None:
+        reader.close()
+        writer.close()
+
+    try:
+        previous = signal.set_wakeup_fd(writer.fileno(), warn_on_full_buffer=False)
+    except ValueError:  # outside the main thread
+        _close()
+        return lambda: None
+    if previous != -1:
+        signal.set_wakeup_fd(previous)
+        _close()
+        return lambda: None
+
+    def _drain() -> None:
+        # The bytes only wake the loop; the Python handler does the work. What
+        # one read leaves keeps the socket readable for the next iteration.
+        with contextlib.suppress(OSError):
+            reader.recv(4096)
+
+    loop.add_reader(reader.fileno(), _drain)
+
+    def _undo() -> None:
+        current = signal.set_wakeup_fd(-1)
+        if current not in (-1, writer.fileno()):
+            signal.set_wakeup_fd(current)  # set inside the block; not ours
+        loop.remove_reader(reader.fileno())
+        _close()
+
+    return _undo
+
+
+@contextlib.contextmanager
+def _cancel_on_sigterm() -> Iterator[_StopRequest]:
+    """While the block runs, let SIGTERM cancel the current task instead of killing.
+
+    Killed by the signal, the process never reached the end of the write block,
+    and the vault keys of sign-in 2 of 2 were lost (``docker stop`` during the
+    vault read or the push wait). Cancelled, the task unwinds through the
+    block's ``finally``, which writes what it holds.
+
+    The handler is a Python signal handler: it runs in the main thread between
+    two bytecodes, marks the request and schedules the cancellation. During the
+    one write of the bundle ``_hold_stop_signals`` holds SIGTERM back and calls
+    this handler once the write is done. The block can then end before the
+    scheduled cancellation runs; that cancellation is withdrawn, and the caller
+    ends the run from ``request.fired`` instead. The event loop's own handler
+    could not do that: removed at the end of the block, it dropped a signal
+    that the loop had not read yet (R-F3). The previous handler comes back
+    when the block ends, so outside it SIGTERM keeps its default.
+
+    While the block runs, ``_wake_loop_on_signals`` makes the signal wake the
+    event loop, so a stop during the push wait ends the run at once and not at
+    the next poll step, whichever thread the kernel hands the signal to.
+
+    Outside the main thread ``signal.signal`` refuses with ``ValueError``, and
+    on Windows there is no handler; in both cases the login runs as before.
+    Not decidable without CPython's C sources: whether swapping the handler
+    drops a signal that has been received but not yet handled.
+    """
+    request = _StopRequest()
+    if not _CANCEL_ON_SIGTERM_SUPPORTED:
+        yield request
+        return
+    loop = asyncio.get_running_loop()
+    # Entered from the bootstrap coroutine, so a current task always exists.
+    task = cast("asyncio.Task[Any]", asyncio.current_task())
+    scheduled: list[asyncio.Handle] = []
+
+    def _on_sigterm(signum: int, frame: types.FrameType | None) -> None:
+        request.fired = True
+        scheduled.append(loop.call_soon_threadsafe(task.cancel))
+
+    try:
+        previous = signal.signal(signal.SIGTERM, _on_sigterm)
+    except ValueError:  # outside the main thread
+        yield request
+        return
+    stop_waking = _wake_loop_on_signals(loop)
+    try:
+        yield request
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        stop_waking()
+        # A cancellation still waiting in the loop must not outlive the block.
+        # When ``fired`` is set, the caller ends the run before the loop could
+        # run it; this matters only when the block ends on another exception
+        # while the signal is pending, so that exception is what propagates.
+        for handle in scheduled:
+            handle.cancel()
+
+
+class _LoginTerminated(BaseException):
+    """SIGTERM arrived during sign-in 1 of 2 of a ``--reauth`` run.
+
+    A ``BaseException`` so that no ``except Exception`` on the way swallows
+    it; ``_main`` catches it beside the other endings of sign-in 1 of 2.
+    """
+
+
+@contextlib.contextmanager
+def _raise_on_sigterm() -> Iterator[None]:
+    """While the block runs, turn SIGTERM into ``_LoginTerminated``.
+
+    ``--reauth`` clears the cached tokens before sign-in 1 of 2 and puts them
+    back when the sign-in ends without a new token. Sign-in 1 of 2 runs before
+    any event loop, so ``_cancel_on_sigterm`` cannot cover it, and SIGTERM's
+    default ended the process before the restore could run: ``docker stop``
+    left the account signed out. A Python handler that raises unwinds the
+    stack instead, through the ``finally`` that quits Chrome, into the restore
+    in ``_main``. The previous handler comes back when the block ends; the
+    restore itself then runs with the stop signals held and dropped
+    (``_hold_stop_signals(deliver=False)``). Outside the main thread ``signal.signal`` refuses with
+    ``ValueError``; the block then runs without the handler, as
+    ``_cancel_on_sigterm`` does, instead of refusing the sign-in.
+    """
+
+    def _on_sigterm(signum: int, frame: types.FrameType | None) -> None:
+        raise _LoginTerminated
+
+    try:
+        previous = signal.signal(signal.SIGTERM, _on_sigterm)
+    except ValueError:  # outside the main thread
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+@contextlib.contextmanager
+def _hold_stop_signals(*, deliver: bool = True) -> Iterator[None]:
+    """Hold SIGTERM and SIGINT back while the block runs, then deliver them.
+
+    ``--reauth`` clears the cached tokens, and only then does ``_main`` hold
+    the callable that puts them back. A stop between the two left the account
+    signed out with nothing to restore it (review of PR #1485). Inside the
+    block each of the two signals only marks itself as pending. When the block
+    ends, the previous handlers come back and every pending signal is raised
+    again, so it meets them -- ``_LoginTerminated`` or ``KeyboardInterrupt`` --
+    with the restore in place. Python runs signal handlers in the main thread
+    whichever thread the signal reached, so the mark holds for a process-wide
+    signal too. An exception from the block wins over a pending signal; the
+    run ends on it either way. Outside the main thread nothing can be held, and
+    the block runs as it is.
+
+    With ``deliver=False`` the pending signals are dropped instead. That is
+    for a block that runs while the run is already ending, such as the restore
+    in ``_main``: in the container ``Ctrl+C`` arrives twice (the process group
+    and the entrypoint's forward), and the second one must not cut the restore
+    short, nor replace the ending already under way -- a ``KeyboardInterrupt``
+    raised over ``_LoginTerminated`` would turn the process's status 143 into
+    130 (AP17 review, finding 1).
+    """
+    pending: list[int] = []
+
+    def _mark(signum: int, frame: types.FrameType | None) -> None:
+        if signum not in pending:
+            pending.append(signum)
+
+    previous: dict[int, Any] = {}
+    try:
+        try:
+            for stop_signal in (signal.SIGTERM, signal.SIGINT):
+                previous[stop_signal] = signal.signal(stop_signal, _mark)
+        except ValueError:  # not the main thread: there is nothing to hold
+            pass
+        yield
+    finally:
+        for restored, handler in previous.items():
+            signal.signal(restored, handler)
+    if not deliver:
+        return
+    for held in pending:
+        signal.raise_signal(held)
+
+
 async def _run_cli_bootstrap(file_cache: object, entry_id: str | None) -> None:
     """Run the standalone token bootstrap, then hand off to the interactive CLI.
 
@@ -1081,10 +2127,40 @@ async def _run_cli_bootstrap(file_cache: object, entry_id: str | None) -> None:
         # so the exchange must happen immediately.
         await _ensure_aas_token(file_cache)
         # Eagerly obtain both vault keys (shared + owner); a vault failure exits
-        # cleanly without deleting the durable AAS/oauth tokens.
-        await _ensure_vault_keys(file_cache)
-        await _clear_stale_adm_token(file_cache)
-        fcm = await _setup_fcm_receiver(file_cache)
+        # cleanly without deleting the durable AAS/oauth tokens. The AAS token
+        # above stays outside the block: it is written at once so a later
+        # failure cannot lose it. Everything below lands in one write, so a
+        # login that runs to the end never shows Home Assistant a bundle with
+        # keys but no push credentials. The push data are created by a task of
+        # the receiver, so the block waits for them before it ends.
+        # A SIGTERM (docker stop) inside the block cancels it; the block then
+        # writes what it holds and the run ends with status 143. That write
+        # can be exactly such a bundle -- ``shared_key`` read, push data not
+        # yet there -- and because it has ``shared_key``, the entrypoint's
+        # note about an incomplete file stays silent. Keeping what was read is
+        # deliberate; the stop message says so (AP17 review, finding 4).
+        with _cancel_on_sigterm() as stop:
+            try:
+                with _deferred_writes(file_cache):
+                    await _ensure_vault_keys(file_cache)
+                    await _clear_stale_adm_token(file_cache)
+                    fcm = await _setup_fcm_receiver(file_cache)
+                    await _await_push_credentials(file_cache)
+            except asyncio.CancelledError:
+                if not stop.fired:
+                    raise
+        # Checked after the block, not only on the cancellation: a SIGTERM held
+        # back during the write reaches the handler when the write is done, and
+        # the block may end before the cancellation it scheduled runs.
+        if stop.fired:
+            # stderr, like the status-130 message of a cancelled step.
+            print(
+                "\nThe login was stopped (SIGTERM) during sign-in 2 of 2; "
+                "whatever it had read by then was saved.\n",
+                file=sys.stderr,
+                flush=True,
+            )
+            _end_process_now(_EXIT_TERMINATED)
         try:
             await _async_cli_main(entry_id=entry_id, session=session)
         finally:
@@ -1107,6 +2183,15 @@ def _build_cli_parser() -> argparse.ArgumentParser:
         help="Force re-authentication by clearing cached tokens and running Chrome login",
     )
     parser.add_argument(
+        "--no-account-check",
+        action="store_true",
+        help=(
+            "Do not compare the signed-in Google account with the credential "
+            "file. Only for a check that is wrong about an account that is the "
+            "same."
+        ),
+    )
+    parser.add_argument(
         "--entry",
         default=None,
         help=(
@@ -1122,7 +2207,134 @@ def _build_cli_parser() -> argparse.ArgumentParser:
             "Also enabled via the GOOGLEFINDMY_DEBUG environment variable."
         ),
     )
+    parser.add_argument(
+        "--diagnose-owner-key-versions",
+        nargs="?",
+        type=int,
+        const=0,
+        default=None,
+        metavar="N",
+        help=(
+            "Sign in, list the owner-key versions of the account vault and ask "
+            "Spot which version it serves, by default and for version N (without "
+            "N: every vault version above the default). Prints domain, version, "
+            "epoch and counts only, never key material, and never writes the "
+            "owner-key version field. Like any login run it signs in first and "
+            "may refresh the login tokens in secrets.json."
+        ),
+    )
     return parser
+
+
+async def _spot_owner_key_version(
+    eid_info: Callable[..., Awaitable[Any]], cache: object, version: int
+) -> str:
+    """Return the owner-key version Spot serves for ``version``, or the error class."""
+    try:
+        response = await eid_info(cache=cache, owner_key_version=version)
+        served = response.encryptedOwnerKeyAndMetadata.ownerKeyVersion
+    except Exception as exc:  # noqa: BLE001 - diagnosis reports the class only
+        return type(exc).__name__
+    return str(served)
+
+
+async def _run_owner_key_diagnosis(
+    cache: object,
+    requested: int,
+    *,
+    fetch: Callable[..., Awaitable[Any]] | None = None,
+    eid_info: Callable[..., Awaitable[Any]] | None = None,
+) -> int:
+    """Print the owner-key version diagnosis (issue #246); return the exit code.
+
+    Output, one item per line: ``domain=… version=… epoch=…`` per vault entry,
+    ``entries=<n>``, ``cause=<class|none>``, ``spot_default_version=<M>`` and
+    ``spot_explicit[N]=<version|error class>``. Never key material. ``requested``
+    > 0 asks Spot for that version only; otherwise for every vault version above
+    M, or for M+1 when there is none. Returns 0 even for an empty result and 2
+    when the session may not open a browser. Never writes the owner-key
+    version field; the sign-in and the Spot request may refresh login tokens in
+    the cache like any login run.
+    """
+    from custom_components.googlefindmy.browser_deps import (  # noqa: PLC0415
+        BrowserPackagesUnusable,
+    )
+    from custom_components.googlefindmy.KeyBackup.shared_key_retrieval import (  # noqa: PLC0415
+        SharedKeyUnavailableError,
+        async_fetch_vault_entries_interactive,
+    )
+    from custom_components.googlefindmy.KeyBackup.vault_web_api import (  # noqa: PLC0415
+        VaultCause,
+    )
+    from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices.get_eid_info_request import (  # noqa: PLC0415
+        async_get_eid_info,
+    )
+
+    fetch = fetch or async_fetch_vault_entries_interactive
+    eid_info = eid_info or async_get_eid_info
+    entries: tuple[Any, ...] = ()
+    cause: VaultCause | None
+    try:
+        result = await fetch(
+            on_start=lambda: print(
+                "Signing in to read the account vault (Google sign-in only, no PIN)...\n"
+            )
+        )
+    except SharedKeyUnavailableError:
+        print(
+            "The owner-key diagnosis needs an attended terminal session.",
+            file=sys.stderr,
+        )
+        return 2
+    except BrowserPackagesUnusable as exc:
+        print(str(exc), file=sys.stderr)
+        cause = VaultCause.HTTP_STATUS
+    except Exception:  # noqa: BLE001 - reported as a cause class
+        cause = VaultCause.HTTP_STATUS
+    else:
+        entries, cause = tuple(result.entries), result.cause
+
+    for entry in entries:
+        print(f"domain={entry.domain} version={entry.version} epoch={entry.epoch}")
+    print(f"entries={len(entries)}")
+    print(f"cause={cause.value if cause is not None else 'none'}")
+
+    spot_default = await _spot_owner_key_version(eid_info, cache, -1)
+    print(f"spot_default_version={spot_default}")
+    if requested > 0:
+        targets = [requested]
+    else:
+        vault_versions = sorted({entry.version for entry in entries})
+        if spot_default.lstrip("-").isdigit():
+            default_version = int(spot_default)
+            targets = [v for v in vault_versions if v > default_version] or [
+                default_version + 1
+            ]
+        else:
+            targets = vault_versions
+    for version in targets:
+        served = await _spot_owner_key_version(eid_info, cache, version)
+        print(f"spot_explicit[{version}]={served}")
+    return 0
+
+
+def _owner_key_diagnosis_cli(args: argparse.Namespace) -> int:
+    """Sign in, register the file cache and run the owner-key diagnosis."""
+    import asyncio  # noqa: PLC0415
+
+    _ensure_authenticated()
+    entry_id = _resolve_effective_entry_id(
+        args.entry, os.environ.get("GOOGLEFINDMY_ENTRY_ID")
+    )
+    file_cache = _register_file_cache(entry_id)
+
+    async def _run() -> int:
+        await _ensure_aas_token(file_cache)
+        return await _run_owner_key_diagnosis(
+            file_cache, args.diagnose_owner_key_versions
+        )
+
+    return asyncio.run(_run())
 
 
 def _configure_cli_logging(*, debug_flag: bool, env: Mapping[str, str]) -> None:
@@ -1147,6 +2359,19 @@ def _configure_cli_logging(*, debug_flag: bool, env: Mapping[str, str]) -> None:
         level=logging.DEBUG if debug_enabled else logging.WARNING,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # Selenium logs every command and every response body at DEBUG (its
+    # remote_connection, and the BiDi websocket the same way): session cookies,
+    # the OAuth token, the shared key read from the page. The CLI's --debug is
+    # for this package's own records, so Selenium's package logger stays at
+    # INFO; its modules inherit that level.
+    logging.getLogger("selenium").setLevel(logging.INFO)
+    if not debug_enabled:
+        # Selenium talks to the local ChromeDriver through urllib3, which warns
+        # once per retry when that process is gone. Ctrl+C ends it together
+        # with the program, so a cancelled sign-in printed three "Retrying"
+        # lines ahead of "Exiting." (host run 2026-11-27, F-H3). The failure
+        # itself still surfaces as a single line; --debug shows the retries.
+        logging.getLogger("urllib3.connectionpool").setLevel(logging.ERROR)
 
 
 def _main(argv: Sequence[str] | None = None) -> None:
@@ -1157,8 +2382,6 @@ def _main(argv: Sequence[str] | None = None) -> None:
     Logging is configured *before* ``_ensure_authenticated`` so the Chrome/FCM
     diagnostics are captured from the very first step.
     """
-    import asyncio  # noqa: PLC0415
-
     # Mark this process as the command-line tool before anything else runs. The
     # interactive key-backup fallback used to ask "is a terminal attached",
     # which a foreground Home Assistant also answers with yes; it now asks for
@@ -1172,6 +2395,29 @@ def _main(argv: Sequence[str] | None = None) -> None:
     args = _build_cli_parser().parse_args(argv)
     _configure_cli_logging(debug_flag=args.debug, env=os.environ)
 
+    # Set before the diagnosis branch: it signs in too. getattr: callers that
+    # build their own namespace predate these flags.
+    options_token = _RUN_OPTIONS.set(
+        _RunOptions(
+            reauth=bool(args.reauth),
+            account_check=not getattr(args, "no_account_check", False),
+            diagnosis=getattr(args, "diagnose_owner_key_versions", None) is not None,
+        )
+    )
+    try:
+        _run_cli(args)
+    finally:
+        _RUN_OPTIONS.reset(options_token)
+
+
+def _run_cli(args: argparse.Namespace) -> None:
+    """Run the sign-in and the bootstrap with the options ``_main`` set."""
+    # getattr: callers that build their own namespace predate this flag.
+    if getattr(args, "diagnose_owner_key_versions", None) is not None:
+        # Read-only diagnosis (issue #246): sign-in, vault listing and Spot
+        # versions, then exit; the bootstrap and the CLI menu do not run.
+        sys.exit(_owner_key_diagnosis_cli(args))
+
     # Always run the token-bootstrap pipeline, regardless of flat vs. repo
     # directory layout.  When a usable cache already exists, _ensure_authenticated
     # returns early so no Chrome login is launched; --reauth forces a fresh login.
@@ -1179,17 +2425,46 @@ def _main(argv: Sequence[str] | None = None) -> None:
     # then a cache-signal check that was always empty for a fresh shell start),
     # both of which could dead-end a repo-layout start in an opaque
     # MissingTokenCacheError instead of bootstrapping.
-    restore_cleared_tokens = _clear_stale_tokens_for_reauth() if args.reauth else None
+    if args.reauth:
+        _warn_before_replacing_unconsumed_bundle()
+    restore_cleared_tokens: Callable[[], None] | None = None
     try:
-        _ensure_authenticated()
-    except BaseException:
-        # A cancelled login, a Ctrl+C, or the sys.exit from a driver failure all
-        # end the run without a new token -- and --reauth has already taken the
-        # old ones away. Put them back, so stopping the login costs the user
-        # nothing. BaseException is deliberate: SystemExit and KeyboardInterrupt
-        # are exactly the two paths that reach here most often.
+        # Only a --reauth run can have tokens to put back; without it SIGTERM
+        # keeps its default and the signal ends the process (a shell or docker
+        # then reports 143). The handler is in place before the tokens are
+        # cleared, and the clearing runs with the stop signals held until the
+        # restore callable is assigned: a stop in between used to find the
+        # tokens gone and nothing to put them back.
+        with _raise_on_sigterm() if args.reauth else contextlib.nullcontext():
+            if args.reauth:
+                with _hold_stop_signals():
+                    restore_cleared_tokens = _clear_stale_tokens_for_reauth()
+            _ensure_authenticated()
+    except BaseException as err:
+        # A cancelled login, a Ctrl+C, the sys.exit from a driver failure, or a
+        # stop from outside (docker stop) all end the run without a new token
+        # -- and --reauth has already taken the old ones away. Put them back,
+        # so stopping the login costs the user nothing. BaseException is
+        # deliberate: SystemExit and KeyboardInterrupt are exactly the two
+        # paths that reach here most often. The restore runs with the stop
+        # signals held and dropped: the second Ctrl+C the container delivers
+        # (or a docker stop) would otherwise abort it and leave the account
+        # signed out after all. Nothing is lost by dropping them: every path
+        # below ends the run, with ``raise`` or ``_end_process_now``.
         if restore_cleared_tokens is not None:
-            restore_cleared_tokens()
+            with _hold_stop_signals(deliver=False):
+                restore_cleared_tokens()
+        if isinstance(err, _LoginTerminated):
+            # The restore has said what it did on stdout; flush that first so
+            # the two lines arrive in order.
+            with contextlib.suppress(OSError, ValueError):
+                sys.stdout.flush()
+            print(
+                "The login was stopped (SIGTERM) during sign-in 1 of 2.",
+                file=sys.stderr,
+                flush=True,
+            )
+            _end_process_now(_EXIT_TERMINATED)
         raise
     # Resolve the effective entry id once (CLI > env > "") and use the SAME
     # value for both registration and hand-off, so the registry key and the

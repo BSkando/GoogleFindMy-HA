@@ -12,11 +12,20 @@ import logging
 import os
 import subprocess
 import sys
+import types
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 from unittest import mock
 
 import pytest
+
+# Prefix of the fake OAuth token in
+# test_text_from_a_builtin_in_own_code_stays_out. Not a secret: it is kept
+# separate so the source never carries the full token shape the Semgrep rule
+# `detected-google-oauth-access-token` matches on; the runtime value is
+# unchanged.
+_TOKEN_PREFIX = "ya29."
 
 # ---------------------------------------------------------------------------
 # CLI subprocess sandbox
@@ -757,6 +766,22 @@ class TestEnsureAuthenticatedPersist:
         assert stat.S_IMODE(os.stat(secrets).st_mode) == 0o600
 
 
+def _as_if_defined_in[T](filename: str, func: Callable[..., T]) -> Callable[..., T]:
+    """Return ``func`` with its code object claiming ``filename`` as its source.
+
+    Lets a test raise from a frame that looks like package code (or like a
+    ``<string>`` frame) without ``exec``.
+    """
+
+    return types.FunctionType(
+        func.__code__.replace(co_filename=filename),
+        func.__globals__,
+        func.__name__,
+        func.__defaults__,
+        func.__closure__,
+    )
+
+
 class TestEnsureVaultKeysExit:
     """`_ensure_vault_keys` exits cleanly on vault failure without data loss."""
 
@@ -773,7 +798,7 @@ class TestEnsureVaultKeysExit:
             {"username": "u@example.com", "oauth_token": "oauth", "aas_token": "aas"}
         )
 
-        async def _raise(_cache):  # type: ignore[no-untyped-def]
+        async def _raise(_cache, **_kwargs):  # type: ignore[no-untyped-def]
             raise RuntimeError("vault returned None")
 
         monkeypatch.setattr(cli_main, "_ensure_shared_key", _raise)
@@ -805,7 +830,7 @@ class TestEnsureVaultKeysExit:
 
         cache = _AsyncDictCache({"username": "u@example.com"})
 
-        async def _raise(_cache):  # type: ignore[no-untyped-def]
+        async def _raise(_cache, **_kwargs):  # type: ignore[no-untyped-def]
             raise RuntimeError(MISSING_BROWSER_PACKAGES_HINT)
 
         monkeypatch.setattr(cli_main, "_ensure_shared_key", _raise)
@@ -828,7 +853,7 @@ class TestEnsureVaultKeysExit:
 
         cache = _AsyncDictCache({"username": "u@example.com"})
 
-        async def _raise(_cache):  # type: ignore[no-untyped-def]
+        async def _raise(_cache, **_kwargs):  # type: ignore[no-untyped-def]
             raise RuntimeError("boom")
 
         monkeypatch.setattr(cli_main, "_ensure_shared_key", _raise)
@@ -837,6 +862,182 @@ class TestEnsureVaultKeysExit:
             await cli_main._ensure_vault_keys(cache)
 
         assert "vault key retrieval failed" in capsys.readouterr().err
+
+    @pytest.mark.asyncio
+    async def test_an_own_refusal_names_its_reason(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A refusal raised by the integration reaches the user word for word.
+
+        Measured on the device 2026-12-07: sign-in 2 of 2 was refused before
+        Chrome opened, and the only line was "vault key retrieval failed". The
+        refusal names its own remedy; the generic re-run advice cannot fix it.
+        """
+        from custom_components.googlefindmy import main as cli_main
+        from custom_components.googlefindmy.KeyBackup import (
+            shared_key_retrieval as skr,
+        )
+
+        monkeypatch.delenv("GOOGLEFINDMY_CONTAINER_LOGIN", raising=False)
+        monkeypatch.delenv(skr._ENV_ASSUME_INTERACTIVE, raising=False)
+        monkeypatch.setenv(skr._ENV_CLI_PROCESS, "1")
+        monkeypatch.setattr(skr, "_attended_session", lambda: False)
+        cache = _AsyncDictCache({"username": "u@example.com"})
+
+        async def _refuse(_cache, **_kwargs):  # type: ignore[no-untyped-def]
+            skr._require_attended_cli_session()
+
+        monkeypatch.setattr(cli_main, "_ensure_shared_key", _refuse)
+
+        with pytest.raises(SystemExit) as excinfo:
+            await cli_main._ensure_vault_keys(cache)
+
+        assert excinfo.value.code == 1
+        err = capsys.readouterr().err
+        assert "vault key retrieval failed" in err
+        assert "no terminal is attached" in err
+        assert "complete the Google sign-in" not in err
+
+    @pytest.mark.asyncio
+    async def test_a_foreign_error_names_only_its_type(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Text from outside the integration is not echoed, its type is.
+
+        Only the integration's own messages are known to carry no address and
+        no token; anything else could, so the user sees the type and the way
+        to the details.
+        """
+        from custom_components.googlefindmy import main as cli_main
+
+        cache = _AsyncDictCache({"username": "u@example.com"})
+
+        async def _raise(_cache, **_kwargs):  # type: ignore[no-untyped-def]
+            raise ConnectionError("token=aas_et/SECRET for u@example.com")
+
+        monkeypatch.setattr(cli_main, "_ensure_shared_key", _raise)
+
+        with pytest.raises(SystemExit):
+            await cli_main._ensure_vault_keys(cache)
+
+        err = capsys.readouterr().err
+        assert "vault key retrieval failed" in err
+        assert "ConnectionError" in err
+        assert "--debug" in err
+        assert "SECRET" not in err
+        assert "u@example.com" not in err
+        assert "complete the Google sign-in" in err
+
+    def test_an_error_that_was_never_raised_names_only_its_type(self) -> None:
+        """Without a traceback the origin is unknown, so the text stays out."""
+        from custom_components.googlefindmy import main as cli_main
+
+        reason = cli_main._vault_failure_reason(RuntimeError("aas_et/SECRET"))
+
+        assert reason.startswith("Reason: RuntimeError")
+        assert "SECRET" not in reason
+
+    @pytest.mark.parametrize("frame_name", ["own_file", "pseudo_file"])
+    def test_text_from_a_builtin_in_own_code_stays_out(
+        self, monkeypatch: pytest.MonkeyPatch, frame_name: str
+    ) -> None:
+        """A builtin raising inside our code carries foreign text all the same.
+
+        Builtins written in C add no frame of their own, so the innermost frame
+        of ``int(value)`` is the caller's. A pseudo file name such as
+        ``<string>`` resolves against the working directory, which is the
+        package directory in the login container (``cd /app/gfmy``). Neither
+        says the text is ours.
+        """
+        from custom_components.googlefindmy import main as cli_main
+
+        if frame_name == "own_file":
+            filename = str(cli_main._this_dir / "helper.py")
+        else:
+            filename = "<string>"
+            monkeypatch.chdir(cli_main._this_dir)
+
+        def _parse(value: str) -> int:
+            return int(value)
+
+        parse = _as_if_defined_in(filename, _parse)
+        try:
+            parse(_TOKEN_PREFIX + "SECRET for u@example.com")
+        except ValueError as err:
+            reason = cli_main._vault_failure_reason(err)
+        else:  # pragma: no cover - int() of that text always raises
+            pytest.fail("int() did not raise")
+
+        assert reason.startswith("Reason: ValueError")
+        assert "SECRET" not in reason
+        assert "u@example.com" not in reason
+
+    def test_a_refusal_whose_text_cannot_be_read_names_its_type(self) -> None:
+        """Building the reason never raises, whatever the error object does."""
+        from custom_components.googlefindmy import main as cli_main
+        from custom_components.googlefindmy.KeyBackup import (
+            shared_key_retrieval as skr,
+        )
+
+        class _Hostile(skr.SharedKeyUnavailableError):
+            def __str__(self) -> str:
+                raise OSError("aas_et/SECRET")
+
+        def _raise(error: BaseException) -> None:
+            raise error
+
+        raise_from_package = _as_if_defined_in(
+            str(cli_main._this_dir / "helper.py"), _raise
+        )
+        try:
+            raise_from_package(_Hostile())
+        except _Hostile as err:
+            reason = cli_main._vault_failure_reason(err)
+
+        assert reason.startswith("Reason: _Hostile")
+        assert "SECRET" not in reason
+
+    @pytest.mark.parametrize("addon", [False, True])
+    def test_a_refusal_without_text_names_its_type(
+        self, monkeypatch: pytest.MonkeyPatch, addon: bool
+    ) -> None:
+        """A refusal with an empty message falls back to its type and the hint.
+
+        A bare "Reason:" would tell the user nothing; the type and the way to
+        the details still do.
+        """
+        from custom_components.googlefindmy import main as cli_main
+        from custom_components.googlefindmy.KeyBackup import (
+            shared_key_retrieval as skr,
+        )
+
+        if addon:
+            monkeypatch.setenv(cli_main._ENV_ADDON_LOGIN, "1")
+        else:
+            monkeypatch.delenv(cli_main._ENV_ADDON_LOGIN, raising=False)
+
+        refusal = skr.SharedKeyUnavailableError("   ")
+        assert cli_main._is_sign_in_refusal(refusal)
+
+        reason = cli_main._vault_failure_reason(refusal)
+
+        assert reason.startswith("Reason: SharedKeyUnavailableError (")
+        assert ("option debug" in reason) is addon
+        assert ("--debug" in reason) is not addon
+
+    def test_the_add_on_points_to_its_debug_option(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The add-on has no command line; its way to the details is an option."""
+        from custom_components.googlefindmy import main as cli_main
+
+        monkeypatch.setenv(cli_main._ENV_ADDON_LOGIN, "1")
+
+        reason = cli_main._vault_failure_reason(ConnectionError("x"))
+
+        assert reason.startswith("Reason: ConnectionError")
+        assert "--debug" not in reason
+        assert "option debug" in reason
 
     @pytest.mark.asyncio
     async def test_keyboard_interrupt_propagates(
@@ -848,7 +1049,7 @@ class TestEnsureVaultKeysExit:
 
         cache = _AsyncDictCache({"username": "u@example.com"})
 
-        async def _interrupt(_cache):  # type: ignore[no-untyped-def]
+        async def _interrupt(_cache, **_kwargs):  # type: ignore[no-untyped-def]
             raise KeyboardInterrupt
 
         monkeypatch.setattr(cli_main, "_ensure_shared_key", _interrupt)
@@ -973,7 +1174,7 @@ class TestVaultKeysCompleteness:
 
         cache = _AsyncDictCache({"username": "u@example.com"})
 
-        async def _set_shared(_cache):  # type: ignore[no-untyped-def]
+        async def _set_shared(_cache, **_kwargs):  # type: ignore[no-untyped-def]
             await _cache.set("shared_key", "shared-hex")
 
         async def _set_owner(_cache):  # type: ignore[no-untyped-def]
@@ -1001,7 +1202,7 @@ class TestVaultKeysCompleteness:
             {"username": "u@example.com", "oauth_token": "oauth", "aas_token": "aas"}
         )
 
-        async def _set_shared(_cache):  # type: ignore[no-untyped-def]
+        async def _set_shared(_cache, **_kwargs):  # type: ignore[no-untyped-def]
             await _cache.set("shared_key", "shared-hex")
 
         async def _owner_boom(_cache):  # type: ignore[no-untyped-def]
@@ -1029,7 +1230,7 @@ class TestVaultKeysCompleteness:
 
         cache = _AsyncDictCache({"username": "u@example.com"})
 
-        async def _set_shared(_cache):  # type: ignore[no-untyped-def]
+        async def _set_shared(_cache, **_kwargs):  # type: ignore[no-untyped-def]
             await _cache.set("shared_key", "shared-hex")
 
         async def _owner_boom(_cache):  # type: ignore[no-untyped-def]
@@ -1073,6 +1274,9 @@ class TestPasteRoundTrip:
         class _CapturingCache:
             def __init__(self) -> None:
                 self.saved: dict = {}
+
+            async def async_get_cached_value(self, name: str) -> object:
+                return self.saved.get(name)
 
             async def async_set_cached_value(self, name: str, value: object) -> None:
                 self.saved[name] = value
@@ -1121,6 +1325,59 @@ class TestBuildCliParser:
 
 class TestConfigureCliLogging:
     """_configure_cli_logging() maps flag/env onto the basicConfig level."""
+
+    @pytest.fixture(autouse=True)
+    def _restore_urllib3_level(self) -> Iterator[None]:
+        # A quiet run lowers this logger for the whole process; put it back so
+        # no other test inherits the setting.
+        logger = logging.getLogger("urllib3.connectionpool")
+        level = logger.level
+        yield
+        logger.setLevel(level)
+
+    def test_quiet_run_hides_urllib3_retry_warnings(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """F-H3: Ctrl+C left three "Retrying" lines ahead of ``Exiting.``."""
+        logging.getLogger("urllib3.connectionpool").setLevel(logging.NOTSET)
+        self._captured_level(monkeypatch, debug_flag=False, env={})
+        assert logging.getLogger("urllib3.connectionpool").level == logging.ERROR
+
+    @pytest.mark.parametrize("debug_flag", [False, True])
+    def test_no_run_logs_the_selenium_wire_traffic(
+        self, monkeypatch: pytest.MonkeyPatch, debug_flag: bool
+    ) -> None:
+        """Selenium logs each command and response body at DEBUG: cookies, keys."""
+        names = (
+            "selenium",
+            "selenium.webdriver.remote.remote_connection",
+            "selenium.webdriver.remote.websocket_connection",
+        )
+        loggers = [logging.getLogger(name) for name in names]
+        levels = [logger.level for logger in loggers]
+        try:
+            for logger in loggers:
+                logger.setLevel(logging.NOTSET)
+            self._captured_level(monkeypatch, debug_flag=debug_flag, env={})
+            # Each logger's own chain up to "selenium", not the root: pytest's
+            # root sits at WARNING and would hide a missing setting.
+            for logger in loggers[1:]:
+                chain = logger
+                while chain.level == logging.NOTSET and chain.parent is not None:
+                    if chain.name == "selenium":
+                        break
+                    chain = chain.parent
+                assert chain.level >= logging.INFO, logger.name
+        finally:
+            for logger, level in zip(loggers, levels, strict=True):
+                logger.setLevel(level)
+
+    def test_debug_run_keeps_urllib3_retry_warnings(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        logging.getLogger("urllib3.connectionpool").setLevel(logging.NOTSET)
+        self._captured_level(monkeypatch, debug_flag=True, env={})
+        assert logging.getLogger("urllib3.connectionpool").level == logging.NOTSET
 
     @staticmethod
     def _captured_level(
@@ -1186,6 +1443,10 @@ class TestCliMainCallOrder:
         monkeypatch.setattr(cli_main, "_build_cli_parser", lambda: fake_parser)
         monkeypatch.setattr(cli_main, "_configure_cli_logging", manager.configure)
         monkeypatch.setattr(cli_main, "_clear_stale_tokens_for_reauth", manager.clear)
+        # The warning reads the real secrets.json otherwise (tests/AGENTS.md).
+        monkeypatch.setattr(
+            cli_main, "_warn_before_replacing_unconsumed_bundle", manager.warn
+        )
         monkeypatch.setattr(cli_main, "_ensure_authenticated", manager.auth)
         monkeypatch.setattr(
             cli_main, "_resolve_effective_entry_id", lambda *a: "entry-x"
@@ -1219,6 +1480,8 @@ class TestCliMainCallOrder:
         manager = self._run_main(monkeypatch, reauth=True)
         call_names = [call[0] for call in manager.mock_calls]
         assert call_names.index("clear") < call_names.index("auth")
+        # The overwrite warning comes before anything is cleared.
+        assert call_names.index("warn") < call_names.index("clear")
 
     def test_keyboard_interrupt_prints_exiting(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

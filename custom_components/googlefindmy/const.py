@@ -34,7 +34,7 @@ CONFIG_ENTRY_VERSION: int = 2
 # NOTE: no ": str" annotation on purpose -- semantic-release's version_variables
 # regex only matches `NAME = "x"`, not `NAME: str = "x"`. Re-adding the annotation
 # would silently skip this file on the automated version bump.
-INTEGRATION_VERSION = "1.9.0"
+INTEGRATION_VERSION = "1.15.46"
 
 # --------------------------------------------------------------------------------------
 # Sound dispatch outcome (API -> coordinator boundary)
@@ -60,9 +60,9 @@ class SoundDispatchOutcome(StrEnum):
     See IRR-CA-SOUND-FAILURE-CLASS in ``docs/PLAY_SOUND_ARCHITECTURE.md`` for the
     per-member "may a caller arm a push cooldown" table this type carries, and
     IRR-CA-STOP-BREAKS-SELF-INFLICTED-COOLDOWN for the qualifier on the stop
-    path. There the readiness gate lets a stop through a running window when the
-    stop carries our own fresh cancel key, so a window armed by a play cannot
-    lock out a stop this integration can correlate; and when such a stop then
+    path. There the readiness gate lets a stop through a running window when an
+    own fresh play exists for the device, so a window armed by a play cannot
+    lock out the stop for that play; and when such a stop then
     fails on the transport, the cooldown is reported through
     ``_note_stop_transport_problem_without_extending()``, which puts a window
     that was already running back instead of restarting it, so a stop cannot
@@ -153,8 +153,8 @@ class PlaySoundResult:
 # Stop Sound outcome
 # --------------------------------------------------------------------------------------
 
-# Earliest point, in seconds after Nova ACCEPTED our own play, at which a stop
-# for that play is put on the wire. An earlier stop is held back until then.
+# Longest wait, in seconds after Nova ACCEPTED our own play, for the confirmed
+# ring start before a stop for that play is put on the wire anyway (V-2).
 #
 # Measured, not derived, and with a stated limit. In a live series against a
 # moto tag 2 (2026-10-17/18) a stop that reached the tracker around the moment
@@ -167,60 +167,61 @@ class PlaySoundResult:
 # in one of the failed runs the ring had still not begun 11.8 s after
 # acceptance. It is a boundary drawn from six runs on one tracker model, not a
 # protocol constant, and Nova queues commands, so a ring may start later than
-# any value here. Waiting for a confirmed start would be the stronger rule; no
-# such signal is decoded yet.
-STOP_SOUND_MIN_DELAY_AFTER_PLAY_S: Final = 12.0
+# any value here. The confirmed start (push 3, inner field #3) now ends the
+# wait; this value only bounds it when no confirmation arrives (BSkando#250).
+STOP_SOUND_RING_START_WAIT_MAX_S: Final = 12.0
+
+# Pause, in seconds after the confirmed ring start (push 3, inner field #3),
+# before a held-back stop goes out (V-1). In three runs on two models
+# (Trackcard One, moto tag 2) push 3 arrived between 0.2 s before and 1.6 s
+# after the audible start (hearing tolerance about 2 s), so 1.5 s after push 3
+# lands about 1.3 s or more after the start. A stop at the very moment a ring
+# started left a moto tag 2 silent until a button press, twice; stops into a
+# running ring went through. Measurement plus convention, not a protocol value.
+STOP_SOUND_DELAY_AFTER_RING_START_S: Final = 1.5
 
 
 class StopSoundOutcome(StrEnum):
     """Outcome of a Stop Sound attempt.
 
-    Four states, because the state space is genuinely four-valued and a bool
-    cannot carry it: a stop that was submitted without a cancel key is neither a
-    success (nothing proves it reached a ring) nor a rejection (the server did
-    accept the submission). Collapsing the middle state into ``True`` is what
-    made the integration report success for a ring that kept playing
-    (BSkando#195).
-
-    The two failure states are kept apart for the same reason the middle state
-    exists: they differ in what the user has to do about them. ``SUPPRESSED``
-    clears itself and is answered by waiting; ``FAILED`` may need credentials, a
-    network, or patience with a rate limit. One message cannot advise on both
-    without misleading half its readers.
+    Three states. ``CANCELLED`` is the one success: Nova accepted the stop.
+    The two failure states are kept apart because they differ in what the
+    user has to do about them. ``SUPPRESSED`` clears itself and is answered by
+    trying again shortly; ``FAILED`` may need credentials, a network, or
+    patience with a rate limit. One message cannot advise on both without
+    misleading half its readers.
 
     They are NOT told apart by how far the request travelled. Both contain a
     member that never left the machine -- see ``FAILED`` on
     ``SoundDispatchOutcome.NOT_SENT`` -- and reading "did it reach the wire"
     as the criterion is what makes a missing action token look suppressible.
 
-    Note that even ``CANCELLED`` means "submitted with a correlated cancel key",
-    not "the device stopped". Nova returns no parsable ExecuteActionResponse, so
-    no reply of the cloud API can prove an effect on the device; see
-    ``docs/PLAY_SOUND_ARCHITECTURE.md`` and IRR-CA-NO-RING-CONFIRMATION.
+    The stop is device-scoped: it carries a fresh request UUID of its own and
+    stops whatever ring the device is playing, whoever started it (V-4). There
+    is therefore no state for a stop "that could not be matched to the ring";
+    the play UUID is never sent with a stop. No outcome is a proof of effect:
+    Nova returns no parsable ExecuteActionResponse (IRR-CA-NO-RING-CONFIRMATION).
+    Arrival at the tracker is reported separately, by the
+    ``stop_reached_tracker`` ring event. Any value outside this set reaches the
+    user as an error, never as success (BSkando#195).
     """
 
     CANCELLED = "cancelled"
-    """Submitted WITH a cancel key whose correlation this integration can prove.
+    """Accepted device-scoped stop with a fresh request UUID.
 
-    Proof means the key is our own, still fresh, cached Play Sound handle. A key
-    supplied by the caller qualifies only when it IS that handle; an arbitrary
-    string is a claim we cannot check and yields ``UNCORRELATED`` instead.
-    """
-
-    UNCORRELATED = "uncorrelated"
-    """Submitted without a provably correlated key; the effect may be nil.
-
-    Covers both "no key at all" and "a key we cannot vouch for". Both leave the
-    server unable to match the stop to a running ring, so both are reported to
-    the user rather than silently counted as success.
+    Not a proof of effect; arrival at the tracker is reported by the
+    ``stop_reached_tracker`` event. A ``request_uuid`` supplied by the caller
+    is ignored (V-3); it changes neither the request nor this outcome.
     """
 
     SUPPRESSED = "suppressed"
     """Never sent, because this integration declined to send it.
 
-    Today the sole cause is a push transport that is not ready yet. The command
-    never reached the network, the condition is local and transient, and the
-    only useful advice is to retry shortly.
+    Two causes: a push transport that is not ready yet, and the entry being
+    unloaded or Home Assistant stopping while the stop was held back for the
+    ring start (AE-8). The command never reached the network, the condition is
+    local and transient, and the only useful advice is to retry shortly, once
+    the integration is back.
 
     "Never sent" alone does not qualify: ``SoundDispatchOutcome.NOT_SENT`` (the
     readiness gate let the command through, but no action token was to be had)
@@ -255,40 +256,6 @@ class StopSoundOutcome(StrEnum):
     """
 
 
-class StopSoundUncorrelatedReason(StrEnum):
-    """Why a stop is ``StopSoundOutcome.UNCORRELATED``; selects the user message.
-
-    The outcome stays ONE state on purpose: every member below means "submitted,
-    effect unproven", and the service layer reports each of them as an error,
-    never as success (BSkando#195). What differs is what the user can do about
-    it, so each member has its own message instead of one text that lists every
-    cause and fits none.
-
-    Decided by ``classify_stop_correlation`` on the coordinator, from the same
-    state ``async_stop_sound`` reads before anything is sent. A key that this
-    integration sent earlier is NOT a member: since IRR-CA-STOP-KEEPS-CANCEL-KEY
-    a stop does not spend the key, so a repeated stop with our own fresh key is
-    ``CANCELLED`` again.
-    """
-
-    NO_KEY = "no_key"
-    """No key was supplied and this instance holds none for the device.
-
-    The ring was started elsewhere (the Find Hub app, another installation), or
-    by this instance so long ago that a reload dropped its key.
-    """
-
-    AGED_KEY = "aged_key"
-    """The key at hand is this instance's own, but older than SOUND_UUID_MAX_AGE_S.
-
-    It is still sent (it may be the handle on the audible ring), but it cannot
-    vouch for that ring.
-    """
-
-    FOREIGN_KEY = "foreign_key"
-    """The caller supplied a key that is not this instance's cached key."""
-
-
 # --------------------------------------------------------------------------------------
 # Play Sound outcome (coordinator -> service boundary)
 # --------------------------------------------------------------------------------------
@@ -317,11 +284,11 @@ class PlaySoundOutcome(StrEnum):
     would leave those three without a truthful value. The layers keep their own
     vocabulary; the mapping between them lives in ``async_play_sound``.
 
-    There is no analogue to ``StopSoundOutcome.UNCORRELATED`` here. Nova returns
-    no parsable ExecuteActionResponse, so no reply proves the device rang -- but
+    There is no member for "accepted, effect unproven". Nova returns no
+    parsable ExecuteActionResponse, so no reply proves the device rang -- but
     that caveat holds for EVERY accepted play, not for a subset, and it is
     already stated once in IRR-CA-NO-RING-CONFIRMATION rather than encoded as a
-    fourth member.
+    fourth member. ``StopSoundOutcome`` follows the same rule.
     """
 
     ACCEPTED = "accepted"
@@ -573,7 +540,10 @@ TRACKER_SUBENTRY_TRANSLATION_KEY: str = TRACKER_SUBENTRY_KEY
 TRACKER_FEATURE_PLATFORMS: tuple[str, ...] = (
     "button",
     "device_tracker",
+    "event",
+    "number",
     "sensor",
+    "switch",
 )
 SERVICE_FEATURE_PLATFORMS: tuple[str, ...] = (
     "binary_sensor",
@@ -605,6 +575,12 @@ CONF_OAUTH_TOKEN: str = "oauth_token"  # kept for backward compatibility
 DATA_AAS_TOKEN: str = "aas_token"  # AAS token (TokenCache key; not in entry.data)
 CONF_GOOGLE_EMAIL: str = "google_email"  # helper key when individual tokens are used
 DATA_SECRET_BUNDLE: str = "secrets_data"  # full GoogleFindMyTools secrets.json content
+# The bundle state a discovery import wrote: content digest and the mtime of
+# the newest on-disk copy, capped at the wall clock of the import. A later
+# discovery card with other content whose bundle is not newer than that
+# state is not offered.
+DATA_DISCOVERY_IMPORTED_DIGEST: str = "discovery_imported_digest"
+DATA_DISCOVERY_IMPORTED_MTIME: str = "discovery_imported_mtime"
 DATA_AUTH_METHOD: str = "auth_method"  # "secrets_json" | "individual_tokens"
 # Credential keys an account may or may not carry. Credentials that replace
 # existing ones express "this account has no bundle / no AAS token any more" by
@@ -634,6 +610,29 @@ OPT_SHOW_LOCATION_AGE: str = "show_location_age"
 OPT_SPEED_GATE_ENABLED: str = "speed_gate_enabled"
 OPT_ROUNDTRIP_CONFIRM: str = "roundtrip_confirm_enabled"
 OPT_ACCURACY_GATE_ENABLED: str = "accuracy_gate_enabled"
+OPT_OUTLIER_HOLD_ENABLED: str = "outlier_hold_enabled"
+# Canonical device ids whose automatic location requests are switched off (#242).
+# Manual locate requests stay allowed; the device list is still fetched per account.
+OPT_AUTOMATIC_POLLING_DISABLED: str = "automatic_polling_disabled"
+# Canonical device ids whose automatic location requests were turned on. A tracker
+# in neither list is off; an id in both lists is off. The key is absent from
+# DEFAULT_OPTIONS on purpose: its absence marks an entry from before this default.
+OPT_AUTOMATIC_POLLING_ENABLED: str = "automatic_polling_enabled"
+# Canonical device id -> UTC time of the last change of that switch
+# (``YYYY-MM-DDTHH:MM:SSZ``), kept so a comparison window survives a restart.
+OPT_AUTOMATIC_POLLING_CHANGED_AT: str = "automatic_polling_changed_at"
+# Canonical device id -> own automatic location request interval in seconds.
+# A device without an entry follows its class default (phones without a
+# canonical ID) or the account interval. Writers build a new mapping
+# (copy-on-write); never mutate the stored one.
+OPT_TRACKER_POLL_INTERVALS: str = "tracker_poll_intervals"
+# Marker (bool) that the account interval is stored as the exact spacing of the
+# automatic location requests. Without it the setup converts the stored value
+# once to the spacing it produced before this marker existed; see
+# ``_async_soft_migrate_poll_interval`` in ``__init__.py``. The key is absent
+# from OPTION_KEYS and DEFAULT_OPTIONS on purpose: its absence marks an entry
+# from before the conversion.
+OPT_POLL_INTERVAL_EXACT: str = "poll_interval_exact"
 # Legacy option key - kept for reading old configurations, no longer used
 OPT_STALE_THRESHOLD_ENABLED: str = "stale_threshold_enabled"
 
@@ -657,6 +656,11 @@ OPTION_KEYS: tuple[str, ...] = (
     OPT_SPEED_GATE_ENABLED,
     OPT_ROUNDTRIP_CONFIRM,
     OPT_ACCURACY_GATE_ENABLED,
+    OPT_OUTLIER_HOLD_ENABLED,
+    OPT_AUTOMATIC_POLLING_DISABLED,
+    OPT_AUTOMATIC_POLLING_ENABLED,
+    OPT_AUTOMATIC_POLLING_CHANGED_AT,
+    OPT_TRACKER_POLL_INTERVALS,
 )
 
 # Keys which may exist historically in entry.data and should be soft-copied to entry.options
@@ -671,13 +675,35 @@ UPDATE_INTERVAL: int = 60  # seconds; DataUpdateCoordinator "tick" (lightweight)
 DEVICE_LIST_POLL_INTERVAL: int = 300
 
 # Polling cadence
-DEFAULT_LOCATION_POLL_INTERVAL: int = 300  # seconds; start a new polling cycle
+# Account interval for new accounts and accounts without a stored value:
+# 7200 s (120 min). A multiple of 60 s, so it is shown in whole minutes.
+DEFAULT_LOCATION_POLL_INTERVAL: int = 7200  # seconds; start a new polling cycle
 DEFAULT_DEVICE_POLL_DELAY: int = 5  # seconds; inter-device delay within one cycle
 DEFAULT_MIN_POLL_INTERVAL: int = 60  # seconds; hard lower bound between cycles
+# Upper bound of the start offset of an account (seconds). Each coordinator
+# draws one value in [0, POLL_START_OFFSET_MAX_S] at start and adds it to the
+# due time of each tracker, so two accounts started together do not ask in
+# lockstep. Two device delays at the default of 5 s.
+POLL_START_OFFSET_MAX_S: float = 10.0
+
+# Bounds of an automatic location request interval, for the account interval
+# and for the own interval of a single device alike (seconds). Stored values
+# outside the bounds are clamped when read, not dropped.
+TRACKER_POLL_INTERVAL_MIN_S: int = 300
+TRACKER_POLL_INTERVAL_MAX_S: int = 86400
+# Class default of a phone row without a canonical ID (``is_phone_id``) that has
+# no own interval: its automatic request is the phone locate action, which shows
+# a notification on the phone, so it does not follow the account interval.
+PHONE_DEFAULT_POLL_INTERVAL_S: int = 900
 
 # Manual locate policy (button/service)
 LOCATE_COOLDOWN_S: int = DEFAULT_MIN_POLL_INTERVAL
 """Cooldown window (seconds) applied after a manual locate trigger."""
+
+# The locate button of a tracker on the tracker route is free again at the
+# earliest this long after its last request, and only while that request
+# brought no newer report (``can_press_locate``).
+LOCATE_BUTTON_MIN_AFTER_SEND_S: int = 60
 
 # Token regeneration policy (buttons)
 TOKEN_REFRESH_COOLDOWN_S: int = 180
@@ -700,7 +726,7 @@ bursts to a single scheduled task.
 
 The value (3.0 s, sensible band 2-5 s) is deliberately small relative to the
 device poll delay (``device_poll_delay`` 5-15 s) and the location poll interval
-(``location_poll_interval`` 300-600 s), so a legitimate change is still picked
+of a tracker (at least ``TRACKER_POLL_INTERVAL_MIN_S``, 300 s), so a legitimate change is still picked
 up promptly while same-burst triggers within 3 s coalesce. The debounce only
 delays *task creation*; the actual rebuild-vs-skip decision stays with the
 AP-B1 skip guard inside the resolver, so a genuine change is never dropped.
@@ -816,6 +842,10 @@ ROUND_TRIP_ANCHOR_RADIUS_M: float = 200.0
 # discarded about half of all genuine reports. The comparative rule below has
 # no such failure mode: it never discards without a better alternative.
 DEFAULT_ACCURACY_GATE_ENABLED: bool = True
+# Hold back a single coarse crowd-sourced report that would take a
+# tracker out of its zone until the next report decides. Switches off
+# only this rule; the accuracy gate (#216) above stays as configured.
+DEFAULT_OUTLIER_HOLD_ENABLED: bool = True
 
 CONTRIBUTOR_MODE_HIGH_TRAFFIC: str = "high_traffic"
 CONTRIBUTOR_MODE_IN_ALL_AREAS: str = "in_all_areas"
@@ -846,6 +876,11 @@ DEFAULT_OPTIONS: dict[str, object] = {
     OPT_SPEED_GATE_ENABLED: DEFAULT_SPEED_GATE_ENABLED,
     OPT_ROUNDTRIP_CONFIRM: DEFAULT_ROUNDTRIP_CONFIRM,
     OPT_ACCURACY_GATE_ENABLED: DEFAULT_ACCURACY_GATE_ENABLED,
+    OPT_OUTLIER_HOLD_ENABLED: DEFAULT_OUTLIER_HOLD_ENABLED,
+    # Writers build a new list/mapping (copy-on-write); never mutate these.
+    OPT_AUTOMATIC_POLLING_DISABLED: [],
+    OPT_AUTOMATIC_POLLING_CHANGED_AT: {},
+    OPT_TRACKER_POLL_INTERVALS: {},
 }
 
 # -------------------- Options schema versioning (lightweight) --------------------
@@ -970,6 +1005,106 @@ def coerce_ignored_mapping(raw: object) -> tuple[IgnoredMapping, bool]:
     return out, changed
 
 
+def coerce_device_id_list(raw: object) -> list[str]:
+    """Return the non-empty string ids of ``raw``, deduplicated and sorted.
+
+    Anything that is not a list or tuple (``None``, a number, a bare string)
+    yields an empty list; elements that are not non-empty strings are dropped.
+    For values loaded from stored options (JSON types) it never raises, so a
+    corrupt stored option cannot break a refresh. A subclass of ``list``,
+    ``tuple`` or ``str`` whose overridden methods raise is not covered.
+    """
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return sorted({item for item in raw if isinstance(item, str) and item})
+
+
+def automatic_polling_enabled_ids(options: Mapping[str, object]) -> list[str]:
+    """Return the ids whose automatic location requests are on in ``options``.
+
+    The rule of ``is_automatic_polling_enabled`` for code that runs before the
+    coordinator exists (the setup migration): a tracker without a stored
+    choice is off, and an id in both lists is off. Sorted like
+    ``coerce_device_id_list``. A parity test holds both to the same answer.
+    """
+    disabled = set(coerce_device_id_list(options.get(OPT_AUTOMATIC_POLLING_DISABLED)))
+    return [
+        dev
+        for dev in coerce_device_id_list(options.get(OPT_AUTOMATIC_POLLING_ENABLED))
+        if dev not in disabled
+    ]
+
+
+_UTC_STAMP_LENGTH = len("YYYY-MM-DDTHH:MM:SSZ")
+
+
+def _is_utc_stamp(value: object) -> bool:
+    """Return True for a string of the exact form ``YYYY-MM-DDTHH:MM:SSZ``."""
+    if not isinstance(value, str) or len(value) != _UTC_STAMP_LENGTH:
+        return False
+    digits = (0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18)
+    separators = {4: "-", 7: "-", 10: "T", 13: ":", 16: ":", 19: "Z"}
+    return all(value[i] in "0123456789" for i in digits) and all(
+        value[i] == sep for i, sep in separators.items()
+    )
+
+
+def coerce_changed_at_map(raw: object) -> dict[str, str]:
+    """Return the entries of ``raw`` with a non-empty string key and a UTC stamp.
+
+    Values must have the form ``YYYY-MM-DDTHH:MM:SSZ``; every other key or
+    value is dropped. Anything that is not a mapping yields an empty dict.
+    For values loaded from stored options (JSON types) it never raises; a
+    custom mapping or ``str`` subclass whose methods raise is not covered.
+    """
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        key: value
+        for key, value in raw.items()
+        if isinstance(key, str) and key and _is_utc_stamp(value)
+    }
+
+
+def coerce_tracker_poll_interval_mapping(raw: object) -> dict[str, int]:
+    """Return the own poll intervals of ``raw``, clamped to the allowed range.
+
+    Keys must be non-empty strings. Values must be finite numbers that are not
+    ``bool`` (a float is truncated to ``int``); they are clamped to
+    ``TRACKER_POLL_INTERVAL_MIN_S`` .. ``TRACKER_POLL_INTERVAL_MAX_S`` instead
+    of being dropped. Every other key or value is dropped, and anything that
+    is not a mapping yields an empty dict, so a corrupt stored option never
+    raises. A custom mapping whose methods raise is not covered.
+    """
+    if not isinstance(raw, Mapping):
+        return {}
+    result: dict[str, int] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not key:
+            continue
+        seconds = _finite_int_or_none(value)
+        if seconds is None:
+            continue
+        result[key] = min(
+            TRACKER_POLL_INTERVAL_MAX_S, max(TRACKER_POLL_INTERVAL_MIN_S, seconds)
+        )
+    return result
+
+
+def poll_interval_s_to_min(seconds: int) -> int:
+    """Return a stored poll interval in whole minutes for a form, rounded up.
+
+    Stored values are multiples of 60 s except old ones; rounding up shows a
+    value that is never shorter than the stored spacing (301 s -> 6 min).
+    """
+    return -(-int(seconds) // 60)
+
+
+def poll_interval_min_to_s(minutes: int) -> int:
+    """Return the stored form (seconds) of a poll interval entered in minutes."""
+    return int(minutes) * 60
+
+
 def ignored_choices_for_ui(
     ignored_map: Mapping[str, Mapping[str, object]],
 ) -> dict[str, str]:
@@ -984,13 +1119,15 @@ def ignored_choices_for_ui(
 # CONFIG_FIELDS — server-side validation contract for config/options flows
 # --------------------------------------------------------------------------------------
 # Used by config_flow.py to apply strong validators (type/min/max/step) for known keys.
-# Keep keys in sync with OPTION_KEYS and default ranges used in schemas.
+# Keep keys in sync with OPTION_KEYS and default ranges used in schemas. Ranges
+# are in the stored form (seconds); the forms show the poll interval in minutes
+# and convert with ``poll_interval_s_to_min`` / ``poll_interval_min_to_s``.
 CONFIG_FIELDS: dict[str, dict[str, object]] = {
     OPT_LOCATION_POLL_INTERVAL: {
         "type": "int",
-        "min": 60,
-        "max": 3600,
-        "step": 1,
+        "min": TRACKER_POLL_INTERVAL_MIN_S,
+        "max": TRACKER_POLL_INTERVAL_MAX_S,
+        "step": 60,
     },
     OPT_DEVICE_POLL_DELAY: {
         "type": "int",
@@ -1035,6 +1172,9 @@ CONFIG_FIELDS: dict[str, dict[str, object]] = {
         "type": "bool",
     },
     OPT_ACCURACY_GATE_ENABLED: {
+        "type": "bool",
+    },
+    OPT_OUTLIER_HOLD_ENABLED: {
         "type": "bool",
     },
     # OPT_IGNORED_DEVICES is intentionally omitted: it is managed by a dedicated
@@ -1124,11 +1264,28 @@ FCM_ABORT_ON_SEQ_ERROR_COUNT: int = 3
 # Calibration (live DEBUG capture 2026-07-04, 2h23m healthy window): normal gaps
 # between data messages reach ~349s (they grow with the observation window; only
 # ~305s over a 71-min window), so the threshold must be a *generous* multiple of
-# the poll cycle, well above 349s, never a value near it. 900s ≈ 3 default poll
-# cycles (300s) and ≈ 30× the 30s locate timeout — conservatively large so the
+# the poll cycle, well above 349s, never a value near it. 900s ≈ 3 poll cycles
+# at the former 300s default and ≈ 30× the 30s locate timeout — conservatively large so the
 # watchdog reacts later, never more aggressively (storm-safe by construction).
 # The MCS session lifetime is ~2h, so 15-minute detection is fast enough.
 FCM_DATA_STARVATION_S: int = 900
+
+# FCM_DEAD_TOKEN_TIMEOUT_THRESHOLD: accepted locate requests in a row that run
+# into LOCATION_REQUEST_TIMEOUT_S without ANY push on the entry's channel before
+# the receiver re-registers that entry's push token once. Measured 2026-11-14
+# (two accounts, one Home Assistant): on a healthy channel 10 of 10 requests
+# were answered by push, including requests for a tracker with no location to
+# report; on a token Google had silently stopped delivering to, every request
+# was answered HTTP 200 and no push arrived (at least 3 in a row per run, over
+# three restarts) until one re-registration issued a new token. Small sample
+# (n = 1 healthy account); the lockout below bounds the cost of a false trigger.
+FCM_DEAD_TOKEN_TIMEOUT_THRESHOLD: int = 3
+
+# FCM_DEAD_TOKEN_REREGISTER_LOCKOUT_S: minimum spacing between two automatic
+# re-registrations of the same entry (at most six per day and account). A
+# setting, not a measurement; it sits on top of TOKEN_REFRESH_COOLDOWN_S, which
+# the throttled re-registration path still enforces.
+FCM_DEAD_TOKEN_REREGISTER_LOCKOUT_S: int = 4 * 3600
 
 # FCM_ZOMBIE_CHECK_INTERVAL_S: how often the watchdog *evaluates* starvation.
 # The supervisor monitor loop ticks every FCM_MONITOR_INTERVAL_S (1s); evaluating
@@ -1214,12 +1371,55 @@ def frozen_attributes_issue_id(entry_id: str) -> str:
     return f"{ISSUE_TRACKER_ATTRIBUTES_FROZEN_KEY}_{entry_id}"
 
 
+# Repairs issue per config entry, raised once on the first start after the
+# update that turned automatic location polling off for trackers without a
+# stored choice. It stays until the user confirms it or the entry goes away.
+ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY: str = "automatic_polling_default_off"
+
+
+def automatic_polling_notice_issue_id(entry_id: str) -> str:
+    """Return the Repairs issue id of the automatic-polling notice.
+
+    Pattern: 'automatic_polling_default_off_<entry_id>'
+    """
+    return f"{ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY}_{entry_id}"
+
+
 def issue_id_for(entry_id: str) -> str:
     """Return a stable Repairs issue_id for a given config entry.
 
     Pattern: 'auth_expired_<entry_id>'
     """
     return f"{ISSUE_AUTH_EXPIRED_KEY}_{entry_id}"
+
+
+# Repairs issue per config entry and owner-key version (issue #246): a tracker
+# needs an owner-key version that Spot does not serve and the secrets bundle
+# cannot supply. Two translation keys name the remedy: a fresh login, or the
+# version is missing from the account vault. The issue id carries entry and
+# version, so each gap version has its own issue.
+ISSUE_OWNER_KEY_VERSION_LOGIN_KEY: str = "owner_key_version_login_required"
+ISSUE_OWNER_KEY_VERSION_VAULT_KEY: str = "owner_key_version_not_in_vault"
+OWNER_KEY_VERSION_ISSUE_PREFIX: str = "owner_key_version_unavailable"
+
+
+def owner_key_version_issue_id(entry_id: str, version: int) -> str:
+    """Return the Repairs issue id of one owner-key version gap of an entry.
+
+    Pattern: 'owner_key_version_unavailable_<entry_id>_v<version>'
+    """
+    return f"{OWNER_KEY_VERSION_ISSUE_PREFIX}_{entry_id}_v{version}"
+
+
+def is_owner_key_version_issue_for(issue_id: str, entry_id: str) -> bool:
+    """Return True if ``issue_id`` is an owner-key version issue of ``entry_id``.
+
+    Only the exact pattern of :func:`owner_key_version_issue_id` matches, with a
+    decimal version after ``_v``. A bare prefix test would also match the issue
+    of another entry whose id merely starts with ``entry_id``.
+    """
+    rest = issue_id.removeprefix(f"{OWNER_KEY_VERSION_ISSUE_PREFIX}_{entry_id}_v")
+    return rest != issue_id and rest.isascii() and rest.isdigit()
 
 
 # --------------------------------------------------------------------------------------
@@ -1280,6 +1480,23 @@ def map_token_hex_digest(seed: str) -> str:
 # discovery watcher observes on top of the default ``Auth/secrets.json``.
 SECRETS_EXTRA_WATCH_PATHS: str = "secrets_extra_watch_paths"
 
+# Row id of an Android phone that Google lists without a canonical ID: the prefix
+# plus the first PHONE_ID_HEX_LEN hex characters of HMAC-SHA-256 over the phone's
+# Android ID, keyed per config entry (phone_identity.py). Device-id class (b) of
+# AGENTS.md section 5: it may be logged, the Android ID never. The prefix lets the
+# action paths refuse such an id before anything is sent as a canonical ID.
+PHONE_ID_PREFIX: str = "aphone-"
+PHONE_ID_HEX_LEN: int = 32
+# Token-cache name of the per-entry HMAC key (64 hex characters). Key material:
+# never logged, redacted in diagnostics.
+PHONE_ID_KEY_CACHE_NAME: str = "phone_id_hmac_key"
+
+# Resends after a 401 that a phone action (1, 4, 5) allows the transport:
+# one ADM refresh, 6 s propagation, one resend. The full tracker sequence would
+# resend up to about 9.5 min after the trigger and make a phone ring or report
+# its location long after the button press. Passed as `max_auth_resends`.
+PHONE_MAX_AUTH_RESENDS: int = 1
+
 
 __all__ = [
     "DOMAIN",
@@ -1323,6 +1540,12 @@ __all__ = [
     "OPT_SPEED_GATE_ENABLED",
     "OPT_ROUNDTRIP_CONFIRM",
     "OPT_ACCURACY_GATE_ENABLED",
+    "OPT_OUTLIER_HOLD_ENABLED",
+    "OPT_AUTOMATIC_POLLING_DISABLED",
+    "OPT_AUTOMATIC_POLLING_ENABLED",
+    "OPT_AUTOMATIC_POLLING_CHANGED_AT",
+    "OPT_TRACKER_POLL_INTERVALS",
+    "OPT_POLL_INTERVAL_EXACT",
     "OPT_STALE_THRESHOLD_ENABLED",
     "MIGRATE_DATA_KEYS_TO_OPTIONS",
     "UPDATE_INTERVAL",
@@ -1330,12 +1553,17 @@ __all__ = [
     "DEFAULT_MAX_PLAUSIBLE_SPEED_MPS",
     "DEFAULT_ROUNDTRIP_CONFIRM",
     "DEFAULT_ACCURACY_GATE_ENABLED",
+    "DEFAULT_OUTLIER_HOLD_ENABLED",
     "ROUND_TRIP_TTL_S",
     "ROUND_TRIP_ANCHOR_RADIUS_M",
     "DEFAULT_LOCATION_POLL_INTERVAL",
     "DEFAULT_DEVICE_POLL_DELAY",
     "DEFAULT_MIN_POLL_INTERVAL",
+    "LOCATE_BUTTON_MIN_AFTER_SEND_S",
     "LOCATE_COOLDOWN_S",
+    "TRACKER_POLL_INTERVAL_MIN_S",
+    "TRACKER_POLL_INTERVAL_MAX_S",
+    "PHONE_DEFAULT_POLL_INTERVAL_S",
     "DEFAULT_ALLOW_HISTORY_FALLBACK",
     "DEFAULT_ENABLE_STATS_ENTITIES",
     "DEFAULT_GOOGLE_HOME_FILTER_ENABLED",
@@ -1373,6 +1601,8 @@ __all__ = [
     "FCM_MONITOR_INTERVAL_S",
     "FCM_ABORT_ON_SEQ_ERROR_COUNT",
     "FCM_DATA_STARVATION_S",
+    "FCM_DEAD_TOKEN_TIMEOUT_THRESHOLD",
+    "FCM_DEAD_TOKEN_REREGISTER_LOCKOUT_S",
     "FCM_ZOMBIE_CHECK_INTERVAL_S",
     "FCM_ZOMBIE_RECONNECT_BACKOFF_BASE_S",
     "FCM_ZOMBIE_RECONNECT_BACKOFF_CAP_S",
@@ -1388,7 +1618,14 @@ __all__ = [
     "TRANSLATION_KEY_DUPLICATE_ACCOUNT",
     "ISSUE_RESTART_REQUIRED_KEY",
     "ISSUE_TRACKER_ATTRIBUTES_FROZEN_KEY",
+    "ISSUE_OWNER_KEY_VERSION_LOGIN_KEY",
+    "ISSUE_OWNER_KEY_VERSION_VAULT_KEY",
+    "OWNER_KEY_VERSION_ISSUE_PREFIX",
+    "owner_key_version_issue_id",
+    "is_owner_key_version_issue_for",
     "frozen_attributes_issue_id",
+    "ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY",
+    "automatic_polling_notice_issue_id",
     "TRANSLATION_KEY_TRACKER_ATTRIBUTES_FROZEN",
     "TRANSLATION_KEY_TRACKER_ATTRIBUTES_FROZEN_NO_AUTOMATIONS",
     "TRACKER_ATTRS_BREAKS_IN_HA_VERSION",
@@ -1397,9 +1634,18 @@ __all__ = [
     "STORAGE_KEY",
     "STORAGE_VERSION",
     "coerce_ignored_mapping",
+    "coerce_device_id_list",
+    "coerce_changed_at_map",
+    "coerce_tracker_poll_interval_mapping",
+    "poll_interval_s_to_min",
+    "poll_interval_min_to_s",
     "ignored_choices_for_ui",
     "WEEK_SECONDS",
     "map_token_secret_seed",
     "map_token_hex_digest",
     "SECRETS_EXTRA_WATCH_PATHS",
+    "PHONE_ID_PREFIX",
+    "PHONE_ID_HEX_LEN",
+    "PHONE_ID_KEY_CACHE_NAME",
+    "PHONE_MAX_AUTH_RESENDS",
 ]

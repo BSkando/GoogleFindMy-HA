@@ -52,7 +52,7 @@ import time
 import warnings
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, Final, Protocol, cast, runtime_checkable
 
 from aiohttp import ClientError, ClientSession
 from homeassistant.exceptions import ConfigEntryAuthFailed
@@ -71,6 +71,18 @@ from .const import (
     SoundDispatchOutcome,
 )
 from .NovaApi import nova_request
+from .NovaApi.ExecuteAction.LocatePhone.phone_action_request import PhoneAction
+from .NovaApi.ExecuteAction.LocatePhone.phone_locate import (
+    PhoneActionObserver,
+    PhoneStatusSink,
+    locate_phone,
+)
+from .NovaApi.ExecuteAction.LocatePhone.phone_request_registry import (
+    PhoneRequestRegistry,
+)
+from .NovaApi.ExecuteAction.LocatePhone.phone_sound import (
+    async_submit_phone_sound_request,
+)
 from .NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
     DecryptionError,
     OwnerKeyLookupTransientError,
@@ -98,6 +110,11 @@ from .NovaApi.nova_request import (
     is_credential_rejection,
 )
 from .NovaApi.util import generate_random_uuid
+from .phone_identity import (
+    async_get_or_create_phone_id_key,
+    is_phone_id,
+    phone_id_from_android_id,
+)
 from .ProtoDecoders.decoder import (
     _select_best_location as _decoder_select_best_location,
 )
@@ -106,6 +123,7 @@ from .ProtoDecoders.decoder import (
 )
 from .ProtoDecoders.decoder import (
     get_devices_with_location,
+    owned_phone_target,
     parse_device_list_protobuf,
 )
 from .SpotApi.spot_request import SpotAuthPermanentError
@@ -188,17 +206,17 @@ def _is_multi_entry_guard_message(msg: str) -> bool:
     return ("Multiple config entries active" in m) or ("entry.runtime_data" in m)
 
 
-def _maybe_log_guard_once(
-    context: str, *, email: str | None = None, entry_id: str | None = None
-) -> None:
-    """Log the multi-entry guard once at INFO; subsequent occurrences at DEBUG."""
+def _maybe_log_guard_once(context: str, *, entry_id: str | None = None) -> None:
+    """Log the multi-entry guard once at INFO; subsequent occurrences at DEBUG.
+
+    The account is named by its config entry ID only. There is deliberately no
+    parameter for the account e-mail address: these lines end up in logs that
+    users attach to public issues. AGENTS.md section 5 ("Never log") bans e-mail
+    addresses in clear text and lists the entry ID as class (b), allowed at any
+    level.
+    """
     global _GUARD_LOGGED_ONCE
-    extra = []
-    if email:
-        extra.append(f"email={email}")
-    if entry_id:
-        extra.append(f"entry_id={entry_id}")
-    suffix = f" ({', '.join(extra)})" if extra else ""
+    suffix = f" (entry_id={entry_id})" if entry_id else ""
 
     if not _GUARD_LOGGED_ONCE:
         _LOGGER.info(
@@ -452,6 +470,9 @@ class _EphemeralCache:
     in-memory only and never persisted to disk.
     """
 
+    # Read by ``Auth.log_safety.is_ephemeral_cache``: nothing set here is stored.
+    ephemeral: Final[bool] = True
+
     def __init__(
         self,
         *,
@@ -620,6 +641,43 @@ class GoogleFindMyAPI:
         # Key: canonical device id, Value: can_ring (bool)
         self._device_capabilities: dict[str, bool] = {}
 
+        # Phones on the phone route: the per-entry HMAC key behind the row ids
+        # of phones listed without a canonical ID, loaded before the first list
+        # is processed, and the row id -> Android ID table of the latest list.
+        # The table also holds phones listed with a canonical ID that offer the
+        # phone locate action (canonical ID -> Android ID). It names the phones
+        # that can receive the phone action; which request takes it is decided
+        # in ``async_get_device_location``. It lives only in memory and is
+        # replaced by every list; nothing here is ever logged.
+        self._phone_id_key: bytes | None = None
+        self._phone_id_key_lock = asyncio.Lock()
+        self._phone_targets: dict[str, int] = {}
+        # Open locate requests of those phones with their per-request keys,
+        # and the coordinator's counter hook for the measurement channel.
+        self._phone_requests = PhoneRequestRegistry()
+        self._phone_action_observer: PhoneActionObserver | None = None
+        # The coordinator's store for battery level and Wi-Fi name of a phone.
+        self._phone_status_sink: PhoneStatusSink | None = None
+
+    def set_phone_action_observer(self, observer: PhoneActionObserver | None) -> None:
+        """Bind the callback that counts each sent phone action ``(number, trigger)``."""
+        self._phone_action_observer = observer
+
+    def set_phone_status_sink(self, sink: PhoneStatusSink | None) -> None:
+        """Bind the callback that stores a phone's battery level and Wi-Fi name.
+
+        Called with ``(phone_id, status)`` for each answering push that carries
+        either value; the status never travels in the location row.
+        """
+        self._phone_status_sink = sink
+
+    def has_phone_target(self, device_id: str) -> bool:
+        """Return whether the latest device list holds a phone target for ``device_id``.
+
+        Only the membership leaves the API; the Android ID stays in the table.
+        """
+        return device_id in self._phone_targets
+
     async def close(self) -> None:
         """Cleanup local references."""
 
@@ -751,6 +809,37 @@ class GoogleFindMyAPI:
             return None
         return None
 
+    async def _async_load_phone_id_key(self) -> bytes | None:
+        """Load or create this entry's phone identity key (once per instance).
+
+        Only the entry's real TokenCache holds it; flows (ephemeral cache) get no
+        key and therefore no phone rows. A cache error leaves the key unset, so
+        phones without a canonical ID drop as before and the name guard of the
+        stale-device removal keeps their entities.
+        """
+        if self._phone_id_key is not None:
+            return self._phone_id_key
+        cache = self._decoder_token_cache()
+        if cache is None:
+            return None
+        # Two overlapping first lists must not create two keys (one would win in
+        # memory, the other in the store, and the phone would change its id).
+        async with self._phone_id_key_lock:
+            if self._phone_id_key is not None:
+                return self._phone_id_key
+            try:
+                self._phone_id_key = await async_get_or_create_phone_id_key(cache)
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:  # noqa: BLE001 - phone rows are optional
+                _LOGGER.debug(
+                    "Phone identity key unavailable; phones without a canonical ID "
+                    "are not shown this time (%s)",
+                    type(err).__name__,
+                )
+                return None
+            return self._phone_id_key
+
     # ------------------------ Internal processing helpers ------------------------
     def _process_device_list_response(self, result_hex: str) -> list[dict[str, Any]]:
         """Parse protobuf, update capability cache, and build basic device list.
@@ -771,11 +860,39 @@ class GoogleFindMyAPI:
             self._device_capabilities.update(cap_index)
 
         devices_by_id: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        phone_targets: dict[str, int] = {}
+        phone_id_for: Callable[[int], str] | None = None
+        if self._phone_id_key is not None:
+            phone_key: bytes = self._phone_id_key
+
+            def _phone_id_for(android_id: int) -> str:
+                phone_id = phone_id_from_android_id(phone_key, android_id)
+                phone_targets[phone_id] = android_id
+                return phone_id
+
+            phone_id_for = _phone_id_for
+
         # Main poll: the single pass per poll that emits the canonicless diagnostics and
         # updates the cross-poll visibility/count guards (CQS, see decoder gate).
         device_rows = get_devices_with_location(
-            parsed, cache=token_cache, emit_canonicless_diagnostics=True
+            parsed,
+            cache=token_cache,
+            emit_canonicless_diagnostics=True,
+            phone_id_for=phone_id_for,
         )
+        # Phones listed with a canonical ID that offer the phone locate action
+        # join the same table, keyed by their canonical ID (the row id). Only
+        # with a real token cache, as for the canonicless rows: flows and the
+        # CLI keep the tracker route. The keys cannot collide with the
+        # prefixed row ids above.
+        owned: dict[str, int] = {}
+        if token_cache is not None:
+            for metadata in parsed.deviceMetadata:
+                target = owned_phone_target(metadata)
+                if target is not None:
+                    owned[target[0]] = target[1]
+        phone_targets.update(owned)
+        self._phone_targets = phone_targets
         if device_rows:
             for device in device_rows:
                 canonical_id = device.get("id")
@@ -886,6 +1003,150 @@ class GoogleFindMyAPI:
         if best_record is not None:
             return best_record
         return records[0]
+
+    # ------------------------- Phones on the phone route --------------------------
+    def _phone_fcm_receiver(self, entry_id: str) -> Any | None:
+        """Return the shared push receiver for ``entry_id``, or ``None``.
+
+        Same provider as ``_get_fcm_token_for_action``; the token itself is taken
+        by the phone path from ``receiver.get_entry_fcm_token(entry_id)``, which
+        has no cross-entry fallback.
+        """
+        if _FCM_ReceiverGetter is None:
+            return None
+        try:
+            try:
+                return cast(Callable[[str | None], Any], _FCM_ReceiverGetter)(entry_id)
+            except TypeError:
+                return cast(Callable[[], Any], _FCM_ReceiverGetter)()
+        except Exception as err:  # noqa: BLE001 - reported as a stage by the caller
+            _LOGGER.debug(
+                "FCM receiver provider failed for the phone path: %s",
+                type(err).__name__,
+            )
+            return None
+
+    async def _async_phone_channel_ready(
+        self, device_id: str, entry_id: str, receiver: Any
+    ) -> bool:
+        """Ask the push receiver whether ``entry_id``'s channel is listening.
+
+        Fail closed: a receiver without the readiness gate, or a gate that
+        raises, counts as not ready. The gate sets no locate-sent stamp.
+        """
+        ensure = getattr(receiver, "async_ensure_phone_channel", None)
+        if not callable(ensure):
+            return False
+        try:
+            return bool(await ensure(entry_id, cache=self._cache))
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001 - reported as a stage by the caller
+            _LOGGER.debug(
+                "Phone %s: push channel readiness check failed: %s",
+                device_id,
+                type(err).__name__,
+            )
+            return False
+
+    async def _async_prepare_phone_request(
+        self, device_id: str
+    ) -> tuple[int, str, Any]:
+        """Return ``(android_id, entry_id, receiver)`` for one phone action.
+
+        Shared by locate (4), ring (1) and stop ring (5), and run before any of
+        them is built. Fail closed, nothing is sent, each refusal with its own
+        stage: no entry in ``_phone_targets`` (the id is not in the current
+        device list), no entry scope, no push receiver, or a push channel that
+        is not listening. The row id is class (b) and may be logged; the
+        Android ID stays in the target table.
+
+        Raises:
+            LocationRequestNotAcceptedError: With the stage of the refusal.
+        """
+        android_id = self._phone_targets.get(device_id)
+        if android_id is None:
+            _LOGGER.debug(
+                "Phone %s has no target in the current device list; nothing is sent",
+                device_id,
+            )
+            raise LocationRequestNotAcceptedError(stage="phone_target_unknown")
+        entry_id = self._namespace()
+        if not entry_id:
+            _LOGGER.debug("Phone %s: no entry scope for the push channel", device_id)
+            raise LocationRequestNotAcceptedError(stage="phone_no_entry_scope")
+        receiver = self._phone_fcm_receiver(entry_id)
+        if receiver is None:
+            _LOGGER.debug("Phone %s: no push receiver available", device_id)
+            raise LocationRequestNotAcceptedError(stage="phone_receiver_unavailable")
+        if not await self._async_phone_channel_ready(device_id, entry_id, receiver):
+            _LOGGER.warning(
+                "Phone request for entry %s not sent: the push channel is not "
+                "listening (stage=phone_fcm_not_ready)",
+                entry_id,
+            )
+            raise LocationRequestNotAcceptedError(stage="phone_fcm_not_ready")
+        return android_id, entry_id, receiver
+
+    async def _async_get_phone_location(self, device_id: str) -> list[dict[str, Any]]:
+        """Locate a phone with the phone locate action (action 4).
+
+        The row id is either the prefixed id of a phone listed without a
+        canonical ID, or the canonical ID of a phone listed with one that offers
+        the phone locate action; both have an entry in ``_phone_targets``. A
+        phone listed with a canonical ID comes here only for a manual request.
+
+        Preconditions and the readiness gate run in
+        ``_async_prepare_phone_request``; a refusal there raises
+        ``LocationRequestNotAcceptedError`` before anything is built.
+        """
+        android_id, entry_id, receiver = await self._async_prepare_phone_request(
+            device_id
+        )
+        return await locate_phone(
+            phone_id=device_id,
+            android_id=android_id,
+            entry_id=entry_id,
+            receiver=receiver,
+            registry=self._phone_requests,
+            session=self._session,
+            cache=self._cache,
+            namespace=entry_id,
+            action_observer=self._phone_action_observer,
+            status_sink=self._phone_status_sink,
+        )
+
+    async def _async_phone_sound_target(
+        self, device_id: str, action: PhoneAction
+    ) -> tuple[int, str, str] | None:
+        """Return ``(android_id, entry_id, token)`` for ring or stop, or ``None``.
+
+        ``None`` means nothing may be sent (the caller reports ``NOT_SENT``);
+        the reason is logged once with entry and stage only. The token is the
+        entry's own (``get_entry_fcm_token``), never another entry's.
+        """
+        try:
+            android_id, entry_id, receiver = await self._async_prepare_phone_request(
+                device_id
+            )
+        except LocationRequestNotAcceptedError as err:
+            _LOGGER.debug(
+                "Phone action=%d for %s not sent (stage=%s)",
+                int(action),
+                device_id,
+                err.stage,
+            )
+            return None
+        getter = getattr(receiver, "get_entry_fcm_token", None)
+        token = getter(entry_id) if callable(getter) else None
+        if not isinstance(token, str) or not token.strip():
+            _LOGGER.debug(
+                "Phone action=%d for entry %s not sent (stage=phone_no_fcm_token)",
+                int(action),
+                entry_id,
+            )
+            return None
+        return android_id, entry_id, token
 
     # ------------------------ FCM helper (via provider) --------------------------
     def _get_fcm_token_for_action(self) -> str | None:
@@ -1106,6 +1367,7 @@ class GoogleFindMyAPI:
                 else:
                     result_hex = await legacy_request(username)
 
+            await self._async_load_phone_id_key()
             payload = self._process_device_list_response(result_hex)
             _LOGGER.debug("nbe_list_devices: count=%d", len(payload))
             return payload
@@ -1240,13 +1502,8 @@ class GoogleFindMyAPI:
 
             # Detect and tame the multi-entry guard (INFO once, DEBUG thereafter)
             if _is_multi_entry_guard_message(msg):
-                # Try to enrich with context if available from cache (best-effort)
-                try:
-                    email = await self._cache.async_get_cached_value(username_string)
-                except Exception:
-                    email = None
                 entry_id = getattr(self._cache, "entry_id", None)
-                _maybe_log_guard_once("device_list", email=email, entry_id=entry_id)
+                _maybe_log_guard_once("device_list", entry_id=entry_id)
 
                 # Still raise UpdateFailed so the coordinator/flow can keep semantics,
                 # and the flow can recognize the guard by message content.
@@ -1332,8 +1589,10 @@ class GoogleFindMyAPI:
               with status 401/403, or a PERMANENT Nova auth failure (the
               `NovaAuthPermanentError` subclass, or a base `NovaAuthError`
               flagged `is_permanent=True` after the refresh sequence).
-            - A plain, NON-permanent credential rejection -- in practice a 403,
-              since a 401 that survives the refresh arrives flagged permanent --
+            - A plain, NON-permanent credential rejection -- a 403, or the 401
+              of the phone path, whose capped resends (`max_auth_resends`) end
+              without the permanent flag; a tracker 401 that survives the full
+              refresh arrives flagged permanent --
               is re-raised as `NovaAuthError`, NOT converted. That is deliberate:
               the polling coordinator counts consecutive transient auth failures
               and escalates only at its own threshold, so converting here would
@@ -1430,6 +1689,33 @@ class GoogleFindMyAPI:
                 device_name,
                 device_id,
             )
+            if is_phone_id(device_id) or (
+                device_id in self._phone_targets
+                and nova_request.current_dispatch_kind() == "manual"
+            ):
+                # The phone locate action. A phone listed without a canonical ID
+                # (prefixed row id) has no other path and always takes it. A
+                # phone listed with one and offering the action (entry in the
+                # target table) takes it only for a manual request ("Locate
+                # now" or a service call): the phone shows a notification for
+                # every measured request (one phone). Automatic and unlabelled requests for it
+                # (a task created inside a manual block inherits that label)
+                # stay on the tracker route below, which returns the phone's
+                # own last report. Kept inside this handler so the auth mapping
+                # and the pass-through of LocationRequestNotAcceptedError below
+                # apply unchanged. A prefixed id without a target raises there
+                # and nothing is sent. Ring and stop keep their tracker actions
+                # for a phone listed with a canonical ID.
+                records = await self._async_get_phone_location(device_id)
+                best = self._select_best_location(records)
+                if best:
+                    # A phone fix decrypts with the key of its own request and
+                    # says nothing about the account's shared tracker key, so it
+                    # must not count as a decrypt proof for the reauth budget.
+                    best["_decrypt_proven"] = False
+                    return best
+                _LOGGER.debug("API v3.0 Async: No location data for %s", device_name)
+                return {}
             # Prefer new signature with entry namespace; fall back gracefully.
             try:
                 records = await get_location_data_for_device(
@@ -1964,13 +2250,34 @@ class GoogleFindMyAPI:
 
             `ACCEPTED` means Nova accepted the submission (HTTP 200). This is
             NOT a confirmation that the device received or executed the command: no
-            ExecuteActionResponse schema exists and no FCM callback is
-            registered for sound, so nothing on this path can observe the ring.
+            ExecuteActionResponse schema exists, so the HTTP answer cannot
+            observe the ring. A ring start is reported separately, by the
+            ``ring_start_confirmed`` event when push 3 arrives.
             See IRR-CA-NO-RING-CONFIRMATION in
             docs/PLAY_SOUND_ARCHITECTURE.md.
+
+        Phones listed without a canonical ID (row id ``aphone-…``): the ring is
+        phone action 1 with the Android ID in scope field 1 and an empty action
+        message, sent once without retries and only after the readiness gate
+        of the entry's push channel; every refusal before the POST is
+        ``NOT_SENT``. The cancel key is the request UUID, the classification is
+        the same ladder as for trackers.
         """
-        # Pass cache explicitly for multi-account isolation
-        token = self._get_fcm_token_for_action()
+        # A phone listed without a canonical ID rings through action 1 with its
+        # Android ID, after the readiness gate. Everything after
+        # the submit call -- classification, cancel key -- is shared.
+        phone_target: tuple[int, str, str] | None = None
+        if is_phone_id(device_id):
+            phone_target = await self._async_phone_sound_target(
+                device_id, PhoneAction.RING
+            )
+            if phone_target is None:
+                # PRE-dispatch, same rule as the missing token below.
+                return PlaySoundResult(SoundDispatchOutcome.NOT_SENT)
+            token: str | None = phone_target[2]
+        else:
+            # Pass cache explicitly for multi-account isolation
+            token = self._get_fcm_token_for_action()
         if not token:
             # PRE-dispatch: no transport was used at all, so there is no cancel key
             # to keep and neither the server nor the network may be blamed.
@@ -1995,14 +2302,29 @@ class GoogleFindMyAPI:
             # Delegate payload build + transport to the submitter; provide HA session.
             # NOTE: If Nova later requires an explicit username for action endpoints,
             # extend submitter signatures to accept and forward it consistently.
-            result = await async_submit_start_sound_request(
-                device_id,
-                token,
-                session=self._session,
-                namespace=self._namespace(),
-                cache=cast("TokenCache | None", self._cache),
-                request_uuid=request_uuid,
-            )
+            result: tuple[str, str] | None
+            if phone_target is not None:
+                phone_hex = await async_submit_phone_sound_request(
+                    PhoneAction.RING,
+                    phone_target[0],
+                    token,
+                    request_uuid,
+                    entry_id=phone_target[1],
+                    session=self._session,
+                    cache=self._cache,
+                    namespace=phone_target[1],
+                    action_observer=self._phone_action_observer,
+                )
+                result = None if phone_hex is None else (phone_hex, request_uuid)
+            else:
+                result = await async_submit_start_sound_request(
+                    device_id,
+                    token,
+                    session=self._session,
+                    namespace=self._namespace(),
+                    cache=cast("TokenCache | None", self._cache),
+                    request_uuid=request_uuid,
+                )
             if result is None:
                 _LOGGER.error(
                     "Play Sound (async) submission failed for %s: "
@@ -2195,12 +2517,9 @@ class GoogleFindMyAPI:
 
         Args:
             device_id: The canonical ID of the device.
-            request_uuid: Optional UUID of the Play Sound request to cancel.
-                If omitted, the request is submitted WITHOUT a cancel key
-                (the protobuf leaves ``requestUuid`` empty). Google then has
-                nothing to correlate the stop with, so the ring may keep
-                playing. The caller is responsible for surfacing that
-                limitation; see StopSoundOutcome.UNCORRELATED.
+            request_uuid: Request UUID of THIS stop command; a fresh one is
+                generated when omitted (as Google's web client does). It is
+                not the UUID of the play: the tracker stop is device-scoped.
 
         Returns:
             A `SoundDispatchOutcome` naming who refused, on the same contract as
@@ -2212,37 +2531,81 @@ class GoogleFindMyAPI:
             `ACCEPTED` means Nova accepted the submission (HTTP 200). It is NOT a
             confirmation that the device received or executed the command, and
             in particular not that the ring stopped: no ExecuteActionResponse
-            schema exists and no FCM callback is registered for sound, so
-            nothing on this path can observe the ring. See
-            IRR-CA-NO-RING-CONFIRMATION in docs/PLAY_SOUND_ARCHITECTURE.md.
+            schema exists, so the HTTP answer cannot observe the ring, and no
+            push reports the end of a ring. See IRR-CA-NO-RING-CONFIRMATION in
+            docs/PLAY_SOUND_ARCHITECTURE.md.
+            Arrival at the tracker is reported by the ``stop_reached_tracker``
+            event when push 3 arrives; it does not prove that anything was
+            ringing.
+
+        Phones listed without a canonical ID (row id ``aphone-…``): device-scoped
+        stop, phone action 5 with an empty action message and a fresh request
+        UUID; ``request_uuid`` is not used, because action 5 silences the phone
+        whatever started the ring. Sent once without retries and only after the
+        readiness gate; every refusal before the POST is ``NOT_SENT``.
         """
-        # Pass cache explicitly for multi-account isolation
-        token = self._get_fcm_token_for_action()
+        # A phone listed without a canonical ID: action 5 is a device-scoped
+        # stop. It carries a fresh request UUID and no cancel key, so the
+        # key passed in is not used; readiness gate first.
+        phone_target: tuple[int, str, str] | None = None
+        if is_phone_id(device_id):
+            phone_target = await self._async_phone_sound_target(
+                device_id, PhoneAction.STOP_RING
+            )
+            if phone_target is None:
+                return SoundDispatchOutcome.NOT_SENT
+            token: str | None = phone_target[2]
+        else:
+            # Pass cache explicitly for multi-account isolation
+            token = self._get_fcm_token_for_action()
         if not token:
             # PRE-dispatch: no transport was used, so neither the server nor the
             # network may be blamed for the missing local token.
             return SoundDispatchOutcome.NOT_SENT
-        # Idempotent guard, not a second normalisation policy: the coordinator
-        # funnel already maps blank to None. This entry point is public and
-        # documented "for non-HA contexts", so a blank string can still arrive
-        # here -- and a blank key is dropped from the proto3 payload entirely.
-        # Without this, the log below would claim a cancel key that never
-        # reaches the wire, which is the very class of unbacked success claim
-        # this change set removes.
+        # This entry point is public and documented "for non-HA contexts", so
+        # a blank string can arrive here -- and a blank UUID is dropped from
+        # the proto3 payload entirely. It counts as omitted, so it is replaced
+        # below instead of leaving the stop without a request UUID.
         request_uuid = (request_uuid or "").strip() or None
+        # Every tracker stop carries a request UUID of its own: the stop is
+        # device-scoped, and Google's web client sends a fresh UUID per stop
+        # as well. The coordinator generates it before the call so it can
+        # register it first (AE-6); this covers every other caller.
+        request_uuid = request_uuid or generate_random_uuid()
         try:
-            if request_uuid:
+            if phone_target is not None:
                 _LOGGER.info(
-                    "Submitting Stop Sound (async) for %s (UUID: %s)",
-                    device_id,
-                    request_uuid[:8],
-                )
-            else:
-                _LOGGER.warning(
-                    "Submitting Stop Sound (async) for %s without a cancel key; "
-                    "the server cannot correlate it with a running ring",
+                    "Submitting Stop Sound (async) for %s (device-scoped phone stop)",
                     device_id,
                 )
+                result_hex = await async_submit_phone_sound_request(
+                    PhoneAction.STOP_RING,
+                    phone_target[0],
+                    token,
+                    generate_random_uuid(),
+                    entry_id=phone_target[1],
+                    session=self._session,
+                    cache=self._cache,
+                    namespace=phone_target[1],
+                    action_observer=self._phone_action_observer,
+                )
+                if result_hex is None:
+                    _LOGGER.error(
+                        "Stop Sound (async) submission failed for %s: "
+                        "empty response from server (no error details available)",
+                        device_id,
+                    )
+                    return SoundDispatchOutcome.INTERNAL_ERROR
+                _LOGGER.info(
+                    "Stop Sound (async) submitted for %s (device-scoped phone stop)",
+                    device_id,
+                )
+                return SoundDispatchOutcome.ACCEPTED
+            _LOGGER.info(
+                "Submitting Stop Sound (async) for %s (UUID: %s)",
+                device_id,
+                request_uuid[:8],
+            )
             result_hex = await async_submit_stop_sound_request(
                 device_id,
                 token,
@@ -2256,19 +2619,8 @@ class GoogleFindMyAPI:
             # the body is never parsed. Deliberate architecture boundary, see
             # docs/PLAY_SOUND_ARCHITECTURE.md and IRR-CA-NO-RING-CONFIRMATION.
             submitted = result_hex is not None
-            if submitted and request_uuid:
-                _LOGGER.info(
-                    "Stop Sound (async) submitted for %s (cancel key present)",
-                    device_id,
-                )
-            elif submitted:
-                _LOGGER.warning(
-                    "Stop Sound (async) submitted for %s without a cancel key; "
-                    "the server cannot correlate it with a running ring, so the "
-                    "device may keep ringing",
-                    device_id,
-                )
             if submitted:
+                _LOGGER.info("Stop Sound (async) submitted for %s", device_id)
                 # Byte count only: the body is never parsed (see NOTE above)
                 # and raw API payloads are never logged (AGENTS.md section 5).
                 _LOGGER.debug(

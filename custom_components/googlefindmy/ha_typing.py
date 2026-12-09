@@ -121,6 +121,41 @@ if TYPE_CHECKING:
     class ButtonEntity(_EntityBase):
         """Structural type for button platform entities."""
 
+    class SwitchEntity(_EntityBase):
+        """Structural type for switch platform entities."""
+
+        @property
+        def is_on(self) -> bool | None: ...
+
+        async def async_turn_on(self, **kwargs: Any) -> None: ...
+
+        async def async_turn_off(self, **kwargs: Any) -> None: ...
+
+    class NumberEntity(_EntityBase):
+        """Structural type for number platform entities."""
+
+        @property
+        def native_min_value(self) -> float: ...
+
+        @property
+        def native_value(self) -> float | None: ...
+
+        async def async_set_native_value(self, value: float) -> None: ...
+
+    class EventEntity(_EntityBase):
+        """Structural type for event platform entities."""
+
+        _attr_event_types: list[str]
+
+        @property
+        def event_types(self) -> list[str]: ...
+
+        def _trigger_event(
+            self, event_type: str, event_attributes: dict[str, Any] | None = None
+        ) -> None: ...
+
+        def async_on_remove(self, func: Callable[[], None]) -> None: ...
+
     class BinarySensorEntity(_EntityBase):
         """Structural type for binary_sensor platform entities."""
 
@@ -166,6 +201,9 @@ else:
     from homeassistant.components.binary_sensor import BinarySensorEntity  # noqa: F401
     from homeassistant.components.button import ButtonEntity  # noqa: F401
     from homeassistant.components.device_tracker import TrackerEntity  # noqa: F401
+    from homeassistant.components.event import EventEntity  # noqa: F401
+    from homeassistant.components.number import NumberEntity  # noqa: F401
+    from homeassistant.components.switch import SwitchEntity  # noqa: F401
 
     try:
         from homeassistant.helpers.http import HomeAssistantView  # noqa: F401

@@ -301,9 +301,7 @@ async def _async_cli_main(
     refresh_module = import_module(
         "custom_components.googlefindmy.SpotApi.UploadPrecomputedPublicKeyIds.upload_precomputed_public_key_ids"
     )
-    refresh_custom_trackers = refresh_module.refresh_custom_trackers
-
-    refresh_custom_trackers(device_list)
+    await refresh_module.async_refresh_custom_trackers(device_list, cache=cache)
     canonic_ids = get_canonic_ids(device_list)
 
     print("")

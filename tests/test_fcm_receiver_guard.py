@@ -219,8 +219,9 @@ def test_credentials_update_routes_only_own_entry_token(
 
     Regression (Codex #1150 follow-up, same leak class as the forced-reconnect
     refresh): ``_on_credentials_updated_for_entry`` writes ``self.creds[entry_id]``
-    and then routes that entry's token.  Reading via ``get_fcm_token`` would fall
-    back to the first token across *all* entries, so a tokenless update for one
+    and then routes that entry's token.  A cross-entry lookup (``get_fcm_token``
+    had one before it became entry-scoped) would fall back to the first token
+    across *all* entries, so a tokenless update for one
     account while another account holds a token would route the foreign token
     under the wrong entry.  The strict entry-scoped read must route nothing.
     """
@@ -467,7 +468,7 @@ def test_register_coordinator_exposes_cache_and_tracks_push_updates(
             self._cache = DummyCache(entry_id)
             self.performance_metrics: dict[str, int] = {}
             self.updated: list[tuple[str, dict[str, object]]] = []
-            self.push_calls: list[list[str]] = []
+            self.push_calls: list[tuple[list[str], bool]] = []
             self.google_home_filter = None
 
         @property
@@ -483,8 +484,10 @@ def test_register_coordinator_exposes_cache_and_tracks_push_updates(
         def increment_stat(self, name: str) -> None:
             self.performance_metrics[name] = self.performance_metrics.get(name, 0) + 1
 
-        def push_updated(self, device_ids: list[str]) -> None:
-            self.push_calls.append(list(device_ids))
+        def push_updated(
+            self, device_ids: list[str], *, reset_baseline: bool = True
+        ) -> None:
+            self.push_calls.append((list(device_ids), reset_baseline))
 
         def is_ignored(self, _device_id: str) -> bool:
             return False
@@ -522,7 +525,9 @@ def test_register_coordinator_exposes_cache_and_tracks_push_updates(
     assert coord.updated == [
         ("device-1", {"latitude": 1.0, "longitude": 2.0, "last_updated": 1234.0})
     ]
-    assert coord.push_calls == [["device-1"]]
+    # No location record was decoded for this key, so the flush must not
+    # anchor the tracker: the receiver passes reset_baseline=False explicitly.
+    assert coord.push_calls == [(["device-1"], False)]
 
 
 @pytest.mark.asyncio

@@ -31,9 +31,23 @@ _TESTS_DIR = _REPO_ROOT / "tests"
 # re-deriving the rule - which is what happened here: review had to point the
 # omission out on the module below before it was added to this set.
 NEW_PRODUCTION_MODULES: set[str] = {
+    "custom_components/googlefindmy/KeyBackup/vault_web_api.py",
+    "custom_components/googlefindmy/NovaApi/ExecuteAction/LocatePhone/__init__.py",
+    "custom_components/googlefindmy/NovaApi/ExecuteAction/LocatePhone/phone_action_request.py",
+    "custom_components/googlefindmy/NovaApi/ExecuteAction/LocatePhone/phone_locate.py",
+    "custom_components/googlefindmy/NovaApi/ExecuteAction/LocatePhone/phone_location_crypto.py",
+    "custom_components/googlefindmy/NovaApi/ExecuteAction/LocatePhone/phone_payload_guard.py",
+    "custom_components/googlefindmy/NovaApi/ExecuteAction/LocatePhone/phone_request_registry.py",
+    "custom_components/googlefindmy/NovaApi/ExecuteAction/LocatePhone/phone_sound.py",
+    "custom_components/googlefindmy/NovaApi/ExecuteAction/LocatePhone/phone_status.py",
     "custom_components/googlefindmy/coordinator/helpers/locate_clock.py",
+    "custom_components/googlefindmy/coordinator/helpers/poll_schedule.py",
     "custom_components/googlefindmy/entry_self_write.py",
     "custom_components/googlefindmy/location_row_markers.py",
+    "custom_components/googlefindmy/number.py",
+    "custom_components/googlefindmy/phone_identity.py",
+    "custom_components/googlefindmy/proto3_defaults.py",
+    "custom_components/googlefindmy/tracker_config_entities.py",
 }
 
 # Pre-existing test files that predate this guard and still lack the path header.

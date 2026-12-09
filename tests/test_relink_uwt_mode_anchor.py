@@ -143,16 +143,19 @@ def gfmy(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
         "googlefindmy",
         getattr(custom_components, "googlefindmy", None),
     )
-    import custom_components.googlefindmy as mod
+    try:
+        import custom_components.googlefindmy as mod
 
-    assert mod.er is real_er, "integration still bound to a stub entity registry"
-    assert mod.dr is real_dr, "integration still bound to a stub device registry"
-    yield mod
-    # monkeypatch restores the modules deleted above. Submodules first imported
-    # during the test are bound to the real Home Assistant modules and would leak
-    # real timers into later tests, so they are dropped here.
-    for name in _ours() - before:
-        del sys.modules[name]
+        assert mod.er is real_er, "integration still bound to a stub entity registry"
+        assert mod.dr is real_dr, "integration still bound to a stub device registry"
+        yield mod
+    finally:
+        # Every integration key the fresh import or the test created goes to
+        # monkeypatch, which removes it on teardown, also after a failed setup.
+        # Such modules are bound to the real Home Assistant modules and would
+        # leak real timers into later tests.
+        for name in sorted(_ours() - before):
+            monkeypatch.setitem(sys.modules, name, sys.modules.pop(name))
 
 
 class _World:

@@ -43,6 +43,11 @@ from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.decrypt_
 )
 from custom_components.googlefindmy.NovaApi.nova_request import NovaAuthError
 from tests.helpers import drain_loop
+from tests.helpers.poll_wake import install_wake_recorder
+
+# These tests examine what an automatic location request does, so every
+# tracker in them is turned on; without a stored choice none would be polled.
+pytestmark = pytest.mark.usefixtures("automatic_polling_on")
 
 
 class _DummyBus:
@@ -177,6 +182,9 @@ def coordinator(
         AsyncMock(return_value=None),
     )
     coord = GoogleFindMyCoordinator(hass, cache=_DummyCache())
+    # The schedule is measured without the random start offset of the
+    # account; ``tests/test_poll_start_offset.py`` covers the offset.
+    coord._poll_start_offset_s = 0.0
     coord.config_entry = _DummyEntry()
     coord.async_set_updated_data = Mock()
     coord._async_build_device_snapshot_with_fallbacks = AsyncMock(return_value=[])
@@ -186,6 +194,7 @@ def coordinator(
     coord._get_ignored_set = set
     coord._is_fcm_ready_soft = lambda: True
     coord._set_fcm_status(FcmStatus.CONNECTED)
+    install_wake_recorder(coord)
     yield coord
     drain_loop(loop)
 
@@ -497,12 +506,9 @@ def test_push_updated_keeps_known_name_for_blank_snapshots(
     }
 
     captured: list[list[dict[str, Any]]] = []
-
-    def _capture(snapshot: list[dict[str, Any]]) -> None:
-        captured.append(snapshot)
-        coordinator.data = snapshot
-
-    coordinator.async_set_updated_data = _capture
+    # push_updated sets ``data`` and notifies the listeners; it no longer
+    # calls ``async_set_updated_data``, which would move the 60 s tick.
+    coordinator.async_update_listeners = lambda: captured.append(coordinator.data)
     coordinator._is_on_hass_loop = lambda: True
 
     # Push a snapshot while the latest API payload still lacks a display name.
@@ -623,7 +629,11 @@ def test_poll_cycle_forces_after_fcm_timeout(
     coordinator: GoogleFindMyCoordinator,
     dummy_api: _DummyAPI,
 ) -> None:
-    """After the FCM grace window expires, polling should proceed in degraded mode."""
+    """After the FCM grace window expires, polling should proceed in degraded mode.
+
+    The refresh only arms the wake-up; the FCM gate and the start of the cycle
+    sit in the wake-up.
+    """
 
     loop = coordinator.hass.loop
     coordinator._async_build_device_snapshot_with_fallbacks.return_value = []
@@ -639,7 +649,19 @@ def test_poll_cycle_forces_after_fcm_timeout(
     )
     coordinator._async_start_poll_cycle.reset_mock()
 
-    result = loop.run_until_complete(coordinator._async_update_data())
+    async def _refresh_then_wake() -> list[dict[str, Any]]:
+        # One pass over the loop, so the guard against private loops counts
+        # no extra site: the refresh only arms the wake-up, the wake-up then
+        # starts the cycle task, which is awaited here.
+        refreshed = await coordinator._async_update_data()
+        coordinator._async_start_poll_cycle.assert_not_called()
+        assert coordinator._poll_call_later.fire_due()
+        task = coordinator._poll_cycle_task
+        assert task is not None
+        await task
+        return refreshed
+
+    result = loop.run_until_complete(_refresh_then_wake())
 
     assert result == []
     coordinator._async_start_poll_cycle.assert_awaited()
@@ -696,15 +718,14 @@ def test_update_skips_devices_without_valid_id(
 def _prime_push_updated(
     coordinator: GoogleFindMyCoordinator,
 ) -> list[list[dict[str, Any]]]:
-    """Patch coordinator to capture snapshots published by push_updated()."""
+    """Patch coordinator to capture snapshots published by push_updated().
+
+    push_updated sets ``data`` and notifies the listeners; it no longer calls
+    ``async_set_updated_data``, which would move the 60 s tick.
+    """
 
     captured: list[list[dict[str, Any]]] = []
-
-    def _capture(snapshot: list[dict[str, Any]]) -> None:
-        captured.append(snapshot)
-        coordinator.data = snapshot
-
-    coordinator.async_set_updated_data = _capture
+    coordinator.async_update_listeners = lambda: captured.append(coordinator.data)
     coordinator._is_on_hass_loop = lambda: True
     coordinator._async_build_device_snapshot_with_fallbacks = AsyncMock(
         side_effect=lambda devices: devices
@@ -989,8 +1010,8 @@ def test_issue_183_status_stuck_on_false_readiness_then_recovers(
 # once did: AP-2 made this refresh the transient counter's everyday reset
 # source as well. AP-7 took that half back. The proof is sound for what it
 # proves -- the auth state is still cleared here -- but the counter counts
-# consecutive POLL CYCLES in which the action RPC rejected, and this refresh
-# runs on an independent cadence (a fixed 300 s against a 60..3600 s option).
+# consecutive ROUNDS of poll cycles in which the action RPC rejected, and this refresh
+# runs on an independent cadence (a fixed 300 s against 300 s to a day per tracker).
 # Zeroing a per-cycle counter from a foreign clock produced starvation at one
 # ratio and premature escalation at another. See the AP-7 block at the end of
 # this file for both, each pinned as a measurement.
@@ -1165,7 +1186,7 @@ def test_two_refreshes_between_two_polls_do_not_clear_the_counter(
     """No number of list refreshes clears the count.
 
     Nothing in the code couples the two cadences. `DEVICE_LIST_POLL_INTERVAL`
-    is a fixed 300 s while `location_poll_interval` is an option up to 3600 s,
+    is a fixed 300 s while a tracker's poll interval runs up to 86400 s,
     and a deferred empty list re-fetches on the next 60 s tick without moving
     `_last_list_poll_mono`. Under AP-6 this pinned that a marker must not be
     consumed by a refresh; three refreshes made the point past any off-by-one
@@ -1196,6 +1217,28 @@ def test_two_refreshes_between_two_polls_do_not_clear_the_counter(
     assert coordinator._last_transient_auth_error == "rejected"
 
 
+def _start_due_cycle(coordinator: GoogleFindMyCoordinator) -> None:
+    """Run the wake-up of the account now, as its timer would.
+
+    A refresh only arms the wake-up. These tests count the streak, not the
+    cadence, so the wake-up runs at once instead of at its armed time, which
+    lies ``device_poll_delay`` after the previous cycle.
+    """
+    coordinator._async_on_poll_wake()
+
+
+def _make_poll_due(coordinator: GoogleFindMyCoordinator) -> None:
+    """Make every tracker due for the next cycle, back to back.
+
+    ``force_poll_due`` clears the anchors, but the floor after a tracker's last
+    attempt still holds it back, and these cycles run without time passing.
+    The tests below count the streak, not the cadence, so the attempt times are
+    cleared as well, as if the floor had passed.
+    """
+    coordinator.force_poll_due()
+    coordinator._poll_last_sent_mono.clear()
+
+
 def test_the_production_order_still_reaches_the_reauth_threshold(
     coordinator: GoogleFindMyCoordinator, dummy_api: _DummyAPI
 ) -> None:
@@ -1203,7 +1246,7 @@ def test_the_production_order_still_reaches_the_reauth_threshold(
 
     The other tests in this block set the marker by hand and therefore prove
     the reset rule, not the ordering it exists for. This one drives the real
-    `_async_update_data` -> `_async_start_poll_cycle` sequence with the real
+    `_async_update_data` -> wake-up -> `_async_start_poll_cycle` sequence with the real
     booking site, which is exactly what the previous revision's tests missed:
     they called `_async_start_poll_cycle()` directly and so never saw the list
     refresh that ran before it in production.
@@ -1250,8 +1293,9 @@ def test_the_production_order_still_reaches_the_reauth_threshold(
         # Zeroing the baselines instead would tie the test to the host's
         # uptime.
         coordinator._force_device_list_refresh = True
-        coordinator.force_poll_due()
+        _make_poll_due(coordinator)
         loop.run_until_complete(coordinator._async_update_data())
+        _start_due_cycle(coordinator)
         if tasks:
             # gather() re-raises, so a cycle that died on the way to the
             # booking site fails this test instead of being reported as a
@@ -1353,8 +1397,9 @@ def test_a_clean_cycle_between_rejections_breaks_the_streak(
         # The coordinator's own helper rather than a zeroed baseline: an
         # absolute monotonic value measures the host's uptime along with the
         # behaviour.
-        coordinator.force_poll_due()
+        _make_poll_due(coordinator)
         loop.run_until_complete(coordinator._async_update_data())
+        _start_due_cycle(coordinator)
         if tasks:
             # gather() re-raises, so a cycle that died before reaching the
             # booking site fails this test instead of passing quietly.
@@ -1485,8 +1530,9 @@ def test_two_rejecting_devices_count_as_one_failing_cycle(
     loop = coordinator.hass.loop
     counts: list[int] = []
     for _ in range(2):
-        coordinator.force_poll_due()
+        _make_poll_due(coordinator)
         loop.run_until_complete(coordinator._async_update_data())
+        _start_due_cycle(coordinator)
         if tasks:
             loop.run_until_complete(asyncio.gather(*tasks))
             tasks.clear()

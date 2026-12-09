@@ -645,7 +645,13 @@ async def test_async_setup_entry_leaves_modern_entries_intact(
     entry = harness.entry
     hass = harness.hass
 
-    entry.options = {"tracked_devices": ["existing"]}
+    # A modern entry already carries the list of trackers turned on and the
+    # marker of the poll interval conversion, so setup has nothing to write.
+    entry.options = {
+        "tracked_devices": ["existing"],
+        "automatic_polling_enabled": [],
+        "poll_interval_exact": True,
+    }
     entry.data[DATA_SECRET_BUNDLE] = {"username": "cached@example.com"}
     harness.cache.values = {integration.username_string: "cached@example.com"}
 
@@ -653,7 +659,11 @@ async def test_async_setup_entry_leaves_modern_entries_intact(
     assert await integration.async_setup_entry(hass, entry) is True
 
     assert hass.config_entries.entry_update_calls == []
-    assert entry.options == {"tracked_devices": ["existing"]}
+    assert entry.options == {
+        "tracked_devices": ["existing"],
+        "automatic_polling_enabled": [],
+        "poll_interval_exact": True,
+    }
     assert (
         harness.cache.values.get(integration.username_string)
         == entry.data[CONF_GOOGLE_EMAIL]
@@ -1280,6 +1290,7 @@ def _install_cleanup_recorder(
         *,
         imported_stable_key: str | None = None,
         imported_digest: str | None = None,
+        entry_id: str | None = None,
     ) -> None:
         recorded.append(imported_digest or "")
 

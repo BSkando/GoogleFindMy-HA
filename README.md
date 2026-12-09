@@ -124,6 +124,7 @@ When a dependency pin changes, delete the archive (and `.wheelhouse/`) or rerun
 - 🗺️ **Real-time Device Tracking**: Track Google FindMy devices with location data, sourced from the FindMy network
 - ⏱️ **Configurable Polling**: Flexible polling intervals with rate limit protection
 - 🔔 **Sound Button Entity**: Devices include button entity that plays a sound on supported devices
+- 🛎️ **Ring event entity**: Each tracker records when Google confirms the start of a ring or the arrival of a stop sent from Home Assistant (events, not a ringing state)
 - ✅ **Attribute grading system**: Best location data is selected automatically based on recency, accuracy, and source of data
 - 📍 **Historical Map-View**: Each tracker has a filterable Map-View that shows tracker movement with location data, localized into every shipped UI language
 - 📋 **Statistic Entity**: Detailed statistics for monitoring integration performance
@@ -164,7 +165,13 @@ Generate the `secrets.json` bundle with **this repository's own login tooling**.
 
 **Option A — Docker login helper (recommended).** Run the bundled one-command wrapper on your Docker host and complete the Google login through a browser tab: [`custom_components/googlefindmy/docker-login/`](custom_components/googlefindmy/docker-login/README.md). It runs Chrome **inside the container** at a controlled version, so you are not at the mercy of whatever Chrome your desktop auto-updates to — the exact failure that currently breaks the external browser flow ([BSkando#207](https://github.com/BSkando/GoogleFindMy-HA/issues/207)). No local Python or Chrome is required, and it works on ARM Linux too.
 
-**Option B — Bundled CLI (`main.py`).** Copy the *contents* of `custom_components/googlefindmy/` into a fresh, empty directory (so that `main.py`, `Auth/`, `NovaApi/`, etc. sit directly at its top level) and run `python main.py` from there. The flat layout is the supported way to run it: the script resolves `Auth/secrets.json` relative to its own directory, so a run in place at `custom_components/googlefindmy/main.py` writes into your Home Assistant configuration directory instead of a scratch folder. It does **not** behave differently otherwise: `main.py` runs the token bootstrap in either layout, so an in-place run without stored credentials opens the Chrome login just as a flat run does. (An earlier version of this paragraph promised the opposite; the directory-dependent branch it described no longer exists.) Note that "without credentials" means the file has no username or no token at all: a *stale* token counts as present, and the run then stops later with an instruction to repeat it as `python main.py --reauth`. The browser packages this needs are `selenium` and `undetected-chromedriver`; install them where you run the CLI (`pip install selenium undetected-chromedriver`) — the scripts name the command themselves if they are missing. Run it from an **interactive terminal**: the desktop login opens Chrome on your own screen and asks you to confirm first, so it refuses to start when nobody can answer (see [Standalone login refuses to start](#standalone-login-refuses-to-start-attended-terminal-required)). If Chrome startup aborts with `only supports Chrome version …`, pin the version as described under [Chrome/ChromeDriver version mismatch](#chromechromedriver-version-mismatch-standalone-auth-scripts).
+**Option B — Bundled CLI (`main.py`).** Copy the *contents* of `custom_components/googlefindmy/` into a fresh, empty directory (so that `main.py`, `Auth/`, `NovaApi/`, etc. sit directly at its top level) and run `python main.py` from there. The flat layout is the supported way to run it: the script resolves `Auth/secrets.json` relative to its own directory, so a run in place at `custom_components/googlefindmy/main.py` writes into your Home Assistant configuration directory instead of a scratch folder. It does **not** behave differently otherwise: `main.py` runs the token bootstrap in either layout, so an in-place run without stored credentials opens the Chrome login just as a flat run does. (An earlier version of this paragraph promised the opposite; the directory-dependent branch it described no longer exists.) Note that "without credentials" means the file has no username or no token at all: a *stale* token counts as present, and the run then stops later with an instruction to repeat it as `python main.py --reauth`. The login also checks that you use the Google account the file is for: another account in sign-in 1 of 2 stops the run with exit status 3 before anything is saved (with `--reauth`, except in a `--diagnose-owner-key-versions` run, the file switches to that account instead), and another account in sign-in 2 of 2 stops it with exit status 3 before the key is saved (see [Forcing a fresh login](custom_components/googlefindmy/docker-login/README.md#forcing-a-fresh-login)). The browser packages this needs are `selenium` and `undetected-chromedriver`; install them where you run the CLI (`pip install selenium undetected-chromedriver`) — the scripts name the command themselves if they are missing. Run it from an **interactive terminal**: the desktop login opens Chrome on your own screen and asks you to confirm first, so it refuses to start when nobody can answer (see [Standalone login refuses to start](#standalone-login-refuses-to-start-attended-terminal-required)). If Chrome startup aborts with `only supports Chrome version …`, pin the version as described under [Chrome/ChromeDriver version mismatch](#chromechromedriver-version-mismatch-standalone-auth-scripts).
+
+**No Docker host (for example Home Assistant OS)?** Neither option has to run on the Home Assistant machine itself. Any Windows, macOS or Linux computer with a desktop will do, as long as it uses the same internet connection (same public IP) as Home Assistant (see the note above). If that computer has Docker (for example Docker Desktop), use Option A there; otherwise use Option B with Google Chrome and Python 3.13 or newer.
+
+**Option C — Home Assistant add-on (HA OS / Supervised, experimental: not yet tested on HA OS or Supervised, only as a plain Docker container on amd64).** Add `https://github.com/BSkando/GoogleFindMy-HA` as an app repository (**Settings → Apps → Install app → ⋮ → Repositories**; older versions: **Settings → Add-ons → Add-on store**), or use the button below, and install **Google Find My Device login** (`googlefindmy_login`). It runs Option A's login on the Home Assistant host itself and writes `/share/googlefindmy/secrets.json`. Your browser must reach the host on port 7900. Steps, options and limits: [`googlefindmy_login/DOCS.md`](googlefindmy_login/DOCS.md).
+
+[![Open your Home Assistant instance and show the add app repository dialog with this repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FBSkando%2FGoogleFindMy-HA)
 
 When either option finishes, copy the entire contents of the generated `secrets.json` (open it in a text editor, select all, copy) for Part 2.
 
@@ -180,6 +187,31 @@ If you prefer the external tool, navigate to [GoogleFindMyTools](https://github.
 > The external browser login can abort with a Chrome/ChromeDriver version mismatch ([BSkando#207](https://github.com/BSkando/GoogleFindMy-HA/issues/207)). If you follow all of Leon's steps and still cannot get through the `main.py` sequence, try [BSkando/GoogleFindMyTools](https://github.com/BSkando/GoogleFindMyTools), or use Option A above, which sidesteps the desktop-Chrome dependency entirely.
 
 </details>
+
+#### Owner-key versions from the account vault
+
+Some trackers are encrypted with a newer owner-key version than the one Google's Spot service hands out. Home Assistant can still decrypt them when `secrets.json` carries the owner keys of every version, read from the account's key vault during the login run (field `owner_key_versions`).
+
+A login run writes this field when both conditions hold:
+
+- The vault was read in the same browser session. A full login (Google sign-in plus the unlock page) reads it together with the shared key. If the shared key is already cached but the field is missing, a normal run signs in to Google once more, without the unlock page, and reads only the vault.
+- A self-test passes: the vault entry of the version Spot serves right now must decrypt to the owner key Spot returns. If Spot's version is not in the vault, or the entry does not match, the field is not written and the run prints `Note: owner-key versions were not saved (cause=..., entries=...)`. The `secrets.json` stays usable either way.
+
+When a tracker needs a version that neither Spot nor the field can supply, Home Assistant raises a Repairs issue for that tracker instead of asking you to re-authenticate the whole account. Its text names one of two remedies:
+
+> A tracker needs owner key version {required_version}, but Google serves version {current_version} and the secrets bundle has no usable key for this version. Versions in the bundle: {bundle_versions}.
+>
+> Run the login tool again (Docker login helper or `main.py`) and import the new `secrets.json`. If the tool still keeps a `secrets.json` from an earlier login, delete that file first or start the tool with `--reauth` (Docker login helper: `GFMY_ARGS=--reauth`); otherwise it reuses the file and does not read the key vault again. Other trackers are not affected.
+
+> A tracker needs owner key version {required_version}, but Google serves version {current_version} and the key vault of this Google account did not hold this version when the login tool last read it. Versions in the bundle: {bundle_versions}.
+>
+> Google may add this version to the vault later; only a login run after that can fetch it. To try again, run the login tool (Docker login helper or `main.py`) and import the new `secrets.json`. If the tool still keeps a `secrets.json` from an earlier login, delete that file first or start the tool with `--reauth` (Docker login helper: `GFMY_ARGS=--reauth`); otherwise it reuses the file and does not read the key vault again. Until then the tracker's locations stay unavailable, unless Google starts serving version {required_version}. This issue disappears once the tracker can be decrypted again. Other trackers are not affected.
+
+To see what the vault and Spot report, run the read-only diagnosis. It prints domain, version and epoch of each vault entry, their count, a cause class and the versions Spot serves, never key material, and it never writes the owner-key version field. Like any login run, it signs in first and may refresh the login tokens in `secrets.json`:
+
+```bash
+python main.py --diagnose-owner-key-versions        # optionally add a version: ... 3
+```
 
 ### <ins>Authentication Part 2 (Home Assistant Steps)</ins>
 1. Add the integration to your Home Assistant install.
@@ -223,9 +255,9 @@ Accessible via the ⚙️ cogwheel button on the main Google Find My Device Inte
 | **Option** | **Default** | **Units** | **Description** |
 | :---: | :---: | :---: | --- |
 | `ignored_devices` | none | - | Devices removed from tracking. Ignoring a device deletes it and its entities from the registries, so restoring it through **Manage ignored devices** reloads the integration to rebuild them. |
-| `location_poll_interval` | 300 | seconds | How often the integration runs a poll cycle for all devices. |
+| `location_poll_interval` | 7200 | seconds | Default interval of automatic location requests for every tracker without its own *Location poll interval*; the form takes it in minutes (5 to 1440). See [Location poll interval per tracker](#location-poll-interval-per-tracker-tracker_poll_intervals) below. |
 | `device_poll_delay` | 5 | seconds | How much time to wait between polling devices during a poll cycle. |
-| `min_poll_interval` | 60 | seconds | Hard lower bound between poll cycles and the manual locate cooldown. |
+| `min_poll_interval` | 60 | seconds | Least time between two requests for the same tracker, manual or automatic; in effect at least 5 minutes. |
 | `allow_history_fallback` | false | toggle | Falls back to Recorder history when no live device tracker state is available. |
 | `enable_stats_entities` | true | toggle | Exposes the "Google Find My Integration" statistics entity (polling status, counters, etc.). |
 | `google_home_filter_enabled` | true | toggle | Enables or disables Google Home device location filtering. |
@@ -240,6 +272,167 @@ Accessible via the ⚙️ cogwheel button on the main Google Find My Device Inte
 | `speed_gate_enabled` | true | toggle | Discards a far jump that would require an implausible speed, so a single stray crowd report cannot teleport a tracker. |
 | `roundtrip_confirm_enabled` | true | toggle | Requires a second, independent report before a device that returned to a previous position is moved back there. |
 | `accuracy_gate_enabled` | true | toggle | Discards a coarse fix (200 m or more, and at least 4x worse than the cached one) when a better, still-fresh position is already known. The coarse position is shown live by the per-device "Discarded coarse fix" diagnostic sensor (the time of the coarse fix as its state, `coarse_accuracy`, `coarse_latitude` and `coarse_longitude` as attributes, no map marker); that sensor shows `unknown` most of the time, see [Supported devices and functions](#supported-devices-and-functions). The main tracker holds the `coarse_*` attributes of its last observation; the Last Location tracker has none. Turning the gate off restores the previous behaviour. |
+| `outlier_hold_enabled` | true | toggle | Holds back a single crowd-sourced report instead of showing it when it is coarser than 75 m, at least 4x less accurate than the current position, no farther away than ten times its own accuracy, and would take the tracker out of the zone it is in. The next report that brings a position of its own decides: outside that zone as well, it is shown and the held report is dropped; back in the zone, the held report is dropped. Without a further report within 30 minutes the held report is shown, and the per-device "Hold state" diagnostic sensor marks it as unconfirmed until the next report. The device's own reports are never held, and `accuracy_gate_enabled` is not affected. A held report lives in memory only: changing any setting (including turning this off) normally reloads the entry and drops it, as does a Home Assistant restart; where no reload runs, the hold ends as described above. |
+| `automatic_polling_disabled` | none | - | Trackers whose *Automatic location polling* switch is off. Written by that per-tracker switch, not edited here; see [Automatic location polling per tracker](#automatic-location-polling-per-tracker-automatic_polling_disabled) below. |
+| `automatic_polling_enabled` | none | - | Trackers whose *Automatic location polling* switch was turned on. Written by that per-tracker switch, not edited here; a tracker in neither list is off. |
+| `automatic_polling_changed_at` | none | - | UTC time of the last change of the *Automatic location polling* switch, per tracker. Written by the switch together with `automatic_polling_disabled` and `automatic_polling_enabled`, not by the user; it dates the periods of a comparison and survives a restart. |
+| `tracker_poll_intervals` | none | seconds | Own location poll interval per tracker. Written by the per-tracker number *Location poll interval*, not edited here; see [Location poll interval per tracker](#location-poll-interval-per-tracker-tracker_poll_intervals) below. |
+
+### Automatic location polling per tracker (`automatic_polling_disabled`)
+
+Each tracker has a configuration switch **Automatic location polling**. It is
+off by default for every tracker; turn it on per device. While it is off, the
+integration sends no automatic location request
+for that tracker: not on the regular poll cycle, not at startup, not on a
+requested refresh. Everything else stays as it is:
+
+- A manual locate still works: the **Locate now** button and the
+  `googlefindmy.locate_device` action. Automations that call this action or
+  press the button count as manual locates and are not stopped by the switch.
+- The device list is still fetched for the whole account; it cannot be turned
+  off per tracker.
+- Bluetooth sensors and the protection mode sensor keep working.
+
+Turning the switch on or off does not reload the integration. Each change
+writes one INFO line `AUTOMATIC_POLLING_CHANGE canonical=<id> new=<on|off>
+changed=<UTC>` without the device name.
+
+Turning the switch on shows a Home Assistant notification for that device,
+which explains what the automatic requests do on it. A phone that Google lists
+without a canonical ID shows a message on the phone each time it is located.
+For a tracker, it is not known whether frequent requests trigger Google's
+warning about unknown trackers, and it cannot be ruled out. A phone that Google
+lists with a canonical ID gets no notification when Google marks it as a phone,
+by its device type or by a locate action for phones; a device with a canonical
+ID without that mark (a tablet, for example) gets the tracker text. Turning the
+switch off, deleting the device in Home Assistant, or Google no longer listing
+it removes the notification. After removing the whole integration entry, or
+one of its subentries, it stays until it is dismissed or Home Assistant
+restarts. A restart or reload never creates one. The integration does not send
+it to a phone: to get it there, create an automation with a
+`persistent_notification` trigger and a `notify.mobile_app_<device>` action.
+
+Every choice is stored: turning a tracker on puts it into
+`automatic_polling_enabled`, turning it off puts it into
+`automatic_polling_disabled`, and a tracker is never in both. A tracker in
+neither list has no choice yet and is off.
+
+**After updating from a version where the switch was on by default:** on the
+first start after the update, every tracker without a stored choice is off,
+also Android phones. A tracker that you switched off stays off, and one that you
+switched off and on again stays on. A tracker that you left on without ever
+touching the switch cannot be told apart from one nobody looked at, so it is off
+too. Home Assistant then shows a notice under **Settings → Repairs** with the
+number of trackers of the account that are no longer polled automatically;
+select **Got it** to close it. A new installation gets no notice. Limits:
+
+- If you go back to an older version and turn a tracker on there, turn it on
+  again after the next update.
+- A tracker that gets a new id (new pairing, or location sharing turned off and
+  on again) loses its choice and is off afterwards.
+- Disabling an account that is not loaded at that moment (for example while
+  its setup retries) does not remove its notice; select **Got it** or remove
+  the account instead.
+
+The three options store only the Google ids of your own trackers and the time of
+the last change, in the integration's options. Removing a tracker from Home
+Assistant does not remove its id from them: if the same tracker comes back, its
+switch keeps its last setting. The ids are deleted together with the integration
+entry.
+
+### Location poll interval per tracker (`tracker_poll_intervals`)
+
+Each tracker has a configuration number **Location poll interval**, in minutes,
+on its device page. It sets how often the integration asks Google for the
+location of that tracker while its *Automatic location polling* switch is on.
+A tracker without its own value uses the account option
+`location_poll_interval` (default 120 minutes); an Android phone that Google
+lists without a canonical ID uses 15 minutes instead. The number shows the
+interval the tracker actually runs on: a value below `min_poll_interval` is
+raised to it, and an older value that is no whole number of minutes is rounded
+up. Setting the number does not reload the integration. Examples: 5 min is
+300 s, 6 min is 360 s, 60 min is 3600 s.
+
+- No interval is shorter than set; each request can be late by the time this
+  account needs for the trackers due before it: up to 65 s per tracker for
+  Google's answer (about 30 s when no finder is nearby) plus the device poll
+  delay.
+- A location update in between (push or manual locate) restarts the interval.
+- One exception: when the push channel comes back after an outage, every
+  tracker is asked once at once, as before, still not within 5 minutes of
+  its last request; an Android phone listed without a canonical ID keeps
+  its interval.
+- The lowest value is 5 minutes. Away from your own phone, new locations come
+  only from finder devices, and after an hour of continuous requests Google
+  hands out a new finder report for a tracker at most every 5 minutes (`high_traffic`)
+  or 10 minutes (`in_all_areas`) (Böttger et al., ["Okay Google, Where's My
+  Tracker?"](https://petsymposium.org/popets/2025/popets-2025-0147.pdf),
+  PoPETs 2025(4), section 4.3.4). A shorter interval would only send more
+  requests.
+- Reports from other people's phones (the finder network) arrive almost only
+  as the answer to a request (same paper, section 4.4.2), so a long interval
+  delays them until the next request.
+- With empty answers (about 30 s each) and a device poll delay of 5 s, one
+  account can keep eight trackers at 300 s. If an account cannot fit all its
+  trackers, the intervals grow.
+- The number has two attributes: `next_automatic_poll`, the UTC time from which
+  the tracker may be asked automatically again (empty while its automatic
+  polling is off), and `last_automatic_interval_s`, the measured time between
+  its last two automatic attempts, in seconds. Both are kept out of the
+  recorder history.
+
+**Locate now.** The button is greyed out only while a location request for
+this tracker is running, for 5 minutes after the last request for this tracker
+reached Google, and while the tracker is considered absent. The 5 minutes apply
+after an automatic request too, and also if it returned no new location: Google
+hands out new finder reports for a tracker at most every 5 to 10 minutes. If
+the configured minimum poll interval is higher, it replaces the 5 minutes. For
+the button of a tracker, the age of the last report shortens the wait: if the
+last request brought a report that was older than 4 minutes, the button is free
+again one minute after the request; otherwise 5 minutes after the time of the
+report, and at most 5 minutes after the request. Phones, the `locate_device`
+action and automatic requests keep the 5 minutes from the request. A press
+without a signed-in user (for example from an automation) also keeps the
+5 minutes; a press through the API with the token of a user (for example from
+Node-RED) counts as a press of that user. Requests for other trackers never
+grey it out, and several trackers can be located at the same time. The
+`locate_device` action follows the same rules without the absence check: while
+a request for this tracker is running or within the 5-minute floor, it sends no
+request, logs a warning and returns at once. Previously, while a manual locate
+for this tracker was running, it waited for it and was then rejected. Before
+this change the button was greyed out during every polling cycle of the
+account, for 60 seconds after a manual locate started and, after a successful
+one, for up to 10 minutes depending on the account interval.
+
+**After updating.** The first start converts the stored account interval once
+to the spacing it really produced (the poll timer started a cycle at the first
+60-second tick after the interval), so the load of an account does not rise:
+
+| Stored before | Interval after | Requests |
+| ---: | ---: | :--- |
+| 60 s | 300 s | −60 % |
+| 120 s | 300 s | −40 % |
+| 241 s | 300 s | unchanged |
+| 300 s | 360 s | unchanged |
+| 3600 s | 3660 s | unchanged |
+
+The table assumes short poll cycles. Before the update the next tick was also
+counted from the end of a cycle, so with cycles of a minute or longer the old
+spacing was longer by about the duration of the cycle, and a tracker can now be
+asked slightly more often than before.
+
+Values below 300 s can no longer be set. An account without a stored value,
+and every new account, uses the new default of 120 minutes; for such an
+existing account the requests per tracker drop from one every 360 s to one
+every 7200 s. Every Android phone listed without a canonical ID whose automatic
+polling is on gets its previous spacing, counted without the duration of a
+poll cycle, as its own value: the smallest multiple
+of the converted account interval above 15 minutes (a stored account interval
+of 5 min gives 18 min, 10 min gives 22 min, 14 min gives 30 min, 15 min gives
+16 min, 60 min gives 61 min). Phones whose automatic polling is off follow the
+default of 15 minutes. If a poll cycle of the account took longer than about a
+minute (from about 11 polled devices), such a phone can be asked more often
+than before; with shorter cycles, less often.
 
 ### Map View link expiry (`map_view_token_expiration`)
 
@@ -296,7 +489,7 @@ The service hub subentry, identified by `SERVICE_SUBENTRY_KEY`, represents the a
 
 The tracker subentry, keyed by `TRACKER_SUBENTRY_KEY`, represents the phones, tablets, and tags imported from Google Find My Device.
 
-- Each tracker entry backs per-device entities such as `device_tracker`, “last seen” timestamp sensors, location status and coarse-fix sensors, and control buttons for actions like ring / play sound / locate.
+- Each tracker entry backs per-device entities such as `device_tracker`, “last seen” timestamp sensors, location status and coarse-fix sensors, control buttons for actions like ring / play sound / locate, and the [Ring event entity](#ring-event-entity).
 - Trackers register as individual device entries in the Home Assistant device registry with their own unique IDs and `DeviceInfo`. They remain standalone devices—Home Assistant automatically associates them with the correct config-entry subentry without manual `via_device` or `via_device_id` pointers.[1]
 - Trackers never appear in the service hub’s `visible_device_ids` list and are never assigned to the service hub subentry; they stay within the tracker subentry so repairs and options target the correct devices.
 
@@ -326,7 +519,7 @@ The integration provides a couple of Home Assistant Actions for use with automat
 | :---: | :---: | --- |
 | googlefindmy.locate_device | Device ID (required) | Request fresh location data for a specific device. Requires control permission on the device's entities when called by a user (see [Permissions](#permissions)). |
 | googlefindmy.play_sound | Device ID (required) | Play a sound on a specific device for location assistance.  Devices must be capable of playing a sound.  Most devices should be compatible. When the sound cannot be started, the action reports one of two things, and they differ in what you should do about it. *Suppressed* means the command was never sent because this instance is briefly unable to reach the device; it clears itself, and retrying shortly is the whole of the remedy. *Rejected* means the command was refused or failed for a reason this integration cannot clear by itself: the sign-in expired, the device reports that it cannot ring, a token is missing, or the server refused the request or rate-limited it. The log entry for the attempt names which one it was, and that matters, because the remedies differ: a rate limit does pass with time, an expired sign-in needs a new sign-in, and a device that cannot ring will never ring. Both are action errors, so a script or automation calling this action stops at this step unless you wrap it in `continue_on_error: true`. Note that a successful call means Google accepted the command, not that the device rang: no reply of the cloud API proves a ring. Requires control permission on the device's entities when called by a user (see [Permissions](#permissions)). |
-| googlefindmy.stop_sound | Device ID (required), Request UUID (optional) | Stop the active sound on the selected device. Google matches a stop against the cancel key of the play request it belongs to. If this Home Assistant instance does not hold that key, because the ring was started from a phone or another instance, the stop is still submitted but the action reports that it could not be correlated and the device may keep ringing. The same report appears when the key is older than 30 minutes: it is still sent, because Google queues the command until the tracker is reachable and it may well still fit, but nothing proves it does. A key in that state is kept rather than discarded, so every further stop for that device keeps reporting "not correlated" until a new Play Sound or a restart replaces it. That report is an action error, so a script or automation calling it stops at this step unless you wrap it in `continue_on_error: true`. Its message names the case: no key held for the device, a key older than 30 minutes, or a supplied Request UUID that does not belong to a ring this instance started. A stop for a ring this instance started is held back until 12 seconds after Google accepted the Play Sound, because a stop that reaches the tracker while its ring is starting can leave the tracker unresponsive until its button is pressed (observed on a moto tag); the action returns once the stop has been sent, and the wait is logged. The cancel key is kept after a stop, so pressing Stop again sends the same key. Requires control permission on the device's entities when called by a user (see [Permissions](#permissions)). |
+| googlefindmy.stop_sound | Device ID (required), Request UUID (optional, deprecated) | Stop the active sound on the selected device. Every stop carries a fresh request ID of its own, as Google's Find Hub website does, and Google applies a stop to the device, not to one particular ring request; in one test it also stopped a ring started from the Find Hub app. *Request UUID* is still accepted so that existing automations keep working, but it is deprecated and ignored. A successful call means Google accepted the stop, not that the device went quiet; whether the stop reached the tracker is shown by the tracker's [Ring event entity](#ring-event-entity) (event `stop_reached_tracker`). If this instance started the ring itself and the tracker has not yet confirmed that the ring started, the stop is held back until 1.5 seconds after that confirmation, and at the latest until 12 seconds after Google accepted the Play Sound when no confirmation arrives, because a stop that reaches the tracker while its ring is starting can leave the tracker unresponsive until its button is pressed (observed on a moto tag); the action returns once the stop has been sent, and the wait is logged. When the stop cannot be sent, the action reports one of two things. *Not sent* means Home Assistant is briefly unable to reach the device, or the integration is being unloaded or Home Assistant is stopping; try again in a moment. *Could not be completed* means the request was refused or failed, usually because of an expired sign-in, a missing token, a server or network error, or a rate limit; the log entry for the attempt names the reason. Both are action errors, so a script or automation calling this action stops at this step unless you wrap it in `continue_on_error: true`. Requires control permission on the device's entities when called by a user (see [Permissions](#permissions)). |
 | googlefindmy.locate_external | Device ID (required), Device Name (optional) | Trigger the locate flow via the external helper while optionally labeling logs with a human-readable device name. Requires control permission on the device's entities when called by a user (see [Permissions](#permissions)). |
 | googlefindmy.refresh_device_urls | - | Refreshes all device Map View URLs.  Useful if you are having problems with accessing Map View pages. Administrators only when called by a user. |
 | googlefindmy.rebuild_device_registry | - | Maintenance: rebuilds device registry links for Google Find My hubs and removes tracker devices incorrectly tied to the parent entry. Administrators only when called by a user. |
@@ -369,10 +562,31 @@ starts directly carries that user's context and is checked like a direct call.
   As with every button, the "last pressed" time changes on every press, whether or not
   the action accepts it.
 
+## Ring event entity
+
+Every tracker gets an event entity named **Ring** (enabled by default). It records what Home Assistant can actually measure about a Play Sound or Stop Sound that this Home Assistant instance sent, and nothing else. It has two event types:
+
+| Event type | Shown as | Fired when | Attributes |
+| --- | --- | --- | --- |
+| `ring_start_confirmed` | Ring start confirmed | Google reports that the tracker started the ring requested by this instance's Play Sound (the third of the three push messages Google sends for each request) | `request_id`: first 8 characters of the request ID; `seconds_since_accepted`: seconds from Google accepting the Play Sound to this confirmation, left out when Google's answer to the Play Sound was lost or arrived only after the confirmation |
+| `stop_reached_tracker` | Stop reached tracker | Google reports that a Stop Sound sent by this instance reached the tracker | `request_id`: first 8 characters of the request ID; `seconds_since_sent`: seconds from sending the stop to this report |
+
+Home Assistant does not show whether the tracker is still ringing: Google sends no end signal, and rings started from the Find Hub app or website are not visible to Home Assistant.
+
+What that means in practice:
+
+- The entity's state is the time of its last event, as for every event entity, and each event appears in the logbook with that time. An event says that Google's message arrived; it says nothing about whether the tracker is ringing afterwards. `stop_reached_tracker` is reported whether or not the tracker was still ringing at that moment.
+- A ring usually ends by itself about 60 seconds after it started at the tracker (not after the button press), as observed on two tracker models. Home Assistant does not turn this into a state, because a ring can also end earlier, by the button on the tracker or by a stop from somewhere else, and none of that is reported.
+- The confirmation can take a while: from Home Assistant it took up to about 20 seconds after Google accepted the Play Sound, and a stop took about 4 seconds to reach a tracker next to an awake phone (the best case measured; it may take longer when the phone sleeps or the tracker is far away). A tracker that never confirms its ring (some models accept the command and stay silent) produces no `ring_start_confirmed` event.
+- No event is created for a Play Sound or Stop Sound sent from the Find Hub app, the website or another Home Assistant instance, for a message that belongs to another configured Google account, for a repeated message, or by a restart or reload of Home Assistant.
+- Phones that Google lists without a canonical ID do not get this entity.
+- Automations can trigger on the entity's state change and read the `event_type` attribute.
+
 ## Supported devices and functions
 
-- **Device coverage:** Phones, tablets, and compatible Bluetooth trackers in Google's Find Hub network are confirmed to work; a tablet appeared once the Find Hub app was installed on it ([BSkando#224](https://github.com/BSkando/GoogleFindMy-HA/issues/224)). Earbuds and headphones: the integration computes the EIDs of Pixel Buds Pro 2 per component (measured on one pair with firmware 6.144, see `docs/FMDN.md` S3.4.1). On that pair, a live Home Assistant installation matched all five series across different placements of the earbuds, and Bermuda placed the earbuds in a room. With the earbuds in the closed case, the only FMDN frames received from the pair (series 255) were 50-byte extended advertisements, so room tracking in that state needs a Bluetooth proxy that receives extended advertising. Other models have not been confirmed either way. The integration shows the devices that Google's device list returns; Wear OS watches have not shown up in the integration so far ([BSkando#148](https://github.com/BSkando/GoogleFindMy-HA/issues/148), [BSkando#224](https://github.com/BSkando/GoogleFindMy-HA/issues/224)). Devices that Google returns without a canonical ID are skipped. A warning in the Home Assistant log reports how many of them look like trackers or were shown in the previous poll (once per change of that number and again after each reload or restart of the integration); Android devices and listings without device details are logged at debug level instead, so a missing device without that warning needs a debug log to tell why.
-- **Entities created:** Each tracked device exposes a `device_tracker` entity for live location, a binary sensor for connection state, a "Last Seen" timestamp sensor, a "Location status" sensor (`current`, `aging` or `stale` against the stale threshold; right after a Home Assistant restart it can show `unknown` until the restored location is loaded, so an automation on `stale` should also name the previous state), a "Discarded coarse fix" diagnostic sensor (the time of a newer, imprecise fix the accuracy gate discarded), and a Plus Code (Open Location Code) sensor. The "Discarded coarse fix" sensor shows `unknown` most of the time, and that is normal: it has a value only while a discarded fix is newer than the position the tracker shows. The value disappears when a fix that is as new or newer is accepted, when the discarded fix becomes older than `stale_threshold` (default 3900 seconds; the sensor follows at its next update, within about a minute), and when the integration is reloaded, as on a Home Assistant restart, because the discarded fix is kept in memory only. Being a diagnostic entity, it is listed under "Diagnostic" on the device page and is not shown on the auto-generated dashboard. In an automation, a state later than the "Last Seen" sensor means that a newer, but imprecise sighting exists. Entity IDs are derived from the entity name when an entity is created: in the system language for most Latin-script languages, otherwise from the English name. An existing entity keeps its entity ID when the name changes; an entity created for the first time (a new installation or a device that was never added before) gets one from the current name, in English `sensor.*_discarded_coarse_fix`, so one installation can hold both forms. A German installation has neither of them. Look the sensors up by name on the device page. Optional helper entities (statistics, sound trigger button) are added depending on options and device capabilities, and a BLE battery sensor is added when the device is matched to a local Bermuda BLE tracker that reports battery. After a Home Assistant restart, a BLE battery sensor that existed before is created again at setup and shows its last value for up to 7 days after the last BLE sighting; after that it shows `unknown` while the tracker is present and `unavailable` while it is absent.
+- **Device coverage:** Phones, tablets, and compatible Bluetooth trackers in Google's Find Hub network are confirmed to work; a tablet appeared once the Find Hub app was installed on it ([BSkando#224](https://github.com/BSkando/GoogleFindMy-HA/issues/224)). Earbuds and headphones: the integration computes the EIDs of Pixel Buds Pro 2 per component (measured on one pair with firmware 6.144, see `docs/FMDN.md` S3.4.1). On that pair, a live Home Assistant installation matched all five series across different placements of the earbuds, and Bermuda placed the earbuds in a room. With the earbuds in the closed case, the only FMDN frames received from the pair (series 255) were 50-byte extended advertisements, so room tracking in that state needs a Bluetooth proxy that receives extended advertising. Other models have not been confirmed either way. The integration shows the devices that Google's device list returns; Wear OS watches have not shown up in the integration so far ([BSkando#148](https://github.com/BSkando/GoogleFindMy-HA/issues/148), [BSkando#224](https://github.com/BSkando/GoogleFindMy-HA/issues/224)). An Android phone that Google lists without a canonical ID (observed for a phone that appears in a second Google account; measured on one phone, so tablets, watches and other Android devices without a canonical ID are untested) is shown as a device of its own and is reached through its Android ID. The Android ID never appears in an entity, an attribute, a diagnostics download or a log record: the device id is a keyed hash of it (`aphone-…`), so renaming the phone keeps its entities and history, and a phone that reports a new Android ID becomes a new device. Each time such a phone is located, it may show a notification on the phone. The integration therefore asks it automatically, while its *Automatic location polling* switch is on, by default every 900 s, independent of the account's polling interval, and its schedule is kept across a restart of Home Assistant or a reload of the integration; its own *Location poll interval* can set any value from 5 minutes (see [Location poll interval per tracker](#location-poll-interval-per-tracker-tracker_poll_intervals)). "Locate now" follows the 5-minute floor of every tracker, not this interval. The "Play Sound" and "Stop Sound" buttons appear when Google lists these actions for the phone. The answer to a locate request also carries the phone's battery level and the name of the Wi-Fi network it is connected to; they are shown as the sensors "Battery" and "Wi-Fi network". A phone that Google lists with a canonical ID and that offers the locate action gets the same two sensors in its owner's account. Automatic requests ask it like a tracker, at its location poll interval: they return the last location the phone reported by itself, not a freshly requested one (5.7 and 21.5 minutes old in a test on one phone), and showed no notification on the phone (two requests). "Locate now" and the services `locate_device` and `locate_external` ask the phone directly with the locate action, and only such a direct request returns the battery level and the Wi-Fi name. If the phone cannot be asked or does not answer in time (for example while the push channel is not ready), the direct request returns no new location and does not fall back to the tracker path; the shown location stays until the next request. Every direct request showed a notification from Google Play services on the phone (a short notice that the device was found, in the language of the phone; only a phone set to German was tested), from the owner's own account as from an account the phone is shared into (three requests on one phone), and so did locating the phone on Google's Find Hub website (once). The two sensors are created with the first direct request, change only with a direct request, and show `unknown` after 7 days without one; to get regular values, call one of the services from an automation of your own and accept the notification. Automatic requests reach the phone only while its *Automatic location polling* switch is on, which is off by default; "Locate now" keeps working. The 15-minute default for phones listed without a canonical ID does not apply to this phone. "Play Sound" and "Stop Sound" take the tracker path. A phone with a canonical ID that does not offer the locate action is located like a tracker and does not get these two sensors. After a restart, the two sensors come back once the device list offers the locate action again; while it does not, Home Assistant shows them as no longer provided. A battery level of 0 % is not transmitted, so after such an answer the battery sensor shows `unknown`. The Wi-Fi name is personal data: it is never logged and is redacted from diagnostics, but like the state of any sensor it is stored in the recorder history and the logbook. To keep it out of the history, exclude the entity in your configuration (`recorder:` → `exclude:` → `entities:`). Other devices that Google returns without a canonical ID are skipped. A warning in the Home Assistant log reports how many of them look like trackers or were shown in the previous poll (once per change of that number and again after each reload or restart of the integration); Android devices and listings without device details are logged at debug level instead, so a missing device without that warning needs a debug log to tell why.
+- **Manufacturer and model:** Each device shows the manufacturer and model that Google lists for it; a value Google leaves out is shown as `Google` or `Find My Device` once the device list has been synced to the device registry. Phones now carry the manufacturer and model reported by Google, so Battery Notes may offer a new discovery for each phone device.
+- **Entities created:** Each tracked device exposes a `device_tracker` entity for live location, a binary sensor for connection state, a "Last Seen" timestamp sensor, a "Location status" sensor (`current`, `aging` or `stale` against the stale threshold; right after a Home Assistant restart it can show `unknown` until the restored location is loaded, so an automation on `stale` should also name the previous state), a "Discarded coarse fix" diagnostic sensor (the time of a newer, imprecise fix the accuracy gate discarded), a "Hold state" diagnostic sensor (`none` most of the time, `held` while a single crowd-sourced report that would take the tracker out of its zone is held back, `unconfirmed` while the position shown is a held report that was published after 30 minutes without a further report; see `outlier_hold_enabled`), a Plus Code (Open Location Code) sensor, and a "Ring" event entity (see [Ring event entity](#ring-event-entity)). The "Discarded coarse fix" sensor shows `unknown` most of the time, and that is normal: it has a value only while a discarded fix is newer than the position the tracker shows. The value disappears when a fix that is as new or newer is accepted, when the discarded fix becomes older than `stale_threshold` (default 3900 seconds; the sensor follows at its next update, within about a minute), and when the integration is reloaded, as on a Home Assistant restart, because the discarded fix is kept in memory only. Being a diagnostic entity, it is listed under "Diagnostic" on the device page and is not shown on the auto-generated dashboard. In an automation, a state later than the "Last Seen" sensor means that a newer, but imprecise sighting exists. Entity IDs are derived from the entity name when an entity is created: in the system language for most Latin-script languages, otherwise from the English name. An existing entity keeps its entity ID when the name changes; an entity created for the first time (a new installation or a device that was never added before) gets one from the current name, in English `sensor.*_discarded_coarse_fix`, so one installation can hold both forms. A German installation has neither of them. Look the sensors up by name on the device page. Optional helper entities (statistics, sound trigger button) are added depending on options and device capabilities, and a BLE battery sensor is added when the device is matched to a local Bermuda BLE tracker that reports battery. After a Home Assistant restart, a BLE battery sensor that existed before is created again at setup and shows its last value for up to 7 days after the last BLE sighting; after that it shows `unknown` while the tracker is present and `unavailable` while it is absent.
 - **Device picture:** The main `device_tracker` entity shows Google's product image of the device model as its picture (the Last Location tracker shows none). Home Assistant passes only the image address on; your browser loads the image directly from Google at `lh3.googleusercontent.com`, without signing in. The address belongs to the model, not to your device or account: devices of the same model share it, and it carries no device identifier. Google therefore sees that a browser requested a product image, as with any image hosted by a third party. Only `https` addresses on that host are used; a device without such an address keeps the default icon. The picture appears after the first device list refresh following a restart.
 - **Action support:** Sound playback is available on hardware that exposes the native "Play sound" action within Google's ecosystem.  The integration hides the button on devices that do not advertise support, aligning with [Home Assistant action documentation](https://developers.home-assistant.io/docs/core/integration-quality-scale/rules/docs-supported-functions/).
 
@@ -380,7 +594,7 @@ starts directly carries that user's context and is checked like a direct call.
 
 - **Startup:** The initial device-list refresh runs during setup, while sequential location polling runs in the background so Home Assistant can finish startup before the first location cycle completes. See [Location polling and Home Assistant startup](docs/STARTUP_POLLING.md) when diagnosing "Wrapping up startup" delays.
 - **Snapshot merge semantics:** Push updates from the FCM listener are merged into the coordinator snapshot rather than replacing it. Devices that were not part of a push event keep their previous metadata, which prevents transient gaps in the device tracker registry between full poll cycles. The subentry-device index is rebuilt from the merged snapshot.
-- **Coordinator-driven updates:** Location and metadata are refreshed through Home Assistant's [`DataUpdateCoordinator`](https://developers.home-assistant.io/docs/integration_fetching_data/) with a default 300-second polling interval.  Staggered per-device delays keep API calls within Google's rate limits.
+- **Coordinator-driven updates:** Location and metadata are refreshed through Home Assistant's [`DataUpdateCoordinator`](https://developers.home-assistant.io/docs/integration_fetching_data/): the device list every 300 seconds, and the location of each tracker at its own location poll interval (default 120 minutes, see [Location poll interval per tracker](#location-poll-interval-per-tracker-tracker_poll_intervals)).  Staggered per-device delays keep API calls within Google's rate limits.
 - **Manual refresh:** Call the `googlefindmy.locate_device` action to request fresh data outside the scheduled polling cycle.  The integration debounces requests to avoid repeated queries that would exceed the appropriate polling guidance.
 - **Repair flows:** When authentication expires or Google invalidates API tokens, the integration raises a [Home Assistant repair issue](https://developers.home-assistant.io/docs/core/platform/repairs/) that guides you through reauthentication without removing the config entry.
 
@@ -438,6 +652,7 @@ by map-label changes and there is no hassfest schema risk.
 - **Historical data availability:** Map View history is generated locally and depends on the Recorder integration retaining statistics; pruning recorder data will remove historical traces.
 - **Offline devices:** Google only reports the last known location for powered-off or offline hardware.  Devices may appear as `unavailable` until they reconnect to the Find My network.
 - **Authentication tooling:** Generating `Auth/secrets.json` requires a one-time browser login, produced either by this repository's own tooling (the Docker login helper or the bundled `main.py`, see [Authentication Part 1](#authentication-part-1-generate-secretsjson)) or by the external GoogleFindMyTools script.  Future changes to Google's login flow may require updated tooling before the integration can connect again.
+- **DIY microcontroller trackers:** Trackers registered with GoogleFindMyTools (ESP32 or Zephyr firmware) advertise a fixed EID that never rotates; the integration recognises it over BLE ([details](docs/BLE_BATTERY_SENSOR.md)). The stock firmware sends no battery information, so no BLE battery sensor appears for such a tracker; with firmware that does send it, the sensor shows the level as for any tracker, except for the one state described in the details. Because the EID never changes, one captured advertisement can be replayed near any of your Bluetooth adapters or proxies, so presence and room for such a tracker are weaker evidence than for a rotating tracker. Log lines withhold the flags byte, the mask and the battery level of these trackers.
 - **Multiple households:** Home Assistant imports all trackers from the authenticated Google account.  Fine-grained sharing to limit visibility per household member is not yet available and should be handled via entity permissions.
 
 ## Uninstallation / Removal
@@ -560,11 +775,31 @@ Location data is fetched **outbound** from Home Assistant to Google (FCM push pl
 
 > **Note on the internal/external URL:** Your Home Assistant internal/external URL only affects the clickable **Map View links** on each device page, not location reception. Changing it can appear to "fix" updates because it triggers a reload or restart, but it is the restart that restores tracking, not the URL value. A configuration such as internal `http://ip-address:8123` plus external `https://your-domain:8123` is perfectly valid.
 
+### Own location reports fail to decrypt
+Symptom: the log shows the warning `All own-report decryptions failed`, and the phone's position no longer updates. In the reported case (#243) the log also showed `Decryption auth failed (InvalidTag)` for each own report. The integration does not determine the cause; with debug logging enabled it writes one `[OWN-REPORT-DIAG]` line per failed report. Please include these lines when you report the problem.
+
+Reported workaround (one confirmed case, #243, 2026-11-13): in the Find Hub app, open the phone's settings, switch off the setting that allows the device to be located (German UI: "Standortermittlung für Gerät zulassen"; English label not verified), wait about five minutes, switch it back on and request a locate. In that case the phone reported its location again.
+
+Side effects:
+- Google gives the phone a new ID (three of three times on one phone, 2026-11-12), so the integration creates a new device; its entity ID may end in `_2`. Update automations, dashboards and scripts that use the old entity. The old device is removed after two consecutive complete device lists no longer show it.
+- The new device's history starts with its first new position. In the reported case no positions from the time without updates appeared afterwards (#243).
+
 ### FCM Connection Problems
-- Extended timeout allows up to 60 seconds for device response
+- The integration waits up to 30 seconds for a device response pushed over FCM
 - Check firewall settings for Firebase Cloud Messaging
 - Review FCM debug logs for connection details
 - Ensure port 5228 is forwarded if you run this behind reverse-proxy, inside KVM or any other virtual environment not directly exposed.
+
+### Locate requests succeed but no location arrives (one account)
+Symptom: with two or more Google accounts configured, the devices of one account stop updating although the log shows no error; with debug logging, its locate requests are accepted and then end with `No location response received`. The Find Hub app still shows current positions.
+
+Cause in the measured case (issue 224 follow-up, 2026-11-14): Google accepted every locate request of that account but no longer delivered pushes to its push token. Each account has its own push token since upstream V1.7; before that all accounts shared one, so the problem could not show.
+
+Self-healing: after three accepted requests in a row without any push on that account's channel, the integration re-registers that account's push token once and logs a warning containing `FCM push channel silent after`, followed by the number of silent requests (3 or more). It does this at most every four hours per account; the count and the four hours start over when Home Assistant restarts or the integration entry is reloaded. The device identity is kept, so devices and entities stay as they are.
+
+Manual fix: press **Regenerate FCM Token** on the service device of that account, then press **Locate now** on one of its devices. In the measured case the next two requests were answered within a second.
+
+Observed values (one Home Assistant, two accounts, 2026-11-14): a new push token was issued about 4 seconds after re-registration; the **Locate now** button stays unavailable for several minutes after a locate; the Google login token expired after 716 minutes, which showed as three HTTP 401 answers that recovered on their own.
 
 ### Authentication Expires Repeatedly
 - Google may revoke tokens when API requests originate from a different IP address or geographic region than where the token was originally created.
@@ -715,6 +950,9 @@ from Google.
      not available, for example because its key could not be decrypted once.
    - `source`: whether the hashed-flags bit (`flags_bit`) or the frame type
      (`frame_type`) showed the mode.
+   - `decoded`: the decoded hashed-flags byte. Trackers with a static EID (DIY
+     microcontroller trackers registered with GoogleFindMyTools) show
+     `withheld`: their flags mask never changes, and the byte would reveal it.
    - `poll_age_s`: seconds between the last location request this integration
      sent for the device and the advertisement that showed the change. The
      clock starts immediately before the request is sent, after the push
@@ -763,6 +1001,74 @@ from Google.
    The line and the block are built to contain none of these.
 6. **Where:** <https://github.com/BSkando/GoogleFindMy-HA/issues/210>
 
+#### Controlled comparison: automatic location polling off for one tracker (#242)
+
+Some users report that their trackers ring, or enter unwanted tracking
+protection mode, more often while the integration is running. It is an open
+hypothesis that location requests contribute to this. No remedy is known. The
+switch *Automatic location polling* lets you compare two trackers under the
+same conditions:
+
+1. Pick two trackers of the same account and leave them together in a place
+   where the problem has occurred before and where other people's phones pass
+   by, with no Android phone signed in to that Google account nearby (for
+   example at home with a household member who has no Android phone signed in
+   to that account). According to published research (Böttger et al., PoPETs
+   2025(4), section 7.1.2, measured in early 2025), the protection mode is
+   never switched on while an Android phone of the owner reports the tracker
+   at least every 30 minutes. With such a phone near both trackers, neither of
+   them is expected to change, and the comparison would show nothing. Periods
+   with nobody there to hear a ringing count only for the second measure.
+2. Turn *Automatic location polling* off for tracker A and turn it on for
+   tracker B. During the comparison, do not locate either tracker by hand or by
+   an automation, or note every time you do.
+3. After a few days, swap the roles: A on, B off. Several days per role are
+   needed; with only a handful of events, no conclusion is possible either
+   way.
+4. The main measure is the ringing. The integration cannot detect that a
+   tracker rings, so only your notes count. For each ringing, write down the
+   date and time, the place in general terms (such as "home" or "office"),
+   which tracker it was (A or B, not its name), and whether an Android phone
+   of the account was nearby (yes, no, or iPhone only). Ringing can only be
+   noted while someone is there to hear it; note roughly when that was the
+   case.
+5. The second measure is the protection mode; a tracker can be in that mode
+   without ringing. Evaluate only the `FMDN_UWT_TRANSITION` lines (or the
+   `uwt_transitions` block of the diagnostics, which keeps the last 200 events
+   of the account even when more than 12 lines per device and hour fall back
+   to debug level) and the rows in `coordinator.devices` of the diagnostics.
+   Do not use the history of the protection mode binary sensor: it is written
+   with the next coordinator update, so its time stamps do not show when the
+   mode changed.
+6. The log line
+   `AUTOMATIC_POLLING_CHANGE canonical=<id> new=<on or off> changed=<UTC>`
+   (logger `custom_components.googlefindmy.coordinator.main` at `info`) and
+   `automatic_polling_changed_at` date each swap. `locate_requests_auto` and
+   `locate_requests_manual` count the requests that were actually sent since
+   `locate_requests_counted_since`; a restart or reload resets them, and a retry
+   after a server error counts again.
+   Removing a tracker from the integration sets its counters to zero while
+   `locate_requests_counted_since` keeps its value; removing a tracker ends the comparison for it.
+   `uwt_device_index` tells which events
+   belong to which row.
+7. Limits: changes of the mode are only seen while Home Assistant receives the
+   tracker over Bluetooth; requests from the Find Hub app or other tools are
+   not visible here. The switch only stops automatic location requests;
+   locating by hand or by an automation still sends them. The device list is
+   still fetched for the whole account about every five minutes, for both
+   trackers alike. A result without a difference between A and B therefore
+   says something about the location requests only, not about the device list
+   or the integration as a whole. To cover those as well, you can add a period
+   with the integration disabled and note the ringing in the same way; no log
+   lines or counters are written during that period.
+8. What to post: whether an Android phone of the account was near the
+   trackers during the comparison (yes, no, or iPhone only); for each role,
+   and for a period with the integration disabled if you had one: the period,
+   your ringing notes from step 4, the number of `FMDN_UWT_TRANSITION` lines
+   with `new=on` per tracker (or of `uwt_transitions` events with `new` `on`),
+   the counters and your integration version. No device names, keys, EIDs,
+   coordinates or e-mail addresses.
+
 ## Privacy and Security
 
 - All location data uses Google's end-to-end encryption
@@ -809,6 +1115,7 @@ from Google.
 | The location history of every tracker | Home Assistant's recorder database (`home-assistant_v2.db` by default) | Not written by this integration but by Home Assistant, recording the entities it creates, including the recorder-only `last_latitude`/`last_longitude` attributes the Map View reads back (`map_view.py`, `get_significant_states`). It is kept for as long as your `recorder` `purge_keep_days` says, and it travels with any backup that includes the database (Home Assistant's backup manager offers that as a choice; a recorder pointed at an external database is not in the backup at all). Exclude the entities under `recorder:` if you do not want that history |
 | The pasted bundle and the OAuth token | Also the config entry (`.storage/core.config_entries`) | On **initial setup** they are moved into the token cache on the first successful start and removed from the entry. Two cases keep them there indefinitely: a setup that fails before that point, and any later credential replacement (reauth or the options flow), because `config_flow.py` → `_persist_secrets_bundle` writes them back and the reload then finds a primed cache and skips the removal (`__init__.py`, the `legacy_cache_primed` branch). The copy lives beside the token cache in the same `.storage` directory, so it widens no trust boundary, and the diagnostics download redacts it |
 | Derived tokens (AAS, ADM, SPOT), FCM push identity, the shared key and the owner key | Same per-entry storage file | Refreshed automatically; the long-lived ones are what make the integration work after a restart |
+| When each tracker was last asked for its location (one wall-clock time per tracker id, key `poll_anchor_at`) | Same per-entry storage file | Lets a restart continue each tracker's own schedule instead of asking every tracker at once; a removed tracker drops out at the next save, which follows the next poll cycle |
 | The Map View access token | Derived on demand from the instance UUID and the entry id, and carried inside each device's `configuration_url` in `.storage/core.device_registry` | Treat that URL as long-lived bearer material: the map view is not behind Home Assistant's login, so whoever holds the link sees the device's location. The token authenticates the **config entry**, not one device (`map_view.py` → `_resolve_entry_by_token`), so a recipient who knows another device id of the same account can substitute it in the path. With the default `map_view_token_expiration` (off) the token never expires. On Core 2026.9 or newer a page opened with this token can also fetch the current map tiles access token of Core's `map_tiles` proxy (`/api/googlefindmy/map_tiles_token`, same share-token check as the page itself, with the share token sent in the `X-GoogleFindMy-Map-Token` request header rather than in the URL, so it does not land in access logs), which grants nothing but the tile and map resources of that proxy (raster and vector tiles, TileJSON, glyphs, sprites; as of Core 2026.9), rotates every 30 minutes and is already embedded in the page's HTML |
 
 `secrets.json` is **not** part of the running integration. It is produced by the
@@ -824,14 +1131,25 @@ in this list. The integration watches two paths for a dropped bundle
 the login container's `docker-login/data/secrets.json`. The advanced option
 `secrets_extra_watch_paths` adds any further paths you configure
 (`discovery.py` → `_collect_extra_watch_paths`), and those are watched the same
-way. A bundle found on any of them starts a discovery flow, and the copy is
+way. A bundle found on any of them starts a discovery flow. Each account has at
+most one unanswered discovery card: a newer bundle of the same account replaces
+the content of the card you have not answered yet, and confirming a card imports
+the newest bundle of that account that is on disk at that moment (on an exact
+tie of modification times with a copy of the confirmed content, that content is
+kept). Home Assistant then remembers, in the entry, which bundle it imported for
+the account (also for a bundle taken over in the setup preview): a bundle with other content that is not newer than that one no
+longer raises a card, also after a restart, so an older copy left on disk (for
+example on a path Home Assistant cannot write to) does not come back to replace
+the imported credentials. "Newer" goes by the file's modification time, so a
+bundle copied with its old time kept counts as old. An entry set up before this record existed has none until its next
+import from a watched bundle. The copy is
 deleted once Home Assistant is observed to hold the imported credentials
 (`config_flow.py` → `_async_delete_watched_secrets`, armed by
 `async_setup_entry`). Until then — and indefinitely if you never confirm the
 flow, or if the import fails — the file stays on the Home Assistant machine in
 clear. Deletion is also best-effort: a path Home Assistant cannot write to
 keeps its copy. That one case does announce itself, in the Home Assistant log:
-`Failed to remove watched bundle file after import: <path>`
+`Failed to remove watched bundle file after import for entry <entry_id>: <path>; delete the file by hand, the account is already imported`
 (`config_flow.py` → `_remove_if_digest_matches`); search for it if you used a
 watched path, and remove the named file yourself. The other case is silent by
 construction: a flow you never confirmed never reaches the deletion at all, so

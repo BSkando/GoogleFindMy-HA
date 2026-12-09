@@ -297,7 +297,10 @@ def _apply_ann_assign_to_keys(
     annotated assignment is dynamic, or ``None`` if the statement targets
     a different name or is a bare declaration (``name: T``).
     """
-    if stmt.target.id != name or stmt.value is None:
+    target = stmt.target
+    if not isinstance(target, ast.Name) or target.id != name:
+        return None
+    if stmt.value is None:
         return None
     if not isinstance(stmt.value, ast.Dict):
         return _DRIFT_SENTINEL
@@ -391,11 +394,13 @@ def _enclosing_function(
 ) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
     """Return the nearest enclosing function for ``call_node``."""
     parents: dict[int, ast.AST] = {}
-    for parent in ast.walk(tree):
-        for child in ast.iter_child_nodes(parent):
-            parents[id(child)] = parent
-    current: ast.AST | None = call_node
-    while current is not None:
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[id(child)] = node
+    current: ast.AST = call_node
+    # Every step moves to a parent, so the walk ends at the module root,
+    # whose missing parent returns None below.
+    while True:
         parent = parents.get(id(current))
         if parent is None:
             return None

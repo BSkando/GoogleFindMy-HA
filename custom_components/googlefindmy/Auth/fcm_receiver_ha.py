@@ -34,6 +34,9 @@ Precise fan-out (debounce with routing context)
 * We debounce per **(entry_id, device_id)**:
     - `_pending[(entry_id, device_id)]` holds the latest decoded payload **plus** the
       routed target entry set.
+    - `_pending_anchor[(entry_id, device_id)]` says whether any push in the
+      window carried a real location; it decides whether the coordinator
+      anchors the tracker's poll schedule (an acknowledgement does not).
     - `_schedule_flush(entry_id, device_id)` (re)starts a short timer (default 250 ms).
     - `_flush(entry_id, device_id)` fans the coalesced payload out only to coordinators
       for the routed entries (no broadcast).
@@ -90,6 +93,9 @@ from custom_components.googlefindmy.Auth.log_safety import (
     describe_exception,
     exception_origin,
 )
+from custom_components.googlefindmy.Auth.token_refresh import (
+    async_regenerate_fcm_token,
+)
 from custom_components.googlefindmy.entry_self_write import (
     consume_self_write,
     credential_member_digest,
@@ -104,6 +110,7 @@ from custom_components.googlefindmy.location_row_markers import (
 from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
     DecryptionError,
     OwnerKeyLookupTransientError,
+    OwnerKeyVersionUnavailableError,
     StaleOwnerKeyError,
     any_real_location_record,
     async_decrypt_location_response_locations,
@@ -136,6 +143,8 @@ try:
         FCM_CLIENT_HEARTBEAT_INTERVAL_S,
         FCM_CONNECTION_RETRY_COUNT,
         FCM_DATA_STARVATION_S,
+        FCM_DEAD_TOKEN_REREGISTER_LOCKOUT_S,
+        FCM_DEAD_TOKEN_TIMEOUT_THRESHOLD,
         FCM_IDLE_RESET_AFTER_S,
         FCM_MONITOR_INTERVAL_S,
         FCM_SERVER_HEARTBEAT_INTERVAL_S,
@@ -153,6 +162,8 @@ except ImportError:  # pragma: no cover
     FCM_MONITOR_INTERVAL_S = 1
     FCM_ABORT_ON_SEQ_ERROR_COUNT = 3
     FCM_DATA_STARVATION_S = 900
+    FCM_DEAD_TOKEN_TIMEOUT_THRESHOLD = 3
+    FCM_DEAD_TOKEN_REREGISTER_LOCKOUT_S = 4 * 3600
     FCM_ZOMBIE_CHECK_INTERVAL_S = 30
     FCM_ZOMBIE_RECONNECT_BACKOFF_BASE_S = 60
     FCM_ZOMBIE_RECONNECT_BACKOFF_CAP_S = 900
@@ -416,6 +427,12 @@ class FcmReceiverHA:
         * `request_stop()` signals a stop without awaiting.
     """
 
+    # Whether a push in the debounce window carried a real location, keyed
+    # like ``_pending``. Created by ``_pending_anchor_map``. Not in the
+    # payload: ``_pending`` keeps only the last payload, and a later
+    # acknowledgement must not drop the flag.
+    _pending_anchor: dict[tuple[str, str], bool]
+
     # -------------------- Construction & shared constants --------------------
 
     def __init__(self) -> None:
@@ -434,6 +451,11 @@ class FcmReceiverHA:
 
         # Per-request callbacks awaiting device responses (entry-agnostic)
         self.location_update_callbacks: dict[str, Callable[[str, str], None]] = {}
+        # Open locate requests of phones listed without a canonical ID, keyed by
+        # (entry_id, requestUuid). Their pushes carry no canonical id and are
+        # matched on the request id of the channel they arrive on; the callback
+        # receives the raw push, the key stays in the caller's register.
+        self._phone_request_callbacks: dict[tuple[str, str], Callable[[str], None]] = {}
 
         # Coordinators eligible to receive background updates
         self.coordinators: list[Any] = []
@@ -509,6 +531,17 @@ class FcmReceiverHA:
         # STARTED pc that only the supervisor's outer loop can build). Cancelled
         # on teardown in ``_purge_entry_tokens``.
         self._zombie_reconnect_tasks: dict[str, asyncio.Task[None]] = {}
+
+        # Dead push token detector (issue 224 follow-up). Google can answer a
+        # locate with HTTP 200 and still never deliver to the token named in the
+        # request; the data-starvation watchdog above reconnects with the SAME
+        # token and so cannot heal that. Counted per entry: accepted requests
+        # that ran into ``LOCATION_REQUEST_TIMEOUT_S`` with no push at all on
+        # the entry's channel (``note_accepted_without_push``); reset by every
+        # push on that channel (head of ``_handle_notification_async``). At
+        # ``FCM_DEAD_TOKEN_TIMEOUT_THRESHOLD`` one re-registration starts and the
+        # entry is locked out until the monotonic time stored here.
+        self._init_dead_token_state()
 
         # One-shot first-locate reconnect (#1150) serialization. Concurrent
         # manual locates for different trackers on the *same* entry both enter
@@ -2650,10 +2683,31 @@ class FcmReceiverHA:
     async def _handle_notification_async(
         self, entry_id: str, payload: Mapping[str, Any]
     ) -> None:
-        """Async handler executed in HA loop: parse, route, and schedule downstream work."""
+        """Async handler executed in HA loop: parse, route, and schedule downstream work.
+
+        Any push on an entry's channel, matching a request or not and with or
+        without an FMD payload, proves that Google still delivers to that
+        entry's token, so the dead-token count of the entry is reset first,
+        ahead of every early return.
+        """
+        self._dead_token_silent_counts.pop(entry_id, None)
+        self._dead_token_push_generation[entry_id] = (
+            self._dead_token_push_generation.get(entry_id, 0) + 1
+        )
         try:
             hex_string = self._extract_hex_payload(payload)
             if hex_string is None:
+                return
+
+            # A phone answers a locate request (action 4) with a push that is
+            # matched on the request id of this channel (entry_id) and handed
+            # to the waiting request as is, with or without canonical id. The
+            # register check here only skips the call while no phone request
+            # is open on this entry; ``_deliver_phone_push`` repeats the same
+            # check before it parses the request id.
+            if any(
+                key[0] == entry_id for key in self._phone_request_callbacks
+            ) and await self._deliver_phone_push(entry_id, hex_string):
                 return
 
             # P1 fix: offload protobuf parsing to executor
@@ -2668,7 +2722,12 @@ class FcmReceiverHA:
             )
             target_coordinators = self._coordinators_for_entries(target_entries)
 
+            # Read the locate callback before the feed awaits: a locate that
+            # unregisters meanwhile (its ``finally``) must not move this push
+            # to another branch. The feed runs ahead of the callback branch,
+            # so a push 3 also reaches the ring sessions during a locate (P1).
             cb = self.location_update_callbacks.get(canonic_id)
+            await self._feed_sound_feedback(entry_id, canonic_id, hex_string)
             if cb:
                 # Real locate data delivery: stamp the data-delivery clock for
                 # every routed target entry and clear any watchdog backoff state,
@@ -2840,9 +2899,10 @@ class FcmReceiverHA:
         """Return True if the push acknowledges a Play/Stop Sound of this entry.
 
         The criterion is ``fcmMetadata.requestUuid`` being one of the entry's own
-        Play Sound keys, never a set ``requestUuid`` alone (locate requests set
-        one too). Only selects a log level; any error answers False, so the
-        push path behaves exactly as before.
+        sound request IDs (play keys and open stop IDs, see
+        ``is_own_sound_request_uuid``), never a set ``requestUuid`` alone
+        (locate requests set one too). Only selects a log level; any error
+        answers False, so the push path behaves exactly as before.
         """
         try:
             request_uuid = device_update.fcmMetadata.requestUuid
@@ -2859,6 +2919,51 @@ class FcmReceiverHA:
                 describe_exception(err),
             )
             return False
+
+    async def _feed_sound_feedback(
+        self, entry_id: str, canonic_id: str, hex_string: str
+    ) -> None:
+        """Hand a sound acknowledgement to the ring sessions of the channel's entry.
+
+        Only the coordinators of ``entry_id`` (the entry whose channel
+        delivered the push) are asked, never every coordinator that knows
+        ``canonic_id``: another account must not see this account's pushes.
+        The push is parsed a second time, in the executor, only while one of
+        them expects feedback for the device, so pushes outside a listening
+        window cost no executor job. Best effort: any error stays here and
+        is logged at DEBUG without payload or full IDs. Without a channel
+        entry there is no account to ask, so nothing is looked up at all.
+        """
+        if not entry_id:
+            return
+        try:
+            coordinators = [
+                coordinator
+                for coordinator in self._coordinators_for_entries({entry_id})
+                if coordinator.expects_sound_feedback(canonic_id) is True
+            ]
+            if not coordinators:
+                return
+            device_update = await _call_in_executor(
+                decoder_module.parse_device_update_protobuf, hex_string
+            )
+            feedback = decoder_module.sound_action_feedback_of(device_update)
+            request_uuid = device_update.fcmMetadata.requestUuid
+            if (
+                feedback is None
+                or not isinstance(request_uuid, str)
+                or not request_uuid
+            ):
+                return
+            for coordinator in coordinators:
+                coordinator.note_sound_feedback(canonic_id, request_uuid, feedback)
+        except Exception as err:  # noqa: BLE001 - never break the push path
+            _LOGGER.debug(
+                "Sound feedback for %s on entry %s not fed: %s",
+                canonic_id[:8],
+                entry_id,
+                describe_exception(err),
+            )
 
     def _prepare_coordinator_payload(
         self, coordinator: Any, key: tuple[str, str], payload: dict[str, Any]
@@ -2970,11 +3075,19 @@ class FcmReceiverHA:
         except Exception:
             pass
 
-    async def _notify_coordinator(self, coordinator: Any, device_id: str) -> None:
-        """Notify coordinator about updated payload."""
+    async def _notify_coordinator(
+        self, coordinator: Any, device_id: str, *, anchor: bool
+    ) -> None:
+        """Notify coordinator about updated payload.
+
+        ``anchor`` is True if the pushes behind this payload carried a real
+        location; only then does the coordinator anchor the tracker's poll
+        schedule. An acknowledgement or a semantic row still updates the
+        entities and presence.
+        """
         push = getattr(coordinator, "push_updated", None)
         if callable(push):
-            push([device_id])
+            push([device_id], reset_baseline=anchor)
             return
 
         await coordinator.async_request_refresh()
@@ -3090,6 +3203,10 @@ class FcmReceiverHA:
 
         Handles the schema difference between Android devices (nested in phoneInformation)
         and Spot/Tracker devices (direct canonicIds), as defined in DeviceUpdate.proto.
+        Returns ``None`` for a phone listed without a canonical ID. A push that
+        answers an open phone request has already been handed to
+        ``_deliver_phone_push`` (matched by request UUID and entry) before this
+        extraction runs, with or without canonical ID.
         """
         try:
             device_update = decoder_module.parse_device_update_protobuf(hex_response)
@@ -3120,6 +3237,61 @@ class FcmReceiverHA:
         return await _call_in_executor(
             self._extract_canonic_id_from_response, hex_response
         )
+
+    def _extract_request_uuid_from_response(self, hex_response: str) -> str | None:
+        """Return ``fcmMetadata.requestUuid`` of the push, or ``None``."""
+        try:
+            device_update = decoder_module.parse_device_update_protobuf(hex_response)
+            request_uuid = device_update.fcmMetadata.requestUuid
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug(
+                "Failed to extract request id from FCM response: %s",
+                describe_exception(err),
+            )
+            return None
+        return request_uuid if isinstance(request_uuid, str) and request_uuid else None
+
+    async def _deliver_phone_push(self, entry_id: str, hex_string: str) -> bool:
+        """Hand a push to the open phone request it answers.
+
+        Covers a push answering an open phone request with or without canonical
+        id; a push that matches no open request returns ``False`` and takes the
+        tracker path unchanged.
+
+        The push is parsed in the executor only while a phone request is open on
+        this entry's channel. The match is ``(entry_id, requestUuid)``: a push on
+        the channel of another entry never reaches a request of this one, so it
+        is never decrypted in the wrong account. Returns ``True`` when a
+        callback took the push.
+        """
+        if not any(key[0] == entry_id for key in self._phone_request_callbacks):
+            return False
+        request_uuid = await _call_in_executor(
+            self._extract_request_uuid_from_response, hex_string
+        )
+        if not request_uuid:
+            return False
+        callback = self._phone_request_callbacks.get((entry_id, request_uuid))
+        if callback is None:
+            _LOGGER.debug(
+                "[entry=%s] FCM push matches no open phone request",
+                entry_id,
+            )
+            return False
+        try:
+            callback(hex_string)
+        except Exception as callback_err:  # noqa: BLE001 - never break the push path
+            _LOGGER.error(
+                "[entry=%s] Phone location callback failed (%s at %s)",
+                entry_id,
+                describe_exception(callback_err),
+                exception_origin(callback_err),
+            )
+            return True
+        _LOGGER.debug(
+            "[entry=%s] FCM push delivered to an open phone request", entry_id
+        )
+        return True
 
     async def _run_callback_async(
         self, callback: Callable[[str, str], None], canonic_id: str, hex_string: str
@@ -3155,7 +3327,7 @@ class FcmReceiverHA:
         enable precise fan-out in `_flush(...)`.
         """
         try:
-            location_data = await self._decode_background_location_async(
+            location_data, anchor = await self._decode_background_update_async(
                 entry_id, hex_string
             )
             if not location_data:
@@ -3176,6 +3348,10 @@ class FcmReceiverHA:
             # Store the payload and the full routing target set (may be None for broadcast fallback)
             self._pending[key] = payload
             self._pending_targets[key] = set(target_entries) if target_entries else None
+            # OR over the window: an acknowledgement after a location report
+            # replaces the payload but must keep the anchor.
+            pending_anchor = self._pending_anchor_map()
+            pending_anchor[key] = pending_anchor.get(key, False) or anchor
 
             self._schedule_flush(key)
 
@@ -3185,6 +3361,18 @@ class FcmReceiverHA:
                 canonic_id,
                 describe_exception(err),
             )
+
+    def _pending_anchor_map(self) -> dict[tuple[str, str], bool]:
+        """Return ``_pending_anchor``, created if missing.
+
+        Created lazily for receivers built via ``__new__`` in tests. A key
+        that is missing counts as False.
+        """
+        mapping = getattr(self, "_pending_anchor", None)
+        if not isinstance(mapping, dict):
+            mapping = {}
+            self._pending_anchor = mapping
+        return mapping
 
     def _schedule_flush(self, key: tuple[str, str]) -> None:
         """(Re)schedule a short debounce before fanning out updates for (entry, device)."""
@@ -3220,6 +3408,9 @@ class FcmReceiverHA:
         """
         payload = self._pending.pop(key, None)
         entries = self._pending_targets.pop(key, None)
+        # Taken before the early return, or a leftover True would join a
+        # later window by OR and anchor on an acknowledgement.
+        anchor = self._pending_anchor_map().pop(key, False)
         self._flush_tasks.pop(key, None)
         if not payload:
             return
@@ -3242,10 +3433,17 @@ class FcmReceiverHA:
                 ):
                     continue
 
-                if coordinator_payload.get("is_own_report") is False:
+                # ``update_device_cache`` counts an accepted crowd report itself,
+                # through its hint (every CROWDSOURCED and AGGREGATED report
+                # carries one). Counting the flag here as well booked each of them
+                # twice. Only the direct-write fallback still counts here.
+                if (
+                    not callable(getattr(coordinator, "update_device_cache", None))
+                    and coordinator_payload.get("is_own_report") is False
+                ):
                     self._record_crowd_source_stat(coordinator)
 
-                await self._notify_coordinator(coordinator, key[1])
+                await self._notify_coordinator(coordinator, key[1], anchor=anchor)
 
             except Exception as err:
                 _LOGGER.debug(
@@ -3326,10 +3524,24 @@ class FcmReceiverHA:
                     describe_exception(err),
                 )
 
-    async def _decode_background_location_async(  # noqa: PLR0911, PLR0912
+    async def _decode_background_location_async(
         self, entry_id: str, hex_string: str
     ) -> JSONDict:
+        """Decode background location; the payload of ``_decode_background_update_async``."""
+        payload, _anchor = await self._decode_background_update_async(
+            entry_id, hex_string
+        )
+        return payload
+
+    async def _decode_background_update_async(  # noqa: PLR0911, PLR0912
+        self, entry_id: str, hex_string: str
+    ) -> tuple[JSONDict, bool]:
         """Decode background location using protobuf decoders.
+
+        Returns the best record of the answer and whether the answer carried
+        a real location. The flag reads the whole answer, not the best
+        record: a semantic row with a newer ``last_seen`` can win the best
+        record over a coordinate. ``({}, False)`` when nothing was decoded.
 
         P1 fixes applied:
         - Protobuf parsing offloaded to executor (non-blocking)
@@ -3346,7 +3558,7 @@ class FcmReceiverHA:
                     "No cache instance available for entry %s during background decrypt",
                     entry_id,
                 )
-                return {}
+                return {}, False
 
             # P1-2: Use scoped context manager for proper cleanup
             with self._scoped_cache_provider(lambda: cache):
@@ -3358,6 +3570,15 @@ class FcmReceiverHA:
                             entry_id, device_update
                         ),
                     )
+                except OwnerKeyVersionUnavailableError as gap_err:
+                    # Owner-key version gap (issue #246): the coordinator records
+                    # status and warning; stale=False is ignored for this class, so
+                    # it never feeds the reauth counter. Must precede the
+                    # DecryptionError handler (it is a subclass).
+                    self._note_decrypt_failure_for_entry(
+                        entry_id, stale=False, error=gap_err
+                    )
+                    return {}, False
                 except StaleOwnerKeyError as stale_err:
                     _LOGGER.info(
                         "Background location update skipped (stale tracker key) for "
@@ -3367,7 +3588,7 @@ class FcmReceiverHA:
                     self._note_decrypt_failure_for_entry(
                         entry_id, stale=True, error=stale_err
                     )
-                    return {}
+                    return {}, False
                 except DecryptionError as dec_err:
                     _LOGGER.warning(
                         "Background location decryption failed for entry %s: %s. "
@@ -3378,7 +3599,7 @@ class FcmReceiverHA:
                     self._note_decrypt_failure_for_entry(
                         entry_id, stale=False, error=dec_err
                     )
-                    return {}
+                    return {}, False
                 except OwnerKeyLookupTransientError as transient_err:
                     # A transient owner-key lookup miss (partial/trailers-only
                     # server response, transport failure, otherwise unclassified
@@ -3394,7 +3615,7 @@ class FcmReceiverHA:
                         entry_id,
                         transient_err,
                     )
-                    return {}
+                    return {}, False
                 except InvalidTag:
                     _LOGGER.warning(
                         "Background location decryption auth failed (InvalidTag) "
@@ -3402,13 +3623,13 @@ class FcmReceiverHA:
                         "will retry on next update.",
                         entry_id,
                     )
-                    return {}
+                    return {}, False
 
             locations: list[JSONDict] = (
                 raw_locations if raw_locations is not None else []
             )
             if not locations:
-                return {}
+                return {}, False
 
             # Clear the shared reauth budget only on positive proof: at least one
             # *authenticated* coordinate report. Truthy-but-unauthenticated rows --
@@ -3454,13 +3675,14 @@ class FcmReceiverHA:
                     best_record = record
                     best_key = key
 
-            return dict(best_record) if best_record is not None else dict(locations[0])
+            best = dict(best_record) if best_record is not None else dict(locations[0])
+            return best, any_real_location_record(locations)
         except Exception as err:  # noqa: BLE001
             _LOGGER.error(
                 "Failed to decode background location data: %s",
                 describe_exception(err),
             )
-            return {}
+            return {}, False
 
     # -------------------- Credentials & stop --------------------
 
@@ -3510,8 +3732,8 @@ class FcmReceiverHA:
 
         # Update token routing from fresh creds if possible.  Read strictly
         # entry-scoped: the creds for this entry were just written above, so
-        # ``get_fcm_token``'s cross-entry fallback could only route a *foreign*
-        # account's token under this entry when the update is tokenless -- the
+        # a cross-entry lookup could only route a *foreign* account's token
+        # under this entry when the update is tokenless -- the
         # same leak class as the forced first-locate reconnect refresh (Codex
         # #1150 follow-ups).  A tokenless update must route nothing here.
         token = self._entry_scoped_fcm_token(entry_id)
@@ -3950,9 +4172,11 @@ class FcmReceiverHA:
             for key in (*self._pending, *self._pending_targets)
             if key[0] == entry_id
         }
-        for key in pending_keys:
+        pending_anchor = self._pending_anchor_map()
+        for key in pending_keys | {key for key in pending_anchor if key[0] == entry_id}:
             self._pending.pop(key, None)
             self._pending_targets.pop(key, None)
+            pending_anchor.pop(key, None)
 
         # Drop this entry from the target sets of flushes keyed by other
         # entries. Keys owned by this entry were already removed above, so any
@@ -3967,6 +4191,7 @@ class FcmReceiverHA:
             # No recipients left: cancel and drop the orphaned flush.
             self._pending_targets.pop(key, None)
             self._pending.pop(key, None)
+            pending_anchor.pop(key, None)
             task = self._flush_tasks.pop(key, None)
             if task is not None:
                 task.cancel()
@@ -3974,6 +4199,11 @@ class FcmReceiverHA:
     def _purge_entry_tokens(self, entry_id: str) -> None:
         """Remove all routing references and per-entry runtime state for an entry."""
         self._entry_last_activity_monotonic.pop(entry_id, None)
+        # Dead push token detector: a reload under the same entry_id starts
+        # without an inherited count or lockout.
+        self._dead_token_silent_counts.pop(entry_id, None)
+        self._dead_token_lockout_until.pop(entry_id, None)
+        self._dead_token_push_generation.pop(entry_id, None)
         # Data-starvation watchdog state (LC-13): drop the data/locate clocks and
         # the backoff/count/throttle records, and cancel any in-flight watchdog
         # reconnect task so it cannot keep working against the torn-down ``pc``
@@ -4025,14 +4255,138 @@ class FcmReceiverHA:
             else:
                 self._token_to_entries.pop(token, None)
 
+    # -------------------- Dead push token detector --------------------
+
+    def _init_dead_token_state(self) -> None:
+        """Create the per-entry state of the dead push token detector."""
+        self._dead_token_silent_counts: dict[str, int] = {}
+        self._dead_token_lockout_until: dict[str, float] = {}
+        # Pushes seen per entry channel. A locate captures the value when it
+        # starts; a timeout counts only if no push arrived meanwhile, so a push
+        # during overlapping requests is not undone by their later timeouts.
+        self._dead_token_push_generation: dict[str, int] = {}
+
+    def _dead_token_now(self) -> float:
+        """Monotonic clock of the dead-token detector (patched in tests)."""
+        return time.monotonic()
+
+    def dead_token_push_generation(self, entry_id: str | None) -> int:
+        """Return how many pushes arrived on ``entry_id``'s channel so far.
+
+        A locate request captures this value when it starts and hands it back
+        to :meth:`note_accepted_without_push` when it times out.
+        """
+        if not entry_id:
+            return 0
+        return self._dead_token_push_generation.get(entry_id, 0)
+
+    def note_accepted_without_push(
+        self, entry_id: str | None, push_generation: int | None = None
+    ) -> None:
+        """Count an accepted locate request that timed out with no push at all.
+
+        Called by the timeout branch of ``get_location_data_for_device`` after
+        Google accepted the request (HTTP 200) and nothing arrived within
+        ``LOCATION_REQUEST_TIMEOUT_S``. A request that was not accepted
+        (``LocationRequestNotAcceptedError``) never reaches this method.
+
+        On a healthy channel every accepted request was answered by a push in
+        the measurement of 2026-11-14 (10 of 10, n = 1 account), even for a
+        tracker with no location to report. A run of
+        ``FCM_DEAD_TOKEN_TIMEOUT_THRESHOLD`` silent requests on one entry
+        therefore points at a token Google no longer delivers to. The entry
+        gets one re-registration through the throttled
+        ``async_regenerate_fcm_token`` (new token, same Android id) as its own
+        task, never inline in the locate path, and is then locked out for
+        ``FCM_DEAD_TOKEN_REREGISTER_LOCKOUT_S``. The count lives in memory: a
+        restart starts from zero and can cost one extra re-registration.
+
+        A push on the channel while the request waited (also one meant for
+        another request, when requests overlap) proves the token still works:
+        such a timeout is not counted.
+
+        Args:
+            entry_id: Config entry whose channel stayed silent; ``None`` or an
+                empty string is ignored.
+            push_generation: Value of :meth:`dead_token_push_generation` when
+                the request started; ``None`` counts unconditionally.
+        """
+        if not entry_id:
+            return
+        if (
+            push_generation is not None
+            and push_generation != self.dead_token_push_generation(entry_id)
+        ):
+            _LOGGER.debug(
+                "[entry=%s] Locate request timed out, but the push channel delivered meanwhile; not counted",
+                entry_id,
+            )
+            return
+        count = self._dead_token_silent_counts.get(entry_id, 0) + 1
+        self._dead_token_silent_counts[entry_id] = count
+        _LOGGER.debug(
+            "[entry=%s] Accepted locate request timed out with a silent push channel (%d in a row)",
+            entry_id,
+            count,
+        )
+        if count < FCM_DEAD_TOKEN_TIMEOUT_THRESHOLD:
+            return
+        now = self._dead_token_now()
+        if now < self._dead_token_lockout_until.get(entry_id, 0.0):
+            return
+        hass = self._hass
+        if hass is None:
+            _LOGGER.debug(
+                "[entry=%s] Silent push channel noted, but no Home Assistant handle to re-register",
+                entry_id,
+            )
+            return
+        self._dead_token_lockout_until[entry_id] = (
+            now + FCM_DEAD_TOKEN_REREGISTER_LOCKOUT_S
+        )
+        self._dead_token_silent_counts[entry_id] = 0
+        _LOGGER.warning(
+            "[entry=%s] FCM push channel silent after %d accepted locate requests; "
+            "re-registering push token once",
+            entry_id,
+            count,
+        )
+        self._track_task(
+            asyncio.get_running_loop().create_task(
+                self._async_reregister_dead_token(hass, entry_id)
+            ),
+            label=f"fcm-dead-token[{entry_id[:8]}]",
+        )
+
+    async def _async_reregister_dead_token(
+        self, hass: HomeAssistant, entry_id: str
+    ) -> None:
+        """Run the throttled re-registration for a silent channel; never raise."""
+        try:
+            started = await async_regenerate_fcm_token(hass=hass, entry_id=entry_id)
+        except Exception as err:
+            _LOGGER.warning(
+                "[entry=%s] Re-registration for a silent push channel failed: %s",
+                entry_id,
+                describe_exception(err),
+            )
+            return
+        if not started:
+            _LOGGER.info(
+                "[entry=%s] Push token re-registration for a silent channel not started "
+                "(cooldown or receiver unavailable); next attempt after the lockout",
+                entry_id,
+            )
+
     # -------------------- Public token accessor --------------------
 
     def _entry_scoped_fcm_token(self, entry_id: str) -> str | None:
         """Return the FCM token that belongs strictly to ``entry_id``.
 
         Reads the entry's persisted creds first, then the live client's
-        credentials.  Unlike :meth:`get_fcm_token`, this never falls back to
-        another entry's token, so a caller that requires per-entry correctness
+        credentials.  It never falls back to another entry's token (neither does
+        :meth:`get_fcm_token` given an ``entry_id``), so a caller that requires
+        per-entry correctness
         (the forced first-locate reconnect in a multi-account setup) can fail
         closed instead of routing a foreign account's token to the wrong entry.
         """
@@ -4055,25 +4409,97 @@ class FcmReceiverHA:
         return None
 
     def get_fcm_token(self, entry_id: str | None = None) -> str | None:
-        """Return current FCM token (best-effort).
+        """Return the push token for ``entry_id``, or ``None``.
 
-        If `entry_id` is provided, returns the token for that entry's client when available.
-        Otherwise returns the token for the receiver's default entry when set,
-        falling back to the first available token across clients.
+        With ``entry_id`` (also an empty string) the token comes from that entry
+        alone; an entry without its own token gets ``None``, never another
+        account's token. Taking a foreign token made the entry skip its own
+        registration and replaced the other account's push route.
+
+        Without ``entry_id`` (legacy single-account callers) the receiver's
+        default entry is used first, then the first entry that has a token, as
+        a last resort.
         """
-        target_entry = entry_id if entry_id is not None else self._default_entry_id
+        if entry_id is not None:
+            return self._entry_scoped_fcm_token(entry_id)
 
+        target_entry = self._default_entry_id
         if target_entry:
             scoped = self._entry_scoped_fcm_token(target_entry)
             if scoped:
                 return scoped
-        # Fallback: first available token across entries
-        for c in self.creds.values():
+        # Last resort without an entry: the first entry that has a token.
+        for other_id, c in self.creds.items():
             if isinstance(c, dict):
                 tok = (c.get("fcm") or {}).get("registration", {}).get("token")
                 if isinstance(tok, str) and tok:
+                    _LOGGER.debug(
+                        "No entry given; using the push channel of entry %s as a last resort",
+                        other_id,
+                    )
                     return tok
         return None
+
+    def get_entry_fcm_token(self, entry_id: str) -> str | None:
+        """Return the push token that belongs to ``entry_id`` alone, or ``None``.
+
+        Like :meth:`get_fcm_token` given an ``entry_id``, this never falls back
+        to another entry's token. The phone locate path requires it: a request
+        for a phone of one account must name that account's push channel, or it
+        is not sent.
+        """
+        if not isinstance(entry_id, str) or not entry_id.strip():
+            return None
+        return self._entry_scoped_fcm_token(entry_id)
+
+    # -------------------- Phone locate requests (no canonical id) --------------------
+
+    async def async_ensure_phone_channel(
+        self, entry_id: str, cache: TokenCache | None = None
+    ) -> bool:
+        """Return True when ``entry_id``'s push channel can take a phone request.
+
+        Readiness gate of the phone path, asked before every phone action
+        (1 ring, 4 locate, 5 stop ring): the entry's client is started and
+        listening and the entry has its own push token. It uses the same
+        readiness steps as the tracker locate registration
+        (``_async_ensure_entry_listening``) but sets no locate-sent stamp and
+        registers no callback, so a phone request never feeds the
+        data-starvation watchdog or the dead-token detector. ``False``
+        means: send nothing. Logs carry the entry id only.
+        """
+        if not isinstance(entry_id, str) or not entry_id.strip():
+            return False
+        if cache is None:
+            cache = self._entry_caches.get(entry_id)
+        token = await self._async_ensure_entry_listening(
+            entry_id, cache, purpose="Phone request readiness", strict_token=True
+        )
+        if token is None:
+            return False
+        # The phone path sends only the entry's own token; readiness without it
+        # would let a request go out that the path then refuses anyway.
+        return self.get_entry_fcm_token(entry_id) is not None
+
+    def register_phone_request(
+        self, entry_id: str, request_uuid: str, callback: Callable[[str], None]
+    ) -> None:
+        """Route the push answering ``request_uuid`` on ``entry_id``'s channel.
+
+        ``callback`` receives the raw push (hex) and must not block; it is called
+        in the event loop. Registering must happen before the request is sent.
+        Does not touch the locate-sent stamp of the data-starvation watchdog nor
+        the dead-token detector: a silent phone says nothing about the token.
+        """
+        if not entry_id or not request_uuid:
+            raise ValueError("entry_id and request_uuid must be non-empty")
+        if not callable(callback):
+            raise TypeError("callback must be callable")
+        self._phone_request_callbacks[(entry_id, request_uuid)] = callback
+
+    def unregister_phone_request(self, entry_id: str, request_uuid: str) -> None:
+        """Forget the phone request ``request_uuid`` of ``entry_id``, if registered."""
+        self._phone_request_callbacks.pop((entry_id, request_uuid), None)
 
     def set_default_entry_id(self, entry_id: str | None) -> None:
         """Record the preferred entry_id for legacy token lookups."""
@@ -4159,6 +4585,19 @@ class FcmReceiverHA:
             return None
 
         return self.get_fcm_token(entry_id)
+
+    async def _ensure_entry_scoped_token(self, entry_id: str) -> str | None:
+        """Return ``entry_id``'s own token, registering one when it is missing.
+
+        Same as :meth:`_ensure_token_for_entry`: both read only this entry's
+        token, before and after the registration.
+        """
+        token = self._entry_scoped_fcm_token(entry_id)
+        if token:
+            return token
+        if not await self._register_for_fcm_entry(entry_id):
+            return None
+        return self._entry_scoped_fcm_token(entry_id)
 
     async def _await_entry_started(
         self,
@@ -4518,7 +4957,12 @@ class FcmReceiverHA:
         )
 
     async def _reconnect_and_refresh_token(
-        self, entry_id: str, previous_token: str, max_wait_s: float
+        self,
+        entry_id: str,
+        previous_token: str,
+        max_wait_s: float,
+        *,
+        purpose: str = "Manual locate registration",
     ) -> str | None:
         """Force the first-locate reconnect, then return the *live* entry token.
 
@@ -4537,18 +4981,19 @@ class FcmReceiverHA:
 
         The refreshed token is read strictly entry-scoped
         (:meth:`_entry_scoped_fcm_token`, not :meth:`get_fcm_token`): in a
-        multi-account setup ``get_fcm_token``'s cross-entry fallback could return
-        another account's token when this entry is momentarily tokenless after the
-        rebuild, which would route a foreign token for this entry.  Failing closed
+        multi-account setup a cross-entry lookup could return another account's
+        token when this entry is momentarily tokenless after the rebuild, which
+        would route a foreign token for this entry.  Failing closed
         is correct there (Codex #1150 follow-up).
         """
         fresh_pc = await self._reconnect_for_first_locate(entry_id, max_wait_s)
         if fresh_pc is None:
             _LOGGER.warning(
                 "[entry=%s] Forced reconnect did not reach STARTED after %.1fs; "
-                "aborting manual locate registration (fail-closed)",
+                "aborting %s (fail-closed)",
                 entry_id,
                 max_wait_s,
+                purpose.lower(),
             )
             return None
 
@@ -4556,8 +5001,9 @@ class FcmReceiverHA:
         if not refreshed:
             _LOGGER.warning(
                 "[entry=%s] FCM token unavailable after forced reconnect; "
-                "aborting manual locate registration (fail-closed)",
+                "aborting %s (fail-closed)",
                 entry_id,
+                purpose.lower(),
             )
             return None
 
@@ -4570,6 +5016,107 @@ class FcmReceiverHA:
             self._update_token_routing(refreshed, {entry_id})
             await self._persist_routing_token(entry_id, refreshed)
         return refreshed
+
+    async def _async_ensure_entry_listening(
+        self,
+        entry_id: str,
+        cache: TokenCache | None,
+        *,
+        purpose: str,
+        strict_token: bool = False,
+    ) -> str | None:
+        """Bring ``entry_id``'s push channel to listening and return its token.
+
+        Client, supervisor, token, the wait for ``STARTED`` within the readiness
+        budget and the one first-locate reconnect; ``None`` when any of them
+        fails (fail closed). Shared by the tracker locate registration and the
+        phone readiness gate (``async_ensure_phone_channel``). It deliberately
+        sets no locate-sent stamp and registers no callback: both belong to the
+        tracker path alone. ``purpose`` only names the caller in the log.
+
+        ``strict_token`` (the phone gate) takes the token only from this entry
+        (``_entry_scoped_fcm_token``), registering one when it is missing. The
+        tracker registration goes through ``_ensure_token_for_entry``; since
+        ``get_fcm_token`` given an ``entry_id`` stays inside that entry too,
+        neither path routes another account's token under this entry.
+        """
+        client = await self._ensure_client_for_entry(entry_id, cache)
+        if client is None:
+            _LOGGER.warning(
+                "[entry=%s] %s failed: client unavailable",
+                entry_id,
+                purpose,
+            )
+            return None
+
+        await self._start_supervisor_for_entry(entry_id, cache)
+
+        if strict_token:
+            token = await self._ensure_entry_scoped_token(entry_id)
+        else:
+            token = await self._ensure_token_for_entry(entry_id)
+
+        if not token:
+            _LOGGER.warning(
+                "[entry=%s] %s failed: token unavailable",
+                entry_id,
+                purpose,
+            )
+            return None
+
+        self._update_token_routing(token, {entry_id})
+        await self._persist_routing_token(entry_id, token)
+
+        # Wait for the FCM client to be actively listening before sending
+        # the location request.  Without this, the push notification from
+        # Google may arrive before the MCS connection is established.
+        pc = self.pcs.get(entry_id)
+        if pc is not None:
+            # Derive the readiness budget from the library's connection-retry
+            # count instead of a fixed 15.0s.  A brand-new FCM identity's
+            # first MCS connect can take the retry budget of a reachable endpoint
+            # (see the note above _max_ready_wait_s); a hard-coded 15.0s
+            # under-covered that window and let
+            # the gate expire before STARTED on the very first run.  Adding a
+            # small margin keeps a fresh registration from being abandoned
+            # prematurely, which is the root of the deterministic first-run
+            # locate timeout.
+            _MAX_READY_WAIT_S = _max_ready_wait_s()
+            started_pc = await self._await_entry_started(
+                entry_id, pc, _MAX_READY_WAIT_S
+            )
+            if started_pc is None:
+                # Fail closed: the client never started listening, so sending
+                # the location request would hand the token to a dead listener
+                # and the caller would block until an opaque 30s timeout.
+                # Returning None makes each caller refuse before anything is
+                # sent: the tracker locate reports a clear error and its own
+                # finally block pops the manual-locate callback, the phone
+                # gate refuses the phone action.
+                _LOGGER.warning(
+                    "[entry=%s] FCM client not in STARTED state after %.1fs; "
+                    "aborting %s (fail-closed)",
+                    entry_id,
+                    _MAX_READY_WAIT_S,
+                    purpose.lower(),
+                )
+                token = None
+            elif self._needs_first_locate_reconnect(started_pc):
+                # First-locate-delivery fix: a fresh, not-yet-delivering
+                # session reached STARTED but empirically will not receive the
+                # very first locate push until it reconnects.  Force exactly
+                # one cooperative reconnect (serialised per entry so concurrent
+                # locates on the same entry share one replacement instead of
+                # tearing down each other's fresh session), then re-read the
+                # token: the reconnect's supervisor rebuild may re-register and
+                # rotate the entry's FCM token after it was captured above.
+                # Fail closed if the replacement never starts or the token
+                # vanished (Codex #1150 follow-ups).
+                token = await self._reconnect_and_refresh_token(
+                    entry_id, token, _MAX_READY_WAIT_S, purpose=purpose
+                )
+
+        return token
 
     async def async_register_for_location_updates(
         self, canonic_id: str, callback: Callable[[str, str], None]
@@ -4602,75 +5149,9 @@ class FcmReceiverHA:
 
         token: str | None = None
         try:
-            client = await self._ensure_client_for_entry(entry_id, cache)
-            if client is None:
-                _LOGGER.warning(
-                    "[entry=%s] Manual locate registration failed: client unavailable",
-                    entry_id,
-                )
-                return None
-
-            await self._start_supervisor_for_entry(entry_id, cache)
-
-            token = await self._ensure_token_for_entry(entry_id)
-
-            if not token:
-                _LOGGER.warning(
-                    "[entry=%s] Manual locate registration failed: token unavailable",
-                    entry_id,
-                )
-                return None
-
-            self._update_token_routing(token, {entry_id})
-            await self._persist_routing_token(entry_id, token)
-
-            # Wait for the FCM client to be actively listening before sending
-            # the location request.  Without this, the push notification from
-            # Google may arrive before the MCS connection is established.
-            pc = self.pcs.get(entry_id)
-            if pc is not None:
-                # Derive the readiness budget from the library's connection-retry
-                # count instead of a fixed 15.0s.  A brand-new FCM identity's
-                # first MCS connect can take the retry budget of a reachable endpoint
-                # (see the note above _max_ready_wait_s); a hard-coded 15.0s
-                # under-covered that window and let
-                # the gate expire before STARTED on the very first run.  Adding a
-                # small margin keeps a fresh registration from being abandoned
-                # prematurely, which is the root of the deterministic first-run
-                # locate timeout.
-                _MAX_READY_WAIT_S = _max_ready_wait_s()
-                started_pc = await self._await_entry_started(
-                    entry_id, pc, _MAX_READY_WAIT_S
-                )
-                if started_pc is None:
-                    # Fail closed: the client never started listening, so sending
-                    # the location request would hand the token to a dead listener
-                    # and the caller would block until an opaque 30s timeout.
-                    # Clearing the local token means the function returns None (the
-                    # sole caller, location_request.py, then reports a clear error
-                    # and returns early) and the finally block pops the manual-
-                    # locate callback so no stale registration leaks.
-                    _LOGGER.warning(
-                        "[entry=%s] FCM client not in STARTED state after %.1fs; "
-                        "aborting manual locate registration (fail-closed)",
-                        entry_id,
-                        _MAX_READY_WAIT_S,
-                    )
-                    token = None
-                elif self._needs_first_locate_reconnect(started_pc):
-                    # AP1 (first-locate-delivery fix): a fresh, not-yet-delivering
-                    # session reached STARTED but empirically will not receive the
-                    # very first locate push until it reconnects.  Force exactly
-                    # one cooperative reconnect (serialised per entry so concurrent
-                    # locates on the same entry share one replacement instead of
-                    # tearing down each other's fresh session), then re-read the
-                    # token: the reconnect's supervisor rebuild may re-register and
-                    # rotate the entry's FCM token after it was captured above.
-                    # Fail closed if the replacement never starts or the token
-                    # vanished (Codex #1150 follow-ups).
-                    token = await self._reconnect_and_refresh_token(
-                        entry_id, token, _MAX_READY_WAIT_S
-                    )
+            token = await self._async_ensure_entry_listening(
+                entry_id, cache, purpose="Manual locate registration"
+            )
 
             if token is not None:
                 _LOGGER.debug(

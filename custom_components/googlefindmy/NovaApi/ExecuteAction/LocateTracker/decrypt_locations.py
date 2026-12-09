@@ -14,9 +14,10 @@ import time
 from collections.abc import Sequence
 from importlib import import_module
 from itertools import zip_longest
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from cryptography.exceptions import InvalidTag
+from google.protobuf.unknown_fields import UnknownFieldSet
 
 from custom_components.googlefindmy import get_proto_decoder
 from custom_components.googlefindmy.Auth.adm_token_retrieval import (
@@ -61,6 +62,10 @@ from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.foreign_
     DeviceKey,
     foreign_device_key,
 )
+from custom_components.googlefindmy.proto3_defaults import (
+    is_unset_number,
+    proto3_number_or_none,
+)
 from custom_components.googlefindmy.ProtoDecoders.decoder import (
     _first_canonic_id,
     parse_device_update_protobuf,
@@ -72,11 +77,18 @@ from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices.get_eid_inf
 )
 from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices.get_owner_key import (
     OwnerKeyInfo,
+    VaultOwnerKeyLookup,
     async_get_owner_key,
+    async_get_vault_owner_key,
+    claim_owner_key_spot_refresh,
+    confirm_owner_key_spot_refresh,
+    owner_key_spot_refresh_confirmed,
+    record_owner_key_version_gap,
+    record_owner_key_version_resolved,
 )
 from custom_components.googlefindmy.SpotApi.spot_request import SpotError
 from custom_components.googlefindmy.unknown_field_tree import log_unknown_fields
-from google.protobuf.message import DecodeError
+from google.protobuf.message import DecodeError, Message
 
 if TYPE_CHECKING:
     from custom_components.googlefindmy.Auth.token_cache import TokenCache
@@ -259,6 +271,169 @@ def _get_common_pb2() -> Any:
     return get_proto_decoder("Common_pb2")
 
 
+# Own-report diagnostics: bytes are read into the field-less ``Empty`` message,
+# the reader ``unknown_field_tree`` uses, so no varint code of our own is
+# needed. Through ``import_module`` because the vendored stubs under
+# ``google/protobuf/`` do not declare ``empty_pb2``.
+_EMPTY_MESSAGE: type[Message] = cast(
+    type[Message], import_module("google.protobuf.empty_pb2").Empty
+)
+# Entries shown per level; a longer level ends in ``+N``. Bounds the DEBUG
+# line for a pathological field, real ones carry a handful of entries.
+_WIRE_SHAPE_MAX_ENTRIES = 32
+_WIRE_TYPE_VARINT = 0
+_WIRE_TYPE_FIXED64 = 1
+_WIRE_TYPE_LEN = 2
+_WIRE_TYPE_FIXED32 = 5
+
+
+def _wire_items(raw: bytes, *, descend: bool) -> str | None:
+    """Entries of one level as ``number:wiretype:length``, ``None`` if unparsable."""
+    holder = _EMPTY_MESSAGE()
+    try:
+        holder.ParseFromString(raw)
+    except DecodeError:
+        return None
+    fields = list(UnknownFieldSet(holder))
+    occurrences: dict[int, int] = {}
+    for field in fields:
+        occurrences[field.field_number] = occurrences.get(field.field_number, 0) + 1
+    seen: dict[int, int] = {}
+    items: list[str] = []
+    for field in fields[:_WIRE_SHAPE_MAX_ENTRIES]:
+        number = field.field_number
+        label = str(number)
+        if occurrences[number] > 1:
+            label = f"{number}[{seen.get(number, 0)}]"
+            seen[number] = seen.get(number, 0) + 1
+        wire_type = field.wire_type
+        if wire_type == _WIRE_TYPE_VARINT:
+            items.append(f"{label}:v")
+        elif wire_type == _WIRE_TYPE_LEN:
+            data = bytes(field.data)
+            item = f"{label}:{wire_type}:{len(data)}"
+            if descend and data:
+                inner = _wire_items(data, descend=False)
+                if inner is not None:
+                    item += f"[{inner}]"
+            items.append(item)
+        elif wire_type == _WIRE_TYPE_FIXED64:
+            items.append(f"{label}:{wire_type}:8")
+        elif wire_type == _WIRE_TYPE_FIXED32:
+            items.append(f"{label}:{wire_type}:4")
+        else:
+            items.append(f"{label}:{wire_type}")
+    if len(fields) > _WIRE_SHAPE_MAX_ENTRIES:
+        items.append(f"+{len(fields) - _WIRE_SHAPE_MAX_ENTRIES}")
+    return ",".join(items)
+
+
+def _wire_shape(raw: bytes, *, descend: bool = True) -> str:
+    """Return the wire structure of ``raw``: total length, then its entries.
+
+    Per entry ``number:wiretype:length``; a varint shows ``v`` and no value.
+    A length-delimited entry that parses as a message gets its own entries in
+    brackets, one level deep and no deeper; repeated numbers are indexed
+    (``2[0]``, ``2[1]``). Never a value, never a byte. Raises no
+    ``Exception``: bytes that do not parse give ``unparsable(len=N)``, input
+    without a length gives ``unparsable``. A ``BaseException`` such as
+    ``KeyboardInterrupt`` propagates.
+    """
+    try:
+        size = len(raw)
+    except Exception:  # noqa: BLE001 - a diagnostic must not break decryption
+        return "unparsable"
+    try:
+        items = _wire_items(raw, descend=descend)
+    except Exception:  # noqa: BLE001 - a diagnostic must not break decryption
+        items = None
+    if items is None:
+        return f"unparsable(len={size})"
+    return f"len={size}{{{items}}}"
+
+
+def _time_reading(raw: bytes) -> str | None:
+    """Read ``raw`` as ``Common_pb2.Time``; ISO-8601 UTC only if seconds > 0."""
+    if not raw:
+        return None
+    try:
+        reading = _get_common_pb2().Time()
+        reading.ParseFromString(raw)
+        seconds = int(reading.seconds)
+        if seconds <= 0:
+            return None
+        return datetime.datetime.fromtimestamp(seconds, tz=datetime.UTC).isoformat()
+    except Exception:  # noqa: BLE001 - a diagnostic must not break decryption
+        return None
+
+
+def _field_shape(value: Any) -> str:
+    """Wire structure of one registration field; ``absent`` if not set.
+
+    A value for which ``bytes(value)`` fails gives ``unreadable``, so a broken
+    field stays distinguishable from a missing one. Raises no ``Exception``.
+    From a parsed message the value is exactly ``bytes``; an ``int`` passed
+    directly would be read as ``bytes(n)``, that is ``n`` zero bytes.
+    """
+    if value is None:
+        return "absent"
+    try:
+        raw = bytes(value)
+    except Exception:  # noqa: BLE001 - a diagnostic must not break decryption
+        return "unreadable"
+    return _wire_shape(raw)
+
+
+def _field_time(value: Any) -> str | None:
+    """Field ``value`` read as ``Common_pb2.Time``; ``None`` otherwise."""
+    if value is None:
+        return None
+    try:
+        raw = bytes(value)
+    except Exception:  # noqa: BLE001 - a diagnostic must not break decryption
+        return None
+    return _time_reading(raw)
+
+
+def _own_report_structure(
+    registration: Any,
+) -> tuple[bool, str, str, str | None, str]:
+    """Structure of the registration fields the own-report diagnostics shows.
+
+    Returns ``(f14, f29, f33, f33_as_time, secrets)``. Fields are taken by
+    number from ``ListFields()``; a field that is not set reads ``absent``.
+    The secrets container holds key material, so it is shown one level only.
+    Raises no ``Exception`` for a parsed message: ``ListFields()`` then yields
+    ``int`` field numbers and exactly ``bytes`` for fields 29 and 33 (measured
+    with protobuf 7.36.1, implementations ``upb`` and ``python``; root
+    ``AGENTS.md``, section X, "Protobuf runtime"). An object built by hand and
+    passed directly may raise. Fields 29 and 33 show ``unreadable`` when
+    ``bytes(value)`` fails; if ``ListFields()`` itself fails, every field reads
+    ``absent``, and so does the container when it cannot be serialized.
+    """
+    try:
+        by_number = {fd.number: value for fd, value in registration.ListFields()}
+    except Exception:  # noqa: BLE001 - a diagnostic must not break decryption
+        by_number = {}
+    f29 = by_number.get(29)
+    f33 = by_number.get(33)
+    container = by_number.get(19)
+    try:
+        container_bytes = container.SerializeToString() if container else None
+    except Exception:  # noqa: BLE001 - a diagnostic must not break decryption
+        container_bytes = None
+    return (
+        # ``is True``: the identity test cannot raise, unlike ``bool(value)``.
+        by_number.get(14) is True,
+        _field_shape(f29),
+        _field_shape(f33),
+        _field_time(f33),
+        _wire_shape(container_bytes, descend=False)
+        if container_bytes is not None
+        else "absent",
+    )
+
+
 def _get_device_update_pb2() -> Any:
     """Return the DeviceUpdate_pb2 module lazily."""
 
@@ -279,6 +454,39 @@ class StaleOwnerKeyError(DecryptionError):
     account-wide shared-key failures below so the coordinator can escalate each
     differently (per-tracker repair issue vs. ConfigEntryAuthFailed).
     """
+
+
+OwnerKeyRemedy = Literal["login", "vault"]
+
+
+class OwnerKeyVersionUnavailableError(DecryptionError):
+    """Raised when the tracker needs an owner-key version that is not available.
+
+    Issue #246: the tracker reports ``ownerKeyVersion`` N, Spot serves an older
+    version and the bundle field ``owner_key_versions`` holds no usable entry for
+    N. Neither a stale tracker (it is newer, not older) nor an account-wide
+    shared-key failure, so it inherits from neither class. ``remedy`` names the
+    fix: ``login`` (fresh secrets bundle) or ``vault`` (the vault lacks N). The
+    message carries numbers only, never keys, blobs, domains or the username.
+    """
+
+    def __init__(
+        self,
+        *,
+        required_version: int,
+        current_version: int | None,
+        bundle_versions: tuple[int, ...],
+        remedy: OwnerKeyRemedy,
+    ) -> None:
+        self.required_version = required_version
+        self.current_version = current_version
+        self.bundle_versions = bundle_versions
+        self.remedy: OwnerKeyRemedy = remedy
+        super().__init__(
+            f"Owner key version {required_version} not available (Spot serves "
+            f"version {current_version}, bundle holds {len(bundle_versions)} "
+            f"version(s), remedy={remedy})"
+        )
 
 
 class SharedKeyMismatchError(DecryptionError):
@@ -321,13 +529,14 @@ class OwnerKeyInvalidError(DecryptionError):
 class OwnReportIdentityMismatchError(DecryptionError):
     """Raised when a device's OWN server reports all fail authentication.
 
-    Device-local condition: the account keys are healthy (the identity key was
-    derived and siblings decrypt), but THIS device's own reports on the server were
-    encrypted with an identity key the local cache no longer matches -- typically a
-    phone powered off for days whose server-side reports are stale, or a re-paired
-    device. A fresh secrets.json (account-wide re-auth) does NOT fix it, so when a
-    sibling proves the shared key is healthy the coordinator downgrades this to a
-    per-device warning instead of prompting for re-authentication.
+    Device-local condition: none of THIS device's own reports authenticated with
+    the identity key candidates tried, and the same call produced no usable
+    network fix. The cause is not measured; unconfirmed examples are a phone
+    powered off for days or a re-paired device. When a sibling decrypts in the
+    same cycle, or did at its latest automatic request, the account keys are
+    proven healthy, so the coordinator
+    downgrades this to a per-device warning instead of prompting for
+    re-authentication.
 
     Kept a DISTINCT subclass so the coordinator's sibling-success downgrade applies
     ONLY here. Every OTHER ``DecryptionError`` -- identity-key derivation failures
@@ -566,6 +775,47 @@ def create_google_maps_link(latitude: float, longitude: float) -> str | None:
     return f"https://www.google.com/maps/search/?api=1&query={lat_f},{lon_f}"
 
 
+def _owner_key_gap_remedy(
+    lookup: VaultOwnerKeyLookup | None, *, vault_key_used: bool
+) -> OwnerKeyRemedy:
+    """Map the vault outcome of a version gap to its remedy.
+
+    ``vault`` only when the vault did not hold the version at the last login;
+    every other outcome is ``login``. Known limit: if the vault entry opened
+    (``vault_key_used``) but the identity key still does not decrypt with it, a
+    new login reads the same entry again and cannot help; there is no remedy
+    text for that case yet. The first branch states this case explicitly; it
+    returns what the fall-through would.
+    """
+    if vault_key_used:
+        return "login"
+    if lookup is not None and lookup.status == "version_missing":
+        return "vault"
+    return "login"
+
+
+async def _force_refresh_owner_key(cache: TokenCache) -> OwnerKeyInfo:
+    """Force-refresh the owner key for a version gap, classifying failures."""
+    try:
+        return await async_get_owner_key(cache=cache, force_refresh=True)
+    except SpotError as exc:
+        # Typed transport/gRPC failure during the forced refresh: transient,
+        # never "stale" (caught before the generic block, Q5 invariant).
+        _LOGGER.debug(
+            "Owner-key lookup phase=%s hit a transient SpotError: %s",
+            "forced refresh",
+            type(exc).__name__,
+        )
+        raise OwnerKeyLookupTransientError(
+            "Owner key retrieval did not complete (transient): the SPOT "
+            "request failed at the transport/gRPC layer during refresh. The "
+            "crypto keys are presumed valid; this will be retried."
+        ) from exc
+    except (InvalidTag, RuntimeError) as exc:
+        _LOGGER.debug("Owner-key lookup phase=%s failed", "forced refresh")
+        raise _classify_owner_key_failure(exc, context="forced refresh") from exc
+
+
 async def async_retrieve_identity_key(
     device_registration: DeviceRegistration,
     *,
@@ -685,39 +935,100 @@ async def async_retrieve_identity_key(
                 ) from exc2
             raise reclassified from exc2
 
-    # --- Proactive Owner Key Version Mismatch Check ---
-    # If the tracker requires a newer owner key version than what we have cached,
-    # force-refresh the owner key BEFORE attempting decryption to avoid an
-    # unnecessary AES-GCM InvalidTag failure followed by a reactive retry.
-    if (
+    # Owner-key version gap (issue #246): measured after the initial lookup or
+    # the structural-defect re-derive, before the vault lookup and the refresh.
+    # It is the only source of the mismatch condition; it drives the gap entry,
+    # the vault lookup, the refresh claim and the raise site, never the
+    # success record (that one checks the register instead).
+    gap_entered = bool(
         owner_key_version
         and owner_key_info.version is not None
         and owner_key_version > owner_key_info.version
-    ):
-        _LOGGER.info(
-            "Owner Key Version mismatch detected: Tracker requires V%s, "
-            "Cache has V%s. Refreshing...",
-            owner_key_version,
-            owner_key_info.version,
+    )
+    gap_lookup: VaultOwnerKeyLookup | None = None
+    vault_key_used = False
+    version_gap = False
+    spot_owner_key_version = owner_key_info.version
+    # --- Proactive Owner Key Version Mismatch Check ---
+    # If the tracker requires a newer owner key version than what we have cached,
+    # try the vault entry of that version first (no Spot call). Otherwise
+    # force-refresh the owner key BEFORE attempting decryption, at most once per
+    # poll cycle or every 300 s per account (claim_owner_key_spot_refresh).
+    if gap_entered:
+        record_owner_key_version_gap(cache, owner_key_version)
+        gap_lookup = await async_get_vault_owner_key(
+            cache=cache, version=owner_key_version
         )
-        try:
-            owner_key_info = await async_get_owner_key(cache=cache, force_refresh=True)
-        except SpotError as exc:
-            # Typed transport/gRPC failure during the forced refresh: transient,
-            # never "stale" (caught before the generic block, Q5 invariant).
+        if gap_lookup.status == "found" and gap_lookup.key is not None:
+            _LOGGER.info(
+                "Owner key version gap: tracker requires V%s, Spot serves V%s; "
+                "using the vault entry.",
+                owner_key_version,
+                owner_key_info.version,
+            )
+            owner_key_info = OwnerKeyInfo(gap_lookup.key, owner_key_version)
+            vault_key_used = True
+        elif claim_owner_key_spot_refresh(cache):
+            _LOGGER.info(
+                "Owner Key Version mismatch detected: Tracker requires V%s, "
+                "Cache has V%s. Refreshing...",
+                owner_key_version,
+                owner_key_info.version,
+            )
+            owner_key_info = await _force_refresh_owner_key(cache)
+            confirm_owner_key_spot_refresh(cache)
+            spot_owner_key_version = owner_key_info.version
+        elif owner_key_spot_refresh_confirmed(cache):
+            # Throttled, but this window's refresh completed: its answer is the
+            # positive evidence. Re-read it, because this call may have read the
+            # cache before that refresh stored the new owner key.
             _LOGGER.debug(
-                "Owner-key lookup phase=%s hit a transient SpotError: %s",
-                "forced refresh",
-                type(exc).__name__,
+                "Owner-key refresh for version gap V%s skipped (throttled, "
+                "vault status=%s); using this window's refresh.",
+                owner_key_version,
+                gap_lookup.status,
+            )
+            try:
+                owner_key_info = await async_get_owner_key(cache=cache)
+            except (InvalidTag, RuntimeError) as exc:
+                # Same policy as the initial lookup: an InvalidTag is the one
+                # positive signal of a wrong shared key (L3) and must not be
+                # downgraded here. A structural defect stays transient; the
+                # claim of the next window re-derives it.
+                classified = _classify_owner_key_failure(exc, context="read-back")
+                if not isinstance(classified, _OwnerKeyRederiveRequired):
+                    raise classified from exc
+                raise OwnerKeyLookupTransientError(
+                    "Owner key retrieval did not complete (transient): the owner "
+                    "key refreshed in this window could not be read back. This "
+                    "will be retried."
+                ) from exc
+            except Exception as exc:  # noqa: BLE001 - no evidence, so transient
+                raise OwnerKeyLookupTransientError(
+                    "Owner key retrieval did not complete (transient): the owner "
+                    "key refreshed in this window could not be read back. This "
+                    "will be retried."
+                ) from exc
+            spot_owner_key_version = owner_key_info.version
+        else:
+            # Throttled, and this window's refresh failed or is still running:
+            # nothing says what Spot serves now, so classifying a gap would rest
+            # on the stale cache (classifier discipline: positive evidence only).
+            _LOGGER.debug(
+                "Owner-key refresh for version gap V%s skipped (throttled, "
+                "window's refresh not confirmed, vault status=%s).",
+                owner_key_version,
+                gap_lookup.status,
             )
             raise OwnerKeyLookupTransientError(
-                "Owner key retrieval did not complete (transient): the SPOT "
-                "request failed at the transport/gRPC layer during refresh. The "
-                "crypto keys are presumed valid; this will be retried."
-            ) from exc
-        except (InvalidTag, RuntimeError) as exc:
-            _LOGGER.debug("Owner-key lookup phase=%s failed", "forced refresh")
-            raise _classify_owner_key_failure(exc, context="forced refresh") from exc
+                "Owner key retrieval did not complete (transient): the owner-key "
+                "refresh of this window has not completed, so the version gap "
+                "cannot be classified yet. This will be retried."
+            )
+        version_gap = vault_key_used or (
+            owner_key_info.version is not None
+            and owner_key_info.version < owner_key_version
+        )
 
     # Build key sources list (matches eid_resolver pattern: try owner + shared)
     key_sources: list[tuple[str, bytes]] = [("owner", owner_key_info.key)]
@@ -809,8 +1120,23 @@ async def async_retrieve_identity_key(
             except Exception as exc:  # Capture and continue to try other states
                 decrypt_errors.append(exc)
 
-    if candidates and not decrypt_errors:
+    if candidates and vault_key_used:
+        # The vault entry opened the EIK: the shared-key source failing to do
+        # the same is expected, so skip the metadata call (no Spot call).
+        record_owner_key_version_resolved(cache, owner_key_version)
         return candidates
+
+    if candidates and not decrypt_errors:
+        record_owner_key_version_resolved(cache, owner_key_version)
+        return candidates
+
+    if gap_entered and version_gap and not candidates:
+        raise OwnerKeyVersionUnavailableError(
+            required_version=owner_key_version,
+            current_version=spot_owner_key_version,
+            bundle_versions=gap_lookup.versions if gap_lookup is not None else (),
+            remedy=_owner_key_gap_remedy(gap_lookup, vault_key_used=vault_key_used),
+        ) from (decrypt_errors[-1] if decrypt_errors else None)
 
     current_owner_key_version = None
     try:
@@ -835,7 +1161,13 @@ async def async_retrieve_identity_key(
         # user-facing WARNING.
         _LOGGER.debug("Failed to retrieve E2EE metadata for diagnostics: %s", meta_exc)
 
-    old_ver = getattr(encrypted_user_secrets, "ownerKeyVersion", None)
+    # An unset proto3 ownerKeyVersion reads as 0. That is no version and can
+    # never be older than Spot's, so only a set version may take the
+    # version-mismatch branch below (clear the owner key, raise
+    # StaleOwnerKeyError). The blind refresh further down does not depend on it.
+    old_ver = proto3_number_or_none(
+        getattr(encrypted_user_secrets, "ownerKeyVersion", None)
+    )
     last_exc = decrypt_errors[-1] if decrypt_errors else None
     if (
         current_owner_key_version is not None
@@ -928,6 +1260,7 @@ async def async_retrieve_identity_key(
             _LOGGER.warning("Blind owner key refresh also failed: %s", refresh_exc)
 
     if candidates:
+        record_owner_key_version_resolved(cache, owner_key_version)
         return candidates
 
     _LOGGER.error(
@@ -1071,6 +1404,28 @@ async def _offload_decrypt_aes(identity_key: bytes, encrypted_location: bytes) -
     return await asyncio.to_thread(
         decrypt_aes_gcm, identity_key_hash, encrypted_location
     )
+
+
+def _promote_identity_key(
+    key: bytes,
+    candidates: list[bytes],
+    *targets: dict[str, Any],
+) -> tuple[bytes, list[bytes]]:
+    """Move ``key`` to the front of ``candidates`` and record it as the identity key.
+
+    Shared by the own-report and the foreign-report path, so that both promote a
+    candidate that authenticated a report in the same way: ``metadata_update`` and
+    ``metadata`` carry the promoted key to the cache and the payload instead of the
+    stale one, and the remaining reports try it first. Returns the identity key
+    bytes and the reordered candidate list for the payload.
+    """
+    key_bytes = bytes(key)
+    for target in targets:
+        target["identity_key"] = key_bytes
+        target["identityKey"] = key_bytes
+    candidates.remove(key)
+    candidates.insert(0, key)
+    return key_bytes, list(candidates)
 
 
 def _component_keys(
@@ -1400,7 +1755,12 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
         raw_encrypted_identity_key = b""
 
     raw_encrypted_identity_key = bytes(raw_encrypted_identity_key)
-    raw_owner_key_version = getattr(encrypted_user_secrets, "ownerKeyVersion", None)
+    # An unset proto3 ownerKeyVersion reads as 0, which is no version. Normalize
+    # once at the source: the metadata then omits the key, and the report
+    # payloads carry None.
+    raw_owner_key_version = proto3_number_or_none(
+        getattr(encrypted_user_secrets, "ownerKeyVersion", None)
+    )
 
     # Bug 6 fix: Always generate the full candidate set (MCU flip variants,
     # owner + shared keys) so that foreign/crowdsourced FMDN reports can try
@@ -1500,7 +1860,8 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
     # ------------------------------------------------------------------
     if device_registration:
         pair_date_raw = getattr(device_registration, "pairDate", None)
-        if pair_date_raw is not None:
+        # An unset proto3 pairDate reads as 0, which is no pairing date.
+        if pair_date_raw is not None and not is_unset_number(pair_date_raw):
             metadata_update.setdefault("pair_date", pair_date_raw)
             metadata_update.setdefault("pairDate", pair_date_raw)
 
@@ -1522,7 +1883,8 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
         creation = getattr(encrypted_user_secrets, "creationDate", None)
         if creation is not None:
             creation_seconds = getattr(creation, "seconds", None)
-            if creation_seconds is not None:
+            # An unset creationDate message reads as seconds == 0.
+            if creation_seconds is not None and not is_unset_number(creation_seconds):
                 metadata_update.setdefault("secrets_creation_date", creation_seconds)
                 metadata_update.setdefault("secretsCreationDate", creation_seconds)
                 metadata_update.setdefault("creationDate", creation_seconds)
@@ -1676,6 +2038,10 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
         all_identity_keys[0] if all_identity_keys else identity_key
     )
 
+    # Structure for [OWN-REPORT-DIAG], computed once per call on the first
+    # own-report failure at DEBUG.
+    own_report_structure: tuple[bool, str, str, str | None, str] | None = None
+
     if len(network_locations) != len(network_locations_time):
         _LOGGER.debug(
             "Mismatched report arrays: locations=%s timestamps=%s (dropping unmatched entries)",
@@ -1690,6 +2056,8 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
         # Defaults for diagnostic logging in except handlers
         public_key_random = b""
         time_offset = 0
+        ts: float | None = None
+        own_keys_tried = 0
         try:
             ts = _parse_epoch_seconds(time_ts, now_wall)
             if ts is None:
@@ -1730,13 +2098,42 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
                     raise ValueError(
                         "No identity key available for own-report decryption"
                     )
-                decrypted_location_raw = await _offload_decrypt_aes(
-                    active_identity_key, encrypted_location
-                )
+                # Try every candidate in order, like the foreign path does. Only
+                # when all of them fail does the last InvalidTag reach the handler
+                # below, so a report still counts as one own auth failure.
+                own_keys = all_identity_keys or [active_identity_key]
+                last_error: InvalidTag | None = None
+                for own_index, own_key in enumerate(own_keys):
+                    own_keys_tried += 1
+                    try:
+                        decrypted_location_raw = await _offload_decrypt_aes(
+                            own_key, encrypted_location
+                        )
+                    except InvalidTag as err:
+                        last_error = err
+                        continue
+                    break
+                else:
+                    raise last_error or InvalidTag()
                 # Authentication passed: the cached identity key still matches the
                 # server's own reports. One success proves the key is healthy, so
                 # foreign-report failures must not trigger account-wide escalation.
                 _own_report_success = True
+                if own_key != active_identity_key:
+                    # A later candidate authenticated: promote it as the foreign
+                    # path does, so the remaining reports try it first and the
+                    # payload carries the key that actually decrypted.
+                    active_identity_key = own_key
+                    identity_key_bytes, identity_key_candidate_bytes = (
+                        _promote_identity_key(
+                            own_key, all_identity_keys, metadata_update, metadata
+                        )
+                    )
+                    _LOGGER.info(
+                        "Own report authenticated with alternate identity key "
+                        "candidate (index=%d)",
+                        own_index,
+                    )
             else:
                 # FIX #155: Foreign/crowdsourced reports use ECDH + AES-EAX
                 # with a different key derivation path than own reports.
@@ -1779,21 +2176,14 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
                     # a per-component key.
                     if candidate_key != active_identity_key:
                         active_identity_key = candidate_key
-                        identity_key_bytes = bytes(candidate_key)
-                        # Sync metadata_update and metadata so the
-                        # promoted key persists to cache/payload
-                        # instead of the original stale value.
-                        metadata_update["identity_key"] = identity_key_bytes
-                        metadata_update["identityKey"] = identity_key_bytes
-                        metadata["identity_key"] = identity_key_bytes
-                        metadata["identityKey"] = identity_key_bytes
-                        # Reorder candidates so the promoted key is
-                        # tried first for remaining reports.
-                        all_identity_keys.remove(candidate_key)
-                        all_identity_keys.insert(0, candidate_key)
-                        # Keep payload-facing list in sync so
-                        # persisted candidates reflect the promotion.
-                        identity_key_candidate_bytes = list(all_identity_keys)
+                        identity_key_bytes, identity_key_candidate_bytes = (
+                            _promote_identity_key(
+                                candidate_key,
+                                all_identity_keys,
+                                metadata_update,
+                                metadata,
+                            )
+                        )
                         _LOGGER.info(
                             "Foreign decryption succeeded with alternate "
                             "identity key candidate (index=%d)",
@@ -1918,11 +2308,12 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
             if public_key_random == b"":  # Own-report auth failure
                 _own_auth_failures += 1
             # Per-report detail diagnostics only: a single report failing to
-            # authenticate is not actionable on its own (a stale own report,
-            # an offline device, or a foreign/crowdsourced report keyed to
-            # another account all land here). The user-facing verdict and any
-            # reauth decision belong to the stateful, sibling-aware callers
-            # (coordinator poll verdict / FCM callback), so this stays DEBUG and
+            # authenticate is not actionable on its own (an own report that
+            # no longer decrypts for a cause the code does not determine, or a
+            # foreign/crowdsourced report keyed to another account, lands
+            # here). The user-facing verdict and any reauth decision belong to
+            # the stateful, sibling-aware callers (coordinator poll verdict /
+            # FCM callback), so this stays DEBUG and
             # carries no reauth advice.
             _LOGGER.debug(
                 "Decryption auth failed (InvalidTag) for %s report "
@@ -1933,6 +2324,35 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
                 len(active_identity_key) if active_identity_key else 0,
                 len(all_identity_keys),
             )
+            if public_key_random == b"" and _LOGGER.isEnabledFor(logging.DEBUG):
+                # Field numbers, not names: the .proto names of fields 29 and 33
+                # come from Spot and are unconfirmed. Fields 29 and 33 and the
+                # secrets container show structure only, never a byte; the one
+                # value taken from them is field 33 read as a time
+                # (f33_as_time). The line also carries the report time, the
+                # owner key version, field 14, the number of keys tried and the
+                # length of encryptedIdentityKey. Field 29 stays in
+                # _SECRET_PROTO_FIELDS of the decoder.
+                if own_report_structure is None:
+                    own_report_structure = _own_report_structure(device_registration)
+                f14, f29, f33, f33_as_time, container_shape = own_report_structure
+                _LOGGER.debug(
+                    "[OWN-REPORT-DIAG] Own report did not authenticate: "
+                    "report_time=%s owner_key_version=%s f14=%s keys_tried=%d "
+                    "f29=%s f33=%s f33_as_time=%s (meaning unconfirmed) "
+                    "secrets=%s encryptedIdentityKey_len=%d",
+                    datetime.datetime.fromtimestamp(ts, tz=datetime.UTC).isoformat()
+                    if ts is not None
+                    else None,
+                    raw_owner_key_version,
+                    f14,
+                    own_keys_tried,
+                    f29,
+                    f33,
+                    f33_as_time,
+                    container_shape,
+                    len(raw_encrypted_identity_key),
+                )
         except ValueError as ve:
             # Plain ValueError: bad lengths or data outside the foreign-report
             # taxonomy. Authentication failures are typed (InvalidTag above,
@@ -2163,9 +2583,9 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
         )
 
     # Diff-Review #1 / Codex (PR #1153): the device HAS its own encrypted reports
-    # and EVERY one failed authentication (no own-report success), so THIS
-    # device's server-side own reports predate the cached identity key (they were
-    # encrypted under a previous key) -- distinct from
+    # and EVERY one failed authentication (no own-report success): none of this
+    # device's own reports authenticated with the keys tried here; the cause is
+    # not measured -- distinct from
     # foreign/crowdsourced failures (which legitimately fail with other accounts'
     # keys and must NOT escalate). Raise the dedicated OwnReportIdentityMismatchError
     # so the escalation machinery (coordinator poll/locate handlers and the FCM push
@@ -2176,13 +2596,12 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
     # exact `is_real_location_record` predicate the callers use to clear the reauth
     # budget: a foreign report that merely decrypted to bytes but then failed
     # protobuf parsing / lat-lon validation (or a SEMANTIC network hit with no
-    # coordinate) is NOT a usable fix and must not suppress the escalation. A fresh
-    # secrets.json cannot fix stale own reports of an offline/re-paired device
-    # anyway, and the cache invalidation above still forces own-key re-derivation on
-    # the next poll; when a real network fix exists, suppressing the raise lets that
+    # coordinate) is NOT a usable fix and must not suppress the escalation. The
+    # cache invalidation above still forces own-key re-derivation on the next
+    # poll; when a real network fix exists, suppressing the raise lets that
     # good position flow through the normal return path below. (A sibling device
-    # decrypting in the same cycle is handled one layer up, in the sibling-gated
-    # coordinator/FCM callers.)
+    # decrypting, in the same cycle or at its latest automatic request, is handled
+    # one layer up, in the sibling-gated coordinator/FCM callers.)
     if (
         _own_encrypted_report_count > 0
         and _own_auth_failures >= _own_encrypted_report_count
@@ -2202,10 +2621,12 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
         )
         if not has_network_fix:
             raise OwnReportIdentityMismatchError(
-                "All own-report decryptions failed: the server-side own reports "
-                "predate the current identity key (they were encrypted under a "
-                "previous key, so the current key cannot read them). This clears "
-                "once the device uploads a fresh report."
+                "All own-report decryptions failed: none of this device's own "
+                "reports could be decrypted with the available identity key "
+                "candidates. The cause was not determined; enable debug logging "
+                "for this integration to see the [OWN-REPORT-DIAG] line for each "
+                "failed report. See the README, Troubleshooting: "
+                "'Own location reports fail to decrypt'."
             )
 
     if not wrapped:

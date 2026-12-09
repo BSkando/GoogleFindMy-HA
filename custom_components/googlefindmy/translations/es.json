@@ -5,6 +5,7 @@
     }
   },
   "config": {
+    "flow_title": "{email}",
     "step": {
       "user": {
         "title": "Autenticación de Google Find My Device",
@@ -46,15 +47,18 @@
       },
       "device_selection": {
         "title": "Ajustes de sondeo",
-        "description": "Los dispositivos descubiertos recientemente aparecen desactivados y se pueden activar en la configuración del dispositivo. Configura aquí los parámetros generales de sondeo:\n• Intervalo de sondeo de ubicación: con qué frecuencia iniciar un nuevo ciclo de sondeo (60–3600 segundos)\n• Retardo entre sondeos de dispositivos: intervalo entre las consultas de cada dispositivo dentro de un ciclo (1–60 segundos)\n\nFiltro Google Home: activado por defecto con las palabras clave nest/google/home/mini/hub/display/chromecast/speaker. Sustituye las coordenadas de la zona Home para detecciones de Google/Nest/Chromecast y atenúa informes repetidos de \"home\" durante 15 minutos. Ajusta aquí las palabras clave si tus dispositivos usan otros nombres.",
+        "description": "Los dispositivos descubiertos recientemente aparecen desactivados y se pueden activar en la configuración del dispositivo. Configura aquí los parámetros generales de sondeo:\n• Intervalo de sondeo predeterminado: se aplica a cada rastreador sin intervalo propio (5–1440 minutos)\n• Retardo entre sondeos de dispositivos: intervalo entre las consultas de cada dispositivo dentro de un ciclo (1–60 segundos)\n\nFiltro Google Home: activado por defecto con las palabras clave nest/google/home/mini/hub/display/chromecast/speaker. Sustituye las coordenadas de la zona Home para detecciones de Google/Nest/Chromecast y atenúa informes repetidos de \"home\" durante 15 minutos. Ajusta aquí las palabras clave si tus dispositivos usan otros nombres.",
         "data": {
-          "location_poll_interval": "Intervalo de sondeo de ubicación (s)",
+          "location_poll_interval": "Intervalo de sondeo predeterminado para rastreadores (min)",
           "device_poll_delay": "Retardo entre sondeos de dispositivos (s)",
           "google_home_filter_enabled": "Filtrar dispositivos Google Home",
           "google_home_filter_keywords": "Palabras clave del filtro (separadas por comas)",
           "enable_stats_entities": "Crear entidades de estadísticas",
           "map_view_token_expiration": "Activar caducidad del token de la vista de mapa",
           "map_view_enabled": "Activar la vista de mapa"
+        },
+        "data_description": {
+          "location_poll_interval": "Se aplica a cada rastreador sin intervalo propio; en la página del dispositivo puedes fijar un valor propio para cada rastreador con «Intervalo de sondeo de ubicación». El valor mínimo es 5 minutos: lejos de tu propio teléfono, una consulta más frecuente rara vez aporta algo nuevo, porque Google limita los informes de dispositivos de búsqueda de un rastreador a uno cada 5 o 10 minutos. Los informes de teléfonos de otras personas (la red de búsqueda) llegan casi solo como respuesta a una consulta; un intervalo largo los retrasa hasta la siguiente consulta. Ningún intervalo es más corto que el configurado; cada consulta puede retrasarse el tiempo que esta cuenta necesita para los rastreadores que vencen antes: hasta 65 s por rastreador para la respuesta de Google (unos 30 s si no hay ningún dispositivo de búsqueda cerca) más el retardo entre dispositivos. Una actualización de ubicación intermedia (push o localización manual) reinicia el intervalo. El botón «Localizar ahora» solo está desactivado mientras se ejecuta una consulta de ubicación para este rastreador, hasta 5 minutos después de que su última consulta llegara a Google y mientras el rastreador se considere ausente. Si la cuenta no puede atender a todos sus rastreadores, los intervalos se alargan; el atributo «Último intervalo automático» muestra el valor medido."
         }
       },
       "select_hub_for_visibility": {
@@ -100,6 +104,7 @@
       "already_configured": "Google Find My Device ya está configurado.",
       "credentials_updated": "Las credenciales guardadas de esta cuenta se reemplazaron por las encontradas.",
       "credentials_kept": "Se conservaron las credenciales guardadas. No se cambió nada.",
+      "bundle_older_than_imported": "Estos datos de inicio de sesión no son más recientes que los ya importados. No se cambió nada.",
       "cannot_connect": "No se pudo conectar con Google Find My Device.",
       "dependency_not_ready": "Las dependencias de Google Find My Device no están instaladas. Instala los requisitos e inténtalo de nuevo.",
       "invalid_discovery_info": "La carga de descubrimiento no es válida. Verifica las credenciales y vuelve a intentarlo.",
@@ -112,7 +117,10 @@
     },
     "progress": {
       "discovery_secrets_new": "Se detectó Auth/secrets.json para {email}",
-      "discovery_secrets_update": "Se detectaron nuevas credenciales para {email}"
+      "discovery_secrets_update": "Se detectaron nuevas credenciales para {email}",
+      "automatic_polling_notice_title": "Sondeo automático de ubicación activado para {device}",
+      "automatic_polling_notice_phone": "A través de la cuenta de Google vinculada, este teléfono solo se puede encontrar localizándolo de nuevo. Cada vez, el propio teléfono muestra un mensaje de que ha sido encontrado, tanto en los sondeos automáticos como con «Localizar ahora». Mientras el sondeo automático de ubicación esté activado, ese mensaje aparecerá por tanto con regularidad en el teléfono. Si no lo quieres, vuelve a desactivarlo; «Localizar ahora» sigue disponible.",
+      "automatic_polling_notice_tracker": "Los rastreadores sirven para encontrar objetos perdidos, no para seguir a personas en secreto. Google y Apple protegen contra ello con alertas de rastreadores desconocidos: si un rastreador se mueve durante un tiempo con otra persona sin su propietario, el teléfono de esa persona le avisa, y el rastreador puede reproducir un sonido. Para proteger contra el uso indebido, Google evalúa, entre otras cosas, cuándo consultas la ubicación de tus objetos. No se sabe si los sondeos automáticos frecuentes activan una alerta de este tipo; no se puede descartar, aunque el objeto no esté perdido. Consulta solo con la frecuencia que realmente necesites y localiza solo tus propios objetos. Puedes volver a desactivar el sondeo automático de ubicación en cualquier momento."
     }
   },
   "config_subentries": {
@@ -267,15 +275,16 @@
       },
       "settings": {
         "title": "Opciones",
-        "description": "Ajustar opciones de localización:\n• Intervalo de sondeo de ubicación: Con qué frecuencia sondear ubicaciones (60–3600 segundos)\n• Retraso de sondeo de dispositivos: Retraso entre sondeos de dispositivos (1–60 segundos)\n• Umbral de obsolescencia: Tras este tiempo sin actualizaciones, el estado del rastreador pasa a desconocido\n\nFiltro Google Home:\n• Activar para asociar detecciones de dispositivos Google Home con la zona Hogar\n• Las palabras clave admiten coincidencia parcial (separadas por comas)\n• Ejemplo: \"nest\" coincide con \"Kitchen Nest Mini\"",
+        "description": "Ajustar opciones de localización:\n• Intervalo de sondeo predeterminado: Se aplica a cada rastreador sin intervalo propio (5–1440 minutos)\n• Retraso de sondeo de dispositivos: Retraso entre sondeos de dispositivos (1–60 segundos)\n• Umbral de obsolescencia: Tras este tiempo sin actualizaciones, el estado del rastreador pasa a desconocido\n\nFiltro Google Home:\n• Activar para asociar detecciones de dispositivos Google Home con la zona Hogar\n• Las palabras clave admiten coincidencia parcial (separadas por comas)\n• Ejemplo: \"nest\" coincide con \"Kitchen Nest Mini\"",
         "data": {
-          "location_poll_interval": "Intervalo de sondeo de ubicación (s)",
+          "location_poll_interval": "Intervalo de sondeo predeterminado para rastreadores (min)",
           "device_poll_delay": "Retardo entre sondeos de dispositivos (s)",
           "stale_threshold": "Umbral de obsolescencia (s)",
           "show_location_age": "Mostrar atributo de antigüedad de la ubicación",
           "speed_gate_enabled": "Rechazar saltos de ubicación imposibles",
           "roundtrip_confirm_enabled": "Recuperar viajes de vuelta legítimos",
           "accuracy_gate_enabled": "Descartar una posición imprecisa que desplazaría a una mejor",
+          "outlier_hold_enabled": "Retener un informe impreciso aislado que haría salir de una zona",
           "google_home_filter_enabled": "Filtrar dispositivos Google Home",
           "google_home_filter_keywords": "Palabras clave del filtro (separadas por comas)",
           "enable_stats_entities": "Crear entidades de estadísticas",
@@ -291,11 +300,13 @@
           "speed_gate_enabled": "Cuando está activado (por defecto), una localización que requeriría una velocidad físicamente imposible (por ejemplo, un informe colaborativo que sitúa el rastreador a cientos de km de distancia en segundos) se rechaza en lugar de teletransportar el rastreador. Los informes de GPS propios siempre se aceptan. Desactívalo solo si se están descartando movimientos rápidos legítimos.",
           "roundtrip_confirm_enabled": "Cuando está activado (por defecto), una localización colaborativa que el control de velocidad rechazaría como teletransporte se acepta si vuelve a situarse cerca de la posición inmediatamente anterior a un salto largo aceptado antes, en un plazo de unos 15 minutos. Esto recupera un viaje de vuelta legítimo en lugar de dejar el rastreador varado en la posición lejana. Solo se aplica cuando el control de velocidad rechazaría la localización. Desactívalo si ves que el rastreador oscila entre dos lugares.",
           "accuracy_gate_enabled": "Cuando está activado (predeterminado), se descarta una posición entrante si queda claramente fuera del círculo de incertidumbre de la posición almacenada, es al menos cuatro veces menos precisa que ella, tiene al menos 200 m de imprecisión y esa posición almacenada es a la vez fiable y reciente. Nunca se descarta nada sin una alternativa mejor: una posición imprecisa siempre se acepta en un arranque en frío, o cuando la posición almacenada no es fiable o está obsoleta. Esto evita que un informe amplio de la red desplace el rastreador y que, dado que Home Assistant usa el radio de precisión como tolerancia de zona, lo indique erróneamente como en casa. Desactívalo solo si sospechas que esta comprobación es la causa de un problema. El sensor 'Posición imprecisa descartada' del dispositivo muestra la posición descartada hasta que se acepta una posición igual de reciente o más reciente, la posición descartada supera el umbral de obsolescencia o la integración se recarga (como al reiniciar Home Assistant); el resto del tiempo ese sensor muestra desconocido, lo cual es normal.",
+          "outlier_hold_enabled": "Cuando está activado (predeterminado), un informe aislado de la red se retiene en lugar de mostrarse si es más impreciso que 75 m, al menos cuatro veces menos preciso que la posición actual, no está más lejos que diez veces su propia imprecisión y sacaría el rastreador de la zona en la que se encuentra. El siguiente informe decide: si también está fuera de esa zona, se muestra y el informe retenido se descarta; si vuelve a estar en la zona, el informe retenido se descarta. Si no llega ningún informe en 30 minutos, se muestra el informe retenido y el sensor 'Estado de retención' del dispositivo lo marca como no confirmado hasta el siguiente informe. Los informes del propio dispositivo nunca se retienen, y la opción 'Descartar una posición imprecisa que desplazaría a una mejor' no se ve afectada. Si cambias cualquier ajuste, incluido desactivar esta opción, se descarta un informe retenido.",
           "delete_caches_on_remove": "Borra los tokens almacenados en caché y los metadatos de los dispositivos cuando se elimina esta entrada.",
           "map_view_token_expiration": "Si está activado, los tokens de la vista de mapa caducan tras 1 semana. Si está desactivado (por defecto), no caducan.",
           "map_view_enabled": "Activado por defecto. Si está desactivado, las solicitudes a la vista de mapa se rechazan como con un token inválido y se borran los enlaces de dispositivo. No renueva los enlaces existentes; si uno pudo filtrarse, usa 'Activar caducidad del token de la vista de mapa' (hasta dos semanas si ya estaba activada).",
           "contributor_mode": "Elige cómo contribuye tu dispositivo a la red de Google (Todas las zonas por defecto para aportes colaborativos o solo Zonas de alto tránsito).",
-          "secrets_extra_watch_paths": "Opcional. Rutas absolutas adicionales a archivos secrets.json que la integración debe vigilar para recogerlos automáticamente, una por línea. Déjalo vacío para vigilar solo las ubicaciones predeterminadas."
+          "secrets_extra_watch_paths": "Opcional. Rutas absolutas adicionales a archivos secrets.json que la integración debe vigilar para recogerlos automáticamente, una por línea. Déjalo vacío para vigilar solo las ubicaciones predeterminadas.",
+          "location_poll_interval": "Se aplica a cada rastreador sin intervalo propio; en la página del dispositivo puedes fijar un valor propio para cada rastreador con «Intervalo de sondeo de ubicación». El valor mínimo es 5 minutos: lejos de tu propio teléfono, una consulta más frecuente rara vez aporta algo nuevo, porque Google limita los informes de dispositivos de búsqueda de un rastreador a uno cada 5 o 10 minutos. Los informes de teléfonos de otras personas (la red de búsqueda) llegan casi solo como respuesta a una consulta; un intervalo largo los retrasa hasta la siguiente consulta. Ningún intervalo es más corto que el configurado; cada consulta puede retrasarse el tiempo que esta cuenta necesita para los rastreadores que vencen antes: hasta 65 s por rastreador para la respuesta de Google (unos 30 s si no hay ningún dispositivo de búsqueda cerca) más el retardo entre dispositivos. Una actualización de ubicación intermedia (push o localización manual) reinicia el intervalo. El botón «Localizar ahora» solo está desactivado mientras se ejecuta una consulta de ubicación para este rastreador, hasta 5 minutos después de que su última consulta llegara a Google y mientras el rastreador se considere ausente. Si la cuenta no puede atender a todos sus rastreadores, los intervalos se alargan; el atributo «Último intervalo automático» muestra el valor medido."
         }
       },
       "visibility": {
@@ -390,6 +401,10 @@
         "device_id": {
           "name": "Dispositivo",
           "description": "Selecciona un dispositivo de Google Find My (o pasa un ID canónico desde Herramientas para desarrolladores)."
+        },
+        "request_uuid": {
+          "name": "UUID de solicitud (obsoleto)",
+          "description": "Obsoleto y se ignora. Cada detención lleva un UUID de solicitud nuevo, como en el sitio web de Find Hub de Google."
         }
       }
     },
@@ -688,6 +703,12 @@
       "ble_battery": {
         "name": "Batería BLE"
       },
+      "phone_battery": {
+        "name": "Batería"
+      },
+      "phone_wifi_ssid": {
+        "name": "Red Wi-Fi"
+      },
       "plus_code": {
         "name": "Plus Code",
         "state_attributes": {
@@ -716,6 +737,14 @@
           "coarse_accuracy": {
             "name": "Precisión de la posición imprecisa (m)"
           }
+        }
+      },
+      "outlier_hold": {
+        "name": "Estado de retención",
+        "state": {
+          "none": "Ninguno",
+          "held": "Retenido",
+          "unconfirmed": "No confirmado"
         }
       },
       "last_seen": {
@@ -771,7 +800,8 @@
           "ok": "OK",
           "shared_key_invalid": "No válida (se requiere reautenticación)",
           "shared_key_missing": "Ausente (paquete incompleto)",
-          "tracker_key_outdated": "Clave del rastreador obsoleta"
+          "tracker_key_outdated": "Clave del rastreador obsoleta",
+          "owner_key_version_unavailable": "Versión de la clave de propietario no disponible"
         }
       },
       "stat_background_updates": {
@@ -794,6 +824,37 @@
       },
       "stat_fused_updates": {
         "name": "Actualizaciones de ubicación fusionadas"
+      }
+    },
+    "number": {
+      "location_poll_interval": {
+        "name": "Intervalo de sondeo de ubicación",
+        "state_attributes": {
+          "next_automatic_poll": {
+            "name": "Próximo sondeo automático"
+          },
+          "last_automatic_interval_s": {
+            "name": "Último intervalo automático"
+          }
+        }
+      }
+    },
+    "switch": {
+      "automatic_location_polling": {
+        "name": "Sondeo automático de ubicación"
+      }
+    },
+    "event": {
+      "ring": {
+        "name": "Sonido",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring_start_confirmed": "Inicio del sonido confirmado",
+              "stop_reached_tracker": "Detención recibida por el rastreador"
+            }
+          }
+        }
       }
     }
   },
@@ -851,6 +912,26 @@
     "tracker_attributes_frozen_no_automations": {
       "title": "Los atributos del rastreador conservan ahora el valor de la última observación",
       "description": "Los rastreadores de dispositivo de **{entry_title}** ya no actualizan los atributos `location_age` y `location_status` entre dos observaciones: conservan el valor de la última observación y solo cambian con la siguiente (por ejemplo, una ubicación nueva, el paso a «Desactualizada» o un cambio de disponibilidad). El rastreador principal conserva del mismo modo los atributos `coarse_*`, y el rastreador «Última ubicación» ya no los tiene. Así, un rastreador sin una ubicación nueva ya no parece más actual que otro, por ejemplo para una persona.\n\nPara los valores actuales, usa estas entidades:\n{replacement_sensors}\n\nEstos atributos se eliminarán, como muy tarde con la primera versión de la integración a partir de Home Assistant {breaks_version}."
+    },
+    "owner_key_version_login_required": {
+      "title": "Un rastreador necesita una clave de propietario más reciente",
+      "description": "Un rastreador necesita la versión {required_version} de la clave de propietario, pero Google entrega la versión {current_version} y el paquete de secretos no tiene una clave utilizable para esta versión. Versiones en el paquete: {bundle_versions}.\n\nVuelve a ejecutar la herramienta de inicio de sesión (asistente de inicio de sesión de Docker o `main.py`) e importa el nuevo `secrets.json`. Si la herramienta todavía conserva un `secrets.json` de un inicio de sesión anterior, elimina primero ese archivo o inicia la herramienta con `--reauth` (asistente de inicio de sesión de Docker: `GFMY_ARGS=--reauth`); de lo contrario, reutiliza el archivo y no vuelve a leer el almacén de claves. Los demás rastreadores no se ven afectados."
+    },
+    "owner_key_version_not_in_vault": {
+      "title": "Falta la versión de la clave de propietario en el almacén de la cuenta",
+      "description": "Un rastreador necesita la versión {required_version} de la clave de propietario, pero Google entrega la versión {current_version} y el almacén de claves de esta cuenta de Google no contenía esta versión cuando la herramienta de inicio de sesión lo leyó por última vez. Versiones en el paquete: {bundle_versions}.\n\nGoogle puede añadir esta versión al almacén más adelante; solo un inicio de sesión posterior podrá obtenerla. Para intentarlo de nuevo, ejecuta la herramienta de inicio de sesión (asistente de inicio de sesión de Docker o `main.py`) e importa el nuevo `secrets.json`. Si la herramienta todavía conserva un `secrets.json` de un inicio de sesión anterior, elimina primero ese archivo o inicia la herramienta con `--reauth` (asistente de inicio de sesión de Docker: `GFMY_ARGS=--reauth`); de lo contrario, reutiliza el archivo y no vuelve a leer el almacén de claves. Hasta entonces, las ubicaciones del rastreador seguirán sin estar disponibles, salvo que Google empiece a entregar la versión {required_version}. Este aviso desaparece en cuanto el rastreador pueda volver a descifrarse. Los demás rastreadores no se ven afectados."
+    },
+    "automatic_polling_default_off": {
+      "title": "El sondeo automático de ubicación ahora está desactivado para los rastreadores que no has activado",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "El sondeo automático de ubicación ahora está desactivado",
+            "description": "Desde esta actualización, la integración solo consulta un rastreador automáticamente si activas su interruptor *Sondeo automático de ubicación*. Rastreadores de esta cuenta que ya no se consultan automáticamente: {count}. Este aviso no significa que una ubicación esté desactualizada ni que un rastreador esté averiado; la localización manual sigue funcionando. Para volver a consultar un rastreador, abre su página de dispositivo y activa el interruptor. Selecciona **Entendido** para cerrar este aviso.",
+            "submit": "Entendido"
+          }
+        }
+      }
     }
   },
   "exceptions": {
@@ -882,19 +963,10 @@
       "message": "No se pudo completar Stop Sound para {device_id}. La entrada del registro de este intento indica el motivo; suele ser una sesión caducada, un token ausente, un error del servidor o de red, o un límite de peticiones."
     },
     "stop_sound_suppressed": {
-      "message": "No se envió Stop Sound para {device_id}. Home Assistant no puede acceder al dispositivo en este momento; inténtalo de nuevo en un momento."
+      "message": "No se envió Stop Sound para {device_id}. Home Assistant no puede acceder al dispositivo en este momento, o la integración se está deteniendo o Home Assistant se está apagando; inténtalo de nuevo en un momento."
     },
-    "stop_sound_uncorrelated": {
-      "message": "Stop Sound para {device_id} se envió, pero no se pudo asociar al timbre en curso: se inició desde otro lugar, o la clave que tiene esta instancia es demasiado antigua para garantizarla. Puede que Google no consiga asociar la detención al timbre, así que el dispositivo podría seguir sonando. Pulsa el botón del rastreador o espera a que el timbre termine."
-    },
-    "stop_sound_no_cancel_key": {
-      "message": "Stop Sound para {device_id} se envió, pero esta instancia no tiene ninguna clave de un timbre en este dispositivo. Probablemente el timbre se inició desde otro lugar, por ejemplo en la app Find Hub, así que puede que Google no consiga asociar la detención y el dispositivo siga sonando. Detenlo donde se inició, pulsa el botón del rastreador o espera a que el timbre termine."
-    },
-    "stop_sound_cancel_key_aged": {
-      "message": "Stop Sound para {device_id} se envió con la clave del último timbre que inició esta instancia, pero esa clave tiene más de 30 minutos y no puede garantizar el timbre actual, así que el dispositivo podría seguir sonando. Pulsa el botón del rastreador o espera a que el timbre termine."
-    },
-    "stop_sound_cancel_key_foreign": {
-      "message": "Stop Sound para {device_id} se envió con el request UUID indicado, pero no pertenece a ningún timbre iniciado por esta instancia, así que nada garantiza que la detención corresponda al timbre en curso y el dispositivo podría seguir sonando. Deja vacío el request UUID para usar la clave propia de esta instancia, pulsa el botón del rastreador o espera a que el timbre termine."
+    "stop_sound_unknown_outcome": {
+      "message": "La acción Detener sonido para {device_id} terminó con un resultado interno inesperado. Consulta el registro de Home Assistant para ver los detalles."
     },
     "missing_token_cache": {
       "message": "Falta la caché de tokens. Proporciona la TokenCache específica de la entrada (por ejemplo, entry.runtime_data.token_cache)."
@@ -939,10 +1011,10 @@
       "message": "La solicitud de localización del dispositivo {device_id} superó el tiempo de espera."
     },
     "locate_not_accepted": {
-      "message": "No se aceptó la solicitud de localización de ningún dispositivo en este ciclo ({not_accepted} no aceptadas, {rejected} rechazadas)."
+      "message": "No se aceptó la última solicitud de localización de ningún dispositivo ({not_accepted} no aceptadas, {rejected} rechazadas)."
     },
     "locate_all_rejected": {
-      "message": "El servidor rechazó la solicitud de localización de todos los dispositivos ({rejected}) en este ciclo."
+      "message": "El servidor rechazó la última solicitud de localización de todos los dispositivos ({rejected})."
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
@@ -958,6 +1030,9 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "poll_interval_not_whole_minutes": {
+      "message": "El intervalo de sondeo de ubicación debe ser un número entero de minutos; {value} no lo es."
     }
   },
   "system_health": {

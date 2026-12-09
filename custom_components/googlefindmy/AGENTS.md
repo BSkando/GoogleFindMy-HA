@@ -11,6 +11,7 @@ child directory overrides it.
 | Config flows, reconfigure hooks, service validation, and service permission checks | [`agents/config_flow/AGENTS.md`](agents/config_flow/AGENTS.md) (permissions: section *Service permission checks*) |
 | Runtime lifecycle patterns, platform forwarding, and subentry helpers (**entity lifecycle requirements live here**) | [`agents/runtime_patterns/AGENTS.md`](agents/runtime_patterns/AGENTS.md) |
 | Typing reminders, stub imports, and strict mypy expectations | [`agents/typing_guidance/AGENTS.md`](agents/typing_guidance/AGENTS.md) |
+| Per-tracker poll interval, its schedule, the floor and the stored anchors | [`agents/poll_schedule/AGENTS.md`](agents/poll_schedule/AGENTS.md) |
 
 ### FHNA frame slicing reminder
 
@@ -20,9 +21,28 @@ The frame byte does not carry the EID length. Per the [Find Hub Network Accessor
 
 "Does not apply" is decided by the lookup result, not by byte 7 alone: byte 7 of a raw-header payload is EID material and matches 0x40/0x41 once in 256 rotation windows. Probe both geometries and let the successful candidate define the geometry, including the position of the optional hashed-flags byte (`EidCandidate.offset + len(eid)`). Do not re-derive that position from the payload afterwards — the match already answered it, and re-deriving it guesses a second time. `EidCandidate.layout` is the discriminator for whether the position is known at all: `"framed"` and `"bare"` know it (for `"bare"` the answer is "there is no flags byte"), `"window"` does not, because a sliding-window offset is a find position rather than a parsed layout.
 
+### Hashed-flags byte of static counter-0 EIDs (DIY firmware)
+
+Stock GoogleFindMyTools firmware (`ESP32Firmware/main/main.c`, `ZephyrFirmware/app/src/main.c`, checked 2026-11-25) sends a fixed frame byte `0x41` and a fixed hashed-flags byte `0x00`. It never XORs that byte with the mask, so decoding it yields the mask itself: a battery level and a UWT bit that depend only on the key, not on the device.
+
+* When the window metadata of a match carries `MCU_STATIC_TIME_BASIS` in `timestamp_bases` and the raw (undecoded) flags byte is `0x00`, record the flags as `FlagsOrigin` `"absent"`: no battery level, no UWT bit. Reason: a value derived from the key is not an observation, and a sensor showing it presents fiction as data.
+* Check the set `timestamp_bases`, not the single `timestamp_basis`. Reason: the lock window built from the first counter-0 hit also lands on counter 0 and registers first, so for up to one rotation period the EID carries `timestamp_basis == "lock_tracking"` (pinned by `tests/test_eid_resolver_mcu_static.py::test_stock_zero_flags_byte_stays_unknown_while_lock_window_covers_counter_0`).
+* Apply the rule to static counter-0 matches only. Reason: a spec-conformant rotating tracker legitimately encrypts to `0x00` in one of 256 states; reading it as absent would change what Google and vendor trackers report (pinned by `tests/test_eid_resolver_mcu_static.py::test_non_mcu_tracker_zero_flags_byte_still_decodes_from_mask`).
+* The cost is accepted on purpose: for a static EID the mask is fixed too, so DIY firmware that implements hashed flags cannot report the one state whose encoded byte is `0x00` whenever its mask equals that state (about one key in 32). That state is not read as unknown: the resolver writes no new state, so the battery sensor keeps the last decoded level until that sighting is older than `BLE_BATTERY_RESTORE_MAX_AGE_S` (7 days), and the UWT binary sensor keeps its last value while the device stays present, but only until Home Assistant restarts or the integration unloads its last loaded config entry (a reload with one account does that): it restores nothing, so afterwards it shows unknown until a byte other than `0x00` arrives. A device that never sent another state gets neither sensor, because both are created with the first decoded state. Reason: a level observed earlier ages out like any held value, while a level decoded from `0x00` would be key material; turning the held value into unknown at once is a separate change to the freshness logic and is not part of this rule.
+* The frame byte `0x41` keeps counting as the device's own statement that UWT mode is on, as for every other tracker. Reason: it is what the device asserts, not a value derived from key material; document it, do not override it.
+* Every log line that prints a device's hashed flags writes `withheld` instead of the flags byte, the mask, the decoded byte and the battery level whenever the match is static, at any level (`FMDN_FLAGS_PROBE`, `FMDN_FLAGS_CONFLICT`, `FMDN_UWT_TRANSITION`, the DEBUG battery-change line, and the INFO line `BLE battery sensor created` in `sensor.py`). Route every new field of this kind through `_withhold_if_static`, which applies the same `timestamp_bases` check as above. Outside the resolver, read `BLEBatteryState.static_eid`, which the resolver sets from the same check. Reason: the frame type is clear text and the reserved bits are zero, so one capture of the advertisement already gives six of the eight mask bits; a static mask never changes, and log lines get pasted into public issues, so a line with any of these values would supply the two battery bits for good (pinned by `tests/test_eid_resolver_mcu_static.py::test_static_eid_keeps_flags_mask_out_of_info_log` and `tests/test_eid_resolver_mcu_static.py::test_battery_sensor_setup_line_follows_the_static_check`; rotating trackers keep their values, pinned by `tests/test_eid_resolver_mcu_static.py::test_rotating_tracker_flags_log_lines_unchanged`).
+* Keep the line at its level; do not demote it to DEBUG instead. Reason: a one-time probe must stay visible at INFO (`docs/BLE_BATTERY_SENSOR.md`, section 6.2), and only an INFO line resets the suppression counter of `FMDN_UWT_TRANSITION`, so a demoted line would log a resync on every sighting.
+* General form for any field: when a firmware is known to leave a field unfilled, record the field as absent instead of decoding it. Reason: decoding an unfilled field always produces a plausible-looking value, so the error is invisible downstream.
+
+For firmware authors: a real battery level reaches this integration only as `flags XOR mask`, where `mask` is the least significant (last) byte of the SHA-256 digest of `r` for the counter-0 EID. Counter 0 means the same counter as the EID itself, not the rotation slot of the current time; the static window computes its mask from timestamp 0 (pinned by `tests/test_eid_resolver_mcu_static.py::test_static_eid_flags_decode_with_counter_0_mask_long_after_pairing`). For a static EID the mask is static too, so the registration tool can print it next to the advertisement key and the firmware needs no cryptography. An unencrypted flags byte does not work here, because the decoder XORs every byte it reads with the mask. A firmware without battery data can instead omit the flags byte (frame `0x40`, 21 bytes of service data): the integration then records the flags as absent.
+
 ### SPOT/gRPC client reminder
 
 When reusing the shared grpclib transport (`SpotGrpcTransport`), keep SSL context creation lazy and ensure ALPN includes `h2`. The transport helper already sets the protocol list and should be closed on unload so new channels negotiate HTTP/2 cleanly. Its `Channel` subclass overrides grpclib's private `_create_connection` to add Happy Eyeballs; `tests/test_spot_grpc_happy_eyeballs.py` fails when the upstream method body changes, and a change belongs in both the subclass and that test's literal.
+
+### Unset protobuf fields reminder
+
+`proto3_defaults.py` defines "unset" for anchor dates, the owner-key version and key blobs (proto3 reads an unset int32 as 0 and an unset bytes field as `b""`). New or changed checks in producers (`decoder.py`, `decrypt_locations.py`) and in the location cache go through this module, not through a local `is not None` or `> 0` test. Older local `> 0` checks predate the module and treat these fields the same way: in `decoder.py` for the pair date, the creation date and the owner-key version of the candidate union, and `_is_version` in `SpotApi/GetEidInfoForE2eeDevices/get_owner_key.py` for the version Spot serves.
 
 ## Cross-reference index
 
@@ -73,7 +93,18 @@ Within `tests/`, **never** call `asyncio.run()` to drive coroutines. Home Assist
 test harness already provides a managed event loop via `pytest-asyncio`; starting a
 new loop inside a test causes fixture clashes and resource leaks. Mark coroutine tests
 with `@pytest.mark.asyncio` (or set `pytestmark = pytest.mark.asyncio` in the module)
-and `await` the coroutine directly.
+and `await` the coroutine directly. Conversely, no synchronous test may sit under such a
+marker; `tests/AGENTS.md` (Async tests) names the guard.
+
+### Watched bundles and discovery cards
+
+* A `secrets.json` bundle found on a watched path raises a discovery card. Each account keeps at most one unanswered discovery card: a newer bundle closes the account's unanswered card, and a card the user has answered (`dismiss_protected`) is never taken away, so it can stay open next to the new one.
+* Once a card is answered (credentials replaced, kept, or a new entry created), every other card of the account closes with one INFO line that carries the number, and `DiscoveryManager.rearm_account` lets the watcher offer a younger bundle on disk again as exactly one new card.
+* Confirming a card imports the newest bundle of the account on disk (same ordering as `discovery.scan_secrets_bundles`, except on an exact mtime tie with a copy of the card's content still on disk: then the confirmed content is kept). If that newer bundle fails its check, the confirmation ends with `cannot_connect` and the older content is not imported.
+* "Newer" is measured against files, not the clock where avoidable: a bundle is newer when it was written strictly after the newest on-disk copy of the card's content. Once that content has left the disk, the boundary is the modification time of the file the watcher read it from, carried in the payload as `discovery_bundle_mtime`, and a bundle written at or after it counts (only payloads without that field fall back to the moment the discovery step began). A swap moves the boundary to the swapped-in bundle.
+* `hass.data[DOMAIN]["answered_discovery_bundles"]` remembers, in memory only, which bundle each account was answered with and when, so a card the watcher raises for that same bundle within `ANSWERED_DISCOVERY_BUNDLE_GRACE` seconds of the answer is dropped. A later re-drop of the same bundle raises a card again; after a restart the record is empty.
+* Every import of a watched bundle (from a card: new entry, accepted overwrite, credential update; or from the setup preview of a found bundle) records the imported bundle state in `entry.data`: `discovery_imported_digest` (digest of the imported content) and `discovery_imported_mtime` (mtime of the newest on-disk copy of that content, else the payload's `discovery_bundle_mtime`, capped at the wall clock of the import). A later card with different content whose bundle time is not newer than the recorded time aborts with `bundle_older_than_imported` before it can close another card; that reason is in `discovery._TERMINAL_ABORT_REASONS`, so the watcher does not retry the bundle. A card with the imported content itself is still offered (after a restart it redeems the delete ticket), and a card without a bundle time is offered with an INFO line. A recorded time later than the clock (only a clock set back since the import produces one) decides nothing either. The record survives restarts; an entry created before the record existed, or from pasted secrets or manual tokens, has none and keeps the old behaviour. Diagnostics redact the digest (`TO_REDACT`) and keep the time. The delete-after-import hook still deletes, besides the copies of the imported content, only bundles older than every such copy (`min`); its INFO lines name the reason a bundle stays and leave the card to the recorded state. A tie with the recorded time counts as not newer, also when the time is the payload's fallback: a rewrite stamped in the same tick cannot be told from an older file, and keeping the imported credentials loses nothing.
+* The delete-after-import warning names the `entry_id` and tells the user to delete the file by hand.
 
 ### Nova API cache provider registration
 
@@ -317,9 +348,11 @@ pinned by `tests/test_cache_accuracy_gate.py::test_gate_stops_rejecting_once_the
 (unique_id suffix `_coarse_fix`); the main tracker holds its `coarse_*` attributes with the observation and takes a new coarse fix only with
 the next observation, and the `_last_location` tracker carries none. So every one of the three callers has to notify the listeners
 even when nothing was committed - and all three already
-do, from a place far enough from the rejection that a reader looking only at the branch will miss it. The poll cycle publishes
-`end_snapshot` from the `finally` of `_async_start_poll_cycle`; `async_locate_device` calls `async_set_updated_data(self.data)`
-from the `finally` that closes its whole body, roughly 350 lines below the `return {}`; and the push fan-out reaches
+do, from a place far enough from the rejection that a reader looking only at the branch will miss it. The poll cycle calls
+`async_update_listeners()` as the first statement of the `finally` that closes each tracker's turn (and publishes
+`end_snapshot` at the end of the cycle); `async_locate_device` calls `async_update_listeners()`
+from the outer `finally` that closes its whole body after the device lock is released, roughly 350 lines below the `return {}`
+(it does not use `async_set_updated_data`, which would move the refresh tick); and the push fan-out reaches
 `_notify_coordinator` because `_write_coordinator_payload` reports success whenever `update_device_cache` was callable, which it
 was, refusal or not. In Home Assistant `async_set_updated_data` ends in `async_update_listeners`; every branch of the
 tracker's `_handle_coordinator_update` ends in one `async_write_ha_state`, and the coarse-fix sensor writes on every update after
@@ -353,7 +386,7 @@ second time and move the published position towards the raw fix without a new lo
 same report: the normalised `last_seen`, the raw latitude and longitude, the accuracy if it is valid, whether that accuracy is only the fallback estimate and whether the
 report arrives as a trusted anchor (a semantic mapping writes the configured geometry, so an ordinary stampless report can match it), as an 8-byte digest. It
 is not `_tally_identity`, which keys on the timestamp alone and would merge two different reports of one second. The identity is
-formed at the entry of `_apply_weighted_location_fusion`, before any branch rewrites the coordinates, travels as the transient
+formed at the entry of `_fuse_and_gate` (the fusion body, which `_apply_weighted_location_fusion` calls before the outlier hold), before any branch rewrites the coordinates, travels as the transient
 marker `_fusion_report_id` (popped in `update_device_cache` before sanitize, stripped by prefix in the fallbacks) and is booked
 into a per-device ring of `_FUSED_REPORT_MEMORY` identities only AFTER the row is committed - for every committed row, fused or
 taken over as a clear jump, and only when it is not in the ring yet, so the repeats of one report cannot evict another report of
@@ -378,6 +411,34 @@ after a restart the first repeat of a report is fused once per device, then the 
 a trusted takeover, markers, purge, priming, shared devices) and `tests/test_device_tracker_tick_writes.py::test_redelivered_report_is_reported_not_changed`
 (the repeat is a `state_reported`, not a `state_changed`, through the real state machine).
 
+**Outlier hold.** A single crowd-sourced report that every gate of the fusion has accepted can still be held instead of published:
+`coordinator/cache.py::_outlier_hold_intercepts` holds it when `coordinator/helpers/geo.py::outlier_hold_criteria_met` is met
+(coarser than `OUTLIER_HOLD_MIN_ACCURACY_M`, much less accurate than the reliable, fresh predecessor, at most
+`OUTLIER_HOLD_MAX_DISTANCE_FACTOR` radii away) and the row the fusion would publish takes the tracker out of the zone the
+predecessor is in. That row, not the raw report, is judged: where the circles overlap, the weighting can keep a coarse report
+inside the zone, and holding it then would publish an exit at the timeout that the fusion never made. The raw report must
+also be out of the zone by its own radius, because the timeout publishes it: a narrower fused radius alone would hold a report
+that, released, still lies inside and is marked unconfirmed without any exit. The device's own reports, trusted rows and
+substituted radii are never held. The next report of the device resolves the hold after it
+has committed (`_settle_outlier_hold`): outside the zone as well confirms the departure, back inside discards the held report,
+again judged by the row that report publishes.
+Without a further report, `_release_due_outlier_holds` (first step of every tick in `polling.py`) publishes the held report as it arrived after
+`OUTLIER_HOLD_TIMEOUT_S`, unfused and marked unconfirmed, so the next overlapping report is not averaged with it. Shared devices
+that adopt such a row in `_propagate_location_to_shared_devices` take over the source's note through `_mirror_unconfirmed_note`
+(the timeout is counted once, on the source). The counters `outlier_holds`, `outlier_hold_confirms`, `outlier_hold_discards` and
+`outlier_hold_timeouts` add up within one run only: the counters are persisted, `_device_outlier_hold` is not. Lifecycle: the store
+starts empty in `GoogleFindMyCoordinator.__init__` and is never saved, so a restart or reload drops a held report without
+publishing it; `purge_device` and `prime_device_location_cache` drop the device's entry as well, and none of these drops counts as
+a discard. The option `outlier_hold_enabled` (default on) is read live by `_outlier_hold_enabled` and only stops new holds. A
+change in the settings step asks for a reload through `_schedule_claimed_reload`, so turning it off (or changing any other setting)
+drops a held report once the reload runs, and a reload another owner has already scheduled normally drops it as well. Where no
+reload runs at all (the core has no usable lever, scheduling it raises, the entry is in a state that is not reloaded, or a reload
+latch was left set), and where a scheduled reload still ends without reloading (`_schedule_claimed_reload` does not follow the
+reload it scheduled; Home Assistant's `async_unload` can raise `OperationNotAllowed` for the entry's state by the time it runs), a
+pending hold is resolved or released as usual. The
+functions allowed to name the store are pinned in `_HOLD_STORE_INVENTORY` of `tests/test_cache_outlier_hold.py`; a new one is
+added there with its reason.
+
 ### Authentication failure propagation
 
 When a location decrypt/FCM callback encounters `SpotApiEmptyResponseError`, store the exception on the callback context and
@@ -386,8 +447,10 @@ sessions flowing into Home Assistant's reauthentication UI instead of being swal
 
 Classify an auth rejection by the HTTP **status**, never by the exception type. `NovaAuthError` is raised for every
 non-retryable 4xx (`nova_request.py` raises it for 400, 404, 405, 409, 422 as well; `HTTP_RETRY_ELIGIBLE` holds no 4xx
-besides 408 and 429), so a type check reads "device not found" as "your sign-in expired". A 401 that survived the refresh
-sequence arrives flagged `is_permanent=True`, which leaves 403 as the only plain credential rejection a handler sees.
+besides 408 and 429), so a type check reads "device not found" as "your sign-in expired". A 401 that survived the full refresh
+sequence arrives flagged `is_permanent=True`. The phone path caps the resends (`max_auth_resends=PHONE_MAX_AUTH_RESENDS`)
+and its 401 arrives WITHOUT the flag, because the cap ended the attempt, not a refresh shown to fail; so a handler sees
+two plain credential rejections, 403 and the capped 401, and must read both by status, never by `is_permanent` alone.
 `nova_request.is_credential_rejection` is the shared predicate: permanent first, then 401/403, an unreadable status keeps
 the conservative verdict, everything else is a server-side rejection. `api._classify_nova_auth_error` is its sound-path
 adapter and must not re-derive the status test -- a second copy is how the handlers drifted apart in the first place.
@@ -458,19 +521,35 @@ three slots), `test_without_content_the_rejection_keeps_the_report_it_booked` (n
 rejection stays) and `test_only_the_provisional_rejection_gives_way_not_an_earlier_diagnosis`.
 The all-rejected case is handled after the loop, not in the branch: whether a rejection is per-device or
 account-wide is only knowable once every device has been tried, the same reasoning by which
-`_finalize_cycle_decrypt_state` defers the decrypt verdict. If `cycle_rejected_devices == len(devices)` every device
-was refused, which is account-wide on the rejections' own terms, and the cycle surfaces an `UpdateFailed`. Do NOT
+`_finalize_cycle_decrypt_state` defers the decrypt verdict. A wake-up asks only the trackers due then, often one, so
+"every device" is not the cycle: `_book_latest_poll_verdicts` books the latest answer of each asked tracker
+(`rejected`, `not_accepted`, `decrypted`; any other outcome removes the entry) and judges every tracker that may be
+asked automatically (the stored candidates still switched on and not ignored, plus the ones this cycle asked). If
+the cycle refused at least one tracker and every eligible tracker, not only the ones this cycle asked, was refused at
+its latest request, with none of them unaccepted, every device was refused, which is account-wide on the rejections' own terms, and the cycle surfaces an
+`UpdateFailed`. One refused tracker among healthy siblings that were not due stays a per-device skip
+(`tests/test_poll_account_verdict_across_wakeups.py`); a tracker that has not answered yet has no entry, so the
+verdict waits for it. A tracker switched off, even mid-cycle, leaves the judged set, so it can neither hide the
+verdict nor hold it up (`test_switched_off_mid_cycle_does_not_hide_the_cycle_verdict`). Both guards require the cycle
+itself to have refused one: when every tracker is switched off mid-cycle, nothing surfaces. The decrypt verdict reads
+the same booking: a sibling whose latest request decrypted refutes the device-local own-report failure as it did in
+the same cycle (`sibling_decrypted`), and nothing else. The price is latency, named rather than discovered: the
+booked answers have no age limit, so a genuine account-wide outage surfaces only once every eligible tracker has been
+asked again, up to one tracker interval later (at most `TRACKER_POLL_INTERVAL_MAX_S`), and a sibling's old
+`decrypted` keeps refuting a device-local own-report failure until that sibling is asked again. Manual locates book
+nothing. Do NOT
 replace that check with "the device list would have caught it one layer up": `async_get_basic_device_list` is a
 different RPC (`nbe_list_devices`) from the per-device location request, and it runs on its own clock:
-`DEVICE_LIST_POLL_INTERVAL` is a fixed 300s (`const.py`) while the location poll interval is configurable between 60
-and 3600s. Below 300s most cycles reuse the cached list without calling it at all; at the default of 300s it is
-refreshed in nearly every cycle. Either way the first reason stands on its own. That claim was written here once and
+`DEVICE_LIST_POLL_INTERVAL` is a fixed 300s (`const.py`), checked on the coordinator tick, while the location poll
+interval of each tracker is set between `TRACKER_POLL_INTERVAL_MIN_S` (300 s) and `TRACKER_POLL_INTERVAL_MAX_S`
+(86400 s), default `DEFAULT_LOCATION_POLL_INTERVAL` (7200 s). A cycle starts at the wake-up of a due tracker, not on
+the list's clock, so most cycles reuse the cached list. Either way the first reason stands on its own. That claim was written here once and
 was wrong.
-Read the check for exactly what it tests, and no more. It does NOT say that a cycle failing the equality had a sibling
+Read the check for exactly what it tests, and no more. It does NOT say that a cycle failing the guard had a sibling
 success. It is one of TWO post-loop guards, and the other one is what closed the gap this paragraph used to describe as
-open. `cycle_unaccepted_devices` counts the devices whose locate request was never accepted, and the sum guard
-(`unaccepted + rejected == len(devices)`, with at least one unaccepted) surfaces a cycle in which no device's request
-got through. The two are kept apart so the reported message names the condition: a deleted tracker is a configuration
+open. `cycle_unaccepted_devices` counts the devices whose locate request was never accepted, and the not-accepted guard
+(every tracker refused at its latest request, at least one of them unaccepted) surfaces the state in which no device's
+latest request got through. The two are kept apart so the reported message names the condition: a deleted tracker is a configuration
 change, a cycle in which no request was accepted is an outage.
 That difference is NOT flow position, and writing it that way would be measurably wrong. `location_request.py`
 re-raises the non-credential 4xx from the same `try` that produces the 5xx and the 429, all of them BEFORE the
@@ -570,12 +649,12 @@ state, but it deliberately does NOT clear the counter; the paragraph after next 
 WITH content clears the counter at its own site as well, so the end-of-cycle rule is the everyday source, not the only
 one. An empty result clears nothing at all any
 more AT THE DEVICE SITE: not the idle BLE tag, not the four pre-accept failures named above. Read that as the narrow
-statement it is. A cycle in which nothing was rejected AND at least one request was not refused clears the count itself, cycle-wide,
+statement it is. A cycle in which nothing was rejected AND at least one request was not refused clears the count itself, cycle-wide
+(an empty answer counts only for a tracker of the open round, because a cycle asks only the trackers due at its wake-up),
 so an idle tag can no longer wipe the rejection a sibling booked in the same pass. The price was measured and accepted with the change, and it is bounded:
 an auth error already on screen is now cleared by the next device-list refresh instead of by the next poll of any
-kind. `DEVICE_LIST_POLL_INTERVAL` is a fixed 300 seconds while the poll interval is an option between 60 and 3600
-seconds (default 300), so at the default both run on the same cadence and at the shortest setting the wait grows to at
-most five poll cycles.
+kind. `DEVICE_LIST_POLL_INTERVAL` is a fixed 300 seconds and no tracker is asked automatically more often than every
+`TRACKER_POLL_INTERVAL_MIN_S` (300 s), so the wait is at most one list interval, 300 s, whatever the poll intervals.
 Why the counter is NOT reset from the device-list refresh, written down because two earlier revisions did reset it
 there and each produced its own failure. Revision one cleared it unconditionally: the refresh runs inside the same
 `_async_update_data` and BEFORE the poll cycle is scheduled, so at the default cadence the count was zeroed
@@ -594,6 +673,12 @@ from the cycle immediately, so a sibling that would have answered with content w
 gave opposite verdicts depending on device order. Both are pinned:
 `test_two_rejecting_devices_count_as_one_failing_cycle` and
 `test_the_reauth_verdict_does_not_depend_on_device_order`.
+Since each wake-up asks only the trackers due at that moment, a cycle is often a single tracker, so the streak counts
+ROUNDS (`_extend_transient_auth_round`): a round ends when a tracker that was already rejected in it is rejected again,
+and a cycle whose rejected trackers are all new to the round only joins it. For one tracker, or for trackers asked in
+the same cycle, a round is a cycle. Without rounds, three trackers refused one after the other escalated an expired
+login after about 200 s instead of at the third request of one tracker, the per-device fault above in a new form.
+Pinned by `tests/test_coordinator_per_tracker_interval.py::test_staggered_rejections_escalate_after_three_rounds`.
 The reset therefore sits where the counting happens, and it asks for two things. A poll cycle zeroes the count and
 the stored cause when it booked NO rejection and at least one of its requests was not refused -- a location with
 content, or an empty result, which is the FCM wait returning without raising. The second half is not decoration: a
@@ -663,12 +748,15 @@ that keeps a rejection out of it.
 What is NOT fixed, stated so the rule is not mistaken for a solved problem: `nova_request.py` still raises a type named
 "auth" for all of them, so a new handler that reads the type repeats the defect, and this paragraph is the only thing
 standing in its way. Giving the non-credential case its own exception class is the open follow-up; it needs an
-exhaustiveness test over `NovaError.__subclasses__()` first. Measured over the AST: ten `try` blocks catch
+exhaustiveness test over `NovaError.__subclasses__()` first. Measured over the AST: eleven `try` blocks catch
 `NovaAuthError`. Eight carry a broad `except Exception` in the same block and would swallow a new class under a name that
 hides the status; the two sound-request handlers catch it in a tuple with no broad handler, so a new class would
-propagate uncaught there instead. Two opposite failure modes in one change. Narrowing a handler is a behaviour change that needs its own regression test, not a
+propagate uncaught there. The phone locate sender (`NovaApi/ExecuteAction/LocatePhone/phone_locate.py`) re-raises it
+ahead of a narrow `except NovaError`, which would map a new sibling class to the stage `phone_request_failed` and drop
+its status (pinned by `tests/test_phone_locate_flow.py::test_acceptance_contract_maps_each_failure_to_its_own_stage`):
+the first failure mode without a broad handler. Two opposite failure modes in one change. Narrowing a handler is a behaviour change that needs its own regression test, not a
 drive-by edit; do not assume a green suite proves the rest of the tree already follows this rule.
-Every count in the two paragraphs above (six call sites in four files, ten `try` blocks, eight of them with a broad
+Every count in the two paragraphs above (six call sites in four files, eleven `try` blocks, eight of them with a broad
 handler) is enforced by `tests/test_nova_request.py::TestTheDocumentedExtentStaysTrue`, which derives them from the AST
 rather than from grep, following the rule `tests/AGENTS.md` states for shared tuples. Prose that carries a number and
 calls itself "the only thing standing in its way" must not be the only copy of that number: change the extent and this
@@ -691,6 +779,114 @@ send site that skips the wrapper leaves its requests out of `poll_age_s`. Never 
 logs the value at once, so a stamp for an attempt that later stops in its push or token phase cannot be taken back.
 `test_dispatch_observer_fires_once_per_post` counts observer calls against POSTs, and
 `test_reader_sees_no_stamp_while_the_attempt_is_in_its_push_phase` pins the second rule.
+Inside Home Assistant, location requests leave through exactly two send sites, the poll cycle
+(`coordinator/polling.py`) and the manual locate (`coordinator/locate.py`); the synchronous `api.py` wrappers and the
+CLI serve callers outside Home Assistant and are not send sites of the integration.
+`test_location_requests_leave_only_through_two_send_sites` reads every integration module outside `api.py` with
+`ast` and pins the number of calls of `async_get_device_location` per module: one in `polling.py`, one in `locate.py`.
+A third call fails it, wherever it stands, and so does an alias of the method or a string that names it (`getattr`).
+Each site passes `counts=self._locate_request_counts` and its `kind` (`"auto"` for the poll cycle, `"manual"` for the manual
+locate) to `stamp_on_dispatch`, so the per-tracker request counters see every POST. An automatic send site checks
+`is_automatic_polling_enabled(dev_id)` at the device's turn, not only when the cycle is planned, and again after the
+pause between two devices, with no await between that check and the request; it skips a switched-off tracker without
+sending (pinned by `tests/test_coordinator_automatic_polling.py::test_switch_off_during_the_pause_skips_the_next_tracker`); the manual locate does NOT check the switch, because the switch stops only
+automatic requests. A new send site therefore needs the switch check (if it is automatic), both arguments, and an
+update of that test; one that skips them bypasses the switch or drops out of the counters.
+
+Read the effective state of the switch through `is_automatic_polling_enabled`, never the raw option lists
+`automatic_polling_enabled` and `automatic_polling_disabled`: a tracker without a stored choice is off, and an id in
+both lists is off. The candidate list of the poll cycle, the poll prediction and the diagnostics rows all go through
+that method. Setup code that runs before the coordinator exists reads it through `automatic_polling_enabled_ids` in
+`const.py`, which `tests/test_poll_interval_migration.py::test_enabled_ids_match_the_coordinator_switch` holds to the
+same answer as the method.
+
+### Phones without a canonical ID (phone actions 1, 4, 5)
+
+Google lists some phones without a canonical ID; the integration addresses them by their Android ID (row id
+`aphone-…`, `phone_identity.py`). For these phones the code sends only the phone actions 1 (ring), 4 (locate) and
+5 (stop ring), in the form seen on one phone (1 and 4 measured, 5 observed). Every other number, including 2, 6, 7, 13, 14 and 30, 31, 32, is
+never sent to a phone, not even as a probe; tests may build such payloads only offline against a replaced transport.
+Two checks hold this at run time, the builder (`LocatePhone/phone_action_request.py`, which accepts 1, 4 and 5) and,
+authoritative, the payload lock in `async_nova_request` (`LocatePhone/phone_payload_guard.py`, which reads the bytes and
+passes exactly one of the three in its fixed form). `tests/test_guard_phone_action_numbers.py` is a tripwire on names in
+code, not a third lock: it cannot read an action built as a number or as bytes (`fields_by_number`, `MergeFromString`),
+names these blind spots in its docstring and pins them by test, together with the lock refusing what they produce. Keep
+these rules:
+
+- The phone path lives in `api.py`: locate in `_async_get_phone_location`, ring and stop as branches of
+  `async_play_sound` and `async_stop_sound`. It is not a third send site in `polling.py` or `locate.py`; the poll cycle
+  and the manual locate still reach it only through `async_get_device_location`.
+- Before any of the three actions is built, `_async_prepare_phone_request` checks the target, the entry, the receiver
+  and the readiness gate of the entry's push channel (`async_ensure_phone_channel`, see `Auth/AGENTS.md`). A refusal
+  sends nothing: locate raises `LocationRequestNotAcceptedError` with its stage, ring and stop return `NOT_SENT`.
+- No retries for 408, 429, 5xx or network failures (`max_retries=0`), and a bounded 401 sequence
+  (`max_auth_resends=PHONE_MAX_AUTH_RESENDS`, which is 1): one token refresh, 6 s, one resend. A further 401 ends as a
+  transient `NovaAuthError` (not `is_permanent`). The transport does not wait longer than 9 s for a refresh that
+  another request runs, neither before the first send nor after a 401. A request refused with 401 never reached the
+  phone; the bound exists so that a phone never rings or reports its location minutes after the trigger, as the full
+  tracker sequence (up to about 9.5 min) would allow. Never pass the phone actions without both arguments. The sound
+  outcomes go through the same classification as the tracker ring.
+- Automatic locate requests to such a phone follow its own location poll interval; without one it uses the class
+  default `PHONE_DEFAULT_POLL_INTERVAL_S` (900 s, `const.py`) instead of the account interval, with the same floor as
+  every tracker (`TRACKER_POLL_INTERVAL_MIN_S`, 300 s, measured from the POST stamp in `_locate_requested_mono`). The
+  default is 900 s because
+  action 4 showed a notification on the phone in every measured request: from the owner's account and from an account
+  the phone is shared into (one phone, n = 3, 2026-11-18). A manual "Locate now" follows the same 300 s floor and writes the same stamp. The
+  schedule of the phone is kept across a restart or reload like that of every tracker.
+- Capabilities come from the row, never from optimism: `can_ring` (action 1) and `can_stop_ring` (action 5) from
+  `supportedActions`. `can_play_sound` and `can_stop_sound` return `False` for a phone row without them.
+- The stop is device-scoped: action 5 carries a fresh request UUID and no cancel key, and an accepted stop is
+  `CANCELLED`. The tracker stop (`stopSound`, action 32) now works the same way: every stop carries a fresh request
+  UUID generated by the coordinator, never the play UUID, and every accepted tracker stop is `CANCELLED`, because
+  Google matches a stop to the device, not to a request ID (`docs/PLAY_SOUND_ARCHITECTURE.md`,
+  IRR-CA-STOP-FRESH-REQUEST-UUID; `tests/test_stop_sound_fresh_request_uuid.py`). What differs for the phone: the
+  ring-start hold (IRR-CA-STOP-WAITS-FOR-RING-START) does not apply, and a phone row has no ring sessions and no
+  **Ring** event entity (`event.py` skips `is_phone_id` rows).
+- Each action handed to the transport writes one DEBUG line `Phone action=<n> trigger=<auto|manual> entry=<entry_id>` and counts in
+  `phone_action_<n>_<trigger>`. Logs carry the entry id, the row id, the action number or a stage, never the Android ID,
+  a token, a key or a payload.
+- Battery level (field 32.1) and Wi-Fi name (field 30.1) of the push that answers action 4 are read only in
+  `LocatePhone/phone_status.py`, through `PhoneRequestRegistry.read_status` (the same Android ID check as the
+  decryption). `locate_phone` hands them to the status sink (`set_phone_status_sink`, bound by the coordinator)
+  before it decrypts the location, so a push without a usable location still updates them. They live in the
+  coordinator's `_phone_status` store, read through `get_phone_status`; never put them into the location row (the
+  cache drops a row with an older fix) or into an attribute. A newer push replaces the whole status: no Wi-Fi name
+  means the phone is not on Wi-Fi. A battery level outside 0 to 100 is dropped; proto3 does not carry a level of 0.
+- The Wi-Fi name is personal data. It is the state of `GoogleFindMyPhoneWifiSensor` and nothing else: never logged,
+  never an attribute, not restored after a restart, redacted in diagnostics (`phone_wifi_ssid`, `wifi_ssid`, `ssid`).
+  The SIM record (field 31) is not read at all. Like any text sensor, its state goes to the recorder and the
+  logbook; Home Assistant has no per-entity switch against that. This is accepted (the Companion app records the same
+  name); users who do not want it in their history exclude the entity in `recorder:`. Say so in user-facing docs.
+
+- A second class of phone takes the phone path for a manual locate only: a row with a canonical ID whose
+  `supportedActions` offer action 4 and whose Android ID comes from the entry's own device list
+  (`owned_phone_target`). The API keeps the canonical ID to Android ID map in `_phone_targets` (filled only from a
+  list with a real account cache, never logged, read through `has_phone_target`) and routes on
+  `is_phone_id(device_id) or (device_id in self._phone_targets and nova_request.current_dispatch_kind() == "manual")`.
+  The label comes from the send site: `coordinator/locate.py` stamps `"manual"` ("Locate now" and every service call,
+  also from an automation the user built), `coordinator/polling.py` stamps `"auto"`. An automatic request and a
+  request without a label take the tracker path (a task created inside a `"manual"` block inherits that
+  label, because the label is a context variable), because action 4 showed a notification on the phone in every
+  measured request. Such a row
+  carries no `locate_route` mark, so the phone floor does not apply to it and it follows the account interval.
+  A new send site may stamp `"manual"` only when a person or an automation built by the user triggers it. The table
+  carries the targets of the phone action for the button, the services and the sensors.
+  Ring and stop of such a phone stay on the tracker path. The switch, the open-request lock and the rule that an
+  older fix never replaces a newer one apply unchanged. A list without action 4 puts the phone back on the tracker path for every request. Its battery
+  and Wi-Fi sensors are created through `coordinator.is_on_phone_route`, so they follow the table, not a stored fix;
+  they get values only from a manual request, and after a restart they come back only once the list offers action 4
+  again.
+- The answer to action 4 is matched by its request UUID before the canonical ID of the push is read
+  (`_deliver_phone_push` in `Auth/fcm_receiver_ha.py`), so a push with a canonical ID that answers an open phone
+  request reaches the phone registry; any other push takes the tracker path unchanged.
+- `PhoneRequestRegistry.read_status` parses the push synchronously on the event loop, unlike the tracker
+  decryption in the executor. This is deliberate: about 1.7 µs per parse (synthetic push of 208 bytes with a
+  canonical ID and fields 30, 32 and 36, 20 000 runs, upb backend, 2026-11-16), far below 1 ms. Measure again
+  before moving it.
+
+Regression tests: `tests/test_phone_ring_paths.py`, `tests/test_phone_locate_flow.py`,
+`tests/test_phone_action_builder.py`, `tests/test_phone_status_sensors.py`, `tests/test_phone_diagnostics_redaction.py`,
+`tests/test_phone_owned_canonic_route.py`.
 
 ### Map View reminders
 
@@ -717,4 +913,4 @@ privacy semantics remain aligned with Google's contribution settings.
 | --- | --- | --- |
 | `Status.CROWDSOURCED = 2` | `'crowdsourced'` | Location report from a finder contributing with network in **all areas** ("Contribution Settings: With network in all areas"). |
 | `Status.AGGREGATED = 3` | `'aggregated'` | Location report from a finder contributing with network in **high-traffic areas only** ("Contribution Settings: With network in high-traffic areas only"). |
-| `EncryptedReport.isOwnReport = true` or `Status.LAST_KNOWN = 1` | `'owner'` | Owner-sourced location report from the device itself. |
+| `is_own_report` after `WrappedLocation` (`NovaApi/ExecuteAction/LocateTracker/decrypted_location.py`) | `'owner'` | Owner-sourced location report from the device itself. The server flag `EncryptedReport.isOwnReport` alone is not trusted: the constructor clears it for a network report (non-empty `publicKeyRandom`) and for `Status.AGGREGATED`, which Google re-encrypts with the owner key and may still flag as own. `row_source_label` checks this flag first; a `Status.LAST_KNOWN` row without it falls through to `'semantic/unknown'`. |

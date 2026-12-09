@@ -11,7 +11,7 @@ name = "googlefindmy-ha"
 # script/stamp_version.py, so on those lines the hand-tag/stamp path is primary,
 # not a fallback. Canonical anchor:
 # custom_components/googlefindmy/AGENTS.md ("Version bump touches three files").
-version = "1.9.0"
+version = "1.15.46"
 description = "Home Assistant integration for Google's Find My Device network."
 readme = "README.md"
 license = "MIT"
@@ -275,6 +275,8 @@ ignore = ["E501"]
 "tests/helpers/homeassistant.py" = ["PLR0911"]
 "tests/helpers/homeassistant_stub.py" = ["UP047"]
 "custom_components/googlefindmy/button.py" = ["PLR0912", "PLR0915", "PLC0415"]
+"custom_components/googlefindmy/tracker_config_entities.py" = ["PLR0913", "PLR0915"]
+"custom_components/googlefindmy/event.py" = ["PLR0915"]
 "custom_components/googlefindmy/Auth/token_refresh.py" = ["PLC0415"]
 "custom_components/googlefindmy/coordinator_cache.py" = ["PLR0911"]
 "custom_components/googlefindmy/coordinator_geo.py" = ["PLC0415"]
@@ -312,10 +314,18 @@ filterwarnings = [
     # which aiohttp has deprecated. This cannot be fixed in this project.
     # Remove when HA Core addresses this deprecation.
     "ignore:Inheritance class HomeAssistantApplication from web.Application is discouraged:DeprecationWarning:homeassistant.components.http",
-    # Upstream issue in trio: register_random receives a weakref-eligible object
-    # that may be GC'd immediately. Cannot be fixed in this project.
-    # Remove when trio addresses this (see trio issue tracker).
-    "ignore:It looks like `register_random` was passed an object:hypothesis.errors.HypothesisWarning:trio",
+    # Hypothesis warns about its own generator: deterministic_PRNG()
+    # creates its own Random(), keeps it in a thread-local and registers it,
+    # and register_random() then warns that the object may be collected
+    # (hypothesis/internal/entropy.py, deterministic_PRNG). It comes once per
+    # thread, so whichever test first runs a @given sees it; seen on Python
+    # 3.14. Still raised by hypothesis 6.170.29 (2026-12-06); remove when a
+    # release stops warning about its own generator.
+    "ignore:It looks like `register_random` was passed an object:hypothesis.errors.HypothesisWarning:hypothesis.internal.entropy",
+    # A synchronous test under an asyncio marker: pytest-asyncio only warns,
+    # and the warning went unread in a CI summary (PR #1515). An error instead;
+    # tests/test_guard_async_test_marker.py finds the same statically.
+    "error:The test <.*> is marked with '@pytest\\.mark\\.asyncio' but it is not an async function:pytest.PytestWarning",
 ]
 markers = [
     "hypothesis: Property-based tests using Hypothesis (can be run in isolation with -m hypothesis)",
@@ -370,7 +380,7 @@ source = [
     "custom_components/googlefindmy",
 ]
 omit = [
-    "custom_components/googlefindmy/ProtoDecoders/*",
+    "custom_components/googlefindmy/ProtoDecoders/*_pb2.py",
     # Only generated protobuf bindings are omitted. The FCM transport modules
     # (fcmpushclient.py, fcmregister.py) originate from sdb9696/firebase-messaging
     # (MIT) but are forked and maintained in-repo with integration-specific
@@ -535,6 +545,9 @@ max-statements = 100
 skip = ".git,*.lock,*.svg,*.png,*.jpg,*.ico,ProtoDecoders,firebase_messaging,*.pyi,translations,*.proto,*_pb2.py,package-lock.json,./custom_components/googlefindmy/vendor/leaflet,./tests/fixtures"
 ignore-words-list = "hass,nd,ot,aas,bund,trough,te,ded,checkin,alpha-numeric,re-declaring,pre-empt,pre-empted,pre-empting,pre-emptive,pre-emptively,pre-empts,titel,unparseable,addressings,re-use,re-uses,re-used,re-using,re-usable"
 check-filenames = true
+# Opt-in block for text no line comment can mark (a heredoc, a run of `echo`):
+# only the lines between the two markers are skipped, the rest of the tree is not.
+ignore-multiline-regex = "# codespell:ignore-begin\\b.*?# codespell:ignore-end\\b"
 
 [tool.bandit]
 # Exclude auto-generated protobuf files and test files

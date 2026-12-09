@@ -37,6 +37,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import os
 import socket
 import time
@@ -178,6 +179,7 @@ from .const import (
     DOMAIN,
     FEATURE_FMDN_FINDER_ENABLED,
     INTEGRATION_VERSION,
+    ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY,
     ISSUE_MULTIPLE_CONFIG_ENTRIES,
     ISSUE_RESTART_REQUIRED_KEY,
     LEGACY_SERVICE_IDENTIFIER,
@@ -185,6 +187,9 @@ from .const import (
     NON_DEVICE_SUBENTRY_KEYS,
     NON_DEVICE_SUBENTRY_TYPES,
     OPT_ALLOW_HISTORY_FALLBACK,
+    OPT_AUTOMATIC_POLLING_CHANGED_AT,
+    OPT_AUTOMATIC_POLLING_DISABLED,
+    OPT_AUTOMATIC_POLLING_ENABLED,
     OPT_CONTRIBUTOR_MODE,
     OPT_DELETE_CACHES_ON_REMOVE,
     OPT_DEVICE_POLL_DELAY,
@@ -193,9 +198,12 @@ from .const import (
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_MIN_POLL_INTERVAL,
     OPT_OPTIONS_SCHEMA_VERSION,
+    OPT_POLL_INTERVAL_EXACT,
+    OPT_TRACKER_POLL_INTERVALS,
     OPTION_KEYS,
     OPTIONAL_CREDENTIAL_KEYS,
     SECRETS_EXTRA_WATCH_PATHS,
+    SERVICE_DEVICE_IDENTIFIER_PREFIX,
     SERVICE_DEVICE_TRANSLATION_KEY,
     SERVICE_FEATURE_PLATFORMS,
     SERVICE_SUBENTRY_KEY,
@@ -205,14 +213,22 @@ from .const import (
     SUBENTRY_TYPE_SERVICE,
     SUBENTRY_TYPE_TRACKER,
     TRACKER_FEATURE_PLATFORMS,
+    TRACKER_POLL_INTERVAL_MAX_S,
+    TRACKER_POLL_INTERVAL_MIN_S,
     TRACKER_SUBENTRY_KEY,
     TRACKER_SUBENTRY_TRANSLATION_KEY,
     TRANSLATION_KEY_CACHE_PURGED,
     TRANSLATION_KEY_DUPLICATE_ACCOUNT,
     TRANSLATION_KEY_RESTART_REQUIRED,
     TRANSLATION_KEY_UNIQUE_ID_COLLISION,
+    automatic_polling_enabled_ids,
+    automatic_polling_notice_issue_id,
+    coerce_changed_at_map,
+    coerce_device_id_list,
     coerce_ignored_mapping,
+    coerce_tracker_poll_interval_mapping,
     frozen_attributes_issue_id,
+    is_owner_key_version_issue_for,
     map_token_hex_digest,
     map_token_secret_seed,
     service_device_identifier,
@@ -227,6 +243,8 @@ from .entry_self_write import (
     discard_self_write,
 )
 from .ha_typing import CloudDiscoveryRuntime, callback
+from .KeyBackup.vault_web_api import OWNER_KEY_VERSIONS_FIELD
+from .phone_identity import is_phone_id
 from .SpotApi.spot_grpc_transport import SPOT_GRPC_TRANSPORT
 
 # Shared FCM provider (HA-managed singleton)
@@ -319,6 +337,9 @@ def get_proto_decoders() -> Mapping[ProtoDecoderModuleName, ModuleType]:
 
 
 from .eid_resolver import GoogleFindMyEIDResolver  # noqa: E402
+from .SpotApi.GetEidInfoForE2eeDevices.get_owner_key import (  # noqa: E402
+    forget_owner_key_refresh_state,
+)
 
 
 def __getattr__(name: str) -> Any:
@@ -656,6 +677,7 @@ _LOGGABLE_BUNDLE_FIELDS: tuple[str, ...] = (
     "google_email",
     "oauth_token",
     "owner_key",
+    "owner_key_versions",
     "shared_key",
     "token",
     "username",
@@ -1163,6 +1185,9 @@ PLATFORMS: list[Platform] = [
     Platform.BUTTON,
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
+    Platform.SWITCH,
+    Platform.NUMBER,
+    Platform.EVENT,
 ]
 
 
@@ -3134,6 +3159,12 @@ class GoogleFindMyDomainData(TypedDict, total=False):
     # after that proof. See ``config_flow._StagedCleanupTicket`` and
     # ``config_flow.async_schedule_pending_container_cleanup``.
     pending_container_cleanup: list[_StagedCleanupTicket]
+    # In-memory only: per account stable key, the content digest of the bundle a
+    # discovery card was last answered with and the monotonic time of the
+    # answer. Lets the config flow drop a card the watcher raises for that same
+    # bundle shortly after the answer. See
+    # ``config_flow.ConfigFlow._async_remember_answered_bundle``.
+    answered_discovery_bundles: dict[str, tuple[str, float]]
 
 
 # Typed hass.data key for the global domain bucket (HA 2024.6+ HassKey).
@@ -4384,6 +4415,66 @@ class EntityRecoveryManager:
             ),
         )
 
+    def register_switch_platform(
+        self,
+        *,
+        expected_unique_ids: Callable[[], set[str]],
+        entity_factory: Callable[[set[str]], Sequence[Entity]],
+        add_entities: AddEntitiesCallback,
+        update_before_add: bool = True,
+    ) -> None:
+        """Register recovery handlers for the switch platform."""
+
+        self._register_platform(
+            Platform.SWITCH,
+            _RecoveryRegistration(
+                expected_unique_ids=expected_unique_ids,
+                entity_factory=entity_factory,
+                add_entities=add_entities,
+                update_before_add=update_before_add,
+            ),
+        )
+
+    def register_number_platform(
+        self,
+        *,
+        expected_unique_ids: Callable[[], set[str]],
+        entity_factory: Callable[[set[str]], Sequence[Entity]],
+        add_entities: AddEntitiesCallback,
+        update_before_add: bool = True,
+    ) -> None:
+        """Register recovery handlers for the number platform."""
+
+        self._register_platform(
+            Platform.NUMBER,
+            _RecoveryRegistration(
+                expected_unique_ids=expected_unique_ids,
+                entity_factory=entity_factory,
+                add_entities=add_entities,
+                update_before_add=update_before_add,
+            ),
+        )
+
+    def register_event_platform(
+        self,
+        *,
+        expected_unique_ids: Callable[[], set[str]],
+        entity_factory: Callable[[set[str]], Sequence[Entity]],
+        add_entities: AddEntitiesCallback,
+        update_before_add: bool = True,
+    ) -> None:
+        """Register recovery handlers for the event platform."""
+
+        self._register_platform(
+            Platform.EVENT,
+            _RecoveryRegistration(
+                expected_unique_ids=expected_unique_ids,
+                entity_factory=entity_factory,
+                add_entities=add_entities,
+                update_before_add=update_before_add,
+            ),
+        )
+
     def register_sensor_platform(
         self,
         *,
@@ -5491,10 +5582,184 @@ def _normalize_visible_device_ids(
     return normalized, changed
 
 
+def _normalize_automatic_polling_options(
+    entry_id: str, options: dict[str, Any]
+) -> bool:
+    """Strip entry namespaces from the automatic-polling switch options (#242).
+
+    Rewrites ``options`` in place (it is the caller's copy, never the stored
+    object) and returns whether anything changed. In the mapping of change
+    times, two keys that collapse to the same id keep the later stamp.
+    """
+    changed = False
+    if OPT_AUTOMATIC_POLLING_DISABLED in options:
+        raw_list = options[OPT_AUTOMATIC_POLLING_DISABLED]
+        stripped = [
+            _strip_entry_namespace(entry_id, candidate)
+            for candidate in coerce_device_id_list(raw_list)
+        ]
+        normalized_list = coerce_device_id_list(stripped)
+        if normalized_list != raw_list:
+            options[OPT_AUTOMATIC_POLLING_DISABLED] = normalized_list
+            changed = True
+    raw_enabled = options.get(OPT_AUTOMATIC_POLLING_ENABLED)
+    if raw_enabled is not None:
+        disabled_ids = set(
+            coerce_device_id_list(options.get(OPT_AUTOMATIC_POLLING_DISABLED))
+        )
+        stripped_enabled = [
+            _strip_entry_namespace(entry_id, candidate)
+            for candidate in coerce_device_id_list(raw_enabled)
+        ]
+        # An id in both lists is off; keep it only in the off list.
+        normalized_enabled = [
+            device_id
+            for device_id in coerce_device_id_list(stripped_enabled)
+            if device_id not in disabled_ids
+        ]
+        if normalized_enabled != raw_enabled:
+            options[OPT_AUTOMATIC_POLLING_ENABLED] = normalized_enabled
+            changed = True
+    if OPT_AUTOMATIC_POLLING_CHANGED_AT in options:
+        raw_map = options[OPT_AUTOMATIC_POLLING_CHANGED_AT]
+        normalized_map: dict[str, str] = {}
+        for raw_id, stamp in coerce_changed_at_map(raw_map).items():
+            canonical = _strip_entry_namespace(entry_id, raw_id)
+            previous = normalized_map.get(canonical)
+            # ISO-8601 UTC stamps of one fixed form order as strings.
+            if previous is None or stamp > previous:
+                normalized_map[canonical] = stamp
+        if normalized_map != raw_map:
+            options[OPT_AUTOMATIC_POLLING_CHANGED_AT] = normalized_map
+            changed = True
+    return changed
+
+
+def _automatic_polling_notice_count(
+    hass: HomeAssistant, entry: ConfigEntry, options: dict[str, Any]
+) -> int:
+    """Count the trackers of ``entry`` that are off only for lack of a choice.
+
+    A tracker counts when its device is enabled, has an enabled
+    ``device_tracker`` entity of this integration, and none of its ids is
+    ignored or carries a stored choice. The service device falls out through
+    ``parse_device_identifier``. Any failure counts as 0: the notice is only
+    advisory, and a ``hass`` without registries must not stop the setup.
+    """
+    from .coordinator.helpers.registry import parse_device_identifier
+
+    try:
+        ignored_map, _ = coerce_ignored_mapping(options.get(OPT_IGNORED_DEVICES))
+        excluded = set(ignored_map)
+        excluded.update(
+            coerce_device_id_list(options.get(OPT_AUTOMATIC_POLLING_DISABLED))
+        )
+        excluded.update(
+            coerce_device_id_list(options.get(OPT_AUTOMATIC_POLLING_ENABLED))
+        )
+        dev_reg = dr.async_get(hass)
+        ent_reg = er.async_get(hass)
+        tracked_devices = {
+            ent.device_id
+            for ent in er.async_entries_for_config_entry(ent_reg, entry.entry_id)
+            if ent.platform == DOMAIN
+            and ent.domain == "device_tracker"
+            and ent.disabled_by is None
+            and ent.device_id
+        }
+        count = 0
+        for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
+            if device.disabled_by is not None or device.id not in tracked_devices:
+                continue
+            ids = {
+                device_id
+                for identifier in device.identifiers
+                if (
+                    device_id := parse_device_identifier(
+                        identifier,
+                        DOMAIN,
+                        entry.entry_id,
+                        SERVICE_DEVICE_IDENTIFIER_PREFIX,
+                        LEGACY_SERVICE_IDENTIFIER,
+                    )
+                )
+            }
+            if ids and not ids & excluded:
+                count += 1
+    except Exception as err:  # defensive: the notice is advisory
+        _LOGGER.warning(
+            "Counting trackers for the automatic-polling notice failed (%s); "
+            "no notice is shown",
+            type(err).__name__,
+        )
+        _LOGGER.debug("Counting failure detail: %s", err)
+        return 0
+    return count
+
+
+def _apply_automatic_polling_default_migration(
+    hass: HomeAssistant, entry: ConfigEntry, options: dict[str, Any]
+) -> int | None:
+    """Store the on list once per entry and return the notice count (#242).
+
+    An entry from before this default has no on list. A tracker that was
+    switched off and on again (a change time without an entry in the off list)
+    stays on; every other tracker without a choice is off from now on. Returns
+    None when the entry already has the on list, so this runs once per entry.
+    Rewrites ``options`` in place; it is the caller's copy.
+    """
+    if OPT_AUTOMATIC_POLLING_ENABLED in options:
+        return None
+    disabled = coerce_device_id_list(options.get(OPT_AUTOMATIC_POLLING_DISABLED))
+    changed_at = coerce_changed_at_map(options.get(OPT_AUTOMATIC_POLLING_CHANGED_AT))
+    kept_on = [device_id for device_id in changed_at if device_id not in disabled]
+    options[OPT_AUTOMATIC_POLLING_ENABLED] = coerce_device_id_list(kept_on)
+    return _automatic_polling_notice_count(hass, entry, options)
+
+
+def _async_create_automatic_polling_notice(
+    hass: HomeAssistant, entry: ConfigEntry, count: int
+) -> None:
+    """Raise the notice that trackers without a choice are no longer polled."""
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        automatic_polling_notice_issue_id(entry.entry_id),
+        is_fixable=True,
+        is_persistent=True,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key=ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY,
+        translation_placeholders={"count": str(count)},
+    )
+
+
+def _register_automatic_polling_notice_cleanup(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> None:
+    """Retire the automatic-polling notice when the user disables the entry.
+
+    Registered at every setup, so it is still in place after a reload. A plain
+    unload (reload, shutdown) keeps the notice.
+    """
+    issue_id = automatic_polling_notice_issue_id(entry.entry_id)
+
+    @callback
+    def _delete_notice_if_disabled() -> None:
+        # Home Assistant sets ``disabled_by`` before it unloads the entry.
+        if getattr(entry, "disabled_by", None) is not None:
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
+
+    entry.async_on_unload(_delete_notice_if_disabled)
+
+
 def _migrate_entry_identifier_namespaces(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> None:
-    """Strip entry namespaces from ignored/visible device identifiers."""
+    """Strip entry namespaces from ignored/visible device identifiers.
+
+    The same applies to the ids of the automatic-polling switch (#242), so a
+    tracker switched off under its legacy entry-scoped id stays off.
+    """
 
     options = dict(entry.options)
     current_raw = options.get(
@@ -5507,8 +5772,15 @@ def _migrate_entry_identifier_namespaces(
     if options_changed:
         options[OPT_IGNORED_DEVICES] = normalized_map
         options[OPT_OPTIONS_SCHEMA_VERSION] = 2
+    if _normalize_automatic_polling_options(entry.entry_id, options):
+        options_changed = True
+    notice_count = _apply_automatic_polling_default_migration(hass, entry, options)
+    if notice_count is not None:
+        options_changed = True
     if options_changed and options != entry.options:
         hass.config_entries.async_update_entry(entry, options=options)
+    if notice_count:
+        _async_create_automatic_polling_notice(hass, entry, notice_count)
 
     subentries = getattr(entry, "subentries", None)
     if not isinstance(subentries, Mapping):
@@ -5966,6 +6238,118 @@ async def _async_soft_migrate_data_to_options(
             _label_entry_for_log(entry),
         )
         hass.config_entries.async_update_entry(entry, options=new_options)
+
+
+# The account interval an entry without a stored (or with an unusable) value
+# had before ``DEFAULT_LOCATION_POLL_INTERVAL`` was raised: 300 s, the value of
+# that constant up to this change. Read only by the one-time conversion below,
+# for the phones it gives an own value; after the marker it is never read
+# again, so it is no second default. It must not be the current constant.
+_LEGACY_ACCOUNT_POLL_INTERVAL_S = 300
+# Floor of the automatic phone request before the per-tracker schedule (the
+# value of the former phone floor constant in ``const.py``). Read only by the
+# one-time conversion below.
+_LEGACY_PHONE_FLOOR_S = 900
+
+
+def _finite_poll_seconds(value: object) -> int | None:
+    """Return a stored poll interval as ``int``, or ``None`` if it is unusable.
+
+    ``bool``, strings and non-finite floats are unusable; a finite float is
+    truncated like ``int()`` would.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
+        return int(value)
+    return None
+
+
+def _phone_interval_after_conversion(account: int) -> int:
+    """Return the own interval a phone gets from the converted account value.
+
+    The smallest multiple of ``account`` that exceeds 900 s: a phone row was
+    asked at the first cycle at least 900 s after its last request, so with
+    cycles shorter than about 60 s its spacing was that multiple.
+    """
+    return (_LEGACY_PHONE_FLOOR_S // account + 1) * account
+
+
+def _poll_interval_after_conversion(stored: int) -> int:
+    """Return the spacing a stored account interval produced before the marker.
+
+    The poll timer ticks every 60 s and starts a cycle at the first tick after
+    the interval has elapsed, so a stored ``x`` meant ``60 * (x // 60 + 1)``
+    seconds between cycles; the result is kept within the allowed range.
+    """
+    return min(
+        TRACKER_POLL_INTERVAL_MAX_S,
+        max(TRACKER_POLL_INTERVAL_MIN_S, 60 * (stored // 60 + 1)),
+    )
+
+
+async def _async_soft_migrate_poll_interval(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> None:
+    """Convert the stored account interval once to the exact spacing; idempotent.
+
+    Until the marker ``OPT_POLL_INTERVAL_EXACT`` existed, a stored account
+    interval ``x`` produced cycles every ``60 * (x // 60 + 1)`` seconds (at
+    least 300 s from now on). Without the marker the stored value is replaced
+    by that spacing, so the update neither raises nor lowers the load of an
+    existing account; a missing or unusable value is left alone and the
+    account falls back to ``DEFAULT_LOCATION_POLL_INTERVAL``. Value and marker
+    are written in one ``async_update_entry``. With the marker nothing
+    happens, so a second setup cannot raise the value again: 360 before the
+    conversion and 360 after it cannot be told apart by value. A new entry
+    carries the marker from the config flow.
+
+    Same idiom as ``_async_soft_migrate_data_to_options``: it runs on every
+    setup instead of from ``async_migrate_entry``, so no version bump is
+    needed. The value is read options before data, like the setup reads it.
+    """
+    if OPT_POLL_INTERVAL_EXACT in entry.options:
+        return
+    new_options = dict(entry.options)
+    old = _finite_poll_seconds(_opt(entry, OPT_LOCATION_POLL_INTERVAL, None))
+    new: int | None = None
+    if old is not None:
+        new = _poll_interval_after_conversion(old)
+        new_options[OPT_LOCATION_POLL_INTERVAL] = new
+    new_options[OPT_POLL_INTERVAL_EXACT] = True
+
+    # Phones without a canonical ID now get a class default of 900 s instead
+    # of following the account. Every such phone whose automatic requests are
+    # on keeps its previous spacing as an own value, so the update does not ask
+    # it more often (for cycles up to about 60 s). The coordinator does not
+    # exist yet, so the switch state comes from ``automatic_polling_enabled_ids``,
+    # the rule of ``is_automatic_polling_enabled``: an id in both lists is off.
+    account = new
+    if account is None:
+        account = _poll_interval_after_conversion(_LEGACY_ACCOUNT_POLL_INTERVAL_S)
+    phones = [
+        dev for dev in automatic_polling_enabled_ids(entry.options) if is_phone_id(dev)
+    ]
+    own = coerce_tracker_poll_interval_mapping(
+        entry.options.get(OPT_TRACKER_POLL_INTERVALS)
+    )
+    added = 0
+    for dev in phones:
+        if dev not in own:
+            own[dev] = _phone_interval_after_conversion(account)
+            added += 1
+    if added:
+        new_options[OPT_TRACKER_POLL_INTERVALS] = own
+
+    _LOGGER.info(
+        "POLL_INTERVAL_MIGRATED old=%s new=%s phones=%d",
+        old,
+        new,
+        added,
+    )
+    hass.config_entries.async_update_entry(entry, options=new_options)
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -7301,9 +7685,45 @@ async def _ensure_post_migration_consistency(
 # executing the previously imported module. We surface that mismatch as a global,
 # non-fixable Repairs issue so the user knows a *Home Assistant restart* (not merely an
 # integration reload) is required to activate the installed version.
+#
+# HACS and the Home Assistant core ``marketplace`` component raise their own fixable
+# restart issue (with a restart button) for the integration they just updated. While
+# such an issue is active, this watchdog stays silent so the user does not see the same
+# notice twice; it remains the only notice for manual installations.
 # --------------------------------------------------------------------------------------
 _RESTART_CHECK_INITIAL_DELAY: float = 30.0
 _RESTART_CHECK_INTERVAL: timedelta = timedelta(hours=1)
+
+# Issue domains and issue-id prefix used by the providers that raise their own restart
+# issue: HACS (``custom_components/hacs/repositories/integration.py``) and Home
+# Assistant core (``homeassistant/components/marketplace/repositories/integration.py``).
+# Both create ``restart_required_<repository id>_<ref>`` with ``issue_domain`` set to
+# the updated integration's domain.
+_RESTART_ISSUE_PROVIDERS: frozenset[str] = frozenset({"hacs", "marketplace"})
+_RESTART_ISSUE_PROVIDER_PREFIX = "restart_required_"
+
+
+def _provider_restart_issue_pending(hass: HomeAssistant) -> bool:
+    """Return True if HACS or Marketplace holds an active restart issue for us.
+
+    A dismissed provider issue still counts: the user has acknowledged the restart
+    notice once, and a second issue for the same restart would duplicate it. Any
+    failure while reading the registry returns False, so the watchdog falls back to
+    raising its own issue.
+    """
+
+    try:
+        registry = ir.async_get(hass)
+        return any(
+            entry.domain in _RESTART_ISSUE_PROVIDERS
+            and entry.issue_domain == DOMAIN
+            and entry.active
+            and entry.issue_id.startswith(_RESTART_ISSUE_PROVIDER_PREFIX)
+            for entry in registry.issues.values()
+        )
+    except Exception as err:  # noqa: BLE001 - fall back to our own issue
+        _LOGGER.debug("Restart check: could not inspect provider issues: %s", err)
+        return False
 
 
 def _read_installed_version_sync() -> str | None:
@@ -7333,7 +7753,9 @@ async def _async_check_restart_required(hass: HomeAssistant) -> None:
     """Raise or clear the global "restart required" Repairs issue.
 
     The running module carries ``INTEGRATION_VERSION``; the on-disk manifest reflects what
-    HACS has installed. A mismatch means a restart is pending. On equality or any read
+    HACS has installed. A mismatch means a restart is pending. If HACS or the
+    Marketplace already show their own restart issue for this integration, our issue
+    is cleared instead of raised, so the user sees one notice. On equality or any read
     error the issue is cleared (self-healing, create/delete symmetric). This coroutine
     never raises into Home Assistant.
     """
@@ -7347,6 +7769,9 @@ async def _async_check_restart_required(hass: HomeAssistant) -> None:
             # is popped by _teardown_restart_required_check (Codex-P1 class:
             # tick firing after unload).
             if not _domain_data(hass).get("restart_check_registered"):
+                return
+            if _provider_restart_issue_pending(hass):
+                ir.async_delete_issue(hass, DOMAIN, ISSUE_RESTART_REQUIRED_KEY)
                 return
             issue_severity = getattr(ir, "IssueSeverity", None)
             if issue_severity is not None:
@@ -8818,7 +9243,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyConfigEntry) -> bool:
 
     # Soft-migrate mutable settings from data -> options and unique_ids
     _migrate_entry_identifier_namespaces(hass, entry)
+    _register_automatic_polling_notice_cleanup(hass, entry)
     await _async_soft_migrate_data_to_options(hass, entry)
+    await _async_soft_migrate_poll_interval(hass, entry)
     await _async_migrate_unique_ids(hass, entry)
     await _async_relink_button_devices(hass, entry)
     await _async_relink_subentry_entities(hass, entry)
@@ -9505,6 +9932,29 @@ async def _async_save_secrets_data(
                 "Failed to save bundle field %s (%s) for %s to persistent cache: %s",
                 field_name,
                 type(value).__name__,
+                log_label,
+                err,
+            )
+
+    # The loop above only sets the fields the bundle carries. A bundle with a
+    # shared_key but without owner-key versions was written by a login run whose
+    # vault fetch failed or by an older login tool; versions kept from an earlier
+    # import belong to an older shared_key and would only produce wrong
+    # diagnoses, so they go. A bundle without a shared_key leaves them alone:
+    # it says nothing about which shared_key they belong to.
+    if secrets_data.get("shared_key") and OWNER_KEY_VERSIONS_FIELD not in secrets_data:
+        try:
+            if await cache.async_get_cached_value(OWNER_KEY_VERSIONS_FIELD) is not None:
+                await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, None)
+                _LOGGER.debug(
+                    "Account %s: removed bundle field owner_key_versions; "
+                    "the imported bundle has a shared_key and no versions",
+                    log_label,
+                )
+        except (OSError, TypeError) as err:
+            _LOGGER.warning(
+                "Failed to remove bundle field owner_key_versions for %s "
+                "from persistent cache: %s",
                 log_label,
                 err,
             )
@@ -10573,7 +11023,20 @@ async def async_unload_entry(hass: HomeAssistant, entry: MyConfigEntry) -> bool:
     try:
         if parent_entry_id:
             return await _async_unload_subentry(hass, entry)
-        return await _async_unload_parent_entry(hass, entry)
+        unloaded = await _async_unload_parent_entry(hass, entry)
+        if unloaded:
+            # The owner-key refresh register (issue #246) is process-wide and
+            # keyed by the parent entry id; drop it so a reload starts without
+            # stale gaps. Its Repairs issues go with it: only the register tells
+            # a later success which issue to retire, so an issue kept past this
+            # point would outlive a healed gap until Home Assistant restarts. A
+            # gap that persists raises its issue again on the first failed
+            # decrypt after the reload. After the teardown, not before: a decrypt
+            # still running during the teardown would otherwise record the gap
+            # and raise the issue again behind the cleanup.
+            forget_owner_key_refresh_state(entry.entry_id)
+            _async_delete_owner_key_version_issues(hass, entry.entry_id, "unload")
+        return unloaded
     finally:
         # The claimed reload has arrived at its unload half; release the latch so a
         # change made after this point can schedule the next one. Deliberately in
@@ -10625,6 +11088,46 @@ async def _async_refresh_discovery_watch_paths(
             "Discovery watch-path refresh failed (exclude_entry_id=%s)",
             exclude_entry_id,
             exc_info=True,
+        )
+
+
+def _async_delete_owner_key_version_issues(
+    hass: HomeAssistant, entry_id: str, context: str
+) -> None:
+    """Delete every owner-key version Repairs issue of one entry (issue #246).
+
+    The issues carry entry and version in their id, so this walks the registry
+    for the entry's ones. Exact match only: another entry whose id starts with
+    this one keeps its issues. Best effort: a registry failure is logged by type.
+    """
+    try:
+        registry = ir.async_get(hass)
+        issues_attr = getattr(registry, "issues", None)
+        if not isinstance(issues_attr, Mapping):
+            issues_attr = getattr(registry, "_issues", None)
+        owner_key_issue_ids: list[str] = []
+        if isinstance(issues_attr, Mapping):
+            for key, payload in list(issues_attr.items()):
+                if isinstance(key, tuple) and len(key) == 2:
+                    domain, issue_id = str(key[0]), str(key[1])
+                else:
+                    issue_id = str(key)
+                    domain = (
+                        str(payload.get("domain", DOMAIN))
+                        if isinstance(payload, Mapping)
+                        else DOMAIN
+                    )
+                if domain == DOMAIN and is_owner_key_version_issue_for(
+                    issue_id, entry_id
+                ):
+                    owner_key_issue_ids.append(issue_id)
+        for issue_id in owner_key_issue_ids:
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
+    except Exception as err:  # noqa: BLE001 - best-effort cleanup
+        _LOGGER.debug(
+            "Deleting owner-key version issues during %s raised: %s",
+            context,
+            type(err).__name__,
         )
 
 
@@ -10801,6 +11304,17 @@ async def async_remove_entry(hass: HomeAssistant, entry: MyConfigEntry) -> None:
     # The held-attributes issue outlives unloads on purpose, so that a reload
     # keeps the user's "ignore". Only the removal of the entry retires it.
     ir.async_delete_issue(hass, DOMAIN, frozen_attributes_issue_id(entry.entry_id))
+
+    # The automatic-polling notice goes with the entry.
+    ir.async_delete_issue(
+        hass, DOMAIN, automatic_polling_notice_issue_id(entry.entry_id)
+    )
+
+    # Owner-key version issues (issue #246) carry entry and version in their id;
+    # no poll or push will run again to retire them.
+    _async_delete_owner_key_version_issues(hass, entry.entry_id, "removal")
+
+    forget_owner_key_refresh_state(entry.entry_id)
 
     try:
         owner_index = _ensure_device_owner_index(bucket)

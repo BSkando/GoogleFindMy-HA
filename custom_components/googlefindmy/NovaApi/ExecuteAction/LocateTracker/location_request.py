@@ -117,9 +117,12 @@ class LocationRequestNotAcceptedError(Exception):
     a flag set AT the line. That flag is ``request_accepted``; the outer handler
     reads it to decide whether the failure it caught fell before or after the
     accept point.
-    ``stage`` is a flow-position marker from the closed set
-    ``LOCATION_REQUEST_NOT_ACCEPTED_STAGES``; growing it into a cause taxonomy
-    would break the classifier discipline this layer is held to.
+    ``stage`` is a flow-position marker from one of two closed sets:
+    ``LOCATION_REQUEST_NOT_ACCEPTED_STAGES`` for the tracker path, and
+    ``PHONE_LOCATE_NOT_ACCEPTED_STAGES`` (``LocatePhone/phone_locate.py``) for
+    phones without a canonical ID, raised from that module and from ``api.py``.
+    Growing either into a cause taxonomy would break the classifier discipline
+    this layer is held to.
 
     Base class is ``Exception`` deliberately, mirroring
     ``OwnerKeyLookupTransientError``, and explicitly NOT:
@@ -136,15 +139,18 @@ class LocationRequestNotAcceptedError(Exception):
       blocks route into the account-wide reauth verdict, but the credentials are
       presumed valid here -- a request that was not accepted says nothing about
       them.
-    * NOT ``NovaError``/``NovaAuthError``: ten ``try`` blocks name
+    * NOT ``NovaError``/``NovaAuthError``: eleven ``try`` blocks name
       ``NovaAuthError`` in a handler (the count ``TestTheDocumentedExtentStaysTrue``
       derives from the AST, and it is that name it counts, not the base
       ``NovaError``, of which there are more). Eight carry a broad
       ``except Exception`` in the same block that would swallow the signal; the
-      two sound-REQUEST handlers catch a fixed tuple with no broad fallback,
-      where it would instead propagate uncaught. Two opposite failure modes in
-      one inheritance choice (AGENTS.md, the two-opposite-failure-modes
-      paragraph).
+      two sound-REQUEST handlers catch a fixed tuple with no broad fallback, so
+      there it would propagate uncaught; the phone locate sender
+      (``LocatePhone/phone_locate.py``) re-raises it ahead of a narrow
+      ``except NovaError``, which would turn a new sibling class into the stage
+      ``phone_request_failed`` without its status. Two opposite failure modes in
+      one inheritance choice
+      (AGENTS.md, the two-opposite-failure-modes paragraph).
     * NOT ``HomeAssistantError``: ``exceptions.py`` reserves that base for
       conditions that already ARE a finished user-facing message. Measured,
       ``coordinator/locate.py`` carries no ``except HomeAssistantError`` at all;
@@ -321,6 +327,46 @@ def unregister_fcm_receiver_provider() -> None:
     _fcm_receiver_state["getter"] = None
 
 
+def _push_generation(
+    fcm_receiver: FcmReceiverProtocol, entry_id: str | None
+) -> int | None:
+    """Return the receiver's push count for the entry channel; best effort.
+
+    ``None`` when the receiver does not offer it (test doubles, older
+    providers) or the lookup fails; the timeout then counts unconditionally.
+    """
+    try:
+        getter = getattr(fcm_receiver, "dead_token_push_generation", None)
+        if not callable(getter):
+            return None
+        value = getter(entry_id)
+    except Exception as err:
+        _LOGGER.debug("Silent-channel generation lookup failed: %s", type(err).__name__)
+        return None
+    return value if isinstance(value, int) else None
+
+
+def _note_accepted_without_push(
+    fcm_receiver: FcmReceiverProtocol,
+    entry_id: str | None,
+    push_generation: int | None = None,
+) -> None:
+    """Tell the receiver that an accepted request got no push; best effort.
+
+    The method is not part of ``FcmReceiverProtocol``: receivers without it
+    (test doubles, older providers) are skipped, and a failing detector never
+    changes the outcome of the locate. ``push_generation`` is the value of
+    ``_push_generation`` when the request started.
+    """
+    try:
+        note = getattr(fcm_receiver, "note_accepted_without_push", None)
+        if not callable(note):
+            return
+        note(entry_id, push_generation=push_generation)
+    except Exception as err:
+        _LOGGER.debug("Silent-channel detector signal failed: %s", type(err).__name__)
+
+
 def create_location_request(
     canonic_device_id: str,
     fcm_registration_id: str,
@@ -367,6 +413,14 @@ def create_location_request(
     action_request = create_action_request(
         canonic_device_id, fcm_registration_id, request_uuid=request_uuid
     )
+
+    # Since ~2026-12-01 Google only serves crowdsourced (FMDN network) reports
+    # to requesters whose requestMetadata.type is ANDROID_DEVICE, which is the
+    # shape the Find Hub web app uses. A SPOT_DEVICE requester gets only the
+    # tracker's own stale LAST_KNOWN report. scope.type stays SPOT_DEVICE: that
+    # identifies the tracker; requestMetadata.type identifies who is asking.
+    # See leonboe1/GoogleFindMyTools#127 and PR #128.
+    action_request.requestMetadata.type = device_update_pb2.DeviceType.ANDROID_DEVICE
 
     action_request.action.locateTracker.lastHighTrafficEnablingTime.seconds = int(
         last_mode_switch
@@ -568,8 +622,10 @@ def _make_location_callback(  # noqa: PLR0915, PLR0913
                 ) as err:
                     # A per-device decryption/key failure (DecryptionError incl. its
                     # StaleOwnerKeyError subclass, or InvalidTag) is NOT, on its own,
-                    # an account-wide crisis: a device powered off for days lands
-                    # here while sibling devices decrypt fine. Log those as warnings
+                    # an account-wide crisis: a device whose own reports no longer
+                    # decrypt (cause not measured; a phone powered off for days is
+                    # an unconfirmed example) lands here while sibling devices
+                    # decrypt fine. Log those as warnings
                     # -- the account-wide escalation is decided once per cycle by the
                     # coordinator's positive-proof-gated verdict
                     # (PollingOperations._resolve_cycle_decrypt_outcome), and its
@@ -710,9 +766,12 @@ async def get_location_data_for_device(  # noqa: PLR0912, PLR0913, PLR0915
 
     Returns:
         A list of dictionaries containing location data, or an empty list when the
-        server ACCEPTED the request and no usable record came back. That is the
-        healthy idle outcome of a BLE tag, but not only that: a failure after the
-        accept line returns empty too -- the unexpected-device mismatch, anything
+        server ACCEPTED the request and no usable record came back. That covers a
+        tag with nothing to report and an accepted request whose push never
+        arrived within ``LOCATION_REQUEST_TIMEOUT_S`` (the receiver counts the
+        latter per entry, see ``note_accepted_without_push``), but not only that:
+        a failure after the accept line returns empty too -- the unexpected-device
+        mismatch, anything
         the outer surfacing handler catches from there on, and every error the FCM
         callback absorbs on its own. What an empty list no longer means is "the
         request never got there"; that is what the exception below is for, and
@@ -761,6 +820,7 @@ async def get_location_data_for_device(  # noqa: PLR0912, PLR0913, PLR0915
     # a position in the file (``custom_components/googlefindmy/AGENTS.md``, the
     # paragraph beginning "Where the resolution belongs is measured").
     request_accepted = False
+    push_generation: int | None = None
     ctx = _CallbackContext()
     loop = asyncio.get_running_loop()
 
@@ -924,6 +984,7 @@ async def get_location_data_for_device(  # noqa: PLR0912, PLR0913, PLR0915
                 # attach. The stage marker IS the whole cause here.
                 raise LocationRequestNotAcceptedError(stage="no_fcm_token")
             registered = True
+            push_generation = _push_generation(fcm_receiver, entry_id)
             _LOGGER.debug(
                 "FCM registration ready for %s (length %d)", name, len(fcm_token)
             )
@@ -1039,17 +1100,23 @@ async def get_location_data_for_device(  # noqa: PLR0912, PLR0913, PLR0915
         try:
             await asyncio.wait_for(ctx.event.wait(), timeout=timeout)
         except TimeoutError:
-            # Expected when no reporter is in range to relay the BLE tag's
-            # location within the window; the RPC delivers data asynchronously
-            # via FCM. Returning an empty result is the healthy idle outcome,
-            # not a fault. DEBUG only: the coordinator reports a device that
-            # stays silent once at INFO (Home Assistant quality-scale rule
-            # log-when-unavailable), so this line must not duplicate it.
+            # The RPC delivers data asynchronously via FCM, and nothing arrived
+            # within the window. Not a fault of this request, and not always the
+            # idle tag it was once taken for: on a healthy push channel every
+            # accepted request was answered by a push in the measurement of
+            # 2026-11-14 (10 of 10, n = 1 account), even for a tracker with no
+            # location to report. A run of these on one entry points at a push
+            # token Google no longer delivers to; the receiver counts them and
+            # re-registers the token once (``note_accepted_without_push``).
+            # DEBUG only: the coordinator reports a device that stays silent once
+            # at INFO (Home Assistant quality-scale rule log-when-unavailable),
+            # so this line must not duplicate it.
             _LOGGER.debug(
                 "No location response received for %s (timeout: %ss)", name, timeout
             )
-            # Deliberately still an empty return: the server ACCEPTED this request,
-            # no reporter was in range within the window. This is the very outcome
+            _note_accepted_without_push(fcm_receiver, entry_id, push_generation)
+            # Deliberately still an empty return: the server ACCEPTED this request
+            # and nothing arrived within the window. This is the very outcome
             # LocationRequestNotAcceptedError exists to keep distinguishable from a
             # request that never got PAST THIS LINE -- raising here would re-merge
             # them. (Past this line, not "never arrived": a 429 and a 5xx did

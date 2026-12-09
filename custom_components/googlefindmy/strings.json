@@ -5,6 +5,7 @@
     }
   },
   "config": {
+    "flow_title": "{email}",
     "step": {
       "user": {
         "title": "Google Find My Device Authentication",
@@ -46,15 +47,18 @@
       },
       "device_selection": {
         "title": "Polling Settings",
-        "description": "Newly discovered devices appear disabled and can be enabled in device settings. Configure the general polling parameters:\n• Location poll interval: How often to start a new polling cycle (60–3600 seconds)\n• Device poll delay: Delay between individual device polls within a cycle (1–60 seconds)\n\nGoogle Home filter: Enabled by default with keywords nest/google/home/mini/hub/display/chromecast/speaker. Matches substitute Home zone coordinates for Google/Nest/Chromecast detections and debounce repeated \"home\" updates for 15 minutes. Adjust the keywords here if your devices use different names.",
+        "description": "Newly discovered devices appear disabled and can be enabled in device settings. Configure the general polling parameters:\n• Default location poll interval: Used by every tracker without its own interval (5–1440 minutes)\n• Device poll delay: Delay between individual device polls within a cycle (1–60 seconds)\n\nGoogle Home filter: Enabled by default with keywords nest/google/home/mini/hub/display/chromecast/speaker. Matches substitute Home zone coordinates for Google/Nest/Chromecast detections and debounce repeated \"home\" updates for 15 minutes. Adjust the keywords here if your devices use different names.",
         "data": {
-          "location_poll_interval": "Location poll interval (s)",
+          "location_poll_interval": "Default location poll interval for trackers (min)",
           "device_poll_delay": "Device poll delay (s)",
           "google_home_filter_enabled": "Filter Google Home devices",
           "google_home_filter_keywords": "Filter keywords (comma-separated)",
           "enable_stats_entities": "Create statistics entities",
           "map_view_token_expiration": "Enable map view token expiration",
           "map_view_enabled": "Enable map view"
+        },
+        "data_description": {
+          "location_poll_interval": "Used by every tracker without its own interval; each tracker can set its own value with \"Location poll interval\" on its device page. The lowest value is 5 minutes: away from your own phone, a request more often than that rarely brings anything new, because Google throttles finder reports for a tracker to one every 5 or 10 minutes. Reports from other people's phones (the finder network) arrive almost only as the answer to a request, so a long interval delays them until the next request. No interval is shorter than set; each request can be late by the time this account needs for the trackers due before it: up to 65 s per tracker for Google's answer (about 30 s when no finder is nearby) plus the device poll delay. A location update in between (push or manual locate) restarts the interval. The button \"Locate now\" is greyed out only while a location request for this tracker is running, for up to 5 minutes after the last request for this tracker reached Google, and while the tracker is considered absent. If the account cannot fit all its trackers, the intervals grow; the attribute \"Last automatic interval\" shows the measured value."
         }
       },
       "select_hub_for_visibility": {
@@ -100,6 +104,7 @@
       "already_configured": "Google Find My Device is already configured.",
       "credentials_updated": "The stored credentials for this account were replaced with the ones that were found.",
       "credentials_kept": "The stored credentials were kept. Nothing was changed.",
+      "bundle_older_than_imported": "This sign-in data is not newer than the data already imported. Nothing was changed.",
       "cannot_connect": "Failed to connect to Google Find My Device.",
       "dependency_not_ready": "Google Find My Device dependencies are not installed. Install the requirements and try again.",
       "invalid_discovery_info": "The discovery payload was invalid. Check the credentials and try again.",
@@ -112,7 +117,10 @@
     },
     "progress": {
       "discovery_secrets_new": "Auth/secrets.json detected for {email}",
-      "discovery_secrets_update": "New credentials detected for {email}"
+      "discovery_secrets_update": "New credentials detected for {email}",
+      "automatic_polling_notice_title": "Automatic location polling turned on for {device}",
+      "automatic_polling_notice_phone": "Through the linked Google account, this phone can only be found by locating it again. Each time, the phone itself shows a message that it has been found, for the automatic polls just as for \"Locate now\". While automatic location polling is on, this message will therefore appear on the phone regularly. If you do not want this, turn it off again; \"Locate now\" remains available.",
+      "automatic_polling_notice_tracker": "Trackers are meant to help you find lost items, not to follow people secretly. Google and Apple protect against this with unknown tracker alerts: if a tracker moves with another person for a while without its owner, that person's phone warns them, and the tracker can play a sound. To protect against misuse, Google evaluates, among other things, when you request the location of your items. Whether frequent automatic polls trigger such an alert is not known; it cannot be ruled out, even if the item is not lost. Only poll as often as you really need to, and only locate your own items. You can turn automatic location polling off again at any time."
     }
   },
   "config_subentries": {
@@ -267,15 +275,16 @@
       },
       "settings": {
         "title": "Options",
-        "description": "Adjust location settings:\n• Location poll interval: How often to poll for locations (60–3600 seconds)\n• Device poll delay: Delay between device polls (1–60 seconds)\n• Stale threshold: After this time without updates, tracker state becomes unknown\n\nGoogle Home Filter:\n• Enable to associate detections from Google Home devices with the Home zone\n• Keywords support partial matching (comma-separated)\n• Example: nest matches Kitchen Nest Mini",
+        "description": "Adjust location settings:\n• Default location poll interval: Used by every tracker without its own interval (5–1440 minutes)\n• Device poll delay: Delay between device polls (1–60 seconds)\n• Stale threshold: After this time without updates, tracker state becomes unknown\n\nGoogle Home Filter:\n• Enable to associate detections from Google Home devices with the Home zone\n• Keywords support partial matching (comma-separated)\n• Example: nest matches Kitchen Nest Mini",
         "data": {
-          "location_poll_interval": "Location poll interval (s)",
+          "location_poll_interval": "Default location poll interval for trackers (min)",
           "device_poll_delay": "Device poll delay (s)",
           "stale_threshold": "Stale threshold (s)",
           "show_location_age": "Show location age attribute",
           "speed_gate_enabled": "Reject impossible location jumps",
           "roundtrip_confirm_enabled": "Recover legitimate return trips",
           "accuracy_gate_enabled": "Discard a coarse fix that would displace a better one",
+          "outlier_hold_enabled": "Hold back a single coarse report that leaves a zone",
           "google_home_filter_enabled": "Filter Google Home devices",
           "google_home_filter_keywords": "Filter keywords (comma-separated)",
           "enable_stats_entities": "Create statistics entities",
@@ -291,11 +300,13 @@
           "speed_gate_enabled": "When enabled (default), a location fix that would require physically impossible speed (for example a crowd-sourced report placing the tracker hundreds of km away within seconds) is rejected instead of teleporting the tracker. Own GPS reports always pass. Disable only if legitimate fast movements are being dropped.",
           "roundtrip_confirm_enabled": "When enabled (default), a crowd fix that the speed gate would reject as a teleport is accepted instead if it lands back near the position from just before an earlier accepted long jump, within about 15 minutes. This recovers a legitimate return trip rather than leaving the tracker stranded at the far position. It only ever applies where the speed gate would otherwise reject. Disable if you see the tracker flapping between two places.",
           "accuracy_gate_enabled": "When enabled (default), an incoming location fix is discarded if it lies clearly outside the uncertainty circle of the cached position, is at least four times less accurate than it, at least 200 m coarse, and that cached position is both reliable and still fresh. Nothing is ever discarded without a better alternative: a coarse fix is always accepted on a cold start, or when the cached position is unreliable or stale. This stops a wide crowd-sourced report from moving the tracker and - because Home Assistant uses the accuracy radius as the zone tolerance - from falsely reporting it as home. Disable only if you suspect this gate itself is causing a problem. A discarded fix is shown by the device's 'Discarded coarse fix' sensor until a fix that is as new or newer is accepted, the discarded fix is older than the stale threshold, or the integration is reloaded (as on a Home Assistant restart); the rest of the time that sensor shows unknown, which is normal.",
+          "outlier_hold_enabled": "When enabled (default), a single crowd-sourced report is held back instead of shown when it is coarser than 75 m, at least four times less accurate than the current position, no farther away than ten times its own accuracy, and would take the tracker out of the zone it is in. The next report decides: if it is outside that zone as well, it is shown and the held report is dropped; if it is back in the zone, the held report is dropped. If no report arrives within 30 minutes, the held report is shown, and the device's 'Hold state' sensor marks it as unconfirmed until the next report. The device's own reports are never held, and the 'Discard a coarse fix that would displace a better one' option is not affected. Changing any setting, including turning this off, drops a held report.",
           "delete_caches_on_remove": "Remove cached tokens and device metadata when this entry is deleted.",
           "map_view_token_expiration": "When enabled, map view tokens expire after 1 week. When disabled (default), tokens do not expire.",
           "map_view_enabled": "Enabled by default. When disabled, Map View requests are refused like an invalid token and device links are cleared. Does not rotate existing share links; if one may have leaked, use \"Enable map view token expiration\" (allow up to two weeks if it was already on).",
           "contributor_mode": "Choose how your device contributes to Google's network (All areas by default for crowdsourced reporting, or High-traffic areas only).",
-          "secrets_extra_watch_paths": "Optional. Extra absolute paths to secrets.json files the integration should watch for automatic pickup, one per line. Leave empty to watch only the default locations."
+          "secrets_extra_watch_paths": "Optional. Extra absolute paths to secrets.json files the integration should watch for automatic pickup, one per line. Leave empty to watch only the default locations.",
+          "location_poll_interval": "Used by every tracker without its own interval; each tracker can set its own value with \"Location poll interval\" on its device page. The lowest value is 5 minutes: away from your own phone, a request more often than that rarely brings anything new, because Google throttles finder reports for a tracker to one every 5 or 10 minutes. Reports from other people's phones (the finder network) arrive almost only as the answer to a request, so a long interval delays them until the next request. No interval is shorter than set; each request can be late by the time this account needs for the trackers due before it: up to 65 s per tracker for Google's answer (about 30 s when no finder is nearby) plus the device poll delay. A location update in between (push or manual locate) restarts the interval. The button \"Locate now\" is greyed out only while a location request for this tracker is running, for up to 5 minutes after the last request for this tracker reached Google, and while the tracker is considered absent. If the account cannot fit all its trackers, the intervals grow; the attribute \"Last automatic interval\" shows the measured value."
         }
       },
       "visibility": {
@@ -390,6 +401,10 @@
         "device_id": {
           "name": "Device",
           "description": "Select a Google Find My device (or pass a canonical ID via Developer Tools)."
+        },
+        "request_uuid": {
+          "name": "Request UUID (deprecated)",
+          "description": "Deprecated and ignored. Every stop carries a fresh request UUID, like Google's Find Hub website."
         }
       }
     },
@@ -688,6 +703,12 @@
       "ble_battery": {
         "name": "BLE Battery"
       },
+      "phone_battery": {
+        "name": "Battery"
+      },
+      "phone_wifi_ssid": {
+        "name": "Wi-Fi network"
+      },
       "plus_code": {
         "name": "Plus Code",
         "state_attributes": {
@@ -716,6 +737,14 @@
           "coarse_accuracy": {
             "name": "Coarse accuracy (m)"
           }
+        }
+      },
+      "outlier_hold": {
+        "name": "Hold state",
+        "state": {
+          "none": "None",
+          "held": "Held",
+          "unconfirmed": "Unconfirmed"
         }
       },
       "last_seen": {
@@ -771,7 +800,8 @@
           "ok": "OK",
           "shared_key_invalid": "Invalid (re-authentication required)",
           "shared_key_missing": "Missing (incomplete bundle)",
-          "tracker_key_outdated": "Tracker key outdated"
+          "tracker_key_outdated": "Tracker key outdated",
+          "owner_key_version_unavailable": "Owner key version unavailable"
         }
       },
       "stat_background_updates": {
@@ -794,6 +824,37 @@
       },
       "stat_fused_updates": {
         "name": "Fused location updates"
+      }
+    },
+    "number": {
+      "location_poll_interval": {
+        "name": "Location poll interval",
+        "state_attributes": {
+          "next_automatic_poll": {
+            "name": "Next automatic poll"
+          },
+          "last_automatic_interval_s": {
+            "name": "Last automatic interval"
+          }
+        }
+      }
+    },
+    "switch": {
+      "automatic_location_polling": {
+        "name": "Automatic location polling"
+      }
+    },
+    "event": {
+      "ring": {
+        "name": "Ring",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring_start_confirmed": "Ring start confirmed",
+              "stop_reached_tracker": "Stop reached tracker"
+            }
+          }
+        }
       }
     }
   },
@@ -851,6 +912,26 @@
     "tracker_attributes_frozen_no_automations": {
       "title": "Tracker attributes now keep the value of the last observation",
       "description": "The device trackers of **{entry_title}** no longer update the attributes `location_age` and `location_status` between observations: they keep the value of the last observation and change only with the next one (for example a new fix, the change to stale, or an availability change). The main tracker keeps the `coarse_*` attributes the same way, and the Last Location tracker no longer has them. A tracker without a new fix therefore no longer looks fresher than another one, for example to a person.\n\nFor the live values, use these entities:\n{replacement_sensors}\n\nThese attributes will be removed, at the latest with the first integration release from Home Assistant {breaks_version} on."
+    },
+    "owner_key_version_login_required": {
+      "title": "A tracker needs a newer owner key",
+      "description": "A tracker needs owner key version {required_version}, but Google serves version {current_version} and the secrets bundle has no usable key for this version. Versions in the bundle: {bundle_versions}.\n\nRun the login tool again (Docker login helper or `main.py`) and import the new `secrets.json`. If the tool still keeps a `secrets.json` from an earlier login, delete that file first or start the tool with `--reauth` (Docker login helper: `GFMY_ARGS=--reauth`); otherwise it reuses the file and does not read the key vault again. Other trackers are not affected."
+    },
+    "owner_key_version_not_in_vault": {
+      "title": "Owner key version missing from the account vault",
+      "description": "A tracker needs owner key version {required_version}, but Google serves version {current_version} and the key vault of this Google account did not hold this version when the login tool last read it. Versions in the bundle: {bundle_versions}.\n\nGoogle may add this version to the vault later; only a login run after that can fetch it. To try again, run the login tool (Docker login helper or `main.py`) and import the new `secrets.json`. If the tool still keeps a `secrets.json` from an earlier login, delete that file first or start the tool with `--reauth` (Docker login helper: `GFMY_ARGS=--reauth`); otherwise it reuses the file and does not read the key vault again. Until then the tracker's locations stay unavailable, unless Google starts serving version {required_version}. This issue disappears once the tracker can be decrypted again. Other trackers are not affected."
+    },
+    "automatic_polling_default_off": {
+      "title": "Automatic location polling is now off for trackers you have not turned on",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Automatic location polling is now off",
+            "description": "Since this update, the integration polls a tracker automatically only if you turn on its *Automatic location polling* switch. Trackers of this account that are no longer polled automatically: {count}. This notice does not mean that a location is outdated or that a tracker is faulty; a manual locate keeps working. To poll a tracker again, open its device page and turn the switch on. Select **Got it** to close this notice.",
+            "submit": "Got it"
+          }
+        }
+      }
     }
   },
   "exceptions": {
@@ -882,19 +963,10 @@
       "message": "Stop Sound for {device_id} could not be completed. The log entry for this attempt names the reason; it is usually an expired sign-in, a missing token, a server or network error, or a rate limit."
     },
     "stop_sound_suppressed": {
-      "message": "Stop Sound for {device_id} was not sent. Home Assistant is not ready to reach the device right now; try again in a moment."
+      "message": "Stop Sound for {device_id} was not sent. Home Assistant is not ready to reach the device right now, or the integration is being unloaded or Home Assistant is stopping; try again in a moment."
     },
-    "stop_sound_uncorrelated": {
-      "message": "Stop Sound for {device_id} was submitted, but it could not be matched to the running ring: the ring was started elsewhere, or the key this instance holds is too old to vouch for. Google may not be able to match the stop to the ring, so the device may keep playing. Press the button on the tracker, or wait for the ring to time out."
-    },
-    "stop_sound_no_cancel_key": {
-      "message": "Stop Sound for {device_id} was submitted, but this instance holds no key for a ring on this device. The ring was probably started elsewhere, for example in the Find Hub app, so Google may not be able to match the stop to it and the device may keep playing. Stop it where it was started, press the button on the tracker, or wait for the ring to time out."
-    },
-    "stop_sound_cancel_key_aged": {
-      "message": "Stop Sound for {device_id} was submitted with the key of the last ring this instance started, but that key is older than 30 minutes and cannot vouch for the ring playing now, so the device may keep playing. Press the button on the tracker, or wait for the ring to time out."
-    },
-    "stop_sound_cancel_key_foreign": {
-      "message": "Stop Sound for {device_id} was submitted with the supplied request UUID, but it does not belong to a ring this instance started, so nothing proves the stop matches the running ring and the device may keep playing. Leave the request UUID empty to use this instance's own key, press the button on the tracker, or wait for the ring to time out."
+    "stop_sound_unknown_outcome": {
+      "message": "Stop Sound for {device_id} ended with an unexpected internal result. Check the Home Assistant log for details."
     },
     "missing_token_cache": {
       "message": "Token cache missing. Provide the entry-specific TokenCache (for example, entry.runtime_data.token_cache)."
@@ -939,10 +1011,10 @@
       "message": "The location request for device {device_id} timed out."
     },
     "locate_not_accepted": {
-      "message": "No device's location request was accepted this cycle ({not_accepted} not accepted, {rejected} rejected)."
+      "message": "No device's latest location request was accepted ({not_accepted} not accepted, {rejected} rejected)."
     },
     "locate_all_rejected": {
-      "message": "The server rejected the location request for every device ({rejected}) this cycle."
+      "message": "The server rejected the latest location request of every device ({rejected})."
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
@@ -958,6 +1030,9 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "poll_interval_not_whole_minutes": {
+      "message": "The location poll interval must be a whole number of minutes; {value} is not."
     }
   },
   "system_health": {
