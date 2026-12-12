@@ -848,3 +848,43 @@ async def test_the_auto_search_binds_to_the_resolver_in_the_bucket_after_refresh
     await setup
 
     assert bucket[gfm.DATA_CLOCK_AUTO_SEARCH].resolver is replacement
+
+
+@pytest.mark.asyncio
+async def test_a_resolver_released_during_the_refresh_is_replaced_by_the_restore(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Released in the refresh's window: the search follows the restored resolver.
+
+    With no resolver in the bucket after the refresh, the search binds to the
+    one this setup built. The end of the setup restores the missing resolver
+    by the same call, and the search then follows the new one.
+    """
+    log: list[str] = []
+    release = asyncio.Event()
+    constructed: list[Any] = []
+    monkeypatch.setattr(
+        gfm, "GoogleFindMyEIDResolver", _probe_resolver_class(log, release, constructed)
+    )
+    monkeypatch.setattr(gfm, "BeaconClockAutoSearch", _AutoSearchDouble)
+    bucket: dict[str, Any] = {}
+
+    setup = asyncio.create_task(
+        gfm._async_ensure_shared_eid_resolver(SimpleNamespace(), bucket)
+    )
+    await _until(lambda: "refresh_start" in log)
+    # A release ran in the refresh's window and emptied the bucket.
+    bucket.pop(DATA_EID_RESOLVER)
+    release.set()
+    await setup
+
+    first = bucket[gfm.DATA_CLOCK_AUTO_SEARCH]
+    assert first.resolver is constructed[0]
+    assert DATA_EID_RESOLVER not in bucket
+
+    await gfm._async_ensure_shared_eid_resolver(SimpleNamespace(), bucket)
+
+    assert first.stopped is True
+    restored = bucket[gfm.DATA_CLOCK_AUTO_SEARCH]
+    assert restored.resolver is bucket[DATA_EID_RESOLVER] is constructed[1]
+    assert restored.started == 1
