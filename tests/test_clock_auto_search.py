@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, Final
 
@@ -35,6 +37,7 @@ from custom_components.googlefindmy.const import (
     DATA_CLOCK_AUTO_SEARCH,
     DOMAIN,
     OPT_AUTOMATIC_CLOCK_SEARCH,
+    PHONE_ID_PREFIX,
 )
 from custom_components.googlefindmy.coordinator.main import DeviceIdentity
 from custom_components.googlefindmy.eid_clock_recovery import (
@@ -157,6 +160,8 @@ class _Harness:
         _Store.saves = 0
         self.unsubscribed = 0
         self.intervals: list[Any] = []
+        # The callbacks the timer would call, one per armed interval.
+        self.timer_actions: list[Any] = []
         # Cloud rows per Google device id, and the zones Home Assistant knows.
         # A device without a row of its own is at home by a report of a
         # minute ago, so that a test about something else does not have to
@@ -178,8 +183,9 @@ class _Harness:
         }
         self.tasks: list[asyncio.Task[Any]] = []
 
-        def _track(_hass: Any, _action: Any, interval: Any) -> Any:
+        def _track(_hass: Any, action: Any, interval: Any) -> Any:
             self.intervals.append(interval)
+            self.timer_actions.append(action)
 
             def _unsub() -> None:
                 self.unsubscribed += 1
@@ -414,11 +420,15 @@ async def test_a_pairing_date_that_goes_back_and_forth_raises_nothing_again(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phone", ["device type", "phone route"])
+@pytest.mark.parametrize("phone", ["device type", "phone row id", "phone route"])
 async def test_a_phone_raises_no_event(harness: _Harness, phone: str) -> None:
     # A phone is at home by its own reports and never heard as an FMDN frame.
     if phone == "device type":
         harness.resolver.identities = [_identity(device_type=20)]
+    elif phone == "phone row id":
+        harness.resolver.identities = [
+            _identity(canonical_id=f"account:{PHONE_ID_PREFIX}0123")
+        ]
     else:
         harness.phone_route.add(DEVICE)
     await harness.search.async_start()
@@ -1611,3 +1621,378 @@ async def test_a_stop_during_the_write_of_a_tick_starts_no_search(
     await harness.search._async_save()
     assert _Store.saves == saves
     assert harness.resolver.calls == []
+
+
+# --- Paths that keep the search safe when its surroundings fail ------------------
+
+
+@pytest.mark.asyncio
+async def test_the_timer_looks_at_the_events(harness: _Harness) -> None:
+    # The interval callback reads the current time itself.
+    pair_date = int(time.time()) - 2 * DAY
+    harness.resolver.identities = [_identity(pair_date=pair_date)]
+    await harness.search.async_start()
+    assert len(harness.timer_actions) == 1
+
+    await harness.timer_actions[0](datetime.now(UTC))
+
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.pair_date == pair_date
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_cannot_be_read_starts_empty(
+    harness: _Harness,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def _unreadable(_self: Any) -> Any:
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(_Store, "async_load", _unreadable)
+    with caplog.at_level(logging.WARNING, logger=MODULE_LOGGER):
+        await harness.search.async_start()
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "Automatic clock search state could not be loaded (OSError); "
+        "starting without it"
+    ]
+    assert len(harness.intervals) == 1
+    await harness.tick(NOW)
+    assert harness.search.event_for(DEVICE) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_fails_loses_no_event(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _unwritable(_self: Any, _payload: Any) -> None:
+        raise OSError("read-only")
+
+    monkeypatch.setattr(_Store, "async_save", _unwritable)
+    await harness.raised()
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+
+    assert await harness.finish() == [clock_auto_search.OUTCOME_NOT_FOUND]
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.state == STATE_NOT_FOUND
+
+
+@pytest.mark.asyncio
+async def test_a_stored_event_without_a_pairing_date_waits_the_wait_limit(
+    harness: _Harness,
+) -> None:
+    # A stored event whose pairing date did not survive: it cannot expire
+    # with the date, so it waits as long as a request does.
+    _Store.payload = {
+        "devices": {
+            DEVICE: {
+                "pair_date": PAIR_DATE,
+                "event": {
+                    "trigger": TRIGGER_PAIR_DATE,
+                    "created": NOW,
+                    "state": STATE_PENDING,
+                },
+            }
+        }
+    }
+    harness.resolver.targets = 0
+    await harness.search.async_start()
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.pair_date is None
+
+    await harness.tick(NOW + AUTO_SEARCH_WAIT_LIMIT_S)
+    assert harness.search.event_for(DEVICE) is event
+    await harness.tick(NOW + AUTO_SEARCH_WAIT_LIMIT_S + 1)
+    assert harness.search.event_for(DEVICE) is None
+    assert harness.resolver.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_device_without_a_config_entry_raises_no_event(
+    harness: _Harness,
+) -> None:
+    harness.resolver.identities = [_identity(config_entry_id=None)]
+    await harness.search.async_start()
+    await harness.tick(NOW)
+
+    assert harness.search.event_for(DEVICE) is None
+    assert _Store.payload["devices"][DEVICE]["pair_date"] == PAIR_DATE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["integration data", "entries", "location reader"])
+async def test_without_a_cloud_position_the_device_is_not_searched(
+    harness: _Harness, missing: str
+) -> None:
+    # Nothing tells where the device is, so it is not known to be at home.
+    if missing == "integration data":
+        harness.hass.data.pop(DOMAIN)
+    elif missing == "entries":
+        harness.hass.data[DOMAIN].pop("entries")
+    else:
+        harness.hass.data[DOMAIN]["entries"][ENTRY] = SimpleNamespace(
+            coordinator=SimpleNamespace()
+        )
+    await harness.raised()
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+
+    assert harness.resolver.calls == []
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.state == STATE_PENDING
+
+
+@pytest.mark.asyncio
+async def test_without_a_home_zone_the_device_is_not_searched(
+    harness: _Harness,
+) -> None:
+    harness.zones.clear()
+    await harness.raised()
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+
+    assert harness.resolver.calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_target_count_is_read_once_per_look(harness: _Harness) -> None:
+    # Two events are ready and nothing was heard: neither starts, and the
+    # count is asked for once.
+    harness.resolver.identities = [_identity(), _identity(OTHER)]
+    harness.resolver.targets = 0
+    await harness.search.async_start()
+    await harness.tick(NOW)
+    assert harness.resolver.target_filters == []
+
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+
+    assert harness.resolver.target_filters == [None]
+    assert harness.resolver.calls == []
+
+
+def test_dropping_an_event_that_is_not_there_changes_nothing(
+    harness: _Harness,
+) -> None:
+    harness.search._drop_event(DEVICE, "test")
+
+    assert harness.search.event_for(DEVICE) is None
+    assert harness.issues == {}
+
+
+@pytest.mark.asyncio
+async def test_an_issue_that_cannot_be_created_keeps_the_finding(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _no_issue(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("issue registry not ready")
+
+    monkeypatch.setattr(clock_auto_search.ir, "async_create_issue", _no_issue)
+    await harness.not_found()
+
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.state == STATE_NOT_FOUND
+    assert _Store.payload["devices"][DEVICE]["event"]["state"] == STATE_NOT_FOUND
+
+
+@pytest.mark.asyncio
+async def test_an_issue_that_cannot_be_deleted_does_not_keep_the_event(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failed_at = await harness.not_found()
+
+    def _no_delete(*_args: Any) -> None:
+        raise RuntimeError("issue registry not ready")
+
+    monkeypatch.setattr(clock_auto_search.ir, "async_delete_issue", _no_delete)
+    harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = False
+    await harness.tick(failed_at + 60)
+
+    assert harness.search.event_for(DEVICE) is None
+    assert _Store.payload["devices"][DEVICE]["event"] is None
+
+
+def test_the_device_label_is_the_id_without_a_device_registry(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _no_registry(_hass: Any) -> Any:
+        raise KeyError("device_registry")
+
+    monkeypatch.setattr(clock_auto_search.dr, "async_get", _no_registry)
+
+    assert clock_auto_search.device_label(harness.hass, DEVICE) == DEVICE
+
+
+@pytest.mark.asyncio
+async def test_a_device_missing_from_one_refresh_keeps_its_event(
+    harness: _Harness,
+) -> None:
+    # Its entry may be unloaded for a moment; the registry still knows it.
+    failed_at = await harness.not_found()
+    harness.resolver.identities = []
+    await harness.tick(failed_at + 60)
+
+    assert harness.search.event_for(DEVICE) is not None
+    assert set(harness.issues) == {ISSUE_ID}
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_forgotten_without_a_device_registry(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failed_at = await harness.not_found()
+    harness.resolver.identities = []
+    harness.devices.pop(DEVICE)
+
+    def _no_registry(_hass: Any) -> Any:
+        raise KeyError("device_registry")
+
+    monkeypatch.setattr(clock_auto_search.dr, "async_get", _no_registry)
+    await harness.tick(failed_at + 60)
+
+    assert harness.search.event_for(DEVICE) is not None
+    assert DEVICE in _Store.payload["devices"]
+
+
+@pytest.mark.asyncio
+async def test_a_remembered_device_without_an_event_is_forgotten_with_the_registry(
+    harness: _Harness,
+) -> None:
+    # An old pairing date is remembered without an event.
+    harness.resolver.identities = [_identity(pair_date=NOW - 400 * DAY)]
+    await harness.search.async_start()
+    await harness.tick(NOW)
+    assert _Store.payload["devices"][DEVICE] == {
+        "pair_date": NOW - 400 * DAY,
+        "event": None,
+    }
+
+    harness.resolver.identities = []
+    harness.devices.pop(DEVICE)
+    await harness.tick(NOW + 60)
+
+    assert _Store.payload["devices"] == {}
+
+
+@pytest.mark.asyncio
+async def test_the_removal_goes_on_past_what_cannot_be_listed_or_removed(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _no_issue_registry(_hass: Any) -> Any:
+        raise KeyError("issue_registry")
+
+    monkeypatch.setattr(clock_auto_search.ir, "async_get", _no_issue_registry)
+    removed: list[str] = []
+
+    class _StuckStore(_Store):
+        def __init__(self, _hass: Any, _version: int, key: str) -> None:
+            self.key = key
+
+        async def async_remove(self) -> None:
+            if self.key == clock_auto_search.AUTO_SEARCH_STORAGE_KEY:
+                raise OSError("read-only")
+            removed.append(self.key)
+
+    monkeypatch.setattr(clock_auto_search, "Store", _StuckStore)
+
+    await clock_auto_search.async_remove_clock_search_data(harness.hass)
+
+    assert removed == [f"{DOMAIN}_eid_clock_anchors"]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_the_request_requests_nothing(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failed_at = await harness.not_found()
+    save = _Store.async_save
+
+    async def _save_and_stop(self: _Store, payload: Any) -> None:
+        await save(self, payload)
+        # Released while the request was written.
+        harness.search.stop()
+
+    monkeypatch.setattr(_Store, "async_save", _save_and_stop)
+
+    retry = await harness.search.async_request_retry(DEVICE, now=failed_at + 60)
+
+    assert retry == RETRY_NOT_LOADED
+    assert len(harness.resolver.calls) == 1
+    assert harness.search.search_task is None
+
+
+@pytest.mark.asyncio
+async def test_a_request_for_a_tracker_matched_meanwhile_dismisses_the_issue(
+    harness: _Harness,
+) -> None:
+    failed_at = await harness.not_found()
+    # Matched by the regular lookup since the last look.
+    harness.resolver.sightings[DEVICE] = SimpleNamespace(observed_at=failed_at + 30)
+
+    done = await harness.flow().async_step_confirm({})
+
+    assert done["type"] == "create_entry"
+    assert harness.search.event_for(DEVICE) is None
+    assert harness.issues == {}
+    assert len(harness.resolver.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ending", ["stop", "switched off", "device removed", "paired again"]
+)
+async def test_a_report_after_its_event_ended_changes_nothing(
+    harness: _Harness, ending: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A search that returns its report although it was cancelled.
+
+    Every end of an event cancels its search, but a resolver may still
+    return what it found. That report belongs to an event that is gone (or
+    to an instance that was released): it closes nothing, raises no issue
+    and holds no later search back.
+    """
+    held = asyncio.Event()
+
+    async def _returns_after_cancel(
+        identities: Sequence[DeviceIdentity], **options: Any
+    ) -> dict[str, Any]:
+        harness.resolver.calls.append((list(identities), options))
+        try:
+            await held.wait()
+        except asyncio.CancelledError:
+            pass
+        return {"result": RESULT_MATCH, "offset_seconds": 0}
+
+    harness.resolver.async_recover_beacon_clock = _returns_after_cancel  # type: ignore[method-assign]
+    await harness.raised()
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+    await asyncio.sleep(0)
+    assert harness.search.search_task is not None
+    later = NOW + AUTO_SEARCH_GRACE_S + 60
+    searched = harness.search.event_for(DEVICE)
+
+    if ending == "stop":
+        harness.search.stop()
+    elif ending == "switched off":
+        harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = False
+        await harness.tick(later)
+    elif ending == "device removed":
+        harness.resolver.identities = []
+        harness.devices.pop(DEVICE)
+        await harness.tick(later)
+    else:
+        harness.resolver.identities = [_identity(pair_date=later - 30)]
+        await harness.tick(later)
+
+    assert await harness.finish() == [clock_auto_search.OUTCOME_DEFERRED]
+    # No record that the clock was found.
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert harness.issues == {}
+    assert harness.search._deferrals == {}
+    event = harness.search.event_for(DEVICE)
+    if ending == "stop":
+        assert event is searched
+        assert event is not None and event.state == STATE_PENDING
+    elif ending == "paired again":
+        assert event is not None and event is not searched
+        assert event.state == STATE_PENDING
+    else:
+        assert event is None
