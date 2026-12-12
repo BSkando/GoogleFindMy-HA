@@ -295,6 +295,25 @@ async def test_a_device_no_runtime_knows_is_a_translated_error(
 
 
 @pytest.mark.asyncio
+async def test_a_registered_device_without_a_coordinator_is_a_translated_error(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The registry names the entry, but its runtime holds no coordinator."""
+    device = SimpleNamespace(id=REGISTRY_ID, config_entry_id="entry-1")
+    registry = SimpleNamespace(
+        async_get=lambda device_id: device if device_id == REGISTRY_ID else None
+    )
+    monkeypatch.setattr(services.dr, "async_get", lambda _hass: registry)
+    await harness.register()
+    harness.runtime.coordinator = None
+    with pytest.raises(ServiceValidationError) as raised:
+        await harness.handler(harness.call(device_id=REGISTRY_ID))
+    assert raised.value.translation_key == "beacon_keys_unavailable"
+    assert harness.decrypt_calls == []
+    assert harness.decryptor_caches == []
+
+
+@pytest.mark.asyncio
 async def test_an_unknown_device_is_a_translated_error(harness: _Harness) -> None:
     await harness.register()
 
