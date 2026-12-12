@@ -7,7 +7,8 @@ set -euo pipefail
 # Source of Truth (SSoT) dependencies and installs them from the cache. The
 # first invocation downloads the wheels into `.wheelhouse/ssot`, while
 # subsequent runs reuse the cached artifacts when SKIP_WHEELHOUSE_REFRESH=1
-# is provided explicitly.
+# is provided explicitly. A wheelhouse without a regular file at its top level
+# is filled first, even with SKIP_WHEELHOUSE_REFRESH=1.
 
 PYTHON_BIN=${PYTHON:-python3}
 WHEELHOUSE_DIR=${WHEELHOUSE:-.wheelhouse/ssot}
@@ -37,7 +38,7 @@ SUPPORT_PACKAGES=(
 
 mkdir -p "${WHEELHOUSE_DIR}"
 
-if [[ "${SKIP_REFRESH}" != "1" ]] || ! find "${WHEELHOUSE_DIR}" -mindepth 1 -maxdepth 1 -type f >/dev/null 2>&1; then
+if [[ "${SKIP_REFRESH}" != "1" ]] || [[ -z "$(find "${WHEELHOUSE_DIR}" -mindepth 1 -maxdepth 1 -type f -print -quit)" ]]; then
   echo "[bootstrap_ssot_cached] Downloading wheels into ${WHEELHOUSE_DIR}" >&2
   "${PYTHON_BIN}" -m pip download \
     --dest "${WHEELHOUSE_DIR}" \
