@@ -45,6 +45,7 @@ from custom_components.googlefindmy.eid_resolver import (
     HEARD_MATCHED,
     HEARD_MATCHED_THIS_DEVICE,
     HEARD_UNRESOLVED,
+    EIDGenerationLock,
     GoogleFindMyEIDResolver,
     WorkItem,
     _anchor_fingerprint,
@@ -1881,6 +1882,29 @@ async def test_anchors_load_when_no_lock_is_stored(at: Any, locks: Any) -> None:
     match = _hear(resolver, _tracker_eid(NOW))
     assert match is not None
     assert match.device_id == REGISTRY_ID
+
+
+@pytest.mark.asyncio
+async def test_stored_locks_and_anchors_load_together() -> None:
+    """A lock file with a lock and an anchor file: the load task reads both."""
+    lock = EIDGenerationLock(
+        device_id=REGISTRY_ID,
+        canonical_id="can-pop",
+        variant=LEGACY.value,
+        advertisement_reversed=False,
+        eid_length=20,
+        rotation_timestamp=_tracker_counter(NOW),
+        time_basis=CLOCK_ANCHOR_TIME_BASIS,
+        created_at=NOW,
+        last_seen_at=NOW,
+    )
+    resolver = _new_resolver(anchor_store=_Store([_anchor().to_dict()]))
+    resolver._store = _Store([lock.to_dict()])  # type: ignore[assignment]
+
+    await resolver._async_load_locks()
+
+    assert resolver._locks[REGISTRY_ID].to_dict() == lock.to_dict()
+    assert resolver._clock_anchors == {REGISTRY_ID: _anchor()}
 
 
 @pytest.mark.asyncio
