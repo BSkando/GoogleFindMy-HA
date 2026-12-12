@@ -1785,6 +1785,26 @@ async def test_missing_or_foreign_anchor_file_loads_as_empty(payload: Any) -> No
     assert resolver._clock_anchors == {}
 
 
+@pytest.mark.parametrize("locks", [None, []])
+@pytest.mark.asyncio
+async def test_anchors_load_when_no_lock_is_stored(at: Any, locks: Any) -> None:
+    """The load task reads the anchors also when the lock file holds nothing.
+
+    An anchor outlives the lock of its device: a tracker that was out of
+    range until its lock lapsed is found after a restart by its anchor alone.
+    """
+    resolver = _new_resolver(anchor_store=_Store([_anchor().to_dict()]))
+    resolver._store = _Store(locks)  # type: ignore[assignment]
+
+    await resolver._async_load_locks()
+    await resolver.async_refresh(wait=True)
+
+    assert resolver._clock_anchors == {REGISTRY_ID: _anchor()}
+    match = _hear(resolver, _tracker_eid(NOW))
+    assert match is not None
+    assert match.device_id == REGISTRY_ID
+
+
 @pytest.mark.asyncio
 async def test_stored_anchor_holds_a_fingerprint_not_the_key(at: Any) -> None:
     """The anchor file must not become a second place the key is kept."""

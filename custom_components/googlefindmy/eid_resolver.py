@@ -1843,13 +1843,16 @@ class GoogleFindMyEIDResolver:
         await self.async_refresh()
 
     async def _async_load_locks(self) -> None:
-        """Load persisted locks from storage."""
+        """Load persisted locks from storage, then the beacon clock anchors.
+
+        The anchors are loaded whether or not a lock was stored: an anchor
+        outlives the lock of its device, and a tracker out of range for a
+        while is found again through its anchor alone.
+        """
 
         payload = await self._store.async_load()
-        if not payload:
-            return
 
-        for entry in payload:
+        for entry in payload or ():
             try:
                 lock = EIDGenerationLock.from_dict(entry)
             except Exception:  # pragma: no cover - defensive
