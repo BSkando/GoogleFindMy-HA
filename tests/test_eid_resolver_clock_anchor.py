@@ -1087,6 +1087,63 @@ async def test_resolvable_now_holds_after_a_long_search(at: Any) -> None:
 
 
 @pytest.mark.asyncio
+async def test_resolvable_now_reads_the_windows_of_the_key_that_matched(
+    at: Any,
+) -> None:
+    """Two candidate keys, the tracker uses the second: its windows decide.
+
+    As in the long search above, the lookup has moved past the matched EID,
+    so only the windows built for the time of the sighting can show it. The
+    anchor builds windows for the key it was learned under alone; those of
+    the other candidate key never contain the found counter.
+    """
+    candidates = [_identity(identity_key=OTHER_EIK), _identity()]
+    resolver = _new_resolver(identities=candidates)
+    await resolver.async_refresh(wait=True)
+    heard_at = NOW - 40 * 60
+    resolver._unresolved_eids.note(_tracker_eid(heard_at), float(heard_at))
+
+    async def _three_hours(target: Any, *args: Any) -> Any:
+        outcome = target(*args)
+        at(NOW + 3 * 60 * 60)
+        return outcome
+
+    resolver.hass.async_add_executor_job = _three_hours  # type: ignore[method-assign]
+    report = await _recover(resolver, candidates)
+
+    assert report["result"] == RESULT_MATCH
+    assert report["identity_key_index"] == 1
+    assert report["anchor_stored"] is True
+    assert report["resolvable_now"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_match_the_regular_path_cannot_build_is_not_resolvable_now(
+    at: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No windows for an identity without a config entry: not resolvable.
+
+    The search needs only the key and finds the clock; the regular path
+    builds no work item for such an identity, so ``resolvable_now`` must
+    not promise that the tracker resolves from now on. The lookup holds
+    another tracker only.
+    """
+    other = _identity(registry_id="reg-other", identity_key=OTHER_EIK)
+    resolver = _new_resolver(identities=[other])
+    monkeypatch.setattr(
+        resolver_module.dr, "async_get", lambda _hass: _Registry({REGISTRY_ID})
+    )
+    await resolver.async_refresh(wait=True)
+    assert _hear(resolver, _tracker_eid(NOW)) is None
+
+    report = await _recover(resolver, [_identity(config_entry_id=None)])
+
+    assert report["result"] == RESULT_MATCH
+    assert report["anchor_stored"] is True
+    assert report["resolvable_now"] is False
+
+
+@pytest.mark.asyncio
 async def test_a_matched_advertisement_is_no_unresolved_target_any_more(
     at: Any,
 ) -> None:
@@ -1261,6 +1318,27 @@ async def test_only_unmatched_advertisements_become_targets(at: Any) -> None:
     assert resolver._unresolved_eids.targets(float(NOW)) == {
         shifted: HeardEid(float(NOW), None, len(shifted))
     }
+
+
+@pytest.mark.asyncio
+async def test_a_payload_read_only_by_the_sliding_window_gives_no_target(
+    at: Any,
+) -> None:
+    """A slice of the sliding window is a search position, not an EID.
+
+    The payload has no frame byte at either place one is read, so only the
+    sliding window produces candidates; none of them becomes a target.
+    """
+    resolver = _new_resolver()
+    await resolver.async_refresh(wait=True)
+    payload = bytes(range(100, 130))
+
+    assert _hear(resolver, payload) is None
+
+    assert len(resolver._unresolved_eids) == 0
+    report = await _recover(resolver, [_identity()])
+    assert report["result"] == RESULT_NO_TARGETS
+    assert report["heard_total"] == 0
 
 
 @pytest.mark.asyncio
@@ -1834,3 +1912,26 @@ def test_resolver_without_an_anchor_store_schedules_nothing() -> None:
 
     assert resolver._clock_anchors == {}
     assert resolver.hass.pending == []  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_resolver_without_an_anchor_store_loads_no_anchors() -> None:
+    """Test doubles built without a store load nothing and do not fail."""
+    resolver = _new_resolver()
+    del resolver._anchor_store
+
+    await resolver._async_load_clock_anchors()
+
+    assert resolver._clock_anchors == {}
+
+
+@pytest.mark.asyncio
+async def test_dropping_an_anchor_that_is_not_there_writes_nothing() -> None:
+    """Nothing to forget: ``False``, and the anchor file is left alone."""
+    store = _Store([_anchor().to_dict()])
+    resolver = _new_resolver(anchor_store=store)
+
+    assert resolver._drop_clock_anchor(REGISTRY_ID, reason="test") is False
+
+    await resolver.hass.drain()  # type: ignore[attr-defined]
+    assert store.saves == 0
