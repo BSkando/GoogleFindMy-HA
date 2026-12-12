@@ -4,7 +4,8 @@
 The script picks the Home Assistant test plugin by interpreter version, downloads
 the wheels into a wheelhouse, checks them against ``script/ssot_wheel_manifest.txt``,
 installs them and finally removes the other plugin. The tests run the real script
-under ``bash`` with ``PYTHON`` pointing at a fake interpreter under ``tmp_path``:
+under ``bash`` with ``PYTHON`` pointing at a wrapper under ``tmp_path`` that runs
+the fake interpreter ``tests/fixtures/bootstrap_python_stub/fake_python.py``:
 
 * every call is appended as one JSON line to a log file (a file, not stdout, as
   for the stubs in ``tests/AGENTS.md``);
@@ -42,48 +43,8 @@ SCRIPT = ROOT / "script" / "bootstrap_ssot_cached.sh"
 NEW_PLUGIN = "pytest-homeassistant"
 LEGACY_PLUGIN = "pytest-homeassistant-custom-component"
 
-FAKE_PYTHON = """\
-import json
-import os
-import subprocess
-import sys
-from pathlib import Path
-
-args = sys.argv[1:]
-with open(os.environ["FAKE_PY_LOG"], "a", encoding="utf-8") as log:
-    log.write(json.dumps(args) + "\\n")
-
-if args[:1] == ["-c"]:
-    major, minor, micro = (int(part) for part in os.environ["FAKE_PYTHON_VERSION"].split("."))
-    prefix = (
-        "import collections, sys\\n"
-        "sys.version_info = collections.namedtuple("
-        "'version_info', 'major minor micro releaselevel serial')"
-        f"({major}, {minor}, {micro}, 'final', 0)\\n"
-    )
-    probe = subprocess.run([sys.executable, "-c", prefix + args[1]], check=False)
-    sys.exit(probe.returncode)
-
-if args[:3] == ["-m", "pip", "download"]:
-    status = int(os.environ.get("FAKE_DOWNLOAD_RC", "0"))
-    if status:
-        sys.exit(status)
-    dest = Path(args[args.index("--dest") + 1])
-    skipped = set(os.environ.get("FAKE_DOWNLOAD_SKIP", "").split())
-    for name in args[3:]:
-        if name.startswith("-") or name == str(dest) or name in skipped:
-            continue
-        (dest / f"{name.replace('-', '_')}-1.0-py3-none-any.whl").write_bytes(b"")
-    sys.exit(0)
-
-if args[:3] == ["-m", "pip", "install"]:
-    sys.exit(int(os.environ.get("FAKE_INSTALL_RC", "0")))
-
-if args[:3] == ["-m", "pip", "uninstall"]:
-    sys.exit(0)
-
-sys.exit(97)
-"""
+# Stand-in for the interpreter, see tests/fixtures/bootstrap_python_stub/__init__.py.
+FAKE_PYTHON = ROOT / "tests" / "fixtures" / "bootstrap_python_stub" / "fake_python.py"
 
 
 @dataclass
@@ -164,12 +125,10 @@ def _uninstall(plugin: str) -> list[str]:
 def sandbox(tmp_path: Path) -> Sandbox:
     """Create the fake interpreter behind a bash wrapper (no long shebang)."""
 
-    stub = tmp_path / "fake_python.py"
-    stub.write_text(FAKE_PYTHON, encoding="utf-8")
     wrapper = tmp_path / "python"
     wrapper.write_text(
         "#!/usr/bin/env bash\n"
-        f'exec {shlex.quote(sys.executable)} {shlex.quote(str(stub))} "$@"\n',
+        f'exec {shlex.quote(sys.executable)} {shlex.quote(str(FAKE_PYTHON))} "$@"\n',
         encoding="utf-8",
     )
     wrapper.chmod(0o755)
