@@ -786,16 +786,15 @@ def _decrypt_rotated_identity_key(
     Only the AES-GCM form is accepted (12-byte IV, 32-byte key, 16-byte tag:
     60 bytes). ``decrypt_eik`` would also take a 48-byte blob as unauthenticated
     AES-CBC, which "decrypts" under any key and would hand back noise as a key.
+    The 60-byte form leaves exactly 32 bytes of plaintext, so whatever opens
+    has the length of an identity key.
     """
     if len(encrypted) != EIK_GCM_TOTAL_LEN:
         return None
     try:
-        key = decrypt_aes_gcm(hashlib.sha256(previous_key).digest(), encrypted)
+        return bytes(decrypt_aes_gcm(hashlib.sha256(previous_key).digest(), encrypted))
     except (InvalidTag, ValueError):
         return None
-    if not isinstance(key, (bytes, bytearray)) or len(key) != _EIK_LEN:
-        return None
-    return bytes(key)
 
 
 def rotated_identity_keys(
@@ -828,7 +827,6 @@ def rotated_identity_keys(
         for index, (created, encrypted) in enumerate(
             _rotated_key_entries(device_registration)
         )
-        if len(encrypted) == EIK_GCM_TOTAL_LEN
     ]
     found: dict[bytes, tuple[tuple[int, int, int], bytes]] = {}
     known = list(
@@ -1617,6 +1615,17 @@ def _promote_identity_key(
     return key_bytes, list(candidates)
 
 
+def _try_first(key: bytes, candidates: list[bytes]) -> None:
+    """Move ``key`` to the front of the order the remaining reports are tried in.
+
+    Unlike :func:`_promote_identity_key` it records nothing: the identity key
+    and the candidate list of the payload keep the registration's order, which
+    rotated identity keys fix for every response (``docs/FMDN.md`` S6.4).
+    """
+    candidates.remove(key)
+    candidates.insert(0, key)
+
+
 def _component_keys(
     device_registration: object, identity_keys: Sequence[bytes]
 ) -> list[tuple[bytes, bytes]]:
@@ -2026,6 +2035,11 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
     # derives EIDs from them too (docs/FMDN.md, S6.4). The chain runs in a
     # worker thread; a failure there must not cost the paired key's path.
     # Only a registration that lists rotations needs the worker thread.
+    # Once rotated keys joined, the order stays the registration's for the
+    # whole response: a report that opens under another candidate only moves
+    # that candidate up in the order the remaining reports are tried in
+    # (``_try_first``), never into ``identity_key``.
+    identity_order_fixed = False
     if getattr(device_registration, "keyRotationInformation", None):
         try:
             rotated_keys = list(
@@ -2049,6 +2063,7 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
         else:
             added_count = len(ordered_candidates) - len(identity_key_candidates)
             identity_key_candidates = ordered_candidates
+            identity_order_fixed = added_count > 0
             if added_count:
                 _LOGGER.debug(
                     "Added %d rotated identity key candidate(s) for %s (newest first: %s)",
@@ -2371,18 +2386,28 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
                 if own_key != active_identity_key:
                     # A later candidate authenticated: promote it as the foreign
                     # path does, so the remaining reports try it first and the
-                    # payload carries the key that actually decrypted.
+                    # payload carries the key that actually decrypted. With
+                    # rotated keys the registration fixes the identity key, and
+                    # reports sealed with an earlier key are expected.
                     active_identity_key = own_key
-                    identity_key_bytes, identity_key_candidate_bytes = (
-                        _promote_identity_key(
-                            own_key, all_identity_keys, metadata_update, metadata
+                    if identity_order_fixed:
+                        _try_first(own_key, all_identity_keys)
+                        _LOGGER.debug(
+                            "Own report authenticated with identity key candidate "
+                            "(index=%d); identity key kept in registration order",
+                            own_index,
                         )
-                    )
-                    _LOGGER.info(
-                        "Own report authenticated with alternate identity key "
-                        "candidate (index=%d)",
-                        own_index,
-                    )
+                    else:
+                        identity_key_bytes, identity_key_candidate_bytes = (
+                            _promote_identity_key(
+                                own_key, all_identity_keys, metadata_update, metadata
+                            )
+                        )
+                        _LOGGER.info(
+                            "Own report authenticated with alternate identity key "
+                            "candidate (index=%d)",
+                            own_index,
+                        )
             else:
                 # FIX #155: Foreign/crowdsourced reports use ECDH + AES-EAX
                 # with a different key derivation path than own reports.
@@ -2425,19 +2450,28 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
                     # a per-component key.
                     if candidate_key != active_identity_key:
                         active_identity_key = candidate_key
-                        identity_key_bytes, identity_key_candidate_bytes = (
-                            _promote_identity_key(
-                                candidate_key,
-                                all_identity_keys,
-                                metadata_update,
-                                metadata,
+                        if identity_order_fixed:
+                            _try_first(candidate_key, all_identity_keys)
+                            _LOGGER.debug(
+                                "Foreign decryption succeeded with identity key "
+                                "candidate (index=%d); identity key kept in "
+                                "registration order",
+                                candidate_index,
                             )
-                        )
-                        _LOGGER.info(
-                            "Foreign decryption succeeded with alternate "
-                            "identity key candidate (index=%d)",
-                            candidate_index,
-                        )
+                        else:
+                            identity_key_bytes, identity_key_candidate_bytes = (
+                                _promote_identity_key(
+                                    candidate_key,
+                                    all_identity_keys,
+                                    metadata_update,
+                                    metadata,
+                                )
+                            )
+                            _LOGGER.info(
+                                "Foreign decryption succeeded with alternate "
+                                "identity key candidate (index=%d)",
+                                candidate_index,
+                            )
                     if device_key is not None:
                         FOREIGN_READING_TRACKER.note_success(
                             device_key,

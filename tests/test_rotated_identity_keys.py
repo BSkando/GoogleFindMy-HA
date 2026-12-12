@@ -21,6 +21,10 @@ from typing import Any
 
 import pytest
 
+from custom_components.googlefindmy.FMDNCrypto.foreign_tracker_cryptor import (
+    SECP160R1_FOREIGN_READINGS,
+    ForeignDecryptResult,
+)
 from custom_components.googlefindmy.FMDNCrypto.sha import calculate_truncated_sha256
 from custom_components.googlefindmy.key_check import (
     async_check_device_keys,
@@ -199,6 +203,23 @@ def test_equal_dates_listed_newest_first_keep_the_chain_order() -> None:
     assert list(keys.values()) == [ROTATED_KEY, SECOND_ROTATED_KEY]
 
 
+def test_a_rotated_key_that_is_already_a_candidate_is_listed_once() -> None:
+    """A rotated key handed in as a candidate is still mapped, not re-tried.
+
+    Once a rotation is complete Google carries the rotated key as the regular
+    identity key; a registration that still lists the rotation then opens an
+    entry to a key the caller already knows.
+    """
+    encrypted = _wrap(ROTATED_KEY, PAIRED_KEY)
+    registration = _registration((encrypted, DAY_ONE), derived_from=ROTATED_KEY)
+
+    keys = decrypt_locations.rotated_identity_keys(
+        registration, [PAIRED_KEY, ROTATED_KEY]
+    )
+
+    assert keys == {encrypted: ROTATED_KEY}
+
+
 def test_the_chain_starts_from_whichever_candidate_opens_it() -> None:
     encrypted = _wrap(ROTATED_KEY, PAIRED_KEY)
     registration = _registration((encrypted, DAY_ONE), derived_from=ROTATED_KEY)
@@ -218,12 +239,15 @@ def _update_with_own_report(
     *,
     rotation: bytes | None,
     derived_from: bytes | None = None,
+    network_key: bytes | None = None,
 ) -> Any:
     """Build a DeviceUpdate with one own report sealed with ``key``.
 
     ``key=None`` leaves the response without a report, as a sound action
     acknowledgement or a metadata-only push carries none. ``derived_from``
     stores the derived keys of that identity key in the registration.
+    ``network_key`` adds an own network report sealed with that key, which the
+    decrypt path handles before the recent report.
     """
     update = DeviceUpdate_pb2.DeviceUpdate()
     update.deviceMetadata.userDefinedDeviceName = DEVICE_NAME
@@ -245,8 +269,16 @@ def _update_with_own_report(
         return update
     reports = update.deviceMetadata.information.locationInformation.reports
     recent = reports.recentLocationAndNetworkLocations
+    if network_key is not None:
+        _seal_own_report(recent.networkLocations.add(), network_key)
+        recent.networkLocationTimestamps.add().seconds = 1_700_000_100
     recent.recentLocationTimestamp.seconds = 1_700_000_000
-    location = recent.recentLocation
+    _seal_own_report(recent.recentLocation, key)
+    return update
+
+
+def _seal_own_report(location: Any, key: bytes) -> None:
+    """Fill ``location`` with an own report sealed with ``key``."""
     location.status = Common_pb2.Status.LAST_KNOWN
     location.geoLocation.accuracy = 5.0
     plaintext = DeviceUpdate_pb2.Location()
@@ -258,7 +290,6 @@ def _update_with_own_report(
         hashlib.sha256(key).digest(), plaintext.SerializeToString()
     )
     report.isOwnReport = True
-    return update
 
 
 def _patch_paired_key(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
@@ -370,7 +401,8 @@ async def test_a_tracker_still_on_the_paired_key_keeps_decrypting(
     """Without stored derived keys nothing contradicts the rotated key.
 
     The paired key stays a candidate, so a report sealed with it still opens,
-    one attempt later.
+    one attempt later. The identity key stays the registration's choice, as
+    in a response without a report.
     """
     tried = _patch_paired_key(monkeypatch)
     rotation = _rotation((_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE))
@@ -378,7 +410,91 @@ async def test_a_tracker_still_on_the_paired_key_keeps_decrypting(
     result = await _decrypt(_update_with_own_report(PAIRED_KEY, rotation=rotation))
 
     assert tried == [ROTATED_KEY, PAIRED_KEY]
-    assert result[0]["identity_key"] == PAIRED_KEY
+    assert len(result) == 1
+    assert result[0]["identity_key"] == ROTATED_KEY
+    assert result[0]["identity_key_candidates"] == [ROTATED_KEY, PAIRED_KEY]
+
+
+@pytest.mark.asyncio
+async def test_reports_under_both_keys_keep_the_registration_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A response with reports under both keys names the registration's key.
+
+    A report sealed with the rotated key followed by an older one sealed with
+    the paired key opens with both, the second after the paired key moved up
+    in the order of tries; the identity key and the candidate order stay what
+    a response without a report names, so the coordinator sees no identity
+    change between the two.
+    """
+    tried = _patch_paired_key(monkeypatch)
+    rotation = _rotation((_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE))
+
+    result = await _decrypt(
+        _update_with_own_report(PAIRED_KEY, rotation=rotation, network_key=ROTATED_KEY)
+    )
+    (without_report,) = await _decrypt(_update_with_own_report(None, rotation=rotation))
+
+    assert tried[0] == ROTATED_KEY
+    assert tried[-1] == PAIRED_KEY
+    assert len(result) == 2
+    for record in result:
+        assert record["identity_key"] == without_report["identity_key"] == ROTATED_KEY
+        assert record["identity_key_candidates"] == [ROTATED_KEY, PAIRED_KEY]
+
+
+@pytest.mark.asyncio
+async def test_a_foreign_report_under_the_paired_key_keeps_the_registration_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The foreign path keeps the registration's identity key as the own path does.
+
+    Two foreign reports open under the paired key, the second of them because
+    the first moved the paired key up in the order of tries; the identity key
+    and the candidate order stay the registration's.
+    """
+    _patch_paired_key(monkeypatch)
+    rotation = _rotation((_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE))
+    orders: list[list[bytes]] = []
+    plaintext = DeviceUpdate_pb2.Location()
+    plaintext.latitude = _LATITUDE_E7
+    plaintext.longitude = 108_765_432
+
+    async def fake_foreign(
+        identity_keys: list[bytes], *_args: object
+    ) -> ForeignDecryptResult:
+        orders.append([bytes(key) for key in identity_keys[:2]])
+        return ForeignDecryptResult(
+            plaintext.SerializeToString(),
+            identity_keys.index(PAIRED_KEY),
+            SECP160R1_FOREIGN_READINGS[0],
+        )
+
+    monkeypatch.setattr(decrypt_locations, "_offload_decrypt_foreign", fake_foreign)
+    update = _update_with_own_report(None, rotation=rotation)
+    recent = (
+        update.deviceMetadata.information.locationInformation.reports
+    ).recentLocationAndNetworkLocations
+    for offset, location in enumerate(
+        (recent.networkLocations.add(), recent.recentLocation)
+    ):
+        location.status = Common_pb2.Status.LAST_KNOWN
+        location.geoLocation.accuracy = 5.0
+        report = location.geoLocation.encryptedReport
+        report.publicKeyRandom = b"\x20" * 20
+        report.encryptedLocation = b"foreign"
+        report.isOwnReport = False
+        if offset == 0:
+            recent.networkLocationTimestamps.add().seconds = 1_700_000_100
+    recent.recentLocationTimestamp.seconds = 1_700_000_000
+
+    result = await _decrypt(update)
+
+    assert orders == [[ROTATED_KEY, PAIRED_KEY], [PAIRED_KEY, ROTATED_KEY]]
+    assert len(result) == 2
+    for record in result:
+        assert record["identity_key"] == ROTATED_KEY
+        assert record["identity_key_candidates"] == [ROTATED_KEY, PAIRED_KEY]
 
 
 @pytest.mark.asyncio
