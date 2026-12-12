@@ -853,13 +853,6 @@ class ReadOnlyKeyDecryptor:
         raise IdentityKeyNotDecryptedError
 
 
-def _field_of(item: Any, name: str) -> Any:
-    """Read ``name`` from an identity record or a mapping."""
-    if isinstance(item, Mapping):
-        return item.get(name)
-    return getattr(item, name, None)
-
-
 @dataclass(frozen=True, slots=True)
 class ResolverIdentity:
     """What the report reads of one identity the resolver would use."""
@@ -884,20 +877,20 @@ async def async_resolver_identities(
     """
     result: list[Any] = []
     for identity in identities:
-        if _field_of(identity, "identity_key") is not None:
+        if getattr(identity, "identity_key", None) is not None:
             result.append(identity)
             continue
-        blob = _as_bytes(_field_of(identity, "encrypted_identity_key"))
+        blob = _as_bytes(getattr(identity, "encrypted_identity_key", None))
         if blob is None:
             continue
-        registry_id = _field_of(identity, "registry_id")
+        registry_id = getattr(identity, "registry_id", None)
         try:
             keys = await decryptor.decrypt(
                 blob,
                 envelope_aad=registry_id if isinstance(registry_id, str) else None,
                 flipped_first=is_mcu_tracker(
-                    device_type=_field_of(identity, "device_type"),
-                    fast_pair_model_id=_field_of(identity, "fast_pair_model_id"),
+                    device_type=getattr(identity, "device_type", None),
+                    fast_pair_model_id=getattr(identity, "fast_pair_model_id", None),
                 ),
             )
         except Exception:  # noqa: BLE001 - not decrypted: left out
@@ -905,8 +898,8 @@ async def async_resolver_identities(
         result.append(
             ResolverIdentity(
                 identity_key=keys[0],
-                pair_date=_field_of(identity, "pair_date"),
-                secrets_creation_date=_field_of(identity, "secrets_creation_date"),
+                pair_date=getattr(identity, "pair_date", None),
+                secrets_creation_date=getattr(identity, "secrets_creation_date", None),
             )
         )
     return result
