@@ -755,24 +755,25 @@ class BeaconClockAutoSearch:
         """
         if self.search_task is not None or self._resolver.clock_search_running:
             return
+        # Oldest event first; the device id orders events of one second.
         ready = sorted(
-            (record.event.created, registry_id)
-            for registry_id, record in self._records.items()
-            if record.event is not None
-            and record.event.state == STATE_PENDING
-            and identities.get(registry_id)
-            and not self._backing_off(registry_id, record.event, now_s)
-            and self._event_ready(record.event, identities[registry_id][0], now_s)
+            (
+                (registry_id, record.event)
+                for registry_id, record in self._records.items()
+                if record.event is not None
+                and record.event.state == STATE_PENDING
+                and identities.get(registry_id)
+                and not self._backing_off(registry_id, record.event, now_s)
+                and self._event_ready(record.event, identities[registry_id][0], now_s)
+            ),
+            key=lambda item: (item[1].created, item[0]),
         )
         # Target counts per signal floor (``None`` for the short search),
         # read once per look. An event without targets at its floor is passed
         # over, so that a full search waiting for a near advertisement does
         # not hold up a short one behind it.
         counts: dict[int | None, int] = {}
-        for _created, registry_id in ready:
-            event = self._records[registry_id].event
-            if event is None:
-                continue
+        for registry_id, event in ready:
             full = event.retry
             min_rssi = AUTO_SEARCH_NEAR_MIN_RSSI if full else None
             if min_rssi not in counts:
