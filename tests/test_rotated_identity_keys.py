@@ -841,3 +841,85 @@ def test_two_entries_with_the_same_key_add_it_once(
     assert attempts == [PAIRED_KEY, PAIRED_KEY, PAIRED_KEY, ROTATED_KEY]
     assert ordered == [ROTATED_KEY, PAIRED_KEY]
     assert rotated_first is True
+
+
+# --- the limit on rotation entries ---
+
+
+def _chain(length: int) -> list[tuple[bytes, bytes]]:
+    """``(encrypted, key)`` of ``length`` rotations, oldest first.
+
+    The first key is sealed under the paired key, every later one under the
+    key before it, so the whole chain opens from ``PAIRED_KEY``.
+    """
+    links: list[tuple[bytes, bytes]] = []
+    previous = PAIRED_KEY
+    for step in range(length):
+        key = hashlib.sha256(b"rotation" + step.to_bytes(2, "big")).digest()
+        links.append((_wrap(key, previous), key))
+        previous = key
+    return links
+
+
+def _chain_rotation(links: list[tuple[bytes, bytes]], *extra: bytes) -> bytes:
+    """A rotation field listing ``links`` one day apart, then ``extra`` entries."""
+    dated = [
+        (encrypted, DAY_ONE + step * 86_400)
+        for step, (encrypted, _key) in enumerate(links)
+    ]
+    return _rotation(*dated, *((entry, DAY_THREE) for entry in extra))
+
+
+def test_a_chain_at_the_limit_is_followed() -> None:
+    links = _chain(32)
+    registration = _registration(derived_from=links[-1][1])
+    registration.keyRotationInformation = _chain_rotation(links)
+
+    keys = decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY])
+
+    assert list(keys.items()) == links
+    assert list(keys.values())[-1] == links[-1][1]
+
+
+def test_more_entries_than_the_limit_yield_no_rotated_key(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    links = _chain(33)
+    registration = _registration(derived_from=links[-1][1])
+    registration.keyRotationInformation = _chain_rotation(links)
+
+    with caplog.at_level(logging.DEBUG, logger=decrypt_locations.__name__):
+        keys = decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY])
+
+    assert keys == {}
+    (record,) = [r for r in caplog.records if "not followed" in r.message]
+    assert record.levelno == logging.DEBUG
+    assert "33" in record.message
+    assert "32" in record.message
+    for value in (PAIRED_KEY, *(key for _encrypted, key in links)):
+        assert value.hex() not in caplog.text
+
+
+def test_entries_of_another_form_count_towards_the_limit() -> None:
+    """The limit counts every listed entry, not only those of the 60-byte form."""
+    links = _chain(32)
+    registration = _registration(derived_from=links[-1][1])
+    registration.keyRotationInformation = _chain_rotation(links, b"\x33" * 48)
+
+    assert decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]) == {}
+
+
+@pytest.mark.asyncio
+async def test_an_over_limit_rotation_keeps_the_paired_key_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tried = _patch_paired_key(monkeypatch)
+    rotation = _chain_rotation(_chain(33))
+
+    result = await _decrypt(_update_with_own_report(PAIRED_KEY, rotation=rotation))
+
+    assert tried == [PAIRED_KEY]
+    assert len(result) == 1
+    assert result[0]["latitude"] == pytest.approx(_LATITUDE_E7 / 1e7)
+    assert result[0]["identity_key"] == PAIRED_KEY
+    assert result[0]["identity_key_candidates"] == [PAIRED_KEY]

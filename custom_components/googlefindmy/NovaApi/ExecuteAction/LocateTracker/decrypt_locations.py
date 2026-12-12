@@ -737,6 +737,16 @@ async def _unwrap_encrypted_identity_key(
     return bytes(decrypted_eik)
 
 
+# Rotation entries a registration may list for its chain to be followed.
+# Real registrations carry one entry per tracker; the bound is the one
+# ``_WIRE_SHAPE_MAX_ENTRIES`` uses. Following the chain tries every open
+# entry under every key found in the round before, so the work grows with
+# the square of the entry count. A longer list is skipped, not cut: a chain
+# cut short could name an older key as the newest one, and that key would
+# then lead the identity key candidates.
+_MAX_ROTATED_EIKS = 32
+
+
 def _rotated_key_entries(device_registration: Any) -> list[tuple[int, bytes]]:
     """Return ``(creationDate seconds, encryptedEIK)`` of each rotation entry.
 
@@ -820,13 +830,23 @@ def rotated_identity_keys(
     can only be opened by the key before it, so the step count is the one
     order the cryptography proves; the dates only order keys of equal depth,
     and an entry without a date cannot be mistaken for the oldest of a chain.
-    Pure computation: no request, no cache, no log.
+    No request and no cache; a single DEBUG line, holding only counts, is
+    logged when the limit applies. A registration listing more than
+    ``_MAX_ROTATED_EIKS`` entries yields no rotated key at all instead of a
+    shortened chain, which could name an older key as the newest one.
     """
+    raw_entries = _rotated_key_entries(device_registration)
+    if len(raw_entries) > _MAX_ROTATED_EIKS:
+        _LOGGER.debug(
+            "Rotated identity key chain not followed: %d entries exceed the "
+            "limit of %d",
+            len(raw_entries),
+            _MAX_ROTATED_EIKS,
+        )
+        return {}
     entries = [
         (created, index, encrypted)
-        for index, (created, encrypted) in enumerate(
-            _rotated_key_entries(device_registration)
-        )
+        for index, (created, encrypted) in enumerate(raw_entries)
     ]
     found: dict[bytes, tuple[tuple[int, int, int], bytes]] = {}
     known = list(
