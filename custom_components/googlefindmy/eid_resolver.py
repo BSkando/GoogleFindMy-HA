@@ -5617,9 +5617,10 @@ class GoogleFindMyEIDResolver:
         counter_hint: int | None,
     ) -> dict[str, Any]:
         """Run one recovery; ``_clock_search_lock`` is held."""
-        identity_keys = self._distinct_identity_keys(identities)
-        if not identity_keys:
+        key_identities = self._distinct_identity_keys(identities)
+        if not key_identities:
             return {"result": CLOCK_RECOVERY_NO_EIK}
+        identity_keys = list(key_identities)
         device = identities[0]
         registry_id = device.registry_id
 
@@ -5716,13 +5717,12 @@ class GoogleFindMyEIDResolver:
             return report
 
         sighting, source = heard[matched_eid]
+        key_bytes = identity_keys[outcome.key_index]
         report.update(
             await self._async_apply_clock_match(
                 device,
-                key_identity=self._identity_with_key(
-                    identities, identity_keys[outcome.key_index]
-                ),
-                key_bytes=identity_keys[outcome.key_index],
+                key_identity=key_identities[key_bytes],
+                key_bytes=key_bytes,
                 matched_eid=matched_eid,
                 counter=outcome.counter,
                 variant=outcome.variant,
@@ -5748,42 +5748,25 @@ class GoogleFindMyEIDResolver:
         return report
 
     @staticmethod
-    def _identity_with_key(
-        identities: Sequence[DeviceIdentity], key_bytes: bytes
-    ) -> DeviceIdentity:
-        """Return the identity of the device that carries ``key_bytes``.
-
-        The identity a match was found under, whose windows tell whether the
-        regular path reaches the match. Falls back to the first identity,
-        should none normalize to the key.
-        """
-        for identity in identities:
-            if (
-                identity.registry_id == identities[0].registry_id
-                and _normalize_encrypted_blob(identity.identity_key) == key_bytes
-            ):
-                return identity
-        return identities[0]
-
-    @staticmethod
-    def _distinct_identity_keys(identities: Sequence[DeviceIdentity]) -> list[bytes]:
+    def _distinct_identity_keys(
+        identities: Sequence[DeviceIdentity],
+    ) -> dict[bytes, DeviceIdentity]:
         """Return the usable identity keys of one device, each once, in order.
 
-        The coordinator reports one identity per candidate key. Identities of
-        another device than the first are ignored, so that a caller's mistake
-        cannot attribute one tracker's clock to another.
+        Each key maps to the first identity that carries it: the identity a
+        match under that key was found under, whose windows tell whether the
+        regular path reaches the match. The coordinator reports one identity
+        per candidate key. Identities of another device than the first are
+        ignored, so that a caller's mistake cannot attribute one tracker's
+        clock to another.
         """
-        keys: list[bytes] = []
+        keys: dict[bytes, DeviceIdentity] = {}
         for identity in identities:
             if identity.registry_id != identities[0].registry_id:
                 continue
             key_bytes = _normalize_encrypted_blob(identity.identity_key)
-            if (
-                key_bytes is not None
-                and len(key_bytes) == EIK_LENGTH
-                and key_bytes not in keys
-            ):
-                keys.append(key_bytes)
+            if key_bytes is not None and len(key_bytes) == EIK_LENGTH:
+                keys.setdefault(key_bytes, identity)
         return keys
 
     async def _async_run_clock_search(
