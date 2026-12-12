@@ -499,6 +499,25 @@ async def test_the_record_is_found_under_each_id_the_coordinator_uses() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_list_row_is_found_among_the_rows_of_other_devices() -> None:
+    other = {**_row(key=EIK_OLD, blob=BLOB_OLD), "id": "account:device-2"}
+    report = await _check(_coordinator(live=[other, _row()], last=[other]))
+    assert report["sources"][SOURCE_LIVE]["decrypts_to"] == [fingerprint(EIK_NOW)]
+    assert report["sources"][SOURCE_LAST] == {"present": False}
+
+
+@pytest.mark.asyncio
+async def test_a_coordinator_before_its_first_poll_has_no_source() -> None:
+    """No device list and no cache yet: every source is absent, nothing fails."""
+    decrypt = _Decrypt()
+    report = await _check(SimpleNamespace(data=None), decrypt=decrypt)
+    for name in (SOURCE_CACHE, SOURCE_LIVE, SOURCE_LAST):
+        assert report["sources"][name] == {"present": False}, name
+    assert report["consistent"]["identity_key"] is None
+    assert decrypt.calls == []
+
+
+@pytest.mark.asyncio
 async def test_no_resolver_key_leaves_the_comparison_open() -> None:
     report = await _check(_coordinator(live=[_row()]), resolver=[])
     assert report["resolver"] == {
@@ -607,6 +626,35 @@ async def test_a_refresh_names_a_device_the_list_does_not_carry() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_failing_rotation_chain_reports_its_keys_as_not_decrypted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chain's failure costs the rotated keys only, not the report."""
+
+    def _failing(*_args: Any) -> dict[bytes, bytes]:
+        raise RuntimeError(f"chain broke at {BLOB_OLD.hex()}")
+
+    async def _fetch() -> Any:
+        registration = _registration()
+        rotation = DeviceUpdate_pb2.DeviceRegistration.KeyRotationInformation()
+        rotation.rotatedEIKs.add().encryptedEIK = BLOB_OLD
+        registration.keyRotationInformation = rotation.SerializeToString()
+        return _device_list(registration)
+
+    monkeypatch.setattr(key_check, "rotated_identity_keys", _failing)
+    report = await _check(_coordinator(live=[_row()]), fetch=_fetch)
+
+    assert report["fresh_error"] is None
+    assert report["sources"][SOURCE_FRESH]["decrypts_to"] == [fingerprint(EIK_NOW)]
+    assert report["registration"]["derived_keys"]["ring_key"]["matches"] is True
+    (rotated,) = report["registration"]["key_rotation"]["rotated_keys"]
+    assert rotated["decrypted"] is False
+    assert rotated["fingerprint"] is None
+    assert rotated["derived_keys"] is None
+    assert BLOB_OLD.hex() not in json.dumps(report)
+
+
+@pytest.mark.asyncio
 async def test_the_report_carries_no_key_and_is_plain_data() -> None:
     """Truth values, counts, dates and fingerprints; nothing else."""
 
@@ -666,7 +714,10 @@ ACCOUNT = "user@example.invalid"
 
 
 class _RecordingCache:
-    """Token cache double: serves ``get`` from a table, records everything else."""
+    """Token cache double: serves ``get`` from a table, records everything else.
+
+    An exception in the table is raised by ``get``, as by an unreadable entry.
+    """
 
     def __init__(self, values: dict[str, Any]) -> None:
         self.values = dict(values)
@@ -675,7 +726,10 @@ class _RecordingCache:
 
     async def get(self, name: str) -> Any:
         self.reads.append(name)
-        return self.values.get(name)
+        value = self.values.get(name)
+        if isinstance(value, Exception):
+            raise value
+        return value
 
     def __getattr__(self, name: str) -> Any:
         # set, get_or_set, sync_set, sync_pop, async_set_cached_value, ...
@@ -866,6 +920,69 @@ async def test_a_stored_key_in_another_form_is_read_and_left_alone() -> None:
     decryptor = key_check.ReadOnlyKeyDecryptor(cache)
     assert await decryptor.decrypt(_seal(EIK_NOW, OWNER_KEY)) == [EIK_NOW]
     assert cache.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_prefixed_hex_key_is_read_and_a_truncated_one_is_not() -> None:
+    import base64
+
+    cache = _RecordingCache(
+        {
+            "owner_key": f"0x{OWNER_KEY.hex()}",
+            # Neither hex nor base64: one character too many for whole bytes.
+            "shared_key": base64.b64encode(SHARED_KEY).decode()[:41],
+        }
+    )
+    decryptor = key_check.ReadOnlyKeyDecryptor(cache)
+    assert await decryptor.decrypt(_seal(EIK_NOW, OWNER_KEY)) == [EIK_NOW]
+    with pytest.raises(key_check.IdentityKeyNotDecryptedError):
+        await decryptor.decrypt(_seal(EIK_NOW, SHARED_KEY))
+    assert cache.writes == []
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_cache_entry_holds_no_key() -> None:
+    """A failing read is skipped like an empty entry and nothing is repaired.
+
+    Without the account name, only the entries named without it are read.
+    """
+    cache = _RecordingCache(
+        {
+            "username": OSError("store not readable"),
+            "owner_key": OWNER_KEY.hex(),
+            "shared_key": OSError("store not readable"),
+        }
+    )
+    decryptor = key_check.ReadOnlyKeyDecryptor(cache)
+    assert await decryptor.decrypt(_seal(EIK_NOW, OWNER_KEY)) == [EIK_NOW]
+    with pytest.raises(key_check.IdentityKeyNotDecryptedError):
+        await decryptor.decrypt(_seal(EIK_NOW, SHARED_KEY))
+    assert cache.reads == ["username", "owner_key", "shared_key"]
+    assert cache.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_blob_of_no_known_length_decrypts_to_nothing() -> None:
+    decryptor = key_check.ReadOnlyKeyDecryptor(_wrapping_cache())
+    with pytest.raises(key_check.IdentityKeyNotDecryptedError):
+        await decryptor.decrypt(b"\x5a" * 40, envelope_aad="device-1")
+
+
+@pytest.mark.asyncio
+async def test_an_identity_without_a_readable_key_is_left_out(
+    outside_calls: list[str],
+) -> None:
+    """As the resolver leaves it out: there is nothing to decrypt."""
+    decryptor = key_check.ReadOnlyKeyDecryptor(_wrapping_cache())
+    identities = await key_check.async_resolver_identities(
+        [
+            SimpleNamespace(identity_key=None, encrypted_identity_key=None),
+            SimpleNamespace(identity_key=None, encrypted_identity_key="no hex"),
+        ],
+        decryptor,
+    )
+    assert identities == []
+    assert outside_calls == []
 
 
 @pytest.mark.asyncio
