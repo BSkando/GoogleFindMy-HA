@@ -332,6 +332,7 @@
           "google_home_filter_keywords": "Filtrar palavras-chave (separadas por vírgula)",
           "enable_stats_entities": "Criar entidades estatísticas",
           "delete_caches_on_remove": "Exclua caches ao remover entrada",
+          "automatic_clock_search": "Pesquisar automaticamente o relógio do beacon de um localizador",
           "map_view_token_expiration": "Ativar a expiração do token de visualização do mapa",
           "map_view_enabled": "Ativar a visualização do mapa",
           "contributor_mode": "Modo de contribuidor de localização",
@@ -346,6 +347,7 @@
           "outlier_hold_enabled": "Quando ativado (predefinição), um relatório isolado da rede é retido em vez de apresentado se for mais impreciso do que 75 m, pelo menos quatro vezes menos preciso do que a posição atual, não estiver mais afastado do que dez vezes a sua própria imprecisão e fizer o localizador sair da zona em que se encontra. O relatório seguinte decide: se também estiver fora dessa zona, é apresentado e o relatório retido é descartado; se estiver novamente na zona, o relatório retido é descartado. Se não chegar nenhum relatório em 30 minutos, o relatório retido é apresentado, e o sensor 'Estado de retenção' do dispositivo assinala-o como não confirmado até ao relatório seguinte. Os relatórios do próprio dispositivo nunca são retidos, e a opção 'Descartar uma posição imprecisa que substituiria uma melhor' não é afetada. Alterar qualquer definição, incluindo desativar esta opção, descarta um relatório retido.",
           "zone_snap_enabled": "Quando ativado (predefinição), a posição apresentada permanece dentro da zona a que o Home Assistant atribui o localizador. Aplica-se apenas quando o ponto medido está fora do círculo dessa zona e em nenhuma outra zona (as zonas passivas não contam), e apenas a posições medidas com uma precisão medida, não a precisões estimadas nem a locais definidos pelo utilizador. O ponto é deslocado no máximo pela sua precisão, para o local da zona mais próximo do último ponto apresentado. O estado e a precisão mantêm-se inalterados, e a medição continua disponível nos atributos measured_latitude e measured_longitude. Quando o localizador sai da zona, é apresentada a posição medida.",
           "delete_caches_on_remove": "Remova os tokens armazenados em cache e os metadados do dispositivo quando esta entrada for excluída.",
+          "automatic_clock_search": "Quando ativada (predefinição), a integração faz uma pesquisa curta (cerca de 30 segundos) do relógio do beacon de um localizador depois de a Google indicar uma nova data de emparelhamento para ele e de o localizador se reportar de casa, mas não ser atribuído por Bluetooth. Se não encontrar nada, uma reparação pede que coloque o localizador junto a um scanner Bluetooth; só a sua confirmação inicia a pesquisa completa, que pode sobrecarregar um núcleo do CPU até duas horas. Nenhuma pesquisa envia nada nem se repete sozinha. Quando desativada, só a ação googlefindmy.recover_beacon_clock pesquisa. Desativá-la também fecha as respetivas reparações abertas.",
           "map_view_token_expiration": "Quando ativado, os tokens de visualização do mapa expiram após 1 semana. ",
           "map_view_enabled": "Ativado por predefinição. Quando desativado, os pedidos à vista de mapa são recusados como com um token inválido e as hiperligações dos dispositivos são apagadas. Não renova hiperligações existentes; se uma puder ter sido exposta, use 'Ativar a expiração do token de visualização do mapa' (até duas semanas se já estava ativada).",
           "contributor_mode": "Escolha como seu dispositivo contribui para a rede do Google (todas as áreas por padrão para relatórios de crowdsourcing ou apenas áreas de alto tráfego).",
@@ -1010,6 +1012,38 @@
     "owner_key_version_not_in_vault": {
       "title": "Versão da chave do proprietário em falta no cofre da conta",
       "description": "Um localizador precisa da versão {required_version} da chave do proprietário, mas a Google fornece a versão {current_version} e o cofre de chaves desta conta Google não continha esta versão quando a ferramenta de início de sessão o leu pela última vez. Versões no pacote: {bundle_versions}.\n\nA Google pode adicionar esta versão ao cofre mais tarde; só um início de sessão posterior a conseguirá obter. Para tentar novamente, execute a ferramenta de início de sessão (assistente de início de sessão do Docker ou `main.py`) e importe o novo `secrets.json`. Se a ferramenta ainda guardar um `secrets.json` de um início de sessão anterior, elimine primeiro esse ficheiro ou inicie a ferramenta com `--reauth` (assistente de início de sessão do Docker: `GFMY_ARGS=--reauth`); caso contrário, reutiliza o ficheiro e não volta a ler o cofre de chaves. Até lá, a posição do localizador continua indisponível, a menos que a Google comece a fornecer a versão {required_version}. Este aviso desaparece assim que for possível desencriptar novamente o localizador. Os outros localizadores não são afetados."
+    },
+    "beacon_clock_not_found": {
+      "title": "Nenhum relógio de beacon encontrado para {device}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Procurar novamente o relógio do beacon de {device}",
+            "description": "A pesquisa completa comparou com as chaves de **{device}** os anúncios Bluetooth ouvidos perto de um scanner (-70 dBm ou mais forte) que não correspondiam a nenhum dispositivo e não encontrou nenhum relógio correspondente. Se o localizador estava junto ao scanner durante a pesquisa, a sua chave ou o seu relógio não corresponde ao que a Google indica para ele; emparelhá-lo novamente pode ajudar.\n\nSe não estava perto de um scanner, coloque-o lá e selecione **Enviar** para executar a pesquisa completa mais uma vez. Pode sobrecarregar um núcleo do CPU até duas horas e não envia nada.\n\nEsta reparação é fechada quando o relógio é encontrado."
+          }
+        },
+        "abort": {
+          "search_requested": "A pesquisa completa foi pedida. Começa assim que um anúncio que não corresponde a nenhum dispositivo é ouvido nas proximidades e espera por um durante no máximo 48 horas. Esta reparação permanece aberta até que o relógio seja encontrado.",
+          "integration_not_loaded": "A integração não está carregada ou ainda está a iniciar, por isso não é possível pedir nenhuma pesquisa. Carregue-a, aguarde um momento e tente novamente.",
+          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não foi pedida nenhuma pesquisa e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido."
+        }
+      }
+    },
+    "beacon_clock_near_scanner": {
+      "title": "Coloque {device} junto a um scanner Bluetooth",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Procurar o relógio do beacon de {device}",
+            "description": "**{device}** foi emparelhado novamente (a Google indica uma nova data de emparelhamento) e desde então não é atribuído por Bluetooth. Uma breve pesquisa automática, a partir dos relógios dos outros localizadores, não encontrou nenhum relógio correspondente. Só isto não significa que algo esteja errado: na maioria das vezes o localizador estava simplesmente fora do alcance de todos os scanners Bluetooth do Home Assistant.\n\nColoque o localizador mesmo junto a um scanner Bluetooth e selecione **Enviar**. A pesquisa completa começa assim que um anúncio que não corresponde a nenhum dispositivo é ouvido nas proximidades (-70 dBm ou mais forte). Compara apenas esses anúncios, pode sobrecarregar um núcleo do CPU até duas horas e não envia nada.\n\nEsta reparação é fechada quando o relógio é encontrado, também quando o localizador é atribuído sem uma pesquisa."
+          }
+        },
+        "abort": {
+          "search_requested": "A pesquisa completa foi pedida. Começa assim que um anúncio que não corresponde a nenhum dispositivo é ouvido nas proximidades e espera por um durante no máximo 48 horas. Esta reparação permanece aberta até que o relógio seja encontrado.",
+          "integration_not_loaded": "A integração não está carregada ou ainda está a iniciar, por isso não é possível pedir nenhuma pesquisa. Carregue-a, aguarde um momento e tente novamente.",
+          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não foi pedida nenhuma pesquisa e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido."
+        }
+      }
     },
     "automatic_polling_default_off": {
       "title": "A pesquisa automática de localização está agora desativada para os rastreadores que não ativou",

@@ -332,6 +332,7 @@
           "google_home_filter_keywords": "Słowa kluczowe filtra (oddzielone przecinkami)",
           "enable_stats_entities": "Twórz encje statystyczne",
           "delete_caches_on_remove": "Usuń pamięć podręczną podczas usuwania wpisu",
+          "automatic_clock_search": "Automatycznie wyszukuj zegar beacona lokalizatora",
           "map_view_token_expiration": "Włącz wygasanie tokenu widoku mapy",
           "map_view_enabled": "Włącz widok mapy",
           "contributor_mode": "Tryb raportowania lokalizacji",
@@ -346,6 +347,7 @@
           "outlier_hold_enabled": "Gdy opcja jest włączona (domyślnie), pojedynczy raport z sieci jest wstrzymywany zamiast wyświetlany, jeśli jest mniej dokładny niż 75 m, co najmniej czterokrotnie mniej dokładny niż bieżąca pozycja, leży nie dalej niż dziesięciokrotność jego własnej niedokładności i wyprowadziłby lokalizator ze strefy, w której się znajduje. Decyduje następny raport: jeśli również leży poza tą strefą, jest wyświetlany, a wstrzymany raport jest odrzucany; jeśli wrócił do strefy, wstrzymany raport jest odrzucany. Jeśli w ciągu 30 minut nie nadejdzie żaden raport, wstrzymany raport jest wyświetlany, a czujnik 'Stan wstrzymania' urządzenia oznacza go jako niepotwierdzony do czasu następnego raportu. Raporty samego urządzenia nigdy nie są wstrzymywane, a opcja 'Odrzucaj niedokładną lokalizację, która wyparłaby lepszą' pozostaje bez zmian. Gdy zmienisz dowolne ustawienie, także wyłączając tę opcję, wstrzymany raport zostanie odrzucony.",
           "zone_snap_enabled": "Gdy opcja jest włączona (domyślnie), pokazywana pozycja pozostaje w strefie, do której Home Assistant przypisuje lokalizator. Dotyczy to tylko sytuacji, gdy zmierzony punkt leży poza okręgiem tej strefy i w żadnej innej strefie (strefy pasywne się nie liczą), oraz tylko zmierzonych pozycji ze zmierzoną dokładnością, a nie dokładności szacowanych ani miejsc ustawionych przez ciebie. Punkt jest przesuwany najwyżej o swoją dokładność, do miejsca w strefie położonego najbliżej ostatnio pokazanego punktu. Stan i dokładność pozostają bez zmian, a pomiar jest nadal dostępny w atrybutach measured_latitude i measured_longitude. Gdy lokalizator opuści strefę, pokazywana jest zmierzona pozycja.",
           "delete_caches_on_remove": "Usuwa buforowane tokeny i metadane urządzeń podczas usuwania tego wpisu.",
+          "automatic_clock_search": "Gdy włączone (domyślnie), integracja krótko (około 30 sekund) wyszukuje zegar beacona lokalizatora po tym, jak Google zgłosi dla niego nową datę parowania, a lokalizator zgłasza się z domu, ale nie jest przypisywany przez Bluetooth. Jeśli nic nie znajdzie, naprawa prosi o umieszczenie lokalizatora obok skanera Bluetooth; dopiero Twoje potwierdzenie uruchamia pełne wyszukiwanie, które może obciążać jeden rdzeń procesora do dwóch godzin. Żadne wyszukiwanie niczego nie wysyła ani nie powtarza się samo. Gdy wyłączone, wyszukuje tylko akcja googlefindmy.recover_beacon_clock. Wyłączenie zamyka też jej otwarte naprawy.",
           "map_view_token_expiration": "Po włączeniu tokeny widoku mapy wygasają po 1 tygodniu. Po wyłączeniu (domyślnie) nie wygasają.",
           "map_view_enabled": "Domyślnie włączone. Po wyłączeniu żądania widoku mapy są odrzucane jak przy nieprawidłowym tokenie, a linki urządzeń są usuwane. Nie unieważnia istniejących linków; jeśli link mógł wyciec, użyj 'Włącz wygasanie tokenu widoku mapy' (do dwóch tygodni, jeśli było już włączone).",
           "contributor_mode": "Wybierz, jak urządzenie współpracuje z siecią Google (domyślnie Wszystkie obszary w trybie crowdsourcingu lub tylko obszary o dużym ruchu).",
@@ -1010,6 +1012,38 @@
     "owner_key_version_not_in_vault": {
       "title": "Brak wersji klucza właściciela w sejfie konta",
       "description": "Lokalizator wymaga wersji {required_version} klucza właściciela, ale Google udostępnia wersję {current_version}, a sejf kluczy tego konta Google nie zawierał tej wersji, gdy narzędzie logowania ostatnio go odczytało. Wersje w pakiecie: {bundle_versions}.\n\nGoogle może później dodać tę wersję do sejfu; dopiero logowanie po tym czasie może ją pobrać. Aby spróbować ponownie, uruchom narzędzie logowania (pomocnik logowania Docker lub `main.py`) i zaimportuj nowy plik `secrets.json`. Jeśli narzędzie nadal przechowuje plik `secrets.json` z wcześniejszego logowania, najpierw usuń ten plik lub uruchom narzędzie z opcją `--reauth` (pomocnik logowania Docker: `GFMY_ARGS=--reauth`); w przeciwnym razie użyje tego pliku ponownie i nie odczyta ponownie sejfu kluczy. Do tego czasu położenie lokalizatora pozostanie niedostępne, chyba że Google zacznie udostępniać wersję {required_version}. Ten komunikat zniknie, gdy tylko lokalizator będzie można ponownie odszyfrować. Pozostałe lokalizatory nie są objęte problemem."
+    },
+    "beacon_clock_not_found": {
+      "title": "Nie znaleziono zegara beacona dla {device}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Wyszukaj ponownie zegar beacona {device}",
+            "description": "Pełne wyszukiwanie porównało z kluczami **{device}** ogłoszenia Bluetooth usłyszane blisko skanera (-70 dBm lub silniej), które nie pasowały do żadnego urządzenia, i nie znalazło pasującego zegara. Jeśli lokalizator leżał obok skanera podczas wyszukiwania, jego klucz lub zegar nie pasuje do tego, co Google zgłasza dla niego; ponowne sparowanie może pomóc.\n\nJeśli nie był blisko skanera, umieść go tam i wybierz **Wyślij**, aby uruchomić pełne wyszukiwanie jeszcze raz. Może obciążać jeden rdzeń procesora do dwóch godzin i niczego nie wysyła.\n\nTa naprawa zamknie się, gdy zegar zostanie znaleziony."
+          }
+        },
+        "abort": {
+          "search_requested": "Zażądano pełnego wyszukiwania. Rozpocznie się, gdy tylko w pobliżu zostanie usłyszane ogłoszenie niepasujące do żadnego urządzenia, i będzie na nie czekać najwyżej 48 godzin. Ta naprawa pozostaje otwarta, dopóki zegar nie zostanie znaleziony.",
+          "integration_not_loaded": "Integracja nie jest załadowana lub wciąż się uruchamia, więc nie można zażądać wyszukiwania. Załaduj ją, poczekaj chwilę i spróbuj ponownie.",
+          "automatic_search_off": "Automatyczne wyszukiwanie zegara beacona jest wyłączone dla tego konta, więc nie zażądano wyszukiwania, a ta naprawa została zamknięta. Akcja googlefindmy.recover_beacon_clock nadal wyszukuje na żądanie."
+        }
+      }
+    },
+    "beacon_clock_near_scanner": {
+      "title": "Umieść {device} obok skanera Bluetooth",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Wyszukaj zegar beacona {device}",
+            "description": "**{device}** został sparowany ponownie (Google zgłasza nową datę parowania) i od tego czasu nie jest przypisywany przez Bluetooth. Krótkie automatyczne wyszukiwanie, wychodzące od zegarów innych lokalizatorów, nie znalazło pasującego zegara. Samo to nie oznacza, że coś jest nie tak: najczęściej lokalizator po prostu był poza zasięgiem wszystkich skanerów Bluetooth Home Assistant.\n\nUmieść lokalizator tuż obok skanera Bluetooth i wybierz **Wyślij**. Pełne wyszukiwanie rozpocznie się, gdy tylko w pobliżu (-70 dBm lub silniej) zostanie usłyszane ogłoszenie niepasujące do żadnego urządzenia. Porównuje tylko takie ogłoszenia, może obciążać jeden rdzeń procesora do dwóch godzin i niczego nie wysyła.\n\nTa naprawa zamknie się, gdy zegar zostanie znaleziony, także gdy lokalizator zostanie przypisany bez wyszukiwania."
+          }
+        },
+        "abort": {
+          "search_requested": "Zażądano pełnego wyszukiwania. Rozpocznie się, gdy tylko w pobliżu zostanie usłyszane ogłoszenie niepasujące do żadnego urządzenia, i będzie na nie czekać najwyżej 48 godzin. Ta naprawa pozostaje otwarta, dopóki zegar nie zostanie znaleziony.",
+          "integration_not_loaded": "Integracja nie jest załadowana lub wciąż się uruchamia, więc nie można zażądać wyszukiwania. Załaduj ją, poczekaj chwilę i spróbuj ponownie.",
+          "automatic_search_off": "Automatyczne wyszukiwanie zegara beacona jest wyłączone dla tego konta, więc nie zażądano wyszukiwania, a ta naprawa została zamknięta. Akcja googlefindmy.recover_beacon_clock nadal wyszukuje na żądanie."
+        }
+      }
     },
     "automatic_polling_default_off": {
       "title": "Automatyczne odpytywanie lokalizacji jest teraz wyłączone dla lokalizatorów, których nie włączono",

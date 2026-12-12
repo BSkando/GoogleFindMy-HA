@@ -332,6 +332,7 @@
           "google_home_filter_keywords": "Filtertrefwoorden (kommagescheiden)",
           "enable_stats_entities": "Statistiekentiteiten aanmaken",
           "delete_caches_on_remove": "Caches verwijderen bij verwijderen item",
+          "automatic_clock_search": "De beaconklok van een tracker automatisch zoeken",
           "map_view_token_expiration": "Kaartweergave-tokenverloopdatum inschakelen",
           "map_view_enabled": "Kaartweergave inschakelen",
           "contributor_mode": "Locatiebijdragermodus",
@@ -346,6 +347,7 @@
           "outlier_hold_enabled": "Wanneer dit is ingeschakeld (standaard), wordt een enkele melding uit het netwerk vastgehouden in plaats van getoond als die onnauwkeuriger is dan 75 m, minstens vier keer onnauwkeuriger dan de huidige positie, niet verder weg ligt dan tien keer de eigen onnauwkeurigheid en de tracker uit de zone zou halen waarin hij zich bevindt. De volgende melding beslist: ligt die ook buiten die zone, dan wordt die getoond en de vastgehouden melding verworpen; ligt die weer in de zone, dan wordt de vastgehouden melding verworpen. Komt er binnen 30 minuten geen melding, dan wordt de vastgehouden melding getoond en markeert de sensor 'Vasthoudstatus' van het apparaat die als onbevestigd tot de volgende melding. Meldingen van het apparaat zelf worden nooit vastgehouden en de optie 'Onnauwkeurige locatie negeren die een betere zou verdringen' blijft ongemoeid. Als je een instelling wijzigt, ook als je deze optie uitschakelt, wordt een vastgehouden melding verworpen.",
           "zone_snap_enabled": "Wanneer dit is ingeschakeld (standaard), blijft de getoonde positie binnen de zone waaraan Home Assistant de tracker toewijst. Dit geldt alleen als het gemeten punt buiten de cirkel van die zone en in geen enkele andere zone ligt (passieve zones tellen niet mee), en alleen voor gemeten posities met een gemeten nauwkeurigheid, niet voor geschatte nauwkeurigheden of plaatsen die je zelf hebt ingesteld. Het punt verschuift hoogstens met zijn nauwkeurigheid, naar de plek in de zone die het dichtst bij het laatst getoonde punt ligt. Status en nauwkeurigheid blijven ongewijzigd en de meting blijft beschikbaar in de attributen measured_latitude en measured_longitude. Verlaat de tracker de zone, dan wordt de gemeten positie getoond.",
           "delete_caches_on_remove": "Verwijder gecachete tokens en apparaatmetadata wanneer dit item wordt verwijderd.",
+          "automatic_clock_search": "Indien ingeschakeld (standaard) zoekt de integratie kort (ongeveer 30 seconden) naar de beaconklok van een tracker nadat Google een nieuwe koppelingsdatum voor hem meldt en hij zich vanuit huis meldt maar niet via Bluetooth wordt toegewezen. Als dat niets oplevert, vraagt een reparatie om de tracker naast een Bluetooth-scanner te leggen; pas jouw bevestiging start de volledige zoekactie, die één CPU-kern tot twee uur kan belasten. Geen enkele zoekactie verzendt iets of herhaalt zichzelf. Indien uitgeschakeld zoekt alleen de actie googlefindmy.recover_beacon_clock. Uitschakelen sluit ook de openstaande reparaties ervan.",
           "map_view_token_expiration": "Indien ingeschakeld, verlopen kaartweergavetokens na 1 week. Indien uitgeschakeld (standaard), verlopen tokens niet.",
           "map_view_enabled": "Standaard ingeschakeld. Indien uitgeschakeld worden kaartweergave-verzoeken geweigerd als bij een ongeldig token en worden apparaatlinks gewist. Vernieuwt bestaande links niet; als een link mogelijk is gelekt, gebruik 'Kaartweergave-tokenverloopdatum inschakelen' (tot twee weken indien al ingeschakeld).",
           "contributor_mode": "Kies hoe je apparaat bijdraagt aan het Google-netwerk (standaard Alle gebieden voor crowdsourced rapportage, of alleen drukbezochte gebieden).",
@@ -1010,6 +1012,38 @@
     "owner_key_version_not_in_vault": {
       "title": "Versie van de eigenaarssleutel ontbreekt in de kluis van het account",
       "description": "Een tracker heeft versie {required_version} van de eigenaarssleutel nodig, maar Google levert versie {current_version} en de sleutelkluis van dit Google-account bevatte deze versie niet toen de inlogtool hem voor het laatst las. Versies in de bundel: {bundle_versions}.\n\nGoogle kan deze versie later aan de kluis toevoegen; alleen een aanmelding daarna kan hem ophalen. Om het opnieuw te proberen, voer je de inlogtool uit (Docker-inloghulp of `main.py`) en importeer je het nieuwe `secrets.json`. Bewaart de tool nog een `secrets.json` van een eerdere aanmelding, verwijder dat bestand dan eerst of start de tool met `--reauth` (Docker-inloghulp: `GFMY_ARGS=--reauth`); anders gebruikt hij het bestand opnieuw en leest hij de sleutelkluis niet opnieuw. Tot die tijd blijven de locaties van de tracker onbeschikbaar, tenzij Google versie {required_version} gaat leveren. Deze melding verdwijnt zodra de tracker weer ontsleuteld kan worden. Andere trackers worden niet beïnvloed."
+    },
+    "beacon_clock_not_found": {
+      "title": "Geen beaconklok gevonden voor {device}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "De beaconklok van {device} opnieuw zoeken",
+            "description": "De volledige zoekactie vergeleek de Bluetooth-advertenties die dicht bij een scanner (-70 dBm of sterker) werden gehoord en bij geen enkel apparaat pasten met de sleutels van **{device}** en vond geen passende klok. Als de tracker tijdens het zoeken naast de scanner lag, past zijn sleutel of klok niet bij wat Google voor hem meldt; opnieuw koppelen kan helpen.\n\nAls hij niet dicht bij een scanner lag, leg hem daar neer en selecteer **Verzenden** om de volledige zoekactie nogmaals uit te voeren. Het kan één CPU-kern tot twee uur belasten en er wordt niets verzonden.\n\nDeze reparatie wordt gesloten als de klok is gevonden."
+          }
+        },
+        "abort": {
+          "search_requested": "De volledige zoekactie is aangevraagd. Ze begint zodra er in de buurt een advertentie wordt gehoord die bij geen enkel apparaat past en wacht daar maximaal 48 uur op. Deze reparatie blijft open totdat de klok is gevonden.",
+          "integration_not_loaded": "De integratie is niet geladen of start nog, dus er kan geen zoekactie worden aangevraagd. Laad haar, wacht even en probeer het opnieuw.",
+          "automatic_search_off": "Het automatisch zoeken naar de beaconklok is voor dit account uitgeschakeld, dus er is geen zoekactie aangevraagd en deze reparatie is gesloten. De actie googlefindmy.recover_beacon_clock zoekt nog steeds op verzoek."
+        }
+      }
+    },
+    "beacon_clock_near_scanner": {
+      "title": "Leg {device} naast een Bluetooth-scanner",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "De beaconklok van {device} zoeken",
+            "description": "**{device}** is opnieuw gekoppeld (Google meldt een nieuwe koppelingsdatum) en wordt sindsdien niet meer via Bluetooth toegewezen. Een korte automatische zoekactie, uitgaand van de klokken van de andere trackers, vond geen passende klok. Dat betekent op zich niet dat er iets mis is: meestal was de tracker gewoon buiten bereik van alle Bluetooth-scanners van Home Assistant.\n\nLeg de tracker direct naast een Bluetooth-scanner en selecteer **Verzenden**. De volledige zoekactie begint zodra er in de buurt (-70 dBm of sterker) een advertentie wordt gehoord die bij geen enkel apparaat past. Alleen die advertenties worden vergeleken, het kan één CPU-kern tot twee uur belasten en er wordt niets verzonden.\n\nDeze reparatie wordt gesloten als de klok is gevonden, ook als de tracker zonder zoekactie wordt toegewezen."
+          }
+        },
+        "abort": {
+          "search_requested": "De volledige zoekactie is aangevraagd. Ze begint zodra er in de buurt een advertentie wordt gehoord die bij geen enkel apparaat past en wacht daar maximaal 48 uur op. Deze reparatie blijft open totdat de klok is gevonden.",
+          "integration_not_loaded": "De integratie is niet geladen of start nog, dus er kan geen zoekactie worden aangevraagd. Laad haar, wacht even en probeer het opnieuw.",
+          "automatic_search_off": "Het automatisch zoeken naar de beaconklok is voor dit account uitgeschakeld, dus er is geen zoekactie aangevraagd en deze reparatie is gesloten. De actie googlefindmy.recover_beacon_clock zoekt nog steeds op verzoek."
+        }
+      }
     },
     "automatic_polling_default_off": {
       "title": "Automatische locatie-polling staat nu uit voor trackers die je niet hebt ingeschakeld",

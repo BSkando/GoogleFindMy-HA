@@ -332,6 +332,7 @@
           "google_home_filter_keywords": "Filter-Schlüsselwörter (kommagetrennt)",
           "enable_stats_entities": "Statistik-Entitäten erstellen",
           "delete_caches_on_remove": "Caches beim Entfernen löschen",
+          "automatic_clock_search": "Beacon-Uhr eines Trackers automatisch suchen",
           "map_view_token_expiration": "Ablauf von Kartenansicht-Tokens aktivieren",
           "map_view_enabled": "Kartenansicht aktivieren",
           "contributor_mode": "Modus für Standortmeldungen",
@@ -346,6 +347,7 @@
           "outlier_hold_enabled": "Wenn aktiviert (Standard), wird ein einzelner Bericht aus dem Netzwerk zurückgehalten statt angezeigt, wenn er ungenauer als 75 m ist, mindestens viermal ungenauer als die aktuelle Position, höchstens zehnmal so weit entfernt wie seine eigene Genauigkeit und den Tracker aus seiner Zone führen würde. Der nächste Bericht entscheidet: Liegt er ebenfalls außerhalb der Zone, wird er angezeigt und der zurückgehaltene verworfen; liegt er wieder in der Zone, wird der zurückgehaltene verworfen. Kommt binnen 30 Minuten kein Bericht, wird der zurückgehaltene angezeigt, und der Sensor 'Haltezustand' des Geräts zeigt ihn bis zum nächsten Bericht als unbestätigt. Eigene Berichte des Geräts werden nie zurückgehalten, und die Option 'Groben Fix verwerfen, der einen besseren verdrängen würde' bleibt davon unberührt. Änderst du eine Einstellung, auch beim Ausschalten dieser Option, wird ein zurückgehaltener Bericht verworfen.",
           "zone_snap_enabled": "Wenn aktiviert (Standard), bleibt die angezeigte Position innerhalb der Zone, der Home Assistant den Tracker zuordnet. Das gilt nur, wenn der gemessene Punkt außerhalb des Kreises dieser Zone und auch in keiner anderen Zone liegt (passive Zonen zählen nicht), und nur für gemessene Positionen mit gemessener Genauigkeit, nicht für geschätzte Genauigkeiten oder von dir hinterlegte Orte. Der Punkt wird höchstens um seine Genauigkeit verschoben, und zwar an die Stelle in der Zone, die dem zuletzt angezeigten Punkt am nächsten liegt. Zustand und Genauigkeit bleiben unverändert, und die Messung steht weiterhin in den Attributen measured_latitude und measured_longitude. Verlässt der Tracker die Zone, wird die gemessene Position angezeigt.",
           "delete_caches_on_remove": "Löscht zwischengespeicherte Tokens und Gerätemetadaten, wenn dieser Eintrag entfernt wird.",
+          "automatic_clock_search": "Wenn aktiviert (Vorgabe), sucht die Integration die Beacon-Uhr eines Trackers kurz (etwa 30 Sekunden), nachdem Google ein neues Kopplungsdatum für ihn meldet und er sich von zu Hause meldet, aber nicht per Bluetooth zugeordnet wird. Findet sie nichts, bittet ein Reparatureintrag, den Tracker neben einen Bluetooth-Scanner zu legen; erst deine Bestätigung startet die vollständige Suche, die einen CPU-Kern bis zu zwei Stunden belasten kann. Keine Suche sendet etwas oder wiederholt sich von selbst. Wenn deaktiviert, sucht nur die Aktion googlefindmy.recover_beacon_clock. Das Ausschalten schließt auch ihre offenen Reparatureinträge.",
           "map_view_token_expiration": "Wenn aktiviert, laufen die Token für die Kartenansicht nach 1 Woche ab. Wenn deaktiviert (Standard), laufen die Token nicht ab.",
           "map_view_enabled": "Standardmäßig aktiviert. Wenn deaktiviert, werden Kartenansicht-Anfragen wie mit einem ungültigen Token abgelehnt und Geräte-Links gelöscht. Bestehende Freigabelinks werden nicht erneuert; könnte ein Link geleakt sein, nutze 'Ablauf von Kartenansicht-Tokens aktivieren' (bis zu zwei Wochen, falls bereits aktiviert).",
           "contributor_mode": "Lege fest, wie dein Gerät zum Google-Netzwerk beiträgt (standardmäßig Alle Bereiche für Crowdsourcing oder nur stark frequentierte Bereiche).",
@@ -1010,6 +1012,38 @@
     "owner_key_version_not_in_vault": {
       "title": "Eigentümerschlüssel-Version fehlt im Tresor des Kontos",
       "description": "Ein Tracker braucht die Eigentümerschlüssel-Version {required_version}, aber Google liefert Version {current_version}, und der Schlüsseltresor dieses Google-Kontos enthielt diese Version nicht, als das Login-Werkzeug ihn zuletzt gelesen hat. Versionen im Bundle: {bundle_versions}.\n\nGoogle kann diese Version später im Tresor ablegen; erst ein Login-Lauf danach kann sie holen. Für einen neuen Versuch führe das Login-Werkzeug aus (Docker-Login-Helfer oder `main.py`) und importiere die neue `secrets.json`. Liegt beim Werkzeug noch eine `secrets.json` aus einer früheren Anmeldung, lösche diese Datei vorher oder starte das Werkzeug mit `--reauth` (Docker-Login-Helfer: `GFMY_ARGS=--reauth`); sonst verwendet es die Datei weiter und liest den Schlüsseltresor nicht erneut. Bis dahin bleiben die Standorte des Trackers nicht verfügbar, außer Google liefert Version {required_version}. Diese Meldung verschwindet, sobald der Tracker wieder entschlüsselt werden kann. Andere Tracker sind nicht betroffen."
+    },
+    "beacon_clock_not_found": {
+      "title": "Keine Beacon-Uhr für {device} gefunden",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Beacon-Uhr von {device} erneut suchen",
+            "description": "Die vollständige Suche hat die in der Nähe eines Scanners (-70 dBm oder stärker) gehörten Bluetooth-Anzeigen, die zu keinem Gerät gepasst haben, mit den Schlüsseln von **{device}** verglichen und keine passende Uhr gefunden. Lag der Tracker während der Suche neben dem Scanner, passt sein Schlüssel oder seine Uhr nicht zu dem, was Google für ihn meldet; ein erneutes Koppeln kann helfen.\n\nLag er nicht in der Nähe eines Scanners, lege ihn dorthin und wähle **Absenden**, um die vollständige Suche noch einmal laufen zu lassen. Die Suche kann einen CPU-Kern bis zu zwei Stunden belasten und sendet nichts.\n\nDieser Eintrag schließt sich, wenn die Uhr gefunden ist."
+          }
+        },
+        "abort": {
+          "search_requested": "Die vollständige Suche wurde angefordert. Die Suche beginnt, sobald in der Nähe eine Anzeige gehört wird, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
+          "integration_not_loaded": "Die Integration ist nicht geladen oder startet noch, deshalb kann keine Suche angefordert werden. Lade sie, warte einen Moment und versuche es erneut.",
+          "automatic_search_off": "Die automatische Suche der Beacon-Uhr ist für dieses Konto ausgeschaltet, deshalb wurde keine Suche angefordert und dieser Eintrag geschlossen. Die Aktion googlefindmy.recover_beacon_clock sucht weiterhin auf Anforderung."
+        }
+      }
+    },
+    "beacon_clock_near_scanner": {
+      "title": "{device} neben einen Bluetooth-Scanner legen",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Beacon-Uhr von {device} suchen",
+            "description": "**{device}** wurde neu gekoppelt (Google meldet ein neues Kopplungsdatum) und wird seitdem nicht per Bluetooth zugeordnet. Eine kurze automatische Suche, ausgehend von den Uhren der anderen Tracker, hat keine passende Uhr gefunden. Das allein heißt nicht, dass etwas nicht stimmt: Meist war der Tracker einfach außer Reichweite aller Bluetooth-Scanner von Home Assistant.\n\nLege den Tracker direkt neben einen Bluetooth-Scanner und wähle **Absenden**. Die vollständige Suche beginnt dann, sobald in der Nähe (-70 dBm oder stärker) eine Anzeige gehört wird, die zu keinem Gerät passt. Dabei werden nur solche Anzeigen verglichen; die Suche kann einen CPU-Kern bis zu zwei Stunden belasten und sendet nichts.\n\nDieser Eintrag schließt sich, wenn die Uhr gefunden ist, auch wenn der Tracker ohne Suche zugeordnet wird."
+          }
+        },
+        "abort": {
+          "search_requested": "Die vollständige Suche wurde angefordert. Die Suche beginnt, sobald in der Nähe eine Anzeige gehört wird, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
+          "integration_not_loaded": "Die Integration ist nicht geladen oder startet noch, deshalb kann keine Suche angefordert werden. Lade sie, warte einen Moment und versuche es erneut.",
+          "automatic_search_off": "Die automatische Suche der Beacon-Uhr ist für dieses Konto ausgeschaltet, deshalb wurde keine Suche angefordert und dieser Eintrag geschlossen. Die Aktion googlefindmy.recover_beacon_clock sucht weiterhin auf Anforderung."
+        }
+      }
     },
     "automatic_polling_default_off": {
       "title": "Automatische Standortabfragen sind jetzt für Tracker aus, die du nicht eingeschaltet hast",

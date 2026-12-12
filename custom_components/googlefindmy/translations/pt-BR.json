@@ -332,6 +332,7 @@
           "google_home_filter_keywords": "Filtrar palavras-chave (separadas por vírgula)",
           "enable_stats_entities": "Criar entidades estatísticas",
           "delete_caches_on_remove": "Exclua caches ao remover entrada",
+          "automatic_clock_search": "Buscar automaticamente o relógio do beacon de um rastreador",
           "map_view_token_expiration": "Ativar a expiração do token de visualização do mapa",
           "map_view_enabled": "Ativar a visualização do mapa",
           "contributor_mode": "Modo de contribuidor de localização",
@@ -346,6 +347,7 @@
           "outlier_hold_enabled": "Quando ativado (padrão), um relatório isolado da rede é retido em vez de exibido se for mais impreciso que 75 m, pelo menos quatro vezes menos preciso que a posição atual, não estiver mais distante que dez vezes a sua própria imprecisão e fizer o rastreador sair da zona em que está. O relatório seguinte decide: se também estiver fora dessa zona, ele é exibido e o relatório retido é descartado; se estiver de volta na zona, o relatório retido é descartado. Se nenhum relatório chegar em 30 minutos, o relatório retido é exibido, e o sensor 'Estado de retenção' do dispositivo o marca como não confirmado até o próximo relatório. Os relatórios do próprio dispositivo nunca são retidos, e a opção 'Descartar uma posição imprecisa que substituiria uma melhor' não é afetada. Alterar qualquer configuração, inclusive desativar esta opção, descarta um relatório retido.",
           "zone_snap_enabled": "Quando ativado (padrão), a posição exibida permanece dentro da zona à qual o Home Assistant atribui o rastreador. Isso se aplica apenas quando o ponto medido está fora do círculo dessa zona e em nenhuma outra zona (zonas passivas não contam), e apenas a posições medidas com uma precisão medida, não a precisões estimadas nem a locais definidos por você. O ponto é deslocado no máximo pela sua precisão, para o local da zona mais próximo do último ponto exibido. O estado e a precisão permanecem inalterados, e a medição continua disponível nos atributos measured_latitude e measured_longitude. Quando o rastreador sai da zona, a posição medida é exibida.",
           "delete_caches_on_remove": "Remova os tokens armazenados em cache e os metadados do dispositivo quando esta entrada for excluída.",
+          "automatic_clock_search": "Quando ativada (padrão), a integração faz uma busca curta (cerca de 30 segundos) do relógio do beacon de um rastreador depois que o Google informa uma nova data de pareamento para ele e o rastreador se reporta de casa, mas não é atribuído por Bluetooth. Se não encontrar nada, um reparo pede que você coloque o rastreador ao lado de um scanner Bluetooth; somente a sua confirmação inicia a busca completa, que pode sobrecarregar um núcleo da CPU por até duas horas. Nenhuma busca envia nada nem se repete sozinha. Quando desativada, somente a ação googlefindmy.recover_beacon_clock faz a busca. Desativá-la também fecha os reparos abertos dela.",
           "map_view_token_expiration": "Quando ativado, os tokens de visualização do mapa expiram após 1 semana. ",
           "map_view_enabled": "Ativado por padrão. Quando desativado, solicitações da visualização do mapa são recusadas como com um token inválido e os links de dispositivo são apagados. Não renova links existentes; se um link pode ter vazado, use 'Ativar a expiração do token de visualização do mapa' (até duas semanas se já estava ativada).",
           "contributor_mode": "Escolha como seu dispositivo contribui para a rede do Google (todas as áreas por padrão para relatórios de crowdsourcing ou apenas áreas de alto tráfego).",
@@ -1010,6 +1012,38 @@
     "owner_key_version_not_in_vault": {
       "title": "Versão da chave do proprietário ausente do cofre da conta",
       "description": "Um rastreador precisa da versão {required_version} da chave do proprietário, mas o Google fornece a versão {current_version} e o cofre de chaves desta conta do Google não continha essa versão quando a ferramenta de login o leu pela última vez. Versões no pacote: {bundle_versions}.\n\nO Google pode adicionar essa versão ao cofre mais tarde; só um login depois disso conseguirá obtê-la. Para tentar novamente, execute a ferramenta de login (assistente de login do Docker ou `main.py`) e importe o novo `secrets.json`. Se a ferramenta ainda guardar um `secrets.json` de um login anterior, exclua esse arquivo primeiro ou inicie a ferramenta com `--reauth` (assistente de login do Docker: `GFMY_ARGS=--reauth`); caso contrário, ela reutiliza o arquivo e não lê o cofre de chaves novamente. Até lá, as localizações do rastreador continuam indisponíveis, a menos que o Google comece a fornecer a versão {required_version}. Este aviso desaparece assim que o rastreador puder ser descriptografado novamente. Os outros rastreadores não são afetados."
+    },
+    "beacon_clock_not_found": {
+      "title": "Nenhum relógio de beacon encontrado para {device}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Procurar novamente o relógio do beacon de {device}",
+            "description": "A busca completa comparou com as chaves de **{device}** os anúncios Bluetooth ouvidos perto de um scanner (-70 dBm ou mais forte) que não correspondiam a nenhum dispositivo e não encontrou nenhum relógio correspondente. Se o rastreador estava ao lado do scanner durante a busca, sua chave ou seu relógio não corresponde ao que o Google informa para ele; parear novamente pode ajudar.\n\nSe ele não estava perto de um scanner, coloque-o lá e selecione **Enviar** para executar a busca completa mais uma vez. Ela pode sobrecarregar um núcleo da CPU por até duas horas e não envia nada.\n\nEste reparo é fechado quando o relógio é encontrado."
+          }
+        },
+        "abort": {
+          "search_requested": "A busca completa foi solicitada. Ela começa assim que um anúncio que não corresponde a nenhum dispositivo é ouvido por perto e espera por um por no máximo 48 horas. Este reparo permanece aberto até que o relógio seja encontrado.",
+          "integration_not_loaded": "A integração não está carregada ou ainda está iniciando, então nenhuma busca pode ser solicitada. Carregue-a, aguarde um momento e tente novamente.",
+          "automatic_search_off": "A busca automática do relógio do beacon está desativada para esta conta, então nenhuma busca foi solicitada e este reparo foi fechado. A ação googlefindmy.recover_beacon_clock continua fazendo a busca sob demanda."
+        }
+      }
+    },
+    "beacon_clock_near_scanner": {
+      "title": "Coloque {device} ao lado de um scanner Bluetooth",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Procurar o relógio do beacon de {device}",
+            "description": "**{device}** foi pareado novamente (o Google informa uma nova data de pareamento) e desde então não é atribuído por Bluetooth. Uma breve busca automática, a partir dos relógios dos outros rastreadores, não encontrou nenhum relógio correspondente. Isso por si só não significa que algo esteja errado: na maioria das vezes o rastreador simplesmente estava fora do alcance de todos os scanners Bluetooth do Home Assistant.\n\nColoque o rastreador bem ao lado de um scanner Bluetooth e selecione **Enviar**. A busca completa começa assim que um anúncio que não corresponde a nenhum dispositivo é ouvido por perto (-70 dBm ou mais forte). Ela compara apenas esses anúncios, pode sobrecarregar um núcleo da CPU por até duas horas e não envia nada.\n\nEste reparo é fechado quando o relógio é encontrado, também quando o rastreador é atribuído sem uma busca."
+          }
+        },
+        "abort": {
+          "search_requested": "A busca completa foi solicitada. Ela começa assim que um anúncio que não corresponde a nenhum dispositivo é ouvido por perto e espera por um por no máximo 48 horas. Este reparo permanece aberto até que o relógio seja encontrado.",
+          "integration_not_loaded": "A integração não está carregada ou ainda está iniciando, então nenhuma busca pode ser solicitada. Carregue-a, aguarde um momento e tente novamente.",
+          "automatic_search_off": "A busca automática do relógio do beacon está desativada para esta conta, então nenhuma busca foi solicitada e este reparo foi fechado. A ação googlefindmy.recover_beacon_clock continua fazendo a busca sob demanda."
+        }
+      }
     },
     "automatic_polling_default_off": {
       "title": "A pesquisa automática de localização agora está desativada para rastreadores que você não ativou",

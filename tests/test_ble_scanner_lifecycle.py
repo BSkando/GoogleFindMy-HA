@@ -777,3 +777,74 @@ async def test_missing_scanner_module_is_no_missing_singleton(
     assert gfm._missing_shared_singletons(_bluetooth_hass(bucket), bucket) == {
         "resolver"
     }
+
+
+# --------------------------------------------------------------------------- #
+# The automatic clock search follows the resolver in the bucket               #
+# --------------------------------------------------------------------------- #
+
+
+class _AutoSearchDouble:
+    """Stand-in for ``BeaconClockAutoSearch``: records binding and lifecycle."""
+
+    def __init__(self, hass: Any, resolver: Any) -> None:  # noqa: ARG002
+        self.resolver = resolver
+        self.started = 0
+        self.stopped = False
+
+    async def async_start(self) -> None:
+        self.started += 1
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+@pytest.mark.asyncio
+async def test_an_auto_search_bound_to_a_released_resolver_is_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search left bound to a stopped resolver is stopped and built anew."""
+    log: list[str] = []
+    release = asyncio.Event()
+    release.set()
+    constructed: list[Any] = []
+    monkeypatch.setattr(
+        gfm, "GoogleFindMyEIDResolver", _probe_resolver_class(log, release, constructed)
+    )
+    monkeypatch.setattr(gfm, "BeaconClockAutoSearch", _AutoSearchDouble)
+    stale = _AutoSearchDouble(None, object())
+    bucket: dict[str, Any] = {gfm.DATA_CLOCK_AUTO_SEARCH: stale}
+
+    await gfm._async_ensure_shared_eid_resolver(SimpleNamespace(), bucket)
+
+    current = bucket[gfm.DATA_CLOCK_AUTO_SEARCH]
+    assert stale.stopped is True
+    assert current is not stale
+    assert current.resolver is bucket[DATA_EID_RESOLVER] is constructed[0]
+    assert current.started == 1
+
+
+@pytest.mark.asyncio
+async def test_the_auto_search_binds_to_the_resolver_in_the_bucket_after_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A resolver replaced during the refresh is the one the search calls."""
+    log: list[str] = []
+    release = asyncio.Event()
+    constructed: list[Any] = []
+    probe = _probe_resolver_class(log, release, constructed)
+    monkeypatch.setattr(gfm, "GoogleFindMyEIDResolver", probe)
+    monkeypatch.setattr(gfm, "BeaconClockAutoSearch", _AutoSearchDouble)
+    bucket: dict[str, Any] = {}
+
+    setup = asyncio.create_task(
+        gfm._async_ensure_shared_eid_resolver(SimpleNamespace(), bucket)
+    )
+    await _until(lambda: "refresh_start" in log)
+    # A release and a restore ran in the refresh's window.
+    replacement = probe(None)
+    bucket[DATA_EID_RESOLVER] = replacement
+    release.set()
+    await setup
+
+    assert bucket[gfm.DATA_CLOCK_AUTO_SEARCH].resolver is replacement

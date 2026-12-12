@@ -332,6 +332,7 @@
           "google_home_filter_keywords": "Parole chiave del filtro (separate da virgole)",
           "enable_stats_entities": "Crea entità statistiche",
           "delete_caches_on_remove": "Elimina cache alla rimozione dell’elemento",
+          "automatic_clock_search": "Cerca automaticamente l'orologio beacon di un tracker",
           "map_view_token_expiration": "Abilita scadenza dei token della vista mappa",
           "map_view_enabled": "Abilita la vista mappa",
           "contributor_mode": "Modalità di contributo posizione",
@@ -346,6 +347,7 @@
           "outlier_hold_enabled": "Quando è attivo (impostazione predefinita), una singola segnalazione proveniente dalla rete viene trattenuta invece di essere mostrata se è più imprecisa di 75 m, almeno quattro volte meno precisa della posizione attuale, non più lontana di dieci volte la propria imprecisione e farebbe uscire il tracker dalla zona in cui si trova. La segnalazione successiva decide: se si trova anch'essa fuori da quella zona, viene mostrata e quella trattenuta viene scartata; se è di nuovo nella zona, quella trattenuta viene scartata. Se entro 30 minuti non arriva nessuna segnalazione, quella trattenuta viene mostrata e il sensore 'Stato di trattenimento' del dispositivo la segnala come non confermata fino alla segnalazione successiva. Le segnalazioni del dispositivo stesso non vengono mai trattenute e l'opzione 'Scarta una posizione imprecisa che sostituirebbe una migliore' non è interessata. Se modifichi un'impostazione, anche disattivando questa opzione, una segnalazione trattenuta viene scartata.",
           "zone_snap_enabled": "Quando è attivo (impostazione predefinita), la posizione mostrata resta all'interno della zona a cui Home Assistant assegna il tracker. Vale solo se il punto misurato si trova fuori dal cerchio di quella zona e in nessun'altra zona (le zone passive non contano), e solo per posizioni misurate con una precisione misurata, non per precisioni stimate o luoghi impostati da te. Il punto viene spostato al massimo della sua precisione, verso il punto della zona più vicino all'ultimo mostrato. Stato e precisione restano invariati e la misura rimane disponibile negli attributi measured_latitude e measured_longitude. Quando il tracker lascia la zona, viene mostrata la posizione misurata.",
           "delete_caches_on_remove": "Elimina i token memorizzati in cache e i metadati dei dispositivi quando questa voce viene rimossa.",
+          "automatic_clock_search": "Se attivata (predefinito), l'integrazione esegue una breve ricerca (circa 30 secondi) dell'orologio beacon di un tracker dopo che Google ha segnalato una nuova data di accoppiamento per esso e il tracker si segnala da casa ma non viene attribuito tramite Bluetooth. Se non trova nulla, una riparazione chiede di mettere il tracker accanto a uno scanner Bluetooth; solo la tua conferma avvia la ricerca completa, che può caricare un core della CPU fino a due ore. Nessuna ricerca invia qualcosa o si ripete da sola. Se disattivata, cerca solo l'azione googlefindmy.recover_beacon_clock. Disattivarla chiude anche le sue riparazioni aperte.",
           "map_view_token_expiration": "Se abilitato, i token della vista mappa scadono dopo 1 settimana. Se disabilitato (predefinito), non scadono.",
           "map_view_enabled": "Abilitata per impostazione predefinita. Se disabilitata, le richieste alla vista mappa vengono rifiutate come con un token non valido e i link dei dispositivi vengono cancellati. Non ruota i link esistenti; se un link potrebbe essere trapelato, usare 'Abilita scadenza dei token della vista mappa' (fino a due settimane se già abilitata).",
           "contributor_mode": "Scegli come il dispositivo contribuisce alla rete di Google (per impostazione predefinita Tutte le aree per un contributo collaborativo oppure solo Aree ad alto traffico).",
@@ -1010,6 +1012,38 @@
     "owner_key_version_not_in_vault": {
       "title": "Versione della chiave del proprietario assente dall'archivio dell'account",
       "description": "Un tracker richiede la versione {required_version} della chiave del proprietario, ma Google fornisce la versione {current_version} e l'archivio delle chiavi di questo account Google non conteneva questa versione quando lo strumento di accesso lo ha letto l'ultima volta. Versioni nel bundle: {bundle_versions}.\n\nGoogle potrebbe aggiungere questa versione all'archivio in seguito; solo un accesso successivo potrà recuperarla. Per riprovare, esegui lo strumento di accesso (assistente di accesso Docker o `main.py`) e importa il nuovo `secrets.json`. Se lo strumento conserva ancora un `secrets.json` di un accesso precedente, elimina prima quel file oppure avvia lo strumento con `--reauth` (assistente di accesso Docker: `GFMY_ARGS=--reauth`); altrimenti riutilizza il file e non rilegge l'archivio delle chiavi. Fino ad allora le posizioni del tracker restano non disponibili, a meno che Google non inizi a fornire la versione {required_version}. Questa segnalazione scompare non appena il tracker può essere di nuovo decifrato. Gli altri tracker non sono interessati."
+    },
+    "beacon_clock_not_found": {
+      "title": "Nessun orologio beacon trovato per {device}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Cerca di nuovo l'orologio beacon di {device}",
+            "description": "La ricerca completa ha confrontato con le chiavi di **{device}** gli annunci Bluetooth sentiti vicino a uno scanner (-70 dBm o più forte) che non corrispondevano a nessun dispositivo e non ha trovato nessun orologio corrispondente. Se il tracker si trovava accanto allo scanner durante la ricerca, la sua chiave o il suo orologio non corrisponde a ciò che Google segnala per esso; accoppiarlo di nuovo può aiutare.\n\nSe non era vicino a uno scanner, mettilo lì e seleziona **Invia** per eseguire di nuovo la ricerca completa. Può caricare un core della CPU fino a due ore e non invia nulla.\n\nQuesta riparazione si chiude quando l'orologio viene trovato."
+          }
+        },
+        "abort": {
+          "search_requested": "La ricerca completa è stata richiesta. Inizia non appena viene sentito nelle vicinanze un annuncio che non corrisponde a nessun dispositivo e ne attende uno per al massimo 48 ore. Questa riparazione resta aperta finché l'orologio non viene trovato.",
+          "integration_not_loaded": "L'integrazione non è caricata o è ancora in fase di avvio, quindi non è possibile richiedere alcuna ricerca. Caricala, attendi un momento e riprova.",
+          "automatic_search_off": "La ricerca automatica dell'orologio beacon è disattivata per questo account, quindi non è stata richiesta alcuna ricerca e questa riparazione è stata chiusa. L'azione googlefindmy.recover_beacon_clock continua a cercare su richiesta."
+        }
+      }
+    },
+    "beacon_clock_near_scanner": {
+      "title": "Metti {device} accanto a uno scanner Bluetooth",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Cerca l'orologio beacon di {device}",
+            "description": "**{device}** è stato accoppiato di nuovo (Google segnala una nuova data di accoppiamento) e da allora non viene attribuito tramite Bluetooth. Una breve ricerca automatica, partendo dagli orologi degli altri tracker, non ha trovato nessun orologio corrispondente. Questo da solo non significa che qualcosa non vada: più spesso il tracker era semplicemente fuori portata di tutti gli scanner Bluetooth di Home Assistant.\n\nMetti il tracker proprio accanto a uno scanner Bluetooth e seleziona **Invia**. La ricerca completa inizia non appena viene sentito nelle vicinanze (-70 dBm o più forte) un annuncio che non corrisponde a nessun dispositivo. Confronta solo tali annunci, può caricare un core della CPU fino a due ore e non invia nulla.\n\nQuesta riparazione si chiude quando l'orologio viene trovato, anche quando il tracker viene attribuito senza una ricerca."
+          }
+        },
+        "abort": {
+          "search_requested": "La ricerca completa è stata richiesta. Inizia non appena viene sentito nelle vicinanze un annuncio che non corrisponde a nessun dispositivo e ne attende uno per al massimo 48 ore. Questa riparazione resta aperta finché l'orologio non viene trovato.",
+          "integration_not_loaded": "L'integrazione non è caricata o è ancora in fase di avvio, quindi non è possibile richiedere alcuna ricerca. Caricala, attendi un momento e riprova.",
+          "automatic_search_off": "La ricerca automatica dell'orologio beacon è disattivata per questo account, quindi non è stata richiesta alcuna ricerca e questa riparazione è stata chiusa. L'azione googlefindmy.recover_beacon_clock continua a cercare su richiesta."
+        }
+      }
     },
     "automatic_polling_default_off": {
       "title": "Il polling automatico della posizione ora è disattivato per i tracker che non hai attivato",

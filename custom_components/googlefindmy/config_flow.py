@@ -127,6 +127,7 @@ from .const import (
     DATA_SECRET_BUNDLE,
     DATA_SUBENTRY_KEY,
     DEFAULT_ACCURACY_GATE_ENABLED,
+    DEFAULT_AUTOMATIC_CLOCK_SEARCH,
     DEFAULT_CONTRIBUTOR_MODE,
     DEFAULT_DELETE_CACHES_ON_REMOVE,
     DEFAULT_DEVICE_POLL_DELAY,
@@ -149,6 +150,7 @@ from .const import (
     NON_DEVICE_SUBENTRY_KEYS,
     NON_DEVICE_SUBENTRY_TYPES,
     OPT_ACCURACY_GATE_ENABLED,
+    OPT_AUTOMATIC_CLOCK_SEARCH,
     OPT_CONTRIBUTOR_MODE,
     OPT_DELETE_CACHES_ON_REMOVE,
     OPT_DEVICE_POLL_DELAY,
@@ -6419,6 +6421,7 @@ class ConfigFlow(
             OPT_MAP_VIEW_TOKEN_EXPIRATION: DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
             OPT_MAP_VIEW_ENABLED: DEFAULT_MAP_VIEW_ENABLED,
             OPT_DELETE_CACHES_ON_REMOVE: DEFAULT_DELETE_CACHES_ON_REMOVE,
+            OPT_AUTOMATIC_CLOCK_SEARCH: DEFAULT_AUTOMATIC_CLOCK_SEARCH,
         }
         if (
             OPT_GOOGLE_HOME_FILTER_ENABLED is not None
@@ -9240,6 +9243,9 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             OPT_DELETE_CACHES_ON_REMOVE: _get(
                 OPT_DELETE_CACHES_ON_REMOVE, DEFAULT_DELETE_CACHES_ON_REMOVE
             ),
+            OPT_AUTOMATIC_CLOCK_SEARCH: _get(
+                OPT_AUTOMATIC_CLOCK_SEARCH, DEFAULT_AUTOMATIC_CLOCK_SEARCH
+            ),
             OPT_CONTRIBUTOR_MODE: _get(OPT_CONTRIBUTOR_MODE, DEFAULT_CONTRIBUTOR_MODE),
             OPT_STALE_THRESHOLD: _get(OPT_STALE_THRESHOLD, DEFAULT_STALE_THRESHOLD),
             OPT_SHOW_LOCATION_AGE: _get(
@@ -9355,6 +9361,7 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
         _register(vol.Optional(OPT_MAP_VIEW_TOKEN_EXPIRATION), bool)
         _register(vol.Optional(OPT_MAP_VIEW_ENABLED), bool)
         _register(vol.Optional(OPT_DELETE_CACHES_ON_REMOVE), bool)
+        _register(vol.Optional(OPT_AUTOMATIC_CLOCK_SEARCH), bool)
         if OPT_GOOGLE_HOME_FILTER_ENABLED is not None:
             _register(vol.Optional(OPT_GOOGLE_HOME_FILTER_ENABLED), bool)
         if OPT_GOOGLE_HOME_FILTER_KEYWORDS is not None:

@@ -2151,3 +2151,44 @@ def test_a_stale_own_anchor_gives_way_to_a_shared_one() -> None:
 
     assert item.clock_anchor_epoch == _anchor().epoch
     assert set(resolver._clock_anchors) == {REGISTRY_ID}
+
+
+# --- What the automatic search reads ------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_automatic_search_reads_identities_targets_and_the_lock(
+    at: Any,
+) -> None:
+    resolver = _new_resolver(
+        identities=[
+            _identity(),
+            _identity(identity_key=OTHER_EIK),
+            _identity(registry_id=OTHER_REGISTRY_ID, canonical_id="can-other"),
+        ]
+    )
+    assert resolver.clock_search_identities() == {}
+    await resolver.async_refresh(wait=True)
+
+    grouped = resolver.clock_search_identities()
+    assert {key: len(value) for key, value in grouped.items()} == {
+        REGISTRY_ID: 2,
+        OTHER_REGISTRY_ID: 1,
+    }
+
+    assert resolver.clock_search_target_count() == 0
+    _hear(resolver, _tracker_eid(NOW, lag=-500 * DAY))
+    assert resolver.clock_search_target_count() == 1
+    # Without a signal strength it is no near target.
+    assert resolver.clock_search_target_count(min_rssi=-70) == 0
+    _hear(resolver, _tracker_eid(NOW, lag=-600 * DAY), rssi=-83)
+    _hear(resolver, _tracker_eid(NOW, lag=-700 * DAY), rssi=-70)
+    assert resolver.clock_search_target_count() == 3
+    assert resolver.clock_search_target_count(min_rssi=-70) == 1
+    # Too old to be a target: gone from the count as well.
+    at(NOW + 46 * 60)
+    assert resolver.clock_search_target_count() == 0
+
+    assert resolver.clock_search_running is False
+    async with resolver._clock_search_lock:
+        assert resolver.clock_search_running is True

@@ -332,6 +332,7 @@
           "google_home_filter_keywords": "Palabras clave del filtro (separadas por comas)",
           "enable_stats_entities": "Crear entidades de estadísticas",
           "delete_caches_on_remove": "Borrar cachés al eliminar la entrada",
+          "automatic_clock_search": "Buscar automáticamente el reloj de baliza de un rastreador",
           "map_view_token_expiration": "Activar caducidad del token de la vista de mapa",
           "map_view_enabled": "Activar la vista de mapa",
           "contributor_mode": "Modo de contribución de ubicaciones",
@@ -346,6 +347,7 @@
           "outlier_hold_enabled": "Cuando está activado (predeterminado), un informe aislado de la red se retiene en lugar de mostrarse si es más impreciso que 75 m, al menos cuatro veces menos preciso que la posición actual, no está más lejos que diez veces su propia imprecisión y sacaría el rastreador de la zona en la que se encuentra. El siguiente informe decide: si también está fuera de esa zona, se muestra y el informe retenido se descarta; si vuelve a estar en la zona, el informe retenido se descarta. Si no llega ningún informe en 30 minutos, se muestra el informe retenido y el sensor 'Estado de retención' del dispositivo lo marca como no confirmado hasta el siguiente informe. Los informes del propio dispositivo nunca se retienen, y la opción 'Descartar una posición imprecisa que desplazaría a una mejor' no se ve afectada. Si cambias cualquier ajuste, incluido desactivar esta opción, se descarta un informe retenido.",
           "zone_snap_enabled": "Cuando está activado (predeterminado), la posición mostrada permanece dentro de la zona a la que Home Assistant asigna el rastreador. Solo se aplica cuando el punto medido está fuera del círculo de esa zona y en ninguna otra zona (las zonas pasivas no cuentan), y solo a posiciones medidas con una precisión medida, no a precisiones estimadas ni a lugares que hayas definido tú. El punto se desplaza como máximo tanto como su precisión, hasta el lugar de la zona más cercano al último punto mostrado. El estado y la precisión no cambian, y la medición sigue disponible en los atributos measured_latitude y measured_longitude. Cuando el rastreador sale de la zona, se muestra la posición medida.",
           "delete_caches_on_remove": "Borra los tokens almacenados en caché y los metadatos de los dispositivos cuando se elimina esta entrada.",
+          "automatic_clock_search": "Si está activada (valor predeterminado), la integración realiza una búsqueda breve (unos 30 segundos) del reloj de baliza de un rastreador después de que Google informe de una nueva fecha de emparejamiento para él y de que el rastreador informe desde casa pero no se atribuya por Bluetooth. Si no encuentra nada, una reparación te pide que coloques el rastreador junto a un escáner Bluetooth; solo tu confirmación inicia la búsqueda completa, que puede cargar un núcleo de CPU hasta dos horas. Ninguna búsqueda envía nada ni se repite por sí sola. Si está desactivada, solo busca la acción googlefindmy.recover_beacon_clock. Al desactivarla también se cierran sus reparaciones abiertas.",
           "map_view_token_expiration": "Si está activado, los tokens de la vista de mapa caducan tras 1 semana. Si está desactivado (por defecto), no caducan.",
           "map_view_enabled": "Activado por defecto. Si está desactivado, las solicitudes a la vista de mapa se rechazan como con un token inválido y se borran los enlaces de dispositivo. No renueva los enlaces existentes; si uno pudo filtrarse, usa 'Activar caducidad del token de la vista de mapa' (hasta dos semanas si ya estaba activada).",
           "contributor_mode": "Elige cómo contribuye tu dispositivo a la red de Google (Todas las zonas por defecto para aportes colaborativos o solo Zonas de alto tránsito).",
@@ -1010,6 +1012,38 @@
     "owner_key_version_not_in_vault": {
       "title": "Falta la versión de la clave de propietario en el almacén de la cuenta",
       "description": "Un rastreador necesita la versión {required_version} de la clave de propietario, pero Google entrega la versión {current_version} y el almacén de claves de esta cuenta de Google no contenía esta versión cuando la herramienta de inicio de sesión lo leyó por última vez. Versiones en el paquete: {bundle_versions}.\n\nGoogle puede añadir esta versión al almacén más adelante; solo un inicio de sesión posterior podrá obtenerla. Para intentarlo de nuevo, ejecuta la herramienta de inicio de sesión (asistente de inicio de sesión de Docker o `main.py`) e importa el nuevo `secrets.json`. Si la herramienta todavía conserva un `secrets.json` de un inicio de sesión anterior, elimina primero ese archivo o inicia la herramienta con `--reauth` (asistente de inicio de sesión de Docker: `GFMY_ARGS=--reauth`); de lo contrario, reutiliza el archivo y no vuelve a leer el almacén de claves. Hasta entonces, las ubicaciones del rastreador seguirán sin estar disponibles, salvo que Google empiece a entregar la versión {required_version}. Este aviso desaparece en cuanto el rastreador pueda volver a descifrarse. Los demás rastreadores no se ven afectados."
+    },
+    "beacon_clock_not_found": {
+      "title": "No se ha encontrado ningún reloj de baliza para {device}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Buscar de nuevo el reloj de baliza de {device}",
+            "description": "La búsqueda completa comparó con las claves de **{device}** los anuncios Bluetooth oídos cerca de un escáner (-70 dBm o más fuerte) que no coincidían con ningún dispositivo y no encontró ningún reloj que coincida. Si el rastreador estaba junto al escáner durante la búsqueda, su clave o su reloj no coincide con lo que Google informa para él; volver a emparejarlo puede ayudar.\n\nSi no estaba cerca de un escáner, colócalo allí y selecciona **Enviar** para ejecutar de nuevo la búsqueda completa. Puede cargar un núcleo de CPU hasta dos horas y no envía nada.\n\nEsta reparación se cierra cuando se encuentra el reloj."
+          }
+        },
+        "abort": {
+          "search_requested": "Se ha solicitado la búsqueda completa. Comienza en cuanto se oye cerca un anuncio que no coincide con ningún dispositivo y espera uno como máximo 48 horas. Esta reparación permanece abierta hasta que se encuentre el reloj.",
+          "integration_not_loaded": "La integración no está cargada o todavía se está iniciando, así que no se puede solicitar ninguna búsqueda. Cárgala, espera un momento y vuelve a intentarlo.",
+          "automatic_search_off": "La búsqueda automática del reloj de baliza está desactivada para esta cuenta, así que no se ha solicitado ninguna búsqueda y esta reparación se ha cerrado. La acción googlefindmy.recover_beacon_clock sigue buscando cuando se solicita."
+        }
+      }
+    },
+    "beacon_clock_near_scanner": {
+      "title": "Coloca {device} junto a un escáner Bluetooth",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Buscar el reloj de baliza de {device}",
+            "description": "**{device}** se ha vuelto a emparejar (Google informa de una nueva fecha de emparejamiento) y desde entonces no se atribuye por Bluetooth. Una breve búsqueda automática, a partir de los relojes de los demás rastreadores, no ha encontrado ningún reloj que coincida. Eso por sí solo no significa que algo vaya mal: lo más frecuente es que el rastreador simplemente estuviera fuera del alcance de todos los escáneres Bluetooth de Home Assistant.\n\nColoca el rastreador justo al lado de un escáner Bluetooth y selecciona **Enviar**. La búsqueda completa comienza en cuanto se oye cerca (-70 dBm o más fuerte) un anuncio que no coincide con ningún dispositivo. Solo compara esos anuncios, puede cargar un núcleo de CPU hasta dos horas y no envía nada.\n\nEsta reparación se cierra cuando se encuentra el reloj, también cuando el rastreador se atribuye sin una búsqueda."
+          }
+        },
+        "abort": {
+          "search_requested": "Se ha solicitado la búsqueda completa. Comienza en cuanto se oye cerca un anuncio que no coincide con ningún dispositivo y espera uno como máximo 48 horas. Esta reparación permanece abierta hasta que se encuentre el reloj.",
+          "integration_not_loaded": "La integración no está cargada o todavía se está iniciando, así que no se puede solicitar ninguna búsqueda. Cárgala, espera un momento y vuelve a intentarlo.",
+          "automatic_search_off": "La búsqueda automática del reloj de baliza está desactivada para esta cuenta, así que no se ha solicitado ninguna búsqueda y esta reparación se ha cerrado. La acción googlefindmy.recover_beacon_clock sigue buscando cuando se solicita."
+        }
+      }
     },
     "automatic_polling_default_off": {
       "title": "El sondeo automático de ubicación ahora está desactivado para los rastreadores que no has activado",

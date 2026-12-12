@@ -332,6 +332,7 @@
           "google_home_filter_keywords": "Filter keywords (comma-separated)",
           "enable_stats_entities": "Create statistics entities",
           "delete_caches_on_remove": "Delete caches when removing entry",
+          "automatic_clock_search": "Search a tracker's beacon clock automatically",
           "map_view_token_expiration": "Enable map view token expiration",
           "map_view_enabled": "Enable map view",
           "contributor_mode": "Location contributor mode",
@@ -346,6 +347,7 @@
           "outlier_hold_enabled": "When enabled (default), a single crowd-sourced report is held back instead of shown when it is coarser than 75 m, at least four times less accurate than the current position, no farther away than ten times its own accuracy, and would take the tracker out of the zone it is in. The next report decides: if it is outside that zone as well, it is shown and the held report is dropped; if it is back in the zone, the held report is dropped. If no report arrives within 30 minutes, the held report is shown, and the device's 'Hold state' sensor marks it as unconfirmed until the next report. The device's own reports are never held, and the 'Discard a coarse fix that would displace a better one' option is not affected. Changing any setting, including turning this off, drops a held report.",
           "zone_snap_enabled": "When enabled (default), the shown position stays inside the zone Home Assistant assigns the tracker to. This applies only when the measured point lies outside that zone's circle and in no other zone (passive zones do not count), and only to measured positions with a measured accuracy, not to estimated accuracies or to places you have set yourself. The point moves by no more than its accuracy, to the spot in the zone closest to the point shown last. State and accuracy stay unchanged, and the measurement remains available in the attributes measured_latitude and measured_longitude. When the tracker leaves the zone, the measured position is shown.",
           "delete_caches_on_remove": "Remove cached tokens and device metadata when this entry is deleted.",
+          "automatic_clock_search": "When enabled (default), the integration runs a short search (about 30 seconds) for a tracker's beacon clock after Google reports a new pairing date for it and the tracker reports from home but is not attributed over Bluetooth. If that finds nothing, a repair entry asks you to place the tracker next to a Bluetooth scanner; only your confirmation starts the full search, which may load one CPU core for up to two hours. No search sends anything or repeats on its own. When disabled, only the action googlefindmy.recover_beacon_clock searches. Turning it off also closes its open repair entries.",
           "map_view_token_expiration": "When enabled, map view tokens expire after 1 week. When disabled (default), tokens do not expire.",
           "map_view_enabled": "Enabled by default. When disabled, Map View requests are refused like an invalid token and device links are cleared. Does not rotate existing share links; if one may have leaked, use \"Enable map view token expiration\" (allow up to two weeks if it was already on).",
           "contributor_mode": "Choose how your device contributes to Google's network (All areas by default for crowdsourced reporting, or High-traffic areas only).",
@@ -1010,6 +1012,38 @@
     "owner_key_version_not_in_vault": {
       "title": "Owner key version missing from the account vault",
       "description": "A tracker needs owner key version {required_version}, but Google serves version {current_version} and the key vault of this Google account did not hold this version when the login tool last read it. Versions in the bundle: {bundle_versions}.\n\nGoogle may add this version to the vault later; only a login run after that can fetch it. To try again, run the login tool (Docker login helper or `main.py`) and import the new `secrets.json`. If the tool still keeps a `secrets.json` from an earlier login, delete that file first or start the tool with `--reauth` (Docker login helper: `GFMY_ARGS=--reauth`); otherwise it reuses the file and does not read the key vault again. Until then the tracker's locations stay unavailable, unless Google starts serving version {required_version}. This issue disappears once the tracker can be decrypted again. Other trackers are not affected."
+    },
+    "beacon_clock_not_found": {
+      "title": "No beacon clock found for {device}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Search the beacon clock of {device} again",
+            "description": "The full search compared the Bluetooth advertisements heard close to a scanner (-70 dBm or stronger) that matched no device with the keys of **{device}** and found no clock that fits. If the tracker lay next to the scanner during the search, its key or its clock does not fit what Google reports for it; pairing it again may help.\n\nIf it was not close to a scanner, place it there and select **Submit** to run the full search once more. It may load one CPU core for up to two hours and sends nothing.\n\nThis repair closes when the clock is found."
+          }
+        },
+        "abort": {
+          "search_requested": "The full search was requested. It starts as soon as an advertisement that matches no device is heard close by and waits for one for at most 48 hours. This repair stays open until the clock is found.",
+          "integration_not_loaded": "The integration is not loaded or is still starting, so no search can be requested. Load it, wait a moment and try again.",
+          "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search was requested and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request."
+        }
+      }
+    },
+    "beacon_clock_near_scanner": {
+      "title": "Place {device} next to a Bluetooth scanner",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Search the beacon clock of {device}",
+            "description": "**{device}** was paired again (Google reports a new pairing date) and is not attributed over Bluetooth since. A short automatic search, starting at the clocks of the other trackers, found no clock that fits. That alone means nothing is wrong: most often the tracker was simply out of range of every Bluetooth scanner of Home Assistant.\n\nPlace the tracker right next to a Bluetooth scanner and select **Submit**. The full search then starts as soon as an advertisement that matches no device is heard close by (-70 dBm or stronger). It compares only such advertisements, may load one CPU core for up to two hours and sends nothing.\n\nThis repair closes when the clock is found, also when the tracker is attributed without a search."
+          }
+        },
+        "abort": {
+          "search_requested": "The full search was requested. It starts as soon as an advertisement that matches no device is heard close by and waits for one for at most 48 hours. This repair stays open until the clock is found.",
+          "integration_not_loaded": "The integration is not loaded or is still starting, so no search can be requested. Load it, wait a moment and try again.",
+          "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search was requested and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request."
+        }
+      }
     },
     "automatic_polling_default_off": {
       "title": "Automatic location polling is now off for trackers you have not turned on",

@@ -6080,6 +6080,43 @@ class GoogleFindMyEIDResolver:
         """
         return self._confirmed_sightings.get(registry_id)
 
+    def clock_search_identities(self) -> dict[str, list[DeviceIdentity]]:
+        """Return the identities of the last refresh, grouped by registry id.
+
+        One device carries one identity per candidate identity key. This is
+        what ``async_recover_beacon_clock`` takes for a device; the automatic
+        search (``clock_auto_search.py``) reads it instead of asking the
+        coordinators again.
+        """
+        self._ensure_cache_defaults()
+        grouped: dict[str, list[DeviceIdentity]] = {}
+        for identity in self._cached_identities:
+            grouped.setdefault(identity.registry_id, []).append(identity)
+        return grouped
+
+    def clock_search_target_count(self, min_rssi: int | None = None) -> int:
+        """Return how many heard EIDs matched no device and are still fresh.
+
+        Args:
+            min_rssi: If set, count only those heard at this signal strength
+                (dBm) or stronger, as the search with the same filter does.
+        """
+        self._ensure_cache_defaults()
+        targets = self._unresolved_eids.targets(time.time())
+        if min_rssi is None:
+            return len(targets)
+        return sum(
+            1
+            for heard in targets.values()
+            if heard.rssi is not None and heard.rssi >= min_rssi
+        )
+
+    @property
+    def clock_search_running(self) -> bool:
+        """Return whether a beacon clock search runs right now."""
+        self._ensure_cache_defaults()
+        return self._clock_search_lock.locked()
+
     def stop(self) -> None:
         """Cancel background timers and clear cached state."""
 

@@ -332,6 +332,7 @@
           "google_home_filter_keywords": "Mots-clés du filtre (séparés par des virgules)",
           "enable_stats_entities": "Créer des entités de statistiques",
           "delete_caches_on_remove": "Supprimer les caches lors de la suppression de l’entrée",
+          "automatic_clock_search": "Rechercher automatiquement l'horloge de balise d'un traceur",
           "map_view_token_expiration": "Activer l’expiration du jeton de la vue carte",
           "map_view_enabled": "Activer la vue carte",
           "contributor_mode": "Mode de contribution de localisation",
@@ -346,6 +347,7 @@
           "outlier_hold_enabled": "Lorsque cette option est activée (par défaut), un signalement isolé provenant du réseau est retenu au lieu d'être affiché s'il est plus imprécis que 75 m, au moins quatre fois moins précis que la position actuelle, pas plus éloigné que dix fois sa propre imprécision et s'il faisait sortir le traceur de la zone dans laquelle il se trouve. Le signalement suivant tranche : s'il se trouve lui aussi en dehors de cette zone, il est affiché et le signalement retenu est abandonné ; s'il est de nouveau dans la zone, le signalement retenu est abandonné. Si aucun signalement n'arrive dans les 30 minutes, le signalement retenu est affiché, et le capteur 'État de la rétention' de l'appareil l'indique comme non confirmé jusqu'au signalement suivant. Les signalements de l'appareil lui-même ne sont jamais retenus, et l'option 'Rejeter une position imprécise qui remplacerait une meilleure' n'est pas concernée. Modifier un réglage, y compris désactiver cette option, abandonne un signalement retenu.",
           "zone_snap_enabled": "Lorsque cette option est activée (par défaut), la position affichée reste dans la zone à laquelle Home Assistant rattache le traceur. Cela ne s'applique que si le point mesuré se trouve en dehors du cercle de cette zone et dans aucune autre zone (les zones passives ne comptent pas), et uniquement aux positions mesurées avec une précision mesurée, pas aux précisions estimées ni aux lieux que vous avez définis. Le point est déplacé au maximum de sa précision, vers l'endroit de la zone le plus proche du dernier point affiché. L'état et la précision restent inchangés, et la mesure reste disponible dans les attributs measured_latitude et measured_longitude. Lorsque le traceur quitte la zone, la position mesurée est affichée.",
           "delete_caches_on_remove": "Supprime les jetons mis en cache et les métadonnées des appareils lors de la suppression de cette entrée.",
+          "automatic_clock_search": "Si activée (par défaut), l'intégration effectue une courte recherche (environ 30 secondes) de l'horloge de balise d'un traceur après que Google a signalé une nouvelle date d'appairage pour lui et que le traceur se signale depuis la maison sans être attribué par Bluetooth. Si elle ne trouve rien, une réparation vous demande de placer le traceur à côté d'un scanner Bluetooth ; seule votre confirmation lance la recherche complète, qui peut charger un cœur de processeur jusqu'à deux heures. Aucune recherche n'envoie quoi que ce soit ni ne se répète d'elle-même. Si désactivée, seule l'action googlefindmy.recover_beacon_clock effectue une recherche. La désactiver ferme aussi ses réparations ouvertes.",
           "map_view_token_expiration": "Lorsqu'elle est activée, les jetons de la vue carte expirent après 1 semaine. Lorsqu'elle est désactivée (par défaut), ils n'expirent pas.",
           "map_view_enabled": "Activée par défaut. Si désactivée, les requêtes de la vue carte sont refusées comme avec un jeton invalide et les liens des appareils sont effacés. Ne fait pas tourner les liens existants ; si un lien a pu fuiter, utilisez « Activer l'expiration du jeton de la vue carte » (jusqu'à deux semaines si déjà activée).",
           "contributor_mode": "Choisissez comment votre appareil contribue au réseau Google (par défaut Toutes les zones pour une contribution participative ou uniquement les zones à forte affluence).",
@@ -1010,6 +1012,38 @@
     "owner_key_version_not_in_vault": {
       "title": "Version de la clé de propriétaire absente du coffre du compte",
       "description": "Un traceur a besoin de la version {required_version} de la clé de propriétaire, mais Google fournit la version {current_version} et le coffre de clés de ce compte Google ne contenait pas cette version lors de sa dernière lecture par l'outil de connexion. Versions dans le lot : {bundle_versions}.\n\nGoogle peut ajouter cette version au coffre plus tard ; seule une connexion ultérieure pourra alors la récupérer. Pour réessayer, exécutez l'outil de connexion (assistant de connexion Docker ou `main.py`) et importez le nouveau `secrets.json`. Si l'outil conserve encore un `secrets.json` d'une connexion précédente, supprimez d'abord ce fichier ou lancez l'outil avec `--reauth` (assistant de connexion Docker : `GFMY_ARGS=--reauth`) ; sinon, il réutilise le fichier et ne relit pas le coffre de clés. D'ici là, les positions du traceur restent indisponibles, sauf si Google commence à fournir la version {required_version}. Ce problème disparaît dès que le traceur peut de nouveau être déchiffré. Les autres traceurs ne sont pas concernés."
+    },
+    "beacon_clock_not_found": {
+      "title": "Aucune horloge de balise trouvée pour {device}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Rechercher à nouveau l'horloge de balise de {device}",
+            "description": "La recherche complète a comparé aux clés de **{device}** les annonces Bluetooth entendues près d'un scanner (-70 dBm ou plus fort) qui ne correspondaient à aucun appareil, et n'a trouvé aucune horloge correspondante. Si le traceur se trouvait à côté du scanner pendant la recherche, sa clé ou son horloge ne correspond pas à ce que Google signale pour lui ; un nouvel appairage peut aider.\n\nS'il n'était pas près d'un scanner, placez-le à côté et sélectionnez **Valider** pour relancer la recherche complète. Elle peut charger un cœur de processeur jusqu'à deux heures et n'envoie rien.\n\nCette réparation se ferme lorsque l'horloge est trouvée."
+          }
+        },
+        "abort": {
+          "search_requested": "La recherche complète a été demandée. Elle démarre dès qu'une annonce ne correspondant à aucun appareil est entendue à proximité et en attend une pendant 48 heures au maximum. Cette réparation reste ouverte jusqu'à ce que l'horloge soit trouvée.",
+          "integration_not_loaded": "L'intégration n'est pas chargée ou est encore en cours de démarrage ; aucune recherche ne peut donc être demandée. Chargez-la, patientez un instant et réessayez.",
+          "automatic_search_off": "La recherche automatique de l'horloge de balise est désactivée pour ce compte ; aucune recherche n'a donc été demandée et cette réparation a été fermée. L'action googlefindmy.recover_beacon_clock effectue toujours une recherche sur demande."
+        }
+      }
+    },
+    "beacon_clock_near_scanner": {
+      "title": "Placer {device} à côté d'un scanner Bluetooth",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Rechercher l'horloge de balise de {device}",
+            "description": "**{device}** a été appairé à nouveau (Google signale une nouvelle date d'appairage) et n'est plus attribué par Bluetooth depuis. Une courte recherche automatique, à partir des horloges des autres traceurs, n'a trouvé aucune horloge correspondante. Cela ne signifie pas à lui seul qu'il y a un problème : le plus souvent, le traceur était simplement hors de portée de tous les scanners Bluetooth de Home Assistant.\n\nPlacez le traceur juste à côté d'un scanner Bluetooth et sélectionnez **Valider**. La recherche complète démarre dès qu'une annonce ne correspondant à aucun appareil est entendue à proximité (-70 dBm ou plus fort). Elle ne compare que ces annonces, peut charger un cœur de processeur jusqu'à deux heures et n'envoie rien.\n\nCette réparation se ferme lorsque l'horloge est trouvée, y compris lorsque le traceur est attribué sans recherche."
+          }
+        },
+        "abort": {
+          "search_requested": "La recherche complète a été demandée. Elle démarre dès qu'une annonce ne correspondant à aucun appareil est entendue à proximité et en attend une pendant 48 heures au maximum. Cette réparation reste ouverte jusqu'à ce que l'horloge soit trouvée.",
+          "integration_not_loaded": "L'intégration n'est pas chargée ou est encore en cours de démarrage ; aucune recherche ne peut donc être demandée. Chargez-la, patientez un instant et réessayez.",
+          "automatic_search_off": "La recherche automatique de l'horloge de balise est désactivée pour ce compte ; aucune recherche n'a donc été demandée et cette réparation a été fermée. L'action googlefindmy.recover_beacon_clock effectue toujours une recherche sur demande."
+        }
+      }
     },
     "automatic_polling_default_off": {
       "title": "L'interrogation automatique de position est désormais désactivée pour les traceurs que vous n'avez pas activés",

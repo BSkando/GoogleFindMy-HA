@@ -167,6 +167,7 @@ from .const import (
     CONTRIBUTOR_MODE_IN_ALL_AREAS,
     DATA_AAS_TOKEN,
     DATA_AUTH_METHOD,
+    DATA_CLOCK_AUTO_SEARCH,
     DATA_EID_RESOLVER,
     DATA_SECRET_BUNDLE,
     DEFAULT_CONTRIBUTOR_MODE,
@@ -336,6 +337,10 @@ def get_proto_decoders() -> Mapping[ProtoDecoderModuleName, ModuleType]:
     return _PROTO_DECODER_CACHE_PROXY
 
 
+from .clock_auto_search import (  # noqa: E402
+    BeaconClockAutoSearch,
+    async_remove_clock_search_data,
+)
 from .eid_resolver import GoogleFindMyEIDResolver  # noqa: E402
 from .SpotApi.GetEidInfoForE2eeDevices.get_owner_key import (  # noqa: E402
     forget_owner_key_refresh_state,
@@ -658,6 +663,11 @@ CONFIG_SCHEMA: vol.Schema = getattr(
 )(DOMAIN)
 
 _LOGGER = logging.getLogger(__name__)
+
+# ``homeassistant.config_entries.SOURCE_IGNORE``: the source of an entry the
+# user ignored in the discovery list. Restated because the test doubles of
+# ``homeassistant.config_entries`` do not all carry it.
+_CONFIG_ENTRY_SOURCE_IGNORE: Final = "ignore"
 
 # Options the legacy migration in ``async_setup_entry`` carries over: the
 # user's settings and the schema version, nothing else.
@@ -3083,6 +3093,7 @@ class GoogleFindMyDomainData(TypedDict, total=False):
     ecdsa_acceleration_info: dict[str, str | None]
     entries: dict[str, RuntimeData]
     eid_resolver: GoogleFindMyEIDResolver
+    clock_auto_search: BeaconClockAutoSearch
     discovery_manager: DiscoveryManager
     fcm_lock: asyncio.Lock
     fcm_receiver: FcmReceiverHAType
@@ -10512,6 +10523,24 @@ async def _async_ensure_shared_eid_resolver(
     # Immediate refresh keeps BLE resolution available before the first
     # boundary-aligned timer fires after startup/reload.
     await resolver.async_refresh(wait=True)
+    # The automatic clock search lives and dies with the resolver it calls.
+    # The refresh above yields: a release may have replaced the resolver in
+    # the bucket meanwhile, so bind to the one that is there now, and replace
+    # an instance that is bound to another one.
+    current = domain_bucket.get(DATA_EID_RESOLVER)
+    if isinstance(current, GoogleFindMyEIDResolver):
+        resolver = current
+    auto_search = domain_bucket.get(DATA_CLOCK_AUTO_SEARCH)
+    if (
+        isinstance(auto_search, BeaconClockAutoSearch)
+        and auto_search.resolver is not resolver
+    ):
+        auto_search.stop()
+        auto_search = None
+    if not isinstance(auto_search, BeaconClockAutoSearch):
+        auto_search = BeaconClockAutoSearch(hass, resolver)
+        domain_bucket[DATA_CLOCK_AUTO_SEARCH] = auto_search
+    await auto_search.async_start()
 
 
 def _bluetooth_loaded(hass: HomeAssistant) -> bool:
@@ -10626,6 +10655,11 @@ async def _async_release_shared_singletons_if_last(
         if isinstance(resolver, GoogleFindMyEIDResolver):
             hass.async_create_task(resolver.async_refresh())
         return False
+    # The automatic search first: it holds the timer that would start a new
+    # search on the resolver stopped next.
+    auto_search = bucket.pop(DATA_CLOCK_AUTO_SEARCH, None)
+    if isinstance(auto_search, BeaconClockAutoSearch):
+        auto_search.stop()
     if isinstance(resolver, GoogleFindMyEIDResolver):
         resolver.stop()
     bucket.pop(DATA_EID_RESOLVER, None)
@@ -11309,6 +11343,20 @@ async def async_remove_entry(hass: HomeAssistant, entry: MyConfigEntry) -> None:
     ir.async_delete_issue(
         hass, DOMAIN, automatic_polling_notice_issue_id(entry.entry_id)
     )
+
+    # The clock search issues and stores are kept per domain, not per entry:
+    # they go with the last entry. The entry being removed may still be
+    # listed here, so it is left out by id. An ignored entry is listed too
+    # but holds no devices, so it keeps nothing. It is filtered here by its
+    # source (``homeassistant.config_entries.SOURCE_IGNORE``), the test
+    # ``include_ignore=False`` applies, so that callers and test doubles of
+    # ``async_entries`` without that keyword keep working.
+    if not any(
+        other.entry_id != entry.entry_id
+        and getattr(other, "source", None) != _CONFIG_ENTRY_SOURCE_IGNORE
+        for other in hass.config_entries.async_entries(DOMAIN)
+    ):
+        await async_remove_clock_search_data(hass)
 
     # Owner-key version issues (issue #246) carry entry and version in their id;
     # no poll or push will run again to retire them.

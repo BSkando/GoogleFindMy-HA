@@ -12,10 +12,30 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResult
 
 from ._reauth_reason import ReauthReasonCode
-from .const import ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY
+from .clock_auto_search import (
+    RETRY_NOT_LOADED,
+    RETRY_REQUESTED,
+    RETRY_SWITCHED_OFF,
+    BeaconClockAutoSearch,
+    device_label,
+)
+from .const import (
+    DATA_CLOCK_AUTO_SEARCH,
+    DOMAIN,
+    ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY,
+    ISSUE_BEACON_CLOCK_NOT_FOUND_KEY,
+)
 from .coordinator import GoogleFindMyCoordinator
 
 _LOGGER = logging.getLogger(__name__)
+
+# The results of ``async_request_retry`` that keep the issue, by abort reason;
+# any other result means nothing is left to repair.
+_RETRY_ABORT_REASONS: dict[str, str] = {
+    RETRY_REQUESTED: "search_requested",
+    RETRY_NOT_LOADED: "integration_not_loaded",
+    RETRY_SWITCHED_OFF: "automatic_search_off",
+}
 
 
 class FcmReauthRepairFlow(RepairsFlow):  # type: ignore[misc]
@@ -153,6 +173,63 @@ class FcmReauthRepairFlow(RepairsFlow):  # type: ignore[misc]
         return True
 
 
+class BeaconClockSearchRepairFlow(RepairsFlow):  # type: ignore[misc]
+    """Request the full beacon clock search from ``beacon_clock_not_found``.
+
+    The issue is raised when an automatic search found no clock for a
+    device (``clock_auto_search.py``): after the short search as a request to
+    place the tracker next to a scanner, after the full one as a finding.
+    Confirming requests exactly one full search; it starts when an
+    advertisement that matched no device is heard close by and no other
+    search runs.
+    """
+
+    def __init__(self, device_id: str | None) -> None:
+        """Store the device registry id forwarded via the issue ``data``."""
+        self._device_id = device_id
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Entry point: show the confirmation step."""
+        return await self.async_step_confirm()
+
+    async def async_step_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Confirm, request the search, and keep the issue open.
+
+        Requesting a search does not find the clock yet, so the flow ends
+        with ``async_abort``: only a non-abort result makes the repairs
+        manager delete the issue. The automatic search deletes it when the
+        clock is found. Without the integration loaded, or before it has
+        read what it remembers, nothing can be requested or judged and the
+        issue stays as well. With the automatic search switched off for the
+        device's config entry no search would start; the automatic search
+        drops the issue itself and the flow says why. The issue is dismissed
+        (``async_create_entry``) only when nothing is left to repair: the
+        device has no failed search any more.
+        """
+        if user_input is not None:
+            manager = (self.hass.data.get(DOMAIN) or {}).get(DATA_CLOCK_AUTO_SEARCH)
+            if not isinstance(manager, BeaconClockAutoSearch):
+                return self.async_abort(reason="integration_not_loaded")
+            if not self._device_id:
+                return self.async_create_entry(data={})
+            result = await manager.async_request_retry(self._device_id)
+            reason = _RETRY_ABORT_REASONS.get(result)
+            if reason is not None:
+                return self.async_abort(reason=reason)
+            return self.async_create_entry(data={})
+
+        label = device_label(self.hass, self._device_id) if self._device_id else ""
+        return self.async_show_form(
+            step_id="confirm",
+            data_schema=vol.Schema({}),
+            description_placeholders={"device": label},
+        )
+
+
 async def async_create_fix_flow(
     hass: HomeAssistant,
     issue_id: str,
@@ -161,13 +238,20 @@ async def async_create_fix_flow(
     """Create the fix flow for a fixable Google Find My Device issue.
 
     The automatic-polling notice (``automatic_polling_default_off_{entry_id}``)
-    only needs a confirmation. Every other fixable issue
+    only needs a confirmation. ``beacon_clock_not_found_{device_id}`` maps to
+    the flow that requests one more beacon clock search; the device id is read
+    from the issue ``data``. Every other fixable issue
     (``fcm_reauth_required_{entry_id}``) maps to the reauth repair; the affected
     entry id is read from the issue ``data`` payload set by
     ``_async_raise_reauth_issue`` in ``Auth/fcm_receiver_ha.py``.
     """
     if issue_id.startswith(f"{ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY}_"):
         return ConfirmRepairFlow()
+    if issue_id.startswith(f"{ISSUE_BEACON_CLOCK_NOT_FOUND_KEY}_"):
+        device_id_raw = (data or {}).get("device_id")
+        return BeaconClockSearchRepairFlow(
+            device_id_raw if isinstance(device_id_raw, str) else None
+        )
     entry_id_raw = (data or {}).get("entry_id")
     entry_id = entry_id_raw if isinstance(entry_id_raw, str) else None
     return FcmReauthRepairFlow(entry_id)
