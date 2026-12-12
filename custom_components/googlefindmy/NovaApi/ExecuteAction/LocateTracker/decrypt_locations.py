@@ -798,13 +798,22 @@ def _decrypt_rotated_identity_key(
     AES-CBC, which "decrypts" under any key and would hand back noise as a key.
     The 60-byte form leaves exactly 32 bytes of plaintext, so whatever opens
     has the length of an identity key.
+
+    The entry is tried as delivered, then bitwise inverted (``flip_bits``),
+    as the key from pairing is in ``async_retrieve_identity_key``: MCU
+    trackers store that key inverted. Whether a tracker also stores rotation
+    entries inverted is not observed. Trying it is safe, because AES-GCM
+    authenticates: an inversion that does not belong opens nothing.
     """
     if len(encrypted) != EIK_GCM_TOTAL_LEN:
         return None
-    try:
-        return bytes(decrypt_aes_gcm(hashlib.sha256(previous_key).digest(), encrypted))
-    except (InvalidTag, ValueError):
-        return None
+    wrapping_key = hashlib.sha256(previous_key).digest()
+    for do_flip in (False, True):
+        try:
+            return bytes(decrypt_aes_gcm(wrapping_key, flip_bits(encrypted, do_flip)))
+        except (InvalidTag, ValueError):
+            continue
+    return None
 
 
 def rotated_identity_keys(

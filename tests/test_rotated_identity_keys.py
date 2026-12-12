@@ -29,6 +29,7 @@ from custom_components.googlefindmy.FMDNCrypto.foreign_tracker_cryptor import (
     SECP160R1_FOREIGN_READINGS,
     ForeignDecryptResult,
 )
+from custom_components.googlefindmy.FMDNCrypto.mcu_utils import flip_bits
 from custom_components.googlefindmy.FMDNCrypto.sha import calculate_truncated_sha256
 from custom_components.googlefindmy.KeyBackup.cloud_key_decryptor import (
     decrypt_eik,
@@ -923,3 +924,36 @@ async def test_an_over_limit_rotation_keeps_the_paired_key_path(
     assert result[0]["latitude"] == pytest.approx(_LATITUDE_E7 / 1e7)
     assert result[0]["identity_key"] == PAIRED_KEY
     assert result[0]["identity_key_candidates"] == [PAIRED_KEY]
+
+
+# --- bit-flipped rotation entries ---
+
+
+def test_a_bit_flipped_rotated_entry_opens_under_the_previous_key() -> None:
+    """An entry stored bitwise inverted opens like the key from pairing does."""
+    entry = flip_bits(_wrap(ROTATED_KEY, PAIRED_KEY), True)
+    registration = _registration((entry, DAY_ONE), derived_from=ROTATED_KEY)
+
+    assert decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]) == {
+        entry: ROTATED_KEY
+    }
+
+
+def test_a_chain_of_plain_and_bit_flipped_entries_is_followed() -> None:
+    first = _wrap(ROTATED_KEY, PAIRED_KEY)
+    second = flip_bits(_wrap(SECOND_ROTATED_KEY, ROTATED_KEY), True)
+    registration = _registration(
+        (first, DAY_ONE), (second, DAY_THREE), derived_from=SECOND_ROTATED_KEY
+    )
+
+    keys = decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY])
+
+    assert list(keys.items()) == [(first, ROTATED_KEY), (second, SECOND_ROTATED_KEY)]
+
+
+def test_a_bit_flipped_entry_under_another_key_yields_nothing() -> None:
+    """Inverting is no way around the authentication: the wrong key opens nothing."""
+    entry = flip_bits(_wrap(ROTATED_KEY, UNRELATED_KEY), True)
+    registration = _registration((entry, DAY_ONE), derived_from=ROTATED_KEY)
+
+    assert decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]) == {}
