@@ -771,14 +771,50 @@ def test_kill_existing_chrome_processes_spares_self_and_ancestors(
 # ---------------------------------------------------------------------------
 
 
-def test_protected_pids_contains_self_parent_and_init() -> None:
-    """No mocks: the real ``/proc`` walk must reach the whole ancestry."""
+def test_protected_pids_contains_self_parent_and_namespace_root() -> None:
+    """No mocks: the real walk must reach the top of the visible ancestry.
+
+    The top is the process whose parent PID reads as 0. That is PID 1 when the
+    test runs below init (CI, a plain container), but under ``docker exec`` (a
+    dev container terminal) it is the exec entry process: the kernel reports
+    ``PPid: 0`` for it because its real parent lives outside the container's
+    PID namespace, so PID 1 is not an ancestor at all.
+    """
 
     protected = chrome_driver._protected_pids()
 
+    assert protected is not None, "the walk gave up"
     assert os.getpid() in protected
     assert os.getppid() in protected
-    assert 1 in protected, f"the walk stopped early: {sorted(protected)}"
+
+    # Where /proc exists, the oracle uses a different reader than the walk
+    # (one ps table instead of /proc/<pid>/status), so a walk reader that
+    # cuts the chain short cannot agree with itself. Without /proc (macOS)
+    # both use the ps table; without ps the oracle falls back to /proc.
+    ps_map = chrome_driver._ppid_map_from_ps()
+
+    def _parent(pid: int) -> int | None:
+        if ps_map:
+            return ps_map.get(pid)
+        return chrome_driver._read_ppid_from_proc(pid)
+
+    # When the test process is itself the root (pytest as PID 1, or started
+    # directly by ``docker exec``), ``os.getppid()`` is 0 and the walk seeds
+    # that 0 into the set. 0 is not a process, so it has no parent to check.
+    parents = {pid: _parent(pid) for pid in protected if pid != 0}
+    unreadable = sorted(pid for pid, ppid in parents.items() if ppid is None)
+    assert not unreadable, f"parent PID unreadable for {unreadable}"
+    detached = {
+        pid: ppid
+        for pid, ppid in parents.items()
+        if ppid != 0 and ppid not in protected
+    }
+    assert not detached, f"the walk skipped ancestors: {detached}"
+    roots = [pid for pid, ppid in parents.items() if ppid == 0]
+    assert len(roots) == 1, (
+        f"expected exactly one root with parent PID 0, got {sorted(roots)} "
+        f"in {sorted(protected)}"
+    )
 
 
 def test_protected_pids_falls_back_to_ps_without_proc(
