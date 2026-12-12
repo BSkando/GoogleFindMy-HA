@@ -919,7 +919,11 @@ def with_rotated_identity_keys(
     Returns the ordered candidates and whether the newest rotated key leads.
     """
     ordered = [bytes(key) for key in candidates]
-    added = [bytes(key) for key in rotated_keys if bytes(key) not in ordered]
+    # Two entries can seal the same key (same key, another IV); it is one
+    # candidate, kept where the chain first proved it.
+    added = list(
+        dict.fromkeys(bytes(key) for key in rotated_keys if bytes(key) not in ordered)
+    )
     if not added:
         return ordered, False
     newest = added[-1]
