@@ -750,9 +750,13 @@ _MAX_ROTATED_EIKS = 32
 def _rotated_key_entries(device_registration: Any) -> list[tuple[int, bytes]]:
     """Return ``(creationDate seconds, encryptedEIK)`` of each rotation entry.
 
-    In the order the registration lists them; entries without an encrypted
-    key are left out, and a missing ``creationDate`` reads as 0. Empty when
-    ``keyRotationInformation`` is absent, empty or does not parse.
+    The entries come from ``keyRotationInformation`` (field 29 of
+    ``DeviceRegistration``, bytes holding a ``KeyRotationInformation``
+    message); field names come from a reverse-engineered schema
+    (``docs/FMDN.md``, S6.4). In the order the registration lists them;
+    entries without an encrypted key are left out, and a missing
+    ``creationDate`` reads as 0. Empty when the field is absent, empty or
+    does not parse; nothing is guessed from a blob of another form.
     """
     blob = getattr(device_registration, "keyRotationInformation", None)
     if not isinstance(blob, (bytes, bytearray)) or not blob:
@@ -770,22 +774,6 @@ def _rotated_key_entries(device_registration: Any) -> list[tuple[int, bytes]]:
         for entry in message.rotatedEIKs
         if entry.encryptedEIK
     ]
-
-
-def rotated_encrypted_identity_keys(device_registration: Any) -> list[bytes]:
-    """Return a tracker's rotated encrypted identity keys, oldest first.
-
-    They are the ``encryptedEIK`` values of ``keyRotationInformation``
-    (field 29 of ``DeviceRegistration``, bytes holding a
-    ``KeyRotationInformation`` message), ordered by their ``creationDate``
-    (stable for equal dates). Field names come from a reverse-engineered
-    schema (``docs/FMDN.md``, S6.4).
-
-    Returns an empty list when the field is absent, empty or does not parse;
-    nothing is guessed from a blob of another form.
-    """
-    entries = _rotated_key_entries(device_registration)
-    return [encrypted for _created, encrypted in sorted(entries, key=lambda e: e[0])]
 
 
 def _decrypt_rotated_identity_key(

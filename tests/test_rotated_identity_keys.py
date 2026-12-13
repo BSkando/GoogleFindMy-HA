@@ -87,24 +87,26 @@ def _registration(*entries: tuple[bytes, int], derived_from: bytes) -> Any:
 # --- reading and decrypting the field ---
 
 
-def test_an_absent_empty_or_unparsable_field_lists_no_rotated_key() -> None:
+def test_an_absent_empty_or_unparsable_field_yields_no_rotated_key() -> None:
     registration = DeviceUpdate_pb2.DeviceRegistration()
-    assert decrypt_locations.rotated_encrypted_identity_keys(registration) == []
-    assert decrypt_locations.rotated_encrypted_identity_keys(None) == []
+    assert decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]) == {}
+    assert decrypt_locations.rotated_identity_keys(None, [PAIRED_KEY]) == {}
+    registration.keyRotationInformation = b""
+    assert decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]) == {}
     registration.keyRotationInformation = b"\xff\xff\xff"
-    assert decrypt_locations.rotated_encrypted_identity_keys(registration) == []
     assert decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]) == {}
 
 
-def test_rotated_keys_are_listed_oldest_first_without_empty_entries() -> None:
+def test_an_entry_without_an_encrypted_key_is_skipped_and_the_chain_followed() -> None:
     later = _wrap(SECOND_ROTATED_KEY, ROTATED_KEY)
     earlier = _wrap(ROTATED_KEY, PAIRED_KEY)
     registration = _registration(
         (later, DAY_THREE), (b"", DAY_ONE), (earlier, DAY_ONE), derived_from=PAIRED_KEY
     )
-    assert decrypt_locations.rotated_encrypted_identity_keys(registration) == [
-        earlier,
-        later,
+    keys = decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY])
+    assert list(keys.items()) == [
+        (earlier, ROTATED_KEY),
+        (later, SECOND_ROTATED_KEY),
     ]
 
 
