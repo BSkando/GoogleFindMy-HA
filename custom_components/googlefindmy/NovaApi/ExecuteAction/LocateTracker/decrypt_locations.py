@@ -917,8 +917,9 @@ def with_rotated_identity_keys(
     ``rotated_keys`` come oldest first, as :func:`rotated_identity_keys`
     returns them. The newest one goes in front of the candidates, as Spot
     adopts it, unless the registration's stored derived keys contradict it
-    (:func:`stored_derived_keys_contradict`): then all rotated keys follow the
-    candidates. Older rotated keys always follow them.
+    (:func:`stored_derived_keys_contradict`): then the rotated keys follow the
+    candidates, unless those derived keys contradict every candidate but not
+    an older rotated key (below).
 
     When the newest rotated key does not lead, the first key the
     registration's derived keys do not contradict goes in front, searched
