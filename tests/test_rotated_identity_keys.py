@@ -1107,9 +1107,12 @@ def test_the_report_tells_which_key_the_derived_keys_belong_to() -> None:
         "creation_date": "2026-12-07",
         "rotation_request_date": None,
         "decrypted": False,
+        "chain_position": None,
         "fingerprint": None,
         "derived_keys": None,
+        "resolver_key_found": None,
     }
+    assert first["chain_position"] == 1
     text = json.dumps(report)
     for value in (PAIRED_KEY, ROTATED_KEY, encrypted, foreign):
         assert value.hex() not in text
@@ -1159,3 +1162,133 @@ async def test_the_check_follows_the_chain_from_the_fresh_key() -> None:
     assert entry["decrypted"] is True
     assert entry["fingerprint"] == fingerprint(ROTATED_KEY)
     assert entry["derived_keys"]["ring_key"]["matches"] is True
+
+
+def _chain_report(
+    registration: Any, keys: list[bytes], resolver_keys: list[bytes] | None
+) -> dict[str, Any]:
+    return registration_report(
+        registration,
+        keys,
+        decrypt_locations.rotated_identity_keys(registration, keys),
+        resolver_keys,
+    )
+
+
+def test_the_report_names_the_key_a_location_response_leads_with() -> None:
+    """After a restart the resolver may hold only the key from pairing.
+
+    Every source then agrees with the resolver, so only the order the
+    location path computes shows that the key the tracker runs on is
+    missing.
+    """
+    registration = _registration(
+        (_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE), derived_from=ROTATED_KEY
+    )
+
+    report = _chain_report(registration, [PAIRED_KEY], [PAIRED_KEY])
+
+    assert report["identity_order"] == {
+        "leading_key": fingerprint(ROTATED_KEY),
+        "rotated_key_leads": True,
+        "newest_rotated_key_leads": True,
+        "resolver_key_found": False,
+    }
+    (entry,) = report["key_rotation"]["rotated_keys"]
+    assert entry["chain_position"] == 1
+    assert entry["resolver_key_found"] is False
+    held = _chain_report(registration, [PAIRED_KEY], [PAIRED_KEY, ROTATED_KEY])
+    assert held["identity_order"]["resolver_key_found"] is True
+    assert held["key_rotation"]["rotated_keys"][0]["resolver_key_found"] is True
+
+
+def test_the_leading_key_follows_the_derived_keys_like_the_location_path() -> None:
+    contradicted = _registration(
+        (_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE), derived_from=PAIRED_KEY
+    )
+    assert _chain_report(contradicted, [PAIRED_KEY], [PAIRED_KEY])[
+        "identity_order"
+    ] == {
+        "leading_key": fingerprint(PAIRED_KEY),
+        "rotated_key_leads": False,
+        "newest_rotated_key_leads": False,
+        "resolver_key_found": True,
+    }
+
+    # The derived keys belong to the middle of the chain: that key leads,
+    # not the newest one, and the chain order says which is which.
+    middle = _registration(
+        (_wrap(SECOND_ROTATED_KEY, ROTATED_KEY), DAY_ONE),
+        (_wrap(ROTATED_KEY, PAIRED_KEY), DAY_THREE),
+        derived_from=ROTATED_KEY,
+    )
+    report = _chain_report(middle, [PAIRED_KEY], None)
+    assert report["identity_order"] == {
+        "leading_key": fingerprint(ROTATED_KEY),
+        "rotated_key_leads": True,
+        "newest_rotated_key_leads": False,
+        "resolver_key_found": None,
+    }
+    newer, older = report["key_rotation"]["rotated_keys"]
+    assert (newer["chain_position"], older["chain_position"]) == (2, 1)
+    assert newer["resolver_key_found"] is None
+
+
+def test_without_any_key_no_key_leads() -> None:
+    registration = _registration(
+        (_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE), derived_from=ROTATED_KEY
+    )
+    assert _chain_report(registration, [], [])["identity_order"] == {
+        "leading_key": None,
+        "rotated_key_leads": False,
+        "newest_rotated_key_leads": False,
+        "resolver_key_found": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_chain_over_the_limit_is_reported_as_not_followed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from custom_components.googlefindmy import key_check  # noqa: PLC0415
+
+    entries = [
+        (_wrap(bytes([index]) * 32, PAIRED_KEY), DAY_ONE)
+        for index in range(decrypt_locations._MAX_ROTATED_EIKS + 1)
+    ]
+    registration = _registration(*entries, derived_from=PAIRED_KEY)
+
+    def _not_followed(*_args: Any) -> dict[bytes, bytes]:
+        raise AssertionError("a chain over the limit is not followed")
+
+    monkeypatch.setattr(key_check, "rotated_identity_keys", _not_followed)
+
+    async def decrypt(_blob: bytes, _version: int | None) -> list[bytes]:
+        return [PAIRED_KEY]
+
+    async def fetch() -> Any:
+        device_list = DeviceUpdate_pb2.DevicesList()
+        device = device_list.deviceMetadata.add()
+        device.identifierInformation.canonicIds.canonicId.add().id = "device-1"
+        device.information.deviceRegistration.CopyFrom(registration)
+        return device_list
+
+    caplog.set_level(logging.DEBUG)
+    report = await async_check_device_keys(
+        SimpleNamespace(_device_location_data={}, data=[], _last_device_list=[]),
+        canonical_id=CANONICAL_ID,
+        registry_id=None,
+        resolver_identities=[],
+        decrypt=decrypt,
+        fetch_device_list=fetch,
+    )
+
+    rotation = report["registration"]["key_rotation"]
+    assert rotation["chain_followed"] is False
+    assert rotation["encrypted_entries"] == decrypt_locations._MAX_ROTATED_EIKS + 1
+    assert rotation["chain_limit"] == decrypt_locations._MAX_ROTATED_EIKS
+    assert all(entry["decrypted"] is False for entry in rotation["rotated_keys"])
+    assert report["registration"]["identity_order"]["leading_key"] == fingerprint(
+        PAIRED_KEY
+    )
+    assert caplog.records == []

@@ -1942,6 +1942,7 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         # check, not an error: the sources are compared all the same.
         resolver = hass.data.get(DOMAIN, {}).get(DATA_EID_RESOLVER)
         resolver_identities: list[Any] = []
+        resolver_error: str | None = None
         if resolver is not None:
             try:
                 async with asyncio.timeout(_CHECK_DEVICE_KEYS_RESOLVER_TIMEOUT_S):
@@ -1949,8 +1950,8 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
                         _active_device_identities(coordinator, canonical_id),
                         decryptor,
                     )
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.debug("EIK not usable: %s", type(err).__name__)
+            except Exception as err:  # noqa: BLE001 - the class is the finding
+                resolver_error = type(err).__name__
 
         # The envelope form is bound to the Google id; a caller may hold it
         # with an account prefix, which the id in a location response lacks.
@@ -1976,6 +1977,7 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
             resolver_identities=resolver_identities,
             decrypt=_decrypt,
             fetch_device_list=_fetch if call.data["refresh"] else None,
+            resolver_error=resolver_error,
         )
 
     # ---- Actual service registrations (global; visible even without entries) ----

@@ -280,6 +280,10 @@ async def test_no_resolver_key_is_a_finding_not_an_error(
     assert report["resolver"]["identity_keys"] == []
     assert report["sources"]["cache"]["present"] is True
     assert report["sources"]["cache"]["resolver_key_found"] is None
+    # A failed step says so; a missing resolver is no failure.
+    assert report["resolver"]["error"] == (
+        None if failure == "no_resolver" else "RuntimeError"
+    )
 
 
 @pytest.mark.asyncio

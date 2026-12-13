@@ -356,6 +356,9 @@ def test_rotated_keys_are_reported_by_length_and_date_only() -> None:
         "length": len(registration.keyRotationInformation),
         "parsed": True,
         "rotation_needed": True,
+        "encrypted_entries": 2,
+        "chain_limit": 32,
+        "chain_followed": True,
         "rotated_keys": [
             {
                 "encrypted_key_length": 60,
@@ -441,6 +444,7 @@ async def test_sources_that_agree_are_reported_consistent() -> None:
         "identity_keys": [expected],
         "pair_date": "2026-11-16",
         "secrets_creation_date": "2026-11-16",
+        "error": None,
     }
     cache = report["sources"][SOURCE_CACHE]
     assert cache["identity_keys"] == [expected]
@@ -524,6 +528,7 @@ async def test_no_resolver_key_leaves_the_comparison_open() -> None:
         "identity_keys": [],
         "pair_date": None,
         "secrets_creation_date": None,
+        "error": None,
     }
     assert report["sources"][SOURCE_LIVE]["resolver_key_found"] is None
     assert report["consistent"]["identity_key"] is None
@@ -1023,19 +1028,133 @@ async def test_the_resolver_identities_are_derived_without_its_key_path(
     assert outside_calls == []
 
 
+class _TokenKeyCache:
+    """A token cache that records every key read and written."""
+
+    def __init__(self, entry_id: str | None, data: dict[str, Any]) -> None:
+        if entry_id is not None:
+            self.entry_id = entry_id
+        self.data = dict(data)
+        self.reads: list[str] = []
+        self.writes: list[str] = []
+
+    async def async_get_cached_value(self, key: str) -> Any:
+        self.reads.append(key)
+        return self.data.get(key)
+
+    async def async_set_cached_value(self, key: str, value: Any) -> None:
+        self.writes.append(key)
+        self.data[key] = value
+
+    async def get(self, key: str) -> Any:
+        return await self.async_get_cached_value(key)
+
+    async def set(self, key: str, value: Any) -> None:
+        await self.async_set_cached_value(key, value)
+
+
 @pytest.mark.asyncio
 async def test_the_fetch_adapter_parses_the_list_and_hands_it_to_nobody(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[dict[str, Any]] = []
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     payload = _device_list(_registration()).SerializeToString().hex()
 
-    async def _request(**kwargs: Any) -> str:
-        calls.append(kwargs)
+    async def _request(*args: Any, **kwargs: Any) -> str:
+        calls.append((args, kwargs))
         return payload
 
     monkeypatch.setattr(key_check, "async_request_device_list", _request)
-    session, cache = object(), object()
+    session = object()
+    cache = _TokenKeyCache(" entry-1 ", {"username": "user@example.invalid"})
     device_list = await key_check.async_fetch_device_list(session=session, cache=cache)
-    assert calls == [{"session": session, "cache": cache}]
+    # The arguments the poll passes (GoogleFindMyAPI.async_get_basic_device_list).
+    assert calls == [
+        (
+            ("user@example.invalid",),
+            {
+                "session": session,
+                "cache": cache,
+                "cache_get": cache.async_get_cached_value,
+                "cache_set": cache.async_set_cached_value,
+                "namespace": "entry-1",
+            },
+        )
+    ]
     assert find_device(device_list, CANONICAL_ID) is not None
+
+
+@pytest.mark.asyncio
+async def test_the_fetch_adapter_leaves_a_missing_name_and_scope_to_the_transport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    payload = _device_list(_registration()).SerializeToString().hex()
+
+    async def _request(*args: Any, **kwargs: Any) -> str:
+        calls.append((args, kwargs))
+        return payload
+
+    class _NoName(_TokenKeyCache):
+        async def async_get_cached_value(self, key: str) -> Any:
+            raise RuntimeError("cache closed")
+
+    monkeypatch.setattr(key_check, "async_request_device_list", _request)
+    for cache in (_TokenKeyCache(None, {}), _NoName("  ", {})):
+        await key_check.async_fetch_device_list(session=None, cache=cache)
+    assert [args for args, _kwargs in calls] == [(None,), (None,)]
+    assert [kwargs["namespace"] for _args, kwargs in calls] == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_the_fetch_reads_and_writes_the_token_cache_keys_the_poll_does() -> None:
+    """Through the real request helper and transport, up to the network.
+
+    Handing the helper the cache accessors without the namespace made it
+    prefix every key and the transport prefix it again
+    (``entry-1:entry-1:...``): the check missed the poll's token metadata
+    and left keys of its own in the token cache.
+    """
+    from custom_components.googlefindmy.NovaApi.ListDevices import (  # noqa: PLC0415
+        nbe_list_devices,
+    )
+
+    user = "user@example.invalid"
+    stored = {
+        "username": user,
+        f"entry-1:adm_token_{user}": "token",
+        f"entry-1:adm_token_issued_at_{user}": 1.0,
+        f"entry-1:adm_probe_next_at_{user}": 9.0e18,
+    }
+
+    class _Unreachable(Exception):
+        pass
+
+    class _Session:
+        def post(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise _Unreachable
+
+    async def _poll(cache: _TokenKeyCache) -> None:
+        # The call of GoogleFindMyAPI.async_get_basic_device_list.
+        await nbe_list_devices.async_request_device_list(
+            user,
+            session=_Session(),
+            cache=cache,
+            cache_get=cache.async_get_cached_value,
+            cache_set=cache.async_set_cached_value,
+            namespace="entry-1",
+        )
+
+    async def _check(cache: _TokenKeyCache) -> None:
+        await key_check.async_fetch_device_list(session=_Session(), cache=cache)
+
+    seen: list[tuple[list[str], list[str]]] = []
+    for call in (_poll, _check):
+        cache = _TokenKeyCache("entry-1", stored)
+        with pytest.raises(Exception):  # noqa: B017, PT011 - the network is cut
+            await call(cache)
+        seen.append(([key for key in cache.reads if key != "username"], cache.writes))
+
+    poll, check = seen
+    assert check == poll
+    assert not any(key.startswith("entry-1:entry-1:") for key in check[0] + check[1])

@@ -23,7 +23,9 @@ rotated identity keys.
 
 Privacy (root ``AGENTS.md``, section 5): the report holds truth values,
 counts, lengths, UTC calendar dates and :func:`fingerprint` values, never a
-key, an EID, an address, an identifier or a name. Nothing here logs.
+key, an EID, an address, an identifier or a name. Nothing here logs; a
+rotation chain over the limit is not followed, so the chain's own DEBUG
+record does not arise from a check either.
 
 Reads only: no record or row is written. Encrypted identity keys
 are decrypted by :class:`ReadOnlyKeyDecryptor`, which reads the owner key
@@ -31,8 +33,9 @@ and the shared key from the entry's token cache once and sends no request,
 writes nothing and logs nothing; the regular retrieval is not used, because
 its failure path may clear cached keys, request EID information and take
 the poll cycle's refresh claim. The one function that reaches outside,
-:func:`async_fetch_device_list`, sends the request a poll sends, which may
-renew the access token in the entry's token cache as any update does
+:func:`async_fetch_device_list`, sends the request a poll sends, with the
+same account name, cache accessors and namespace, so it reads and writes the
+same token cache keys and may renew the access token as any update does
 (``docs/FMDN.md``, section S14, "What it touches").
 """
 
@@ -62,8 +65,11 @@ from .FMDNCrypto.mcu_utils import flip_bits, is_mcu_tracker
 from .FMDNCrypto.sha import calculate_truncated_sha256
 from .KeyBackup.cloud_key_decryptor import decrypt_eik
 from .NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
+    _MAX_ROTATED_EIKS,
+    _rotated_key_entries,
     _try_unwrap_aesgcm_envelope,
     rotated_identity_keys,
+    with_rotated_identity_keys,
 )
 from .NovaApi.ListDevices.nbe_list_devices import async_request_device_list
 from .ProtoDecoders import Common_pb2, DeviceUpdate_pb2
@@ -323,18 +329,34 @@ def _derived_keys_report(registration: Any, keys: Sequence[bytes]) -> dict[str, 
     return report
 
 
+def chain_followed(registration: Any) -> bool:
+    """Whether the location path follows the registration's rotation chain.
+
+    It is not followed at all when more than ``_MAX_ROTATED_EIKS`` entries
+    carry an encrypted key (``docs/FMDN.md``, S6.4); entries are counted as
+    :func:`rotated_identity_keys` counts them.
+    """
+    return len(_rotated_key_entries(registration)) <= _MAX_ROTATED_EIKS
+
+
 def _key_rotation_report(
-    registration: Any, rotated_keys: Mapping[bytes, bytes | None] | None = None
+    registration: Any,
+    rotated_keys: Mapping[bytes, bytes | None] | None = None,
+    resolver_keys: Sequence[bytes] | None = None,
 ) -> dict[str, Any]:
     """Describe ``keyRotationInformation`` by counts, lengths and dates.
 
     The field and its form are taken from a reverse-engineered schema, so a
     blob that does not parse is reported as such instead of being guessed
     at. ``rotated_keys`` maps each rotated encrypted key to the identity key
-    it decrypted to; a key missing from it did not decrypt. Without it the
-    entries carry no ``decrypted``, ``fingerprint`` or ``derived_keys``. ``derived_keys`` compares the registration's stored
-    derived keys with those of the rotated key alone, which tells which of
-    the keys Google holds the tracker was last set up with.
+    it decrypted to, in the chain's order (:func:`rotated_identity_keys`,
+    oldest first); a key missing from it did not decrypt. Without it the
+    entries carry no ``decrypted``, ``chain_position``, ``fingerprint``,
+    ``derived_keys`` or ``resolver_key_found``. ``derived_keys`` compares the
+    registration's stored derived keys with those of the rotated key alone,
+    which tells which of the keys Google holds the tracker was last set up
+    with. ``resolver_key_found`` says whether the resolver holds that rotated
+    key; ``None`` without ``resolver_keys`` or when the entry did not decrypt.
     """
     blob = _as_bytes(getattr(registration, "keyRotationInformation", None))
     report: dict[str, Any] = {
@@ -354,6 +376,15 @@ def _key_rotation_report(
         return report
     report["parsed"] = True
     report["rotation_needed"] = bool(message.keyRotationNeeded)
+    # A chain over the limit is not followed, so its entries do not decrypt:
+    # that must not read as a wrong chain or a damaged entry.
+    report["encrypted_entries"] = len(_rotated_key_entries(registration))
+    report["chain_limit"] = _MAX_ROTATED_EIKS
+    report["chain_followed"] = chain_followed(registration)
+    positions = {
+        encrypted: position
+        for position, encrypted in enumerate(rotated_keys or {}, start=1)
+    }
     entries: list[dict[str, Any]] = []
     for entry in message.rotatedEIKs:
         item: dict[str, Any] = {
@@ -370,27 +401,64 @@ def _key_rotation_report(
         if rotated_keys is not None:
             key = rotated_keys.get(bytes(entry.encryptedEIK))
             item["decrypted"] = key is not None
+            item["chain_position"] = positions.get(bytes(entry.encryptedEIK))
             item["fingerprint"] = fingerprint(key) if key is not None else None
             item["derived_keys"] = (
                 _derived_keys_report(registration, [key]) if key is not None else None
+            )
+            item["resolver_key_found"] = (
+                key in resolver_keys
+                if key is not None and resolver_keys is not None
+                else None
             )
         entries.append(item)
     report["rotated_keys"] = entries
     return report
 
 
+def _identity_order_report(
+    registration: Any,
+    keys: Sequence[bytes],
+    rotated_keys: Mapping[bytes, bytes | None],
+    resolver_keys: Sequence[bytes] | None,
+) -> dict[str, Any]:
+    """Name the key the location path puts first for this registration.
+
+    The order is the location path's own (:func:`with_rotated_identity_keys`
+    over the same candidates and the chain's keys), so the report shows the
+    identity key a location response of this registration names, instead of
+    leaving the reader to work it out from the dates.
+    """
+    rotated = [key for key in rotated_keys.values() if key is not None]
+    ordered, newest_leads = with_rotated_identity_keys(registration, keys, rotated)
+    leading = ordered[0] if ordered else None
+    return {
+        "leading_key": fingerprint(leading) if leading is not None else None,
+        "rotated_key_leads": leading is not None and leading not in keys,
+        "newest_rotated_key_leads": newest_leads,
+        "resolver_key_found": (
+            leading in resolver_keys
+            if leading is not None and resolver_keys is not None
+            else None
+        ),
+    }
+
+
 def registration_report(
     registration: Any,
     keys: Sequence[bytes],
     rotated_keys: Mapping[bytes, bytes | None] | None = None,
+    resolver_keys: Sequence[bytes] | None = None,
 ) -> dict[str, Any]:
     """Describe a fresh registration beyond what every source holds.
 
     ``keys`` are the identity keys its encrypted identity key decrypted to;
-    ``rotated_keys`` is described in :func:`_key_rotation_report`.
+    ``rotated_keys`` and ``resolver_keys`` are described in
+    :func:`_key_rotation_report`. With ``rotated_keys`` the report adds
+    ``identity_order`` (:func:`_identity_order_report`).
     """
     secrets = registration.encryptedUserSecrets
-    return {
+    report: dict[str, Any] = {
         "is_shared": bool(registration.isShared),
         "encrypted_with_shared_secret": bool(secrets.encryptedWithSharedSecret),
         "previous_key_date": utc_date(_time_seconds(secrets.previousEikDate)),
@@ -398,8 +466,13 @@ def registration_report(
             _time_seconds(registration.firstSecretsCreationDate)
         ),
         "derived_keys": _derived_keys_report(registration, keys),
-        "key_rotation": _key_rotation_report(registration, rotated_keys),
+        "key_rotation": _key_rotation_report(registration, rotated_keys, resolver_keys),
     }
+    if rotated_keys is not None:
+        report["identity_order"] = _identity_order_report(
+            registration, keys, rotated_keys, resolver_keys
+        )
+    return report
 
 
 def find_device(device_list: Any, canonical_id: str) -> Any | None:
@@ -496,6 +569,7 @@ def build_report(
             "identity_keys": [fingerprint(key) for key in resolver_keys],
             "pair_date": utc_date(resolver_pair_date),
             "secrets_creation_date": utc_date(resolver_secrets_creation_date),
+            "error": None,
         },
         "sources": {
             source.name: _source_report(source, resolver_keys) for source in sources
@@ -591,6 +665,7 @@ async def async_check_device_keys(  # noqa: PLR0913 - the collaborators of one c
     resolver_identities: Sequence[Any],
     decrypt: DecryptIdentityKey,
     fetch_device_list: FetchDeviceList | None = None,
+    resolver_error: str | None = None,
 ) -> dict[str, Any]:
     """Compare the key material of one tracker across its sources.
 
@@ -606,6 +681,9 @@ async def async_check_device_keys(  # noqa: PLR0913 - the collaborators of one c
         decrypt: Turns an encrypted identity key and its owner key version
             into the identity keys it decrypts to.
         fetch_device_list: If given, returns a fresh ``DevicesList``.
+        resolver_error: The class name of what deriving the resolver's
+            identities raised, if it did; an empty ``resolver_identities``
+            then means the step failed, not that the resolver holds no key.
 
     Returns:
         The report; see ``docs/FMDN.md``, section S14.
@@ -653,13 +731,17 @@ async def async_check_device_keys(  # noqa: PLR0913 - the collaborators of one c
         ),
         refresh=fetch_device_list is not None,
     )
+    report["resolver"]["error"] = resolver_error
     if fetch_device_list is not None:
         report["fresh_error"] = fresh_error
         # The rotated keys are decrypted along their chain from the keys the
         # fresh encrypted identity key decrypted to (docs/FMDN.md, S6.4).
         # The chain is pure computation; it runs in a worker thread.
         rotated_keys: dict[bytes, bytes | None] | None = None
-        if registration is not None:
+        if registration is not None and not chain_followed(registration):
+            # Not followed by the location path either (S6.4).
+            rotated_keys = {}
+        elif registration is not None:
             try:
                 rotated_keys = dict(
                     await asyncio.to_thread(
@@ -670,7 +752,9 @@ async def async_check_device_keys(  # noqa: PLR0913 - the collaborators of one c
                 rotated_keys = {}
         # ``sources[-1]`` is the fresh source, appended last above.
         report["registration"] = (
-            registration_report(registration, sources[-1].decrypted, rotated_keys)
+            registration_report(
+                registration, sources[-1].decrypted, rotated_keys, resolver_keys
+            )
             if registration is not None
             else None
         )
@@ -908,10 +992,31 @@ async def async_resolver_identities(
 async def async_fetch_device_list(*, session: Any, cache: Any) -> Any:
     """Fetch the device list from Google and return it parsed, unprocessed.
 
-    The same request the poll sends. The response goes to the caller alone:
-    not into the coordinator, its cache or the schema-drift comparison.
+    The same request the poll sends (``GoogleFindMyAPI.async_get_basic_device_list``):
+    the account name from the cache, the cache's own accessors and the entry
+    as namespace, so the transport reads and writes the token cache keys the
+    poll does. Handing it accessors without the namespace would make the
+    request helper prefix the keys and the transport prefix them again. The
+    response goes to the caller alone: not into the coordinator, its cache
+    or the schema-drift comparison.
     """
-    payload = await async_request_device_list(session=session, cache=cache)
+    try:
+        username = await cache.async_get_cached_value(username_string)
+    except Exception:  # noqa: BLE001 - the transport resolves it as the poll does
+        username = None
+    namespace = getattr(cache, "entry_id", None) or getattr(cache, "namespace", None)
+    payload = await async_request_device_list(
+        username if isinstance(username, str) and username else None,
+        session=session,
+        cache=cache,
+        cache_get=cache.async_get_cached_value,
+        cache_set=cache.async_set_cached_value,
+        namespace=(
+            namespace.strip()
+            if isinstance(namespace, str) and namespace.strip()
+            else None
+        ),
+    )
     device_list = DeviceUpdate_pb2.DevicesList()
     device_list.ParseFromString(bytes.fromhex(payload))
     return device_list
