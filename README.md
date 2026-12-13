@@ -83,12 +83,14 @@ hundreds of megabytes every regression run:
 tar -czf wheelhouse-ha-cache.tgz -C .wheelhouse .
 ```
 
-Copy `wheelhouse-ha-cache.tgz` to the new environment, extract it at the project
-root, and the next `script/bootstrap_ssot_cached.sh` invocation will reuse the
-cached wheels immediately:
+Copy `wheelhouse-ha-cache.tgz` to the new environment, extract it into
+`.wheelhouse/` at the project root, and the next
+`SKIP_WHEELHOUSE_REFRESH=1 script/bootstrap_ssot_cached.sh` invocation will reuse
+the cached wheels without downloading them again:
 
 ```bash
-tar -xzf wheelhouse-ha-cache.tgz -C .
+mkdir -p .wheelhouse
+tar -xzf wheelhouse-ha-cache.tgz -C .wheelhouse
 ```
 
 When a dependency pin changes, delete the archive (and `.wheelhouse/`) or rerun

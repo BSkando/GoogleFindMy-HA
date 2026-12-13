@@ -222,6 +222,32 @@ def test_cached_wheelhouse_is_reused_without_download(sandbox: Sandbox) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "layout", ["absent", "empty", "subdirectory-only", "nested-file-only"]
+)
+def test_empty_wheelhouse_is_filled_even_when_reuse_is_requested(
+    sandbox: Sandbox, layout: str
+) -> None:
+    """``SKIP_WHEELHOUSE_REFRESH=1`` downloads without a top-level wheelhouse file."""
+
+    if layout != "absent":
+        sandbox.wheelhouse.mkdir()
+    if layout in {"subdirectory-only", "nested-file-only"}:
+        (sandbox.wheelhouse / "nested").mkdir()
+    if layout == "nested-file-only":
+        (sandbox.wheelhouse / "nested" / "cached.whl").touch()
+
+    result = sandbox.run(FAKE_PYTHON_VERSION="3.14.2", SKIP_WHEELHOUSE_REFRESH="1")
+
+    assert result.returncode == 0, result.stderr
+    assert "Downloading wheels" in result.stderr
+    assert sandbox.pip_calls() == [
+        sandbox.download(NEW_PLUGIN),
+        sandbox.install(NEW_PLUGIN),
+        _uninstall(LEGACY_PLUGIN),
+    ]
+
+
 @pytest.mark.parametrize("skip", [None, "0"], ids=["unset", "zero"])
 def test_filled_cache_is_refreshed_unless_reuse_is_requested(
     sandbox: Sandbox, skip: str | None
