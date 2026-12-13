@@ -737,12 +737,26 @@ async def _unwrap_encrypted_identity_key(
     return bytes(decrypted_eik)
 
 
+# Rotation entries a registration may list for its chain to be followed.
+# Real registrations carry one entry per tracker; the bound is the one
+# ``_WIRE_SHAPE_MAX_ENTRIES`` uses. Following the chain tries every open
+# entry under every key found in the round before, so the work grows with
+# the square of the entry count. A longer list is skipped, not cut: a chain
+# cut short could name an older key as the newest one, and that key would
+# then lead the identity key candidates.
+_MAX_ROTATED_EIKS = 32
+
+
 def _rotated_key_entries(device_registration: Any) -> list[tuple[int, bytes]]:
     """Return ``(creationDate seconds, encryptedEIK)`` of each rotation entry.
 
-    In the order the registration lists them; entries without an encrypted
-    key are left out, and a missing ``creationDate`` reads as 0. Empty when
-    ``keyRotationInformation`` is absent, empty or does not parse.
+    The entries come from ``keyRotationInformation`` (field 29 of
+    ``DeviceRegistration``, bytes holding a ``KeyRotationInformation``
+    message); field names come from a reverse-engineered schema
+    (``docs/FMDN.md``, S6.4). In the order the registration lists them;
+    entries without an encrypted key are left out, and a missing
+    ``creationDate`` reads as 0. Empty when the field is absent, empty or
+    does not parse; nothing is guessed from a blob of another form.
     """
     blob = getattr(device_registration, "keyRotationInformation", None)
     if not isinstance(blob, (bytes, bytearray)) or not blob:
@@ -762,22 +776,6 @@ def _rotated_key_entries(device_registration: Any) -> list[tuple[int, bytes]]:
     ]
 
 
-def rotated_encrypted_identity_keys(device_registration: Any) -> list[bytes]:
-    """Return a tracker's rotated encrypted identity keys, oldest first.
-
-    They are the ``encryptedEIK`` values of ``keyRotationInformation``
-    (field 29 of ``DeviceRegistration``, bytes holding a
-    ``KeyRotationInformation`` message), ordered by their ``creationDate``
-    (stable for equal dates). Field names come from a reverse-engineered
-    schema (``docs/FMDN.md``, S6.4).
-
-    Returns an empty list when the field is absent, empty or does not parse;
-    nothing is guessed from a blob of another form.
-    """
-    entries = _rotated_key_entries(device_registration)
-    return [encrypted for _created, encrypted in sorted(entries, key=lambda e: e[0])]
-
-
 def _decrypt_rotated_identity_key(
     previous_key: bytes, encrypted: bytes
 ) -> bytes | None:
@@ -788,13 +786,22 @@ def _decrypt_rotated_identity_key(
     AES-CBC, which "decrypts" under any key and would hand back noise as a key.
     The 60-byte form leaves exactly 32 bytes of plaintext, so whatever opens
     has the length of an identity key.
+
+    The entry is tried as delivered, then bitwise inverted (``flip_bits``),
+    as the key from pairing is in ``async_retrieve_identity_key``: MCU
+    trackers store that key inverted. Whether a tracker also stores rotation
+    entries inverted is not observed. Trying it is safe, because AES-GCM
+    authenticates: an inversion that does not belong opens nothing.
     """
     if len(encrypted) != EIK_GCM_TOTAL_LEN:
         return None
-    try:
-        return bytes(decrypt_aes_gcm(hashlib.sha256(previous_key).digest(), encrypted))
-    except (InvalidTag, ValueError):
-        return None
+    wrapping_key = hashlib.sha256(previous_key).digest()
+    for do_flip in (False, True):
+        try:
+            return bytes(decrypt_aes_gcm(wrapping_key, flip_bits(encrypted, do_flip)))
+        except (InvalidTag, ValueError):
+            continue
+    return None
 
 
 def rotated_identity_keys(
@@ -820,13 +827,23 @@ def rotated_identity_keys(
     can only be opened by the key before it, so the step count is the one
     order the cryptography proves; the dates only order keys of equal depth,
     and an entry without a date cannot be mistaken for the oldest of a chain.
-    Pure computation: no request, no cache, no log.
+    No request and no cache; a single DEBUG line, holding only counts, is
+    logged when the limit applies. A registration listing more than
+    ``_MAX_ROTATED_EIKS`` entries yields no rotated key at all instead of a
+    shortened chain, which could name an older key as the newest one.
     """
+    raw_entries = _rotated_key_entries(device_registration)
+    if len(raw_entries) > _MAX_ROTATED_EIKS:
+        _LOGGER.debug(
+            "Rotated identity key chain not followed: %d entries exceed the "
+            "limit of %d",
+            len(raw_entries),
+            _MAX_ROTATED_EIKS,
+        )
+        return {}
     entries = [
         (created, index, encrypted)
-        for index, (created, encrypted) in enumerate(
-            _rotated_key_entries(device_registration)
-        )
+        for index, (created, encrypted) in enumerate(raw_entries)
     ]
     found: dict[bytes, tuple[tuple[int, int, int], bytes]] = {}
     known = list(
@@ -900,8 +917,20 @@ def with_rotated_identity_keys(
     ``rotated_keys`` come oldest first, as :func:`rotated_identity_keys`
     returns them. The newest one goes in front of the candidates, as Spot
     adopts it, unless the registration's stored derived keys contradict it
-    (:func:`stored_derived_keys_contradict`): then all rotated keys follow the
-    candidates. Older rotated keys always follow them.
+    (:func:`stored_derived_keys_contradict`): then the rotated keys follow the
+    candidates, unless those derived keys contradict every candidate but not
+    an older rotated key (below).
+
+    When the newest rotated key does not lead, the first key the
+    registration's derived keys do not contradict goes in front, searched
+    among the candidates first and then among the rotated keys, oldest first;
+    the others keep their order. Pairing can hand out several 32-byte
+    candidates (two key sources, each also bit-flipped for MCU trackers), and
+    a 48-byte blob "decrypts" under any key, so the first of them may be
+    noise; and the derived keys may belong to a rotated key in the middle of
+    the chain. The stored derived keys are what tells them apart; stored, they
+    match at most one key. Without stored derived keys the first candidate
+    stays in front.
 
     The order depends only on the registration, never on which report
     decrypted, so a response without a decryptable report (a sound action
@@ -911,7 +940,11 @@ def with_rotated_identity_keys(
     Returns the ordered candidates and whether the newest rotated key leads.
     """
     ordered = [bytes(key) for key in candidates]
-    added = [bytes(key) for key in rotated_keys if bytes(key) not in ordered]
+    # Two entries can seal the same key (same key, another IV); it is one
+    # candidate, kept where the chain first proved it.
+    added = list(
+        dict.fromkeys(bytes(key) for key in rotated_keys if bytes(key) not in ordered)
+    )
     if not added:
         return ordered, False
     newest = added[-1]
@@ -919,7 +952,12 @@ def with_rotated_identity_keys(
         device_registration, newest
     ):
         return [newest, *ordered, *added[:-1]], True
-    return [*ordered, *added], False
+    keys = [*ordered, *added]
+    for index, key in enumerate(keys):
+        if not stored_derived_keys_contradict(device_registration, key):
+            keys.insert(0, keys.pop(index))
+            break
+    return keys, False
 
 
 def _status_name_safe(code: Any) -> str:

@@ -16,15 +16,23 @@ import hashlib
 import json
 import logging
 import threading
+from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from custom_components.googlefindmy.FMDNCrypto import foreign_tracker_cryptor as cryptor
+from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
+    EidVariant,
+    derive_component_key,
+    generate_eid_variant,
+)
 from custom_components.googlefindmy.FMDNCrypto.foreign_tracker_cryptor import (
     SECP160R1_FOREIGN_READINGS,
     ForeignDecryptResult,
 )
+from custom_components.googlefindmy.FMDNCrypto.mcu_utils import flip_bits
 from custom_components.googlefindmy.FMDNCrypto.sha import calculate_truncated_sha256
 from custom_components.googlefindmy.key_check import (
     async_check_device_keys,
@@ -39,11 +47,15 @@ from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker import (
     decrypt_locations,
 )
 from custom_components.googlefindmy.ProtoDecoders import Common_pb2, DeviceUpdate_pb2
+from tests.test_decrypt_locations import _add_report, _valid_location_bytes
 
 PAIRED_KEY = bytes(range(32))
 ROTATED_KEY = bytes(range(64, 96))
 SECOND_ROTATED_KEY = bytes(range(128, 160))
 UNRELATED_KEY = b"\x5a" * 32
+# A 32-byte candidate that opens nothing: what pairing hands out first when a
+# 48-byte blob "decrypts" under the wrong key source or bit order.
+NOISE_KEY = b"\x77" * 32
 CANONICAL_ID = "account:device-1"
 DEVICE_NAME = "a test tracker"
 _LATITUDE_E7 = 491_234_567
@@ -83,24 +95,26 @@ def _registration(*entries: tuple[bytes, int], derived_from: bytes) -> Any:
 # --- reading and decrypting the field ---
 
 
-def test_an_absent_empty_or_unparsable_field_lists_no_rotated_key() -> None:
+def test_an_absent_empty_or_unparsable_field_yields_no_rotated_key() -> None:
     registration = DeviceUpdate_pb2.DeviceRegistration()
-    assert decrypt_locations.rotated_encrypted_identity_keys(registration) == []
-    assert decrypt_locations.rotated_encrypted_identity_keys(None) == []
+    assert decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]) == {}
+    assert decrypt_locations.rotated_identity_keys(None, [PAIRED_KEY]) == {}
+    registration.keyRotationInformation = b""
+    assert decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]) == {}
     registration.keyRotationInformation = b"\xff\xff\xff"
-    assert decrypt_locations.rotated_encrypted_identity_keys(registration) == []
     assert decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]) == {}
 
 
-def test_rotated_keys_are_listed_oldest_first_without_empty_entries() -> None:
+def test_an_entry_without_an_encrypted_key_is_skipped_and_the_chain_followed() -> None:
     later = _wrap(SECOND_ROTATED_KEY, ROTATED_KEY)
     earlier = _wrap(ROTATED_KEY, PAIRED_KEY)
     registration = _registration(
         (later, DAY_THREE), (b"", DAY_ONE), (earlier, DAY_ONE), derived_from=PAIRED_KEY
     )
-    assert decrypt_locations.rotated_encrypted_identity_keys(registration) == [
-        earlier,
-        later,
+    keys = decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY])
+    assert list(keys.items()) == [
+        (earlier, ROTATED_KEY),
+        (later, SECOND_ROTATED_KEY),
     ]
 
 
@@ -240,6 +254,7 @@ def _update_with_own_report(
     rotation: bytes | None,
     derived_from: bytes | None = None,
     network_key: bytes | None = None,
+    network_keys: Sequence[bytes] = (),
 ) -> Any:
     """Build a DeviceUpdate with one own report sealed with ``key``.
 
@@ -247,7 +262,8 @@ def _update_with_own_report(
     acknowledgement or a metadata-only push carries none. ``derived_from``
     stores the derived keys of that identity key in the registration.
     ``network_key`` adds an own network report sealed with that key, which the
-    decrypt path handles before the recent report.
+    decrypt path handles before the recent report; ``network_keys`` adds one
+    per key, in that order, after it.
     """
     update = DeviceUpdate_pb2.DeviceUpdate()
     update.deviceMetadata.userDefinedDeviceName = DEVICE_NAME
@@ -269,8 +285,11 @@ def _update_with_own_report(
         return update
     reports = update.deviceMetadata.information.locationInformation.reports
     recent = reports.recentLocationAndNetworkLocations
-    if network_key is not None:
-        _seal_own_report(recent.networkLocations.add(), network_key)
+    for sealing_key in (
+        *(() if network_key is None else (network_key,)),
+        *network_keys,
+    ):
+        _seal_own_report(recent.networkLocations.add(), sealing_key)
         recent.networkLocationTimestamps.add().seconds = 1_700_000_100
     recent.recentLocationTimestamp.seconds = 1_700_000_000
     _seal_own_report(recent.recentLocation, key)
@@ -292,13 +311,16 @@ def _seal_own_report(location: Any, key: bytes) -> None:
     report.isOwnReport = True
 
 
-def _patch_paired_key(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
-    """Hand out the paired key as the only retrieved candidate; record AES keys."""
+def _patch_paired_key(
+    monkeypatch: pytest.MonkeyPatch, candidates: Sequence[bytes] = (PAIRED_KEY,)
+) -> list[bytes]:
+    """Hand out ``candidates`` (the paired key alone by default) as the
+    retrieved identity key candidates; record the keys AES is tried with."""
     tried: list[bytes] = []
     real_offload = decrypt_locations._offload_decrypt_aes
 
     async def fake_retrieve(*_args: object, **_kwargs: object) -> list[bytes]:
-        return [PAIRED_KEY]
+        return list(candidates)
 
     async def spy_offload(identity_key: bytes, encrypted: bytes) -> bytes:
         tried.append(bytes(identity_key))
@@ -589,6 +611,470 @@ async def test_a_failing_rotation_lookup_does_not_cost_the_paired_key(
 
     assert tried == [PAIRED_KEY]
     assert result[0]["identity_key_candidates"] == [PAIRED_KEY]
+
+
+# --- the order of tries within one response ---
+
+
+@pytest.mark.asyncio
+async def test_a_report_after_the_moved_up_key_tries_it_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key that opened a report is tried first for the reports after it.
+
+    Network reports come before the recent report. The second network report
+    opens under the paired key after the rotated key failed; the recent
+    report, sealed with the paired key too, then opens at the first try. The
+    identity key and the candidates stay the registration's.
+    """
+    tried = _patch_paired_key(monkeypatch)
+    rotation = _rotation((_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE))
+
+    result = await _decrypt(
+        _update_with_own_report(
+            PAIRED_KEY, rotation=rotation, network_keys=(ROTATED_KEY, PAIRED_KEY)
+        )
+    )
+
+    assert tried == [ROTATED_KEY, ROTATED_KEY, PAIRED_KEY, PAIRED_KEY]
+    assert len(result) == 3
+    for record in result:
+        assert record["identity_key"] == ROTATED_KEY
+        assert record["identity_key_candidates"] == [ROTATED_KEY, PAIRED_KEY]
+
+
+@pytest.mark.asyncio
+async def test_a_report_under_the_rotated_key_keeps_a_contradicted_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stored derived keys of the paired key put the rotated key behind it.
+
+    A report sealed with the rotated key, handled last, opens one try later
+    and leaves the identity key on the paired key, as a response without a
+    report names it.
+    """
+    tried = _patch_paired_key(monkeypatch)
+    rotation = _rotation((_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE))
+
+    result = await _decrypt(
+        _update_with_own_report(
+            ROTATED_KEY,
+            rotation=rotation,
+            derived_from=PAIRED_KEY,
+            network_key=PAIRED_KEY,
+        )
+    )
+    (without_report,) = await _decrypt(
+        _update_with_own_report(None, rotation=rotation, derived_from=PAIRED_KEY)
+    )
+
+    assert tried == [PAIRED_KEY, PAIRED_KEY, ROTATED_KEY]
+    assert len(result) == 2
+    for record in result:
+        assert record["identity_key"] == without_report["identity_key"] == PAIRED_KEY
+        assert record["identity_key_candidates"] == [PAIRED_KEY, ROTATED_KEY]
+        assert without_report["identity_key_candidates"] == [PAIRED_KEY, ROTATED_KEY]
+
+
+# --- foreign reports ---
+
+_FOREIGN_NOW = 1_700_000_200
+_FOREIGN_COUNTER = 5 * 1024
+
+
+def _add_foreign_report(update: Any, identity_key: bytes) -> None:
+    """Append a crowdsourced report encrypted to the EID of ``identity_key``."""
+    eid = generate_eid_variant(
+        identity_key, _FOREIGN_COUNTER, EidVariant.LEGACY_SECP160R1_X20_BE
+    )
+    encrypted, public_key_random = cryptor.encrypt(
+        _valid_location_bytes(), b"\x03" * 32, eid
+    )
+    _add_report(
+        update,
+        public_key_random=public_key_random,
+        encrypted_location=encrypted,
+        is_own_report=False,
+        base_now=_FOREIGN_NOW,
+    )
+    recent = update.deviceMetadata.information.locationInformation.reports
+    recent.recentLocationAndNetworkLocations.networkLocations[
+        -1
+    ].geoLocation.deviceTimeOffset = _FOREIGN_COUNTER
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["paired key", "component key", "after own report"])
+async def test_a_real_foreign_report_under_the_paired_key_keeps_the_identity_key(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, case: str
+) -> None:
+    """A crowdsourced report under the paired key does not change the identity key.
+
+    Unlike the test above, the report is encrypted for real, so the candidate
+    index comes from the actual EID search. It opens under the paired key
+    itself, under a per-component key derived from it, or after an own report
+    opened under the rotated key; each time the paired key only moves up in
+    the order of tries.
+    """
+    _patch_paired_key(monkeypatch)
+    monkeypatch.setattr(decrypt_locations.time, "time", lambda: _FOREIGN_NOW)
+    monkeypatch.setattr(decrypt_locations, "is_mcu_tracker", lambda *_a: False)
+    rotation = _rotation((_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE))
+    update = _update_with_own_report(None, rotation=rotation)
+    if case == "component key":
+        registration = update.deviceMetadata.information.deviceRegistration
+        registration.capabilities = DeviceUpdate_pb2.DeviceCapabilities(
+            trackableComponents=3
+        ).SerializeToString()
+        _add_foreign_report(update, derive_component_key(PAIRED_KEY, 2))
+    else:
+        if case == "after own report":
+            recent = update.deviceMetadata.information.locationInformation.reports
+            reports = recent.recentLocationAndNetworkLocations
+            _seal_own_report(reports.networkLocations.add(), ROTATED_KEY)
+            reports.networkLocationTimestamps.add().seconds = _FOREIGN_NOW - 20
+        _add_foreign_report(update, PAIRED_KEY)
+
+    with caplog.at_level(logging.DEBUG, logger=decrypt_locations.__name__):
+        result = await _decrypt(update)
+
+    records = [r for r in result if decrypt_locations.is_real_location_record(r)]
+    assert len(records) == (2 if case == "after own report" else 1)
+    for record in records:
+        assert record["identity_key"] == ROTATED_KEY
+        assert record["identity_key_candidates"] == [ROTATED_KEY, PAIRED_KEY]
+    assert (
+        "Foreign decryption succeeded with identity key candidate (index=1); "
+        "identity key kept in registration order"
+    ) in caplog.text
+    assert "alternate identity key candidate" not in caplog.text
+
+
+# --- a contradicted registration with several pairing candidates ---
+
+
+@pytest.mark.asyncio
+async def test_a_contradicted_registration_names_the_pairing_candidate_its_derived_keys_confirm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stored derived keys pick the pairing candidate that leads.
+
+    Pairing hands out a noise candidate first and the paired key second. The
+    stored derived keys belong to the paired key and contradict the rotated
+    key, so the paired key leads, with and without a report.
+    """
+    tried = _patch_paired_key(monkeypatch, (NOISE_KEY, PAIRED_KEY))
+    rotation = _rotation((_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE))
+
+    result = await _decrypt(
+        _update_with_own_report(PAIRED_KEY, rotation=rotation, derived_from=PAIRED_KEY)
+    )
+    (without_report,) = await _decrypt(
+        _update_with_own_report(None, rotation=rotation, derived_from=PAIRED_KEY)
+    )
+
+    assert tried == [PAIRED_KEY]
+    expected = [PAIRED_KEY, NOISE_KEY, ROTATED_KEY]
+    for record in (*result, without_report):
+        assert record["identity_key"] == PAIRED_KEY
+        assert record["identity_key_candidates"] == expected
+
+
+def test_a_registration_that_confirms_no_candidate_keeps_the_pairing_order() -> None:
+    registration = _registration(derived_from=UNRELATED_KEY)
+
+    ordered, rotated_first = decrypt_locations.with_rotated_identity_keys(
+        registration, [NOISE_KEY, PAIRED_KEY], [ROTATED_KEY]
+    )
+
+    assert ordered == [NOISE_KEY, PAIRED_KEY, ROTATED_KEY]
+    assert rotated_first is False
+
+
+# --- edges of the chain ---
+
+
+def test_an_authentic_entry_of_another_length_is_no_rotated_key() -> None:
+    """An entry that opens under the chain but holds no 32-byte key is skipped.
+
+    The opener returns whatever authenticates, so the 60-byte length check is
+    what keeps a 31- or 48-byte plaintext out of the identity key candidates.
+    """
+    short = _wrap(b"\x31" * 31, PAIRED_KEY)
+    long = _wrap(b"\x48" * 48, PAIRED_KEY)
+    first = _wrap(ROTATED_KEY, PAIRED_KEY)
+    registration = _registration(
+        (short, DAY_ONE), (long, DAY_ONE), (first, DAY_THREE), derived_from=ROTATED_KEY
+    )
+
+    assert decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]) == {
+        first: ROTATED_KEY
+    }
+
+
+def test_two_entries_with_the_same_key_add_it_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two entries sealing one key (another IV) yield one candidate.
+
+    An entry that opens under no key keeps the chain going for one more
+    round, so a key learned twice would be tried twice as a previous key.
+    """
+    first = _wrap(ROTATED_KEY, PAIRED_KEY)
+    second = _wrap(ROTATED_KEY, PAIRED_KEY)
+    assert first != second
+    unopenable = _wrap(ROTATED_KEY, UNRELATED_KEY)
+    registration = _registration(
+        (first, DAY_ONE),
+        (second, DAY_THREE),
+        (unopenable, DAY_THREE),
+        derived_from=ROTATED_KEY,
+    )
+    attempts: list[bytes] = []
+    real_opener = decrypt_locations._decrypt_rotated_identity_key
+
+    def counting_opener(previous_key: bytes, encrypted: bytes) -> bytes | None:
+        attempts.append(previous_key)
+        return real_opener(previous_key, encrypted)
+
+    monkeypatch.setattr(
+        decrypt_locations, "_decrypt_rotated_identity_key", counting_opener
+    )
+
+    keys = decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY])
+    ordered, rotated_first = decrypt_locations.with_rotated_identity_keys(
+        registration, [PAIRED_KEY], list(keys.values())
+    )
+
+    assert keys == {first: ROTATED_KEY, second: ROTATED_KEY}
+    # Round one: three entries under the paired key; round two: the entry
+    # that did not open, once under the one new key.
+    assert attempts == [PAIRED_KEY, PAIRED_KEY, PAIRED_KEY, ROTATED_KEY]
+    assert ordered == [ROTATED_KEY, PAIRED_KEY]
+    assert rotated_first is True
+
+
+# --- the limit on rotation entries ---
+
+
+def _chain(length: int) -> list[tuple[bytes, bytes]]:
+    """``(encrypted, key)`` of ``length`` rotations, oldest first.
+
+    The first key is sealed under the paired key, every later one under the
+    key before it, so the whole chain opens from ``PAIRED_KEY``.
+    """
+    links: list[tuple[bytes, bytes]] = []
+    previous = PAIRED_KEY
+    for step in range(length):
+        key = hashlib.sha256(b"rotation" + step.to_bytes(2, "big")).digest()
+        links.append((_wrap(key, previous), key))
+        previous = key
+    return links
+
+
+def _chain_rotation(links: list[tuple[bytes, bytes]], *extra: bytes) -> bytes:
+    """A rotation field listing ``links`` one day apart, then ``extra`` entries."""
+    dated = [
+        (encrypted, DAY_ONE + step * 86_400)
+        for step, (encrypted, _key) in enumerate(links)
+    ]
+    return _rotation(*dated, *((entry, DAY_THREE) for entry in extra))
+
+
+def test_a_chain_at_the_limit_is_followed() -> None:
+    links = _chain(32)
+    registration = _registration(derived_from=links[-1][1])
+    registration.keyRotationInformation = _chain_rotation(links)
+
+    keys = decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY])
+
+    assert list(keys.items()) == links
+    assert list(keys.values())[-1] == links[-1][1]
+
+
+def test_an_empty_entry_does_not_count_towards_the_limit() -> None:
+    """Entries without an encrypted key are dropped before the limit is counted.
+
+    ``docs/FMDN.md`` S6.4: "empty entries are dropped before counting". A full
+    chain of 32 links plus one empty entry lists 33 entries but only 32 that
+    carry a key, so the chain is still followed.
+    """
+    links = _chain(32)
+    registration = _registration(derived_from=links[-1][1])
+    registration.keyRotationInformation = _chain_rotation(links, b"")
+
+    keys = decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY])
+
+    assert list(keys.items()) == links
+
+
+def test_more_entries_than_the_limit_yield_no_rotated_key(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    links = _chain(33)
+    registration = _registration(derived_from=links[-1][1])
+    registration.keyRotationInformation = _chain_rotation(links)
+
+    with caplog.at_level(logging.DEBUG, logger=decrypt_locations.__name__):
+        keys = decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY])
+
+    assert keys == {}
+    (record,) = [r for r in caplog.records if "not followed" in r.message]
+    assert record.levelno == logging.DEBUG
+    assert "33" in record.message
+    assert "32" in record.message
+    for value in (PAIRED_KEY, *(key for _encrypted, key in links)):
+        assert value.hex() not in caplog.text
+
+
+def test_entries_of_another_form_count_towards_the_limit() -> None:
+    """The limit counts every listed entry, not only those of the 60-byte form."""
+    links = _chain(32)
+    registration = _registration(derived_from=links[-1][1])
+    registration.keyRotationInformation = _chain_rotation(links, b"\x33" * 48)
+
+    assert decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]) == {}
+
+
+@pytest.mark.asyncio
+async def test_an_over_limit_rotation_keeps_the_paired_key_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tried = _patch_paired_key(monkeypatch)
+    rotation = _chain_rotation(_chain(33))
+
+    result = await _decrypt(_update_with_own_report(PAIRED_KEY, rotation=rotation))
+
+    assert tried == [PAIRED_KEY]
+    assert len(result) == 1
+    assert result[0]["latitude"] == pytest.approx(_LATITUDE_E7 / 1e7)
+    assert result[0]["identity_key"] == PAIRED_KEY
+    assert result[0]["identity_key_candidates"] == [PAIRED_KEY]
+
+
+# --- bit-flipped rotation entries ---
+
+
+def test_a_bit_flipped_rotated_entry_opens_under_the_previous_key() -> None:
+    """An entry stored bitwise inverted opens like the key from pairing does."""
+    entry = flip_bits(_wrap(ROTATED_KEY, PAIRED_KEY), True)
+    registration = _registration((entry, DAY_ONE), derived_from=ROTATED_KEY)
+
+    assert decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]) == {
+        entry: ROTATED_KEY
+    }
+
+
+def test_a_chain_of_plain_and_bit_flipped_entries_is_followed() -> None:
+    first = _wrap(ROTATED_KEY, PAIRED_KEY)
+    second = flip_bits(_wrap(SECOND_ROTATED_KEY, ROTATED_KEY), True)
+    registration = _registration(
+        (first, DAY_ONE), (second, DAY_THREE), derived_from=SECOND_ROTATED_KEY
+    )
+
+    keys = decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY])
+
+    assert list(keys.items()) == [(first, ROTATED_KEY), (second, SECOND_ROTATED_KEY)]
+
+
+def test_a_bit_flipped_entry_under_another_key_yields_nothing() -> None:
+    """Inverting is no way around the authentication: the wrong key opens nothing."""
+    entry = flip_bits(_wrap(ROTATED_KEY, UNRELATED_KEY), True)
+    registration = _registration((entry, DAY_ONE), derived_from=ROTATED_KEY)
+
+    assert decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]) == {}
+
+
+# --- review round of the whole pull request ---
+
+
+def test_an_older_rotated_key_does_not_lead_when_the_newest_is_already_a_candidate() -> (
+    None
+):
+    """Only the older key is added when the newest one is already a candidate.
+
+    The chain is ``ROTATED_KEY`` then ``SECOND_ROTATED_KEY``, and pairing already
+    hands out ``SECOND_ROTATED_KEY``. The one key added is then the older
+    ``ROTATED_KEY``; putting it in front as the newest key would name a key the
+    tracker has rotated away from. The registration stores no derived keys, so
+    nothing contradicts it either way.
+    """
+    registration = DeviceUpdate_pb2.DeviceRegistration()
+
+    ordered, rotated_first = decrypt_locations.with_rotated_identity_keys(
+        registration,
+        [PAIRED_KEY, SECOND_ROTATED_KEY],
+        [ROTATED_KEY, SECOND_ROTATED_KEY],
+    )
+
+    assert rotated_first is False
+    assert ordered[0] != ROTATED_KEY
+    assert sorted(ordered) == sorted([PAIRED_KEY, SECOND_ROTATED_KEY, ROTATED_KEY])
+
+
+def test_a_stored_derived_key_of_another_length_contradicts_nothing() -> None:
+    """A stored field of another length says nothing, so the newest key still leads.
+
+    ``docs/FMDN.md`` S6.4: "A missing field, or one of another length, says
+    nothing". Each field holds 16 bytes instead of the 8 the specification
+    derives, none of them derived from ``ROTATED_KEY``.
+    """
+    registration = DeviceUpdate_pb2.DeviceRegistration()
+    registration.recoveryKey = b"\x11" * 16
+    registration.ringKey = b"\x22" * 16
+    registration.unwantedTrackingKey = b"\x33" * 16
+
+    ordered, rotated_first = decrypt_locations.with_rotated_identity_keys(
+        registration, [PAIRED_KEY], [ROTATED_KEY]
+    )
+
+    assert ordered == [ROTATED_KEY, PAIRED_KEY]
+    assert rotated_first is True
+
+
+# --- a confirmed rotated key in the middle of the chain ---
+
+
+def test_a_rotated_key_the_derived_keys_confirm_leads_over_the_paired_key() -> None:
+    """The stored derived keys pick a rotated key when they confirm no candidate.
+
+    The chain is ``PAIRED_KEY`` -> ``ROTATED_KEY`` -> ``SECOND_ROTATED_KEY``,
+    and the registration stores the keys derived from the middle one. The
+    newest key is contradicted and so is the key from pairing; the confirmed
+    ``ROTATED_KEY`` leads, the others keep their order.
+    """
+    registration = _registration(
+        (_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE),
+        (_wrap(SECOND_ROTATED_KEY, ROTATED_KEY), DAY_THREE),
+        derived_from=ROTATED_KEY,
+    )
+    rotated = list(
+        decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]).values()
+    )
+    assert rotated == [ROTATED_KEY, SECOND_ROTATED_KEY]
+
+    ordered, rotated_first = decrypt_locations.with_rotated_identity_keys(
+        registration, [PAIRED_KEY], rotated
+    )
+
+    assert ordered == [ROTATED_KEY, PAIRED_KEY, SECOND_ROTATED_KEY]
+    assert rotated_first is False
+
+
+def test_derived_keys_that_confirm_no_key_keep_the_pairing_order() -> None:
+    """Nothing moves when the stored derived keys confirm none of the keys."""
+    registration = _registration(
+        (_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE),
+        (_wrap(SECOND_ROTATED_KEY, ROTATED_KEY), DAY_THREE),
+        derived_from=UNRELATED_KEY,
+    )
+
+    ordered, rotated_first = decrypt_locations.with_rotated_identity_keys(
+        registration, [PAIRED_KEY], [ROTATED_KEY, SECOND_ROTATED_KEY]
+    )
+
+    assert ordered == [PAIRED_KEY, ROTATED_KEY, SECOND_ROTATED_KEY]
+    assert rotated_first is False
 
 
 # --- the key check ---
