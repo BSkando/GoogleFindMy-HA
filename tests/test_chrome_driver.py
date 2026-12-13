@@ -822,14 +822,20 @@ def test_protected_pids_falls_back_to_ps_without_proc(
 ) -> None:
     """Without ``/proc`` (macOS) the ancestry comes from a single ``ps`` call.
 
-    The table starts at the *real* parent PID on purpose: a walk that uses the
-    protected set as its cycle guard aborts on the first step (the parent is
-    pre-seeded) and would silently return a two-element set.
+    The table starts at the parent that ``os.getppid()`` reports, on purpose: a
+    walk that uses the protected set as its cycle guard aborts on the first
+    step (the parent is pre-seeded) and would silently return a two-element
+    set.
+
+    The PIDs are synthetic: when pytest runs as PID 1, ``os.getppid()`` returns
+    0 and the walk ends there before it ever reaches the table.
     """
 
-    own = os.getpid()
-    real_parent = os.getppid()
-    table = f"{own} {real_parent}\n{real_parent} 400\n400 1\n1 0\n"
+    base = 10**7 + 100
+    own, parent, grand, root = base + 3, base + 2, base + 1, base
+    monkeypatch.setattr(os, "getpid", lambda: own)
+    monkeypatch.setattr(os, "getppid", lambda: parent)
+    table = f"{own} {parent}\n{parent} {grand}\n{grand} {root}\n{root} 0\n"
     monkeypatch.setattr(os.path, "isdir", lambda path: False)
     monkeypatch.setattr(
         subprocess,
@@ -839,7 +845,7 @@ def test_protected_pids_falls_back_to_ps_without_proc(
 
     protected = chrome_driver._protected_pids()
 
-    assert {own, real_parent, 400, 1} <= protected
+    assert {own, parent, grand, root} <= protected
 
 
 def test_protected_pids_refuses_a_cyclic_ppid_table(
@@ -931,11 +937,17 @@ def test_protected_pids_returns_none_when_the_chain_breaks(
 def test_protected_pids_falls_back_to_ps_when_proc_entry_is_unreadable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``/proc`` present but an entry unreadable: ``ps`` completes the chain."""
+    """``/proc`` present but an entry unreadable: ``ps`` completes the chain.
 
-    own = os.getpid()
-    real_parent = os.getppid()
-    table = f"{own} {real_parent}\n{real_parent} 400\n400 1\n1 0\n"
+    The PIDs are synthetic: when pytest runs as PID 1, ``os.getppid()`` returns
+    0 and the walk ends there before it ever reaches the table.
+    """
+
+    base = 10**7 + 100
+    own, parent, grand, root = base + 3, base + 2, base + 1, base
+    monkeypatch.setattr(os, "getpid", lambda: own)
+    monkeypatch.setattr(os, "getppid", lambda: parent)
+    table = f"{own} {parent}\n{parent} {grand}\n{grand} {root}\n{root} 0\n"
 
     monkeypatch.setattr(os.path, "isdir", lambda path: True)
     monkeypatch.setattr(chrome_driver, "_read_ppid_from_proc", lambda _pid: None)
@@ -948,7 +960,7 @@ def test_protected_pids_falls_back_to_ps_when_proc_entry_is_unreadable(
     protected = chrome_driver._protected_pids()
 
     assert protected is not None
-    assert {own, real_parent, 400, 1} <= protected
+    assert {own, parent, grand, root} <= protected
 
 
 # ---------------------------------------------------------------------------
