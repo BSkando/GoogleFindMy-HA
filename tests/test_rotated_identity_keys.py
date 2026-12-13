@@ -1004,3 +1004,48 @@ def test_a_stored_derived_key_of_another_length_contradicts_nothing() -> None:
 
     assert ordered == [ROTATED_KEY, PAIRED_KEY]
     assert rotated_first is True
+
+
+# --- a confirmed rotated key in the middle of the chain ---
+
+
+def test_a_rotated_key_the_derived_keys_confirm_leads_over_the_paired_key() -> None:
+    """The stored derived keys pick a rotated key when they confirm no candidate.
+
+    The chain is ``PAIRED_KEY`` -> ``ROTATED_KEY`` -> ``SECOND_ROTATED_KEY``,
+    and the registration stores the keys derived from the middle one. The
+    newest key is contradicted and so is the key from pairing; the confirmed
+    ``ROTATED_KEY`` leads, the others keep their order.
+    """
+    registration = _registration(
+        (_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE),
+        (_wrap(SECOND_ROTATED_KEY, ROTATED_KEY), DAY_THREE),
+        derived_from=ROTATED_KEY,
+    )
+    rotated = list(
+        decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]).values()
+    )
+    assert rotated == [ROTATED_KEY, SECOND_ROTATED_KEY]
+
+    ordered, rotated_first = decrypt_locations.with_rotated_identity_keys(
+        registration, [PAIRED_KEY], rotated
+    )
+
+    assert ordered == [ROTATED_KEY, PAIRED_KEY, SECOND_ROTATED_KEY]
+    assert rotated_first is False
+
+
+def test_derived_keys_that_confirm_no_key_keep_the_pairing_order() -> None:
+    """Nothing moves when the stored derived keys confirm none of the keys."""
+    registration = _registration(
+        (_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE),
+        (_wrap(SECOND_ROTATED_KEY, ROTATED_KEY), DAY_THREE),
+        derived_from=UNRELATED_KEY,
+    )
+
+    ordered, rotated_first = decrypt_locations.with_rotated_identity_keys(
+        registration, [PAIRED_KEY], [ROTATED_KEY, SECOND_ROTATED_KEY]
+    )
+
+    assert ordered == [PAIRED_KEY, ROTATED_KEY, SECOND_ROTATED_KEY]
+    assert rotated_first is False

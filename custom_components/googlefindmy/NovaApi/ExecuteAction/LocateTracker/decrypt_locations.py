@@ -932,13 +932,16 @@ def with_rotated_identity_keys(
     (:func:`stored_derived_keys_contradict`): then all rotated keys follow the
     candidates. Older rotated keys always follow them.
 
-    When the newest rotated key does not lead, the first candidate whose
-    derived keys the registration does not contradict goes in front, the
-    others keep their order. Pairing can hand out several 32-byte candidates
-    (two key sources, each also bit-flipped for MCU trackers), and a 48-byte
-    blob "decrypts" under any key, so the first of them may be noise; the
-    stored derived keys are what tells them apart. Without stored derived
-    keys the first candidate stays in front.
+    When the newest rotated key does not lead, the first key the
+    registration's derived keys do not contradict goes in front, searched
+    among the candidates first and then among the rotated keys, oldest first;
+    the others keep their order. Pairing can hand out several 32-byte
+    candidates (two key sources, each also bit-flipped for MCU trackers), and
+    a 48-byte blob "decrypts" under any key, so the first of them may be
+    noise; and the derived keys may belong to a rotated key in the middle of
+    the chain. The stored derived keys are what tells them apart; stored, they
+    match at most one key. Without stored derived keys the first candidate
+    stays in front.
 
     The order depends only on the registration, never on which report
     decrypted, so a response without a decryptable report (a sound action
@@ -960,11 +963,12 @@ def with_rotated_identity_keys(
         device_registration, newest
     ):
         return [newest, *ordered, *added[:-1]], True
-    for index, key in enumerate(ordered):
+    keys = [*ordered, *added]
+    for index, key in enumerate(keys):
         if not stored_derived_keys_contradict(device_registration, key):
-            ordered.insert(0, ordered.pop(index))
+            keys.insert(0, keys.pop(index))
             break
-    return [*ordered, *added], False
+    return keys, False
 
 
 def _status_name_safe(code: Any) -> str:
