@@ -957,3 +957,50 @@ def test_a_bit_flipped_entry_under_another_key_yields_nothing() -> None:
     registration = _registration((entry, DAY_ONE), derived_from=ROTATED_KEY)
 
     assert decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY]) == {}
+
+
+# --- review round of the whole pull request ---
+
+
+def test_an_older_rotated_key_does_not_lead_when_the_newest_is_already_a_candidate() -> (
+    None
+):
+    """Only the older key is added when the newest one is already a candidate.
+
+    The chain is ``ROTATED_KEY`` then ``SECOND_ROTATED_KEY``, and pairing already
+    hands out ``SECOND_ROTATED_KEY``. The one key added is then the older
+    ``ROTATED_KEY``; putting it in front as the newest key would name a key the
+    tracker has rotated away from. The registration stores no derived keys, so
+    nothing contradicts it either way.
+    """
+    registration = DeviceUpdate_pb2.DeviceRegistration()
+
+    ordered, rotated_first = decrypt_locations.with_rotated_identity_keys(
+        registration,
+        [PAIRED_KEY, SECOND_ROTATED_KEY],
+        [ROTATED_KEY, SECOND_ROTATED_KEY],
+    )
+
+    assert rotated_first is False
+    assert ordered[0] != ROTATED_KEY
+    assert sorted(ordered) == sorted([PAIRED_KEY, SECOND_ROTATED_KEY, ROTATED_KEY])
+
+
+def test_a_stored_derived_key_of_another_length_contradicts_nothing() -> None:
+    """A stored field of another length says nothing, so the newest key still leads.
+
+    ``docs/FMDN.md`` S6.4: "A missing field, or one of another length, says
+    nothing". Each field holds 16 bytes instead of the 8 the specification
+    derives, none of them derived from ``ROTATED_KEY``.
+    """
+    registration = DeviceUpdate_pb2.DeviceRegistration()
+    registration.recoveryKey = b"\x11" * 16
+    registration.ringKey = b"\x22" * 16
+    registration.unwantedTrackingKey = b"\x33" * 16
+
+    ordered, rotated_first = decrypt_locations.with_rotated_identity_keys(
+        registration, [PAIRED_KEY], [ROTATED_KEY]
+    )
+
+    assert ordered == [ROTATED_KEY, PAIRED_KEY]
+    assert rotated_first is True
