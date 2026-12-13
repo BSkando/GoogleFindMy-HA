@@ -7,7 +7,8 @@ runs on? The key reaches the resolver through several places, and they are
 read in a fixed order (``IdentityOperations.get_active_device_identities``):
 
 * ``cache``: the coordinator's per-device record, written by the decrypt
-  path, so its plaintext key is the one the newest decrypted report carried;
+  path, so its plaintext key is the identity key the newest decrypted
+  location response named;
 * ``live``: the row of the current coordinator data;
 * ``last``: the row of the last device list;
 * ``fresh``: the device list fetched from Google for this check alone
@@ -83,7 +84,8 @@ SOURCE_FRESH: Final = "fresh"
 FRESH_NOT_LISTED: Final = "device_not_listed"
 FRESH_NO_REGISTRATION: Final = "no_registration"
 
-# Wall-clock limit of each step that may reach the network.
+# Wall-clock limit of each decryption of a source's encrypted identity key.
+# The fresh fetch has none: it runs as long as the poll's request would.
 STEP_TIMEOUT_S: Final = 30.0
 
 IDENTITY_KEY_LENGTH: Final = 32
@@ -356,7 +358,9 @@ def _key_rotation_report(
     registration's stored derived keys with those of the rotated key alone,
     which tells which of the keys Google holds the tracker was last set up
     with. ``resolver_key_found`` says whether the resolver holds that rotated
-    key; ``None`` without ``resolver_keys`` or when the entry did not decrypt.
+    key; ``None`` when the entry did not decrypt or the resolver holds no key
+    at all (none loaded, its step failed, or nothing to compare), as for the
+    sources: ``None`` is not ``False``.
     """
     blob = _as_bytes(getattr(registration, "keyRotationInformation", None))
     report: dict[str, Any] = {
@@ -364,6 +368,9 @@ def _key_rotation_report(
         "length": len(blob) if blob is not None else 0,
         "parsed": None,
         "rotation_needed": None,
+        "encrypted_entries": None,
+        "chain_limit": None,
+        "chain_followed": None,
         "rotated_keys": [],
     }
     if blob is None:
@@ -407,9 +414,7 @@ def _key_rotation_report(
                 _derived_keys_report(registration, [key]) if key is not None else None
             )
             item["resolver_key_found"] = (
-                key in resolver_keys
-                if key is not None and resolver_keys is not None
-                else None
+                key in resolver_keys if key is not None and resolver_keys else None
             )
         entries.append(item)
     report["rotated_keys"] = entries
@@ -425,9 +430,12 @@ def _identity_order_report(
     """Name the key the location path puts first for this registration.
 
     The order is the location path's own (:func:`with_rotated_identity_keys`
-    over the same candidates and the chain's keys), so the report shows the
-    identity key a location response of this registration names, instead of
-    leaving the reader to work it out from the dates.
+    over the same candidates and the chain's keys). Once rotated keys joined
+    the candidates, the leading key is the identity key of every location
+    response of this registration; without them it is that of a response
+    without a decryptable report, and a report that opens under another
+    candidate names that one instead (``_promote_identity_key``).
+    ``resolver_key_found`` is ``None`` when the resolver holds no key at all.
     """
     rotated = [key for key in rotated_keys.values() if key is not None]
     ordered, newest_leads = with_rotated_identity_keys(registration, keys, rotated)
@@ -437,9 +445,7 @@ def _identity_order_report(
         "rotated_key_leads": leading is not None and leading not in keys,
         "newest_rotated_key_leads": newest_leads,
         "resolver_key_found": (
-            leading in resolver_keys
-            if leading is not None and resolver_keys is not None
-            else None
+            leading in resolver_keys if leading is not None and resolver_keys else None
         ),
     }
 
@@ -695,9 +701,13 @@ async def async_check_device_keys(  # noqa: PLR0913 - the collaborators of one c
     fresh_error: str | None = None
     if fetch_device_list is not None:
         fresh = SourceKeys(SOURCE_FRESH)
+        # No step limit here: the transport's own handling of an
+        # authentication failure (refresh, retry, a retry deadline in the
+        # token cache and a wait) takes longer than one, and cutting it short
+        # would leave that deadline behind for the next poll. The request
+        # runs as long as the poll's would.
         try:
-            async with asyncio.timeout(STEP_TIMEOUT_S):
-                device_list = await fetch_device_list()
+            device_list = await fetch_device_list()
         except Exception as err:  # noqa: BLE001 - the class is the finding
             fresh_error = type(err).__name__
         else:

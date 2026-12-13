@@ -7,7 +7,7 @@ import hashlib
 import json
 import logging
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -326,6 +326,9 @@ def test_a_registration_without_rotation_information_says_so() -> None:
         "length": 0,
         "parsed": None,
         "rotation_needed": None,
+        "encrypted_entries": None,
+        "chain_limit": None,
+        "chain_followed": None,
         "rotated_keys": [],
     }
     assert report["is_shared"] is False
@@ -395,6 +398,9 @@ def test_rotation_information_that_does_not_parse_is_not_guessed_at() -> None:
         "length": 3,
         "parsed": False,
         "rotation_needed": None,
+        "encrypted_entries": None,
+        "chain_limit": None,
+        "chain_followed": None,
         "rotated_keys": [],
     }
 
@@ -853,7 +859,8 @@ async def test_the_read_only_decryption_reads_the_cache_once_and_writes_nothing(
     assert live["decrypt_error"] == "IdentityKeyNotDecryptedError"
     assert cache.writes == []
     assert outside_calls == []
-    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    # Nothing logs, at any level.
+    assert caplog.records == []
     # Read once: the account name, then the first owner and shared key entry.
     assert cache.reads == ["username", f"owner_key_{ACCOUNT}", "shared_key"]
 
@@ -1115,8 +1122,8 @@ async def test_the_fetch_reads_and_writes_the_token_cache_keys_the_poll_does() -
     (``entry-1:entry-1:...``): the check missed the poll's token metadata
     and left keys of its own in the token cache.
     """
-    from custom_components.googlefindmy.NovaApi.ListDevices import (  # noqa: PLC0415
-        nbe_list_devices,
+    from custom_components.googlefindmy.api import (  # noqa: PLC0415
+        GoogleFindMyAPI,
     )
 
     user = "user@example.invalid"
@@ -1135,15 +1142,9 @@ async def test_the_fetch_reads_and_writes_the_token_cache_keys_the_poll_does() -
             raise _Unreachable
 
     async def _poll(cache: _TokenKeyCache) -> None:
-        # The call of GoogleFindMyAPI.async_get_basic_device_list.
-        await nbe_list_devices.async_request_device_list(
-            user,
-            session=_Session(),
-            cache=cache,
-            cache_get=cache.async_get_cached_value,
-            cache_set=cache.async_set_cached_value,
-            namespace="entry-1",
-        )
+        await GoogleFindMyAPI(
+            cast(Any, cache), session=cast(Any, _Session())
+        ).async_get_basic_device_list()
 
     async def _check(cache: _TokenKeyCache) -> None:
         await key_check.async_fetch_device_list(session=_Session(), cache=cache)

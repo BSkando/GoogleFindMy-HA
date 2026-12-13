@@ -1162,6 +1162,9 @@ async def test_the_check_follows_the_chain_from_the_fresh_key() -> None:
     assert entry["decrypted"] is True
     assert entry["fingerprint"] == fingerprint(ROTATED_KEY)
     assert entry["derived_keys"]["ring_key"]["matches"] is True
+    # The resolver holds no key here: nothing to compare, not a missing key.
+    assert entry["resolver_key_found"] is None
+    assert report["registration"]["identity_order"]["resolver_key_found"] is None
 
 
 def _chain_report(
@@ -1292,3 +1295,51 @@ async def test_a_chain_over_the_limit_is_reported_as_not_followed(
         PAIRED_KEY
     )
     assert caplog.records == []
+
+
+def test_a_resolver_without_keys_leaves_the_comparison_open() -> None:
+    registration = _registration(
+        (_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE), derived_from=ROTATED_KEY
+    )
+    report = _chain_report(registration, [PAIRED_KEY], [])
+    assert report["identity_order"]["resolver_key_found"] is None
+    assert report["key_rotation"]["rotated_keys"][0]["resolver_key_found"] is None
+
+
+@pytest.mark.asyncio
+async def test_the_fresh_fetch_is_not_cut_short_by_the_step_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The transport's handling of an authentication failure outlasts a step.
+
+    Cutting the fetch short there would leave the transport's retry deadline
+    in the token cache for the next poll.
+    """
+    import asyncio  # noqa: PLC0415
+
+    from custom_components.googlefindmy import key_check  # noqa: PLC0415
+
+    monkeypatch.setattr(key_check, "STEP_TIMEOUT_S", 0.01)
+    registration = _registration(derived_from=PAIRED_KEY)
+
+    async def decrypt(_blob: bytes, _version: int | None) -> list[bytes]:
+        return [PAIRED_KEY]
+
+    async def fetch() -> Any:
+        await asyncio.sleep(0.05)
+        device_list = DeviceUpdate_pb2.DevicesList()
+        device = device_list.deviceMetadata.add()
+        device.identifierInformation.canonicIds.canonicId.add().id = "device-1"
+        device.information.deviceRegistration.CopyFrom(registration)
+        return device_list
+
+    report = await async_check_device_keys(
+        SimpleNamespace(_device_location_data={}, data=[], _last_device_list=[]),
+        canonical_id=CANONICAL_ID,
+        registry_id=None,
+        resolver_identities=[],
+        decrypt=decrypt,
+        fetch_device_list=fetch,
+    )
+    assert report["fresh_error"] is None
+    assert report["registration"] is not None
