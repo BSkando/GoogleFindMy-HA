@@ -884,6 +884,22 @@ def test_a_chain_at_the_limit_is_followed() -> None:
     assert list(keys.values())[-1] == links[-1][1]
 
 
+def test_an_empty_entry_does_not_count_towards_the_limit() -> None:
+    """Entries without an encrypted key are dropped before the limit is counted.
+
+    ``docs/FMDN.md`` S6.4: "empty entries are dropped before counting". A full
+    chain of 32 links plus one empty entry lists 33 entries but only 32 that
+    carry a key, so the chain is still followed.
+    """
+    links = _chain(32)
+    registration = _registration(derived_from=links[-1][1])
+    registration.keyRotationInformation = _chain_rotation(links, b"")
+
+    keys = decrypt_locations.rotated_identity_keys(registration, [PAIRED_KEY])
+
+    assert list(keys.items()) == links
+
+
 def test_more_entries_than_the_limit_yield_no_rotated_key(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
