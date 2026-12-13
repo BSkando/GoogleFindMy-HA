@@ -771,14 +771,50 @@ def test_kill_existing_chrome_processes_spares_self_and_ancestors(
 # ---------------------------------------------------------------------------
 
 
-def test_protected_pids_contains_self_parent_and_init() -> None:
-    """No mocks: the real ``/proc`` walk must reach the whole ancestry."""
+def test_protected_pids_contains_self_parent_and_namespace_root() -> None:
+    """No mocks: the real walk must reach the top of the visible ancestry.
+
+    The top is the process whose parent PID reads as 0. That is PID 1 when the
+    test runs below init (CI, a plain container), but under ``docker exec`` (a
+    dev container terminal) it is the exec entry process: the kernel reports
+    ``PPid: 0`` for it because its real parent lives outside the container's
+    PID namespace, so PID 1 is not an ancestor at all.
+    """
 
     protected = chrome_driver._protected_pids()
 
+    assert protected is not None, "the walk gave up"
     assert os.getpid() in protected
     assert os.getppid() in protected
-    assert 1 in protected, f"the walk stopped early: {sorted(protected)}"
+
+    # Where /proc exists, the oracle uses a different reader than the walk
+    # (one ps table instead of /proc/<pid>/status), so a walk reader that
+    # cuts the chain short cannot agree with itself. Without /proc (macOS)
+    # both use the ps table; without ps the oracle falls back to /proc.
+    ps_map = chrome_driver._ppid_map_from_ps()
+
+    def _parent(pid: int) -> int | None:
+        if ps_map:
+            return ps_map.get(pid)
+        return chrome_driver._read_ppid_from_proc(pid)
+
+    # When the test process is itself the root (pytest as PID 1, or started
+    # directly by ``docker exec``), ``os.getppid()`` is 0 and the walk seeds
+    # that 0 into the set. 0 is not a process, so it has no parent to check.
+    parents = {pid: _parent(pid) for pid in protected if pid != 0}
+    unreadable = sorted(pid for pid, ppid in parents.items() if ppid is None)
+    assert not unreadable, f"parent PID unreadable for {unreadable}"
+    detached = {
+        pid: ppid
+        for pid, ppid in parents.items()
+        if ppid != 0 and ppid not in protected
+    }
+    assert not detached, f"the walk skipped ancestors: {detached}"
+    roots = [pid for pid, ppid in parents.items() if ppid == 0]
+    assert len(roots) == 1, (
+        f"expected exactly one root with parent PID 0, got {sorted(roots)} "
+        f"in {sorted(protected)}"
+    )
 
 
 def test_protected_pids_falls_back_to_ps_without_proc(
@@ -786,14 +822,20 @@ def test_protected_pids_falls_back_to_ps_without_proc(
 ) -> None:
     """Without ``/proc`` (macOS) the ancestry comes from a single ``ps`` call.
 
-    The table starts at the *real* parent PID on purpose: a walk that uses the
-    protected set as its cycle guard aborts on the first step (the parent is
-    pre-seeded) and would silently return a two-element set.
+    The table starts at the parent that ``os.getppid()`` reports, on purpose: a
+    walk that uses the protected set as its cycle guard aborts on the first
+    step (the parent is pre-seeded) and would silently return a two-element
+    set.
+
+    The PIDs are synthetic: when pytest runs as PID 1, ``os.getppid()`` returns
+    0 and the walk ends there before it ever reaches the table.
     """
 
-    own = os.getpid()
-    real_parent = os.getppid()
-    table = f"{own} {real_parent}\n{real_parent} 400\n400 1\n1 0\n"
+    base = 10**7 + 100
+    own, parent, grand, root = base + 3, base + 2, base + 1, base
+    monkeypatch.setattr(os, "getpid", lambda: own)
+    monkeypatch.setattr(os, "getppid", lambda: parent)
+    table = f"{own} {parent}\n{parent} {grand}\n{grand} {root}\n{root} 0\n"
     monkeypatch.setattr(os.path, "isdir", lambda path: False)
     monkeypatch.setattr(
         subprocess,
@@ -803,7 +845,7 @@ def test_protected_pids_falls_back_to_ps_without_proc(
 
     protected = chrome_driver._protected_pids()
 
-    assert {own, real_parent, 400, 1} <= protected
+    assert {own, parent, grand, root} <= protected
 
 
 def test_protected_pids_refuses_a_cyclic_ppid_table(
@@ -895,11 +937,17 @@ def test_protected_pids_returns_none_when_the_chain_breaks(
 def test_protected_pids_falls_back_to_ps_when_proc_entry_is_unreadable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``/proc`` present but an entry unreadable: ``ps`` completes the chain."""
+    """``/proc`` present but an entry unreadable: ``ps`` completes the chain.
 
-    own = os.getpid()
-    real_parent = os.getppid()
-    table = f"{own} {real_parent}\n{real_parent} 400\n400 1\n1 0\n"
+    The PIDs are synthetic: when pytest runs as PID 1, ``os.getppid()`` returns
+    0 and the walk ends there before it ever reaches the table.
+    """
+
+    base = 10**7 + 100
+    own, parent, grand, root = base + 3, base + 2, base + 1, base
+    monkeypatch.setattr(os, "getpid", lambda: own)
+    monkeypatch.setattr(os, "getppid", lambda: parent)
+    table = f"{own} {parent}\n{parent} {grand}\n{grand} {root}\n{root} 0\n"
 
     monkeypatch.setattr(os.path, "isdir", lambda path: True)
     monkeypatch.setattr(chrome_driver, "_read_ppid_from_proc", lambda _pid: None)
@@ -912,7 +960,153 @@ def test_protected_pids_falls_back_to_ps_when_proc_entry_is_unreadable(
     protected = chrome_driver._protected_pids()
 
     assert protected is not None
-    assert {own, real_parent, 400, 1} <= protected
+    assert {own, parent, grand, root} <= protected
+
+
+# ---------------------------------------------------------------------------
+# over-protection: the cleanup spares self and ancestors, nothing else
+# ---------------------------------------------------------------------------
+
+# Synthetic PIDs above every ``pid_max`` default and above 1, so neither a real
+# process nor the ``pid <= 1`` guard in ``_terminate_matching_processes`` can
+# make a case pass by accident. Keep them there: a root of 1 would be spared by
+# that guard and hide whether the walk itself protects the root.
+_TREE_BASE = 10**7
+_ROOT = _TREE_BASE  # top of this PID namespace: its parent reads as PPid 0
+_SHELL = _TREE_BASE + 1
+_PARENT = _TREE_BASE + 2
+_SELF = _TREE_BASE + 3
+_SIBLING = _TREE_BASE + 10  # another child of our parent
+_AUNT = _TREE_BASE + 11  # another child of our grandparent
+_CHILD = _TREE_BASE + 12  # a Chrome this process started on an earlier attempt
+_GRANDCHILD = _TREE_BASE + 13  # ... and a renderer that Chrome started
+_COUSIN = _TREE_BASE + 14  # an unrelated child of the namespace root
+_OTHER_ROOT = _TREE_BASE + 15  # a second ``docker exec`` session, also PPid 0
+_OTHER_CHILD = _TREE_BASE + 16  # a Chrome started from that other session
+_ORPHAN = _TREE_BASE + 17  # parent not in the table (hidepid, already gone)
+_UNLISTED_PARENT = _TREE_BASE + 99
+
+_PROCESS_TABLE: dict[int, int] = {
+    _ROOT: 0,
+    _SHELL: _ROOT,
+    _PARENT: _SHELL,
+    _SELF: _PARENT,
+    _SIBLING: _PARENT,
+    _AUNT: _SHELL,
+    _CHILD: _SELF,
+    _GRANDCHILD: _CHILD,
+    _COUSIN: _ROOT,
+    _OTHER_ROOT: 0,
+    _OTHER_CHILD: _OTHER_ROOT,
+    _ORPHAN: _UNLISTED_PARENT,
+}
+_ANCESTRY = frozenset({_SELF, _PARENT, _SHELL, _ROOT})
+_FOREIGN = sorted(set(_PROCESS_TABLE) - _ANCESTRY)
+
+
+def _install_process_table(
+    monkeypatch: pytest.MonkeyPatch, reader: str, pgrep: list[int] | None = None
+) -> None:
+    """Serve ``_PROCESS_TABLE`` through exactly one of the two PPID readers.
+
+    ``reader == "proc"`` answers ``/proc`` (the per-PID reader and the
+    ``/proc`` listing) and leaves ``ps`` empty, so a silent fallback to ``ps``
+    cannot carry the walk; ``reader == "ps"`` reports no ``/proc`` and serves
+    the table through ``ps``. ``pgrep`` answers with *pgrep*; any other command
+    fails the test instead of passing on an empty answer.
+    """
+
+    real_isdir = os.path.isdir
+    real_listdir = os.listdir
+    monkeypatch.setattr(os, "getpid", lambda: _SELF)
+    monkeypatch.setattr(os, "getppid", lambda: _PARENT)
+
+    def _isdir(path: Any) -> bool:
+        if os.fspath(path) == "/proc/self":
+            return reader == "proc"
+        return real_isdir(path)
+
+    monkeypatch.setattr(os.path, "isdir", _isdir)
+
+    ps_rows = "".join(f"{pid} {ppid}\n" for pid, ppid in _PROCESS_TABLE.items())
+    if reader == "proc":
+        ps_rows = ""
+        monkeypatch.setattr(chrome_driver, "_read_ppid_from_proc", _PROCESS_TABLE.get)
+
+        def _listdir(path: Any = ".") -> list[str]:
+            if os.fspath(path) == "/proc":
+                return [str(pid) for pid in _PROCESS_TABLE]
+            return real_listdir(path)
+
+        monkeypatch.setattr(os, "listdir", _listdir)
+
+    matches = "".join(f"{pid}\n" for pid in pgrep or [])
+
+    def _run(cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
+        if cmd[0] == "ps":
+            return SimpleNamespace(returncode=0, stdout=ps_rows, stderr="")
+        if cmd[0] == "pgrep":
+            return SimpleNamespace(
+                returncode=0 if matches else 1, stdout=matches, stderr=""
+            )
+        pytest.fail(f"unexpected command {cmd!r}")
+
+    monkeypatch.setattr(subprocess, "run", _run)
+
+
+@pytest.mark.parametrize("reader", ["proc", "ps"])
+def test_protected_pids_is_exactly_self_and_ancestors(
+    monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    """The protected set is self plus ancestors and nothing else.
+
+    The other ancestry tests check that the ancestors are *in* the set and that
+    the chain is closed, not that nothing else is; a walk that also shielded
+    its own descendants, a second root or an orphan passes them (measured by
+    mutation). That is not a harmless surplus: outside the container login,
+    ``_create_driver_inner`` runs the cleanup before it starts a driver, and a
+    Chrome left over from an earlier attempt in the same long-running process
+    is our own descendant. Shielding descendants, siblings, a second
+    namespace root (another ``docker exec`` session) or a process whose parent
+    is unknown would leave exactly those Chromes running.
+
+    Under ``/proc`` the fake covers enumeration through ``os.listdir``; a
+    future enumeration through ``os.scandir`` or a glob would only be caught by
+    the ``ps`` case and the end-to-end test below, where ``ps`` is the single
+    source.
+    """
+
+    _install_process_table(monkeypatch, reader)
+
+    protected = chrome_driver._protected_pids()
+
+    assert protected is not None, "the walk gave up on a complete table"
+    assert protected == _ANCESTRY, (
+        f"over-protected: {sorted(protected - _ANCESTRY)}; "
+        f"missing: {sorted(_ANCESTRY - protected)}"
+    )
+
+
+def test_terminate_matching_processes_signals_every_foreign_chrome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every matching process outside the ancestry gets SIGTERM, none inside.
+
+    ``pgrep`` reports the whole tree, ancestors included, as in the measured
+    incident where the pattern sat in an ancestor's argv.
+    """
+
+    _install_process_table(monkeypatch, "ps", pgrep=sorted(_PROCESS_TABLE))
+    killed: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append((pid, sig)))
+
+    signalled = chrome_driver._terminate_matching_processes("chrome")
+
+    assert sorted(pid for pid, _sig in killed) == _FOREIGN, (
+        f"signalled {sorted(pid for pid, _sig in killed)}, expected {_FOREIGN}"
+    )
+    assert {sig for _pid, sig in killed} == {signal.SIGTERM}
+    assert signalled == len(_FOREIGN)
 
 
 def test_terminate_matching_processes_signals_nothing_on_unknown_ancestry(

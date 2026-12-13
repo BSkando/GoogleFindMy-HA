@@ -398,7 +398,12 @@ def _protected_pids() -> frozenset[int] | None:
             )
             return None
         if parent == 0:
-            # PID 1's parent: the chain is complete.
+            # PPid 0 means the parent is not visible in this PID namespace:
+            # ``current`` is PID 1, or a process that entered the namespace
+            # from outside (``docker exec``, e.g. a dev container terminal;
+            # likewise ``nsenter`` or ``kubectl exec``), whose real parent
+            # lives outside the container. Either way there is nothing above
+            # it to protect, so the chain is complete.
             return frozenset(protected)
         if parent in visited:
             # A cycle proves the PPID data is inconsistent, not that the chain

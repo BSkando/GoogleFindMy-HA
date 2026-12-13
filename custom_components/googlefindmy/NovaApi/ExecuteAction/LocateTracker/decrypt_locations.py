@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import hashlib
+import hmac
 import logging
 import math
 import time
@@ -45,6 +46,7 @@ from custom_components.googlefindmy.FMDNCrypto.mcu_utils import (
     flip_bits,
     is_mcu_tracker,
 )
+from custom_components.googlefindmy.FMDNCrypto.sha import calculate_truncated_sha256
 from custom_components.googlefindmy.KeyBackup.cloud_key_decryptor import (
     EIK_GCM_TOTAL_LEN,
     decrypt_aes_gcm,
@@ -733,6 +735,229 @@ async def _unwrap_encrypted_identity_key(
         "[DECRYPT] Successfully unwrapped 60-byte EIK to 32 bytes (early path)."
     )
     return bytes(decrypted_eik)
+
+
+# Rotation entries a registration may list for its chain to be followed.
+# Real registrations carry one entry per tracker; the bound is the one
+# ``_WIRE_SHAPE_MAX_ENTRIES`` uses. Following the chain tries every open
+# entry under every key found in the round before, so the work grows with
+# the square of the entry count. A longer list is skipped, not cut: a chain
+# cut short could name an older key as the newest one, and that key would
+# then lead the identity key candidates.
+_MAX_ROTATED_EIKS = 32
+
+
+def _rotated_key_entries(device_registration: Any) -> list[tuple[int, bytes]]:
+    """Return ``(creationDate seconds, encryptedEIK)`` of each rotation entry.
+
+    The entries come from ``keyRotationInformation`` (field 29 of
+    ``DeviceRegistration``, bytes holding a ``KeyRotationInformation``
+    message); field names come from a reverse-engineered schema
+    (``docs/FMDN.md``, S6.4). In the order the registration lists them;
+    entries without an encrypted key are left out, and a missing
+    ``creationDate`` reads as 0. Empty when the field is absent, empty or
+    does not parse; nothing is guessed from a blob of another form.
+    """
+    blob = getattr(device_registration, "keyRotationInformation", None)
+    if not isinstance(blob, (bytes, bytearray)) or not blob:
+        return []
+    message = _get_device_update_pb2().DeviceRegistration.KeyRotationInformation()
+    try:
+        message.ParseFromString(bytes(blob))
+    except Exception:  # noqa: BLE001 - a blob of another form is no key
+        return []
+    return [
+        (
+            entry.creationDate.seconds if entry.HasField("creationDate") else 0,
+            bytes(entry.encryptedEIK),
+        )
+        for entry in message.rotatedEIKs
+        if entry.encryptedEIK
+    ]
+
+
+def _decrypt_rotated_identity_key(
+    previous_key: bytes, encrypted: bytes
+) -> bytes | None:
+    """Open one rotated key under SHA-256 of ``previous_key``, or ``None``.
+
+    Only the AES-GCM form is accepted (12-byte IV, 32-byte key, 16-byte tag:
+    60 bytes). ``decrypt_eik`` would also take a 48-byte blob as unauthenticated
+    AES-CBC, which "decrypts" under any key and would hand back noise as a key.
+    The 60-byte form leaves exactly 32 bytes of plaintext, so whatever opens
+    has the length of an identity key.
+
+    The entry is tried as delivered, then bitwise inverted (``flip_bits``),
+    as the key from pairing is in ``async_retrieve_identity_key``: MCU
+    trackers store that key inverted. Whether a tracker also stores rotation
+    entries inverted is not observed. Trying it is safe, because AES-GCM
+    authenticates: an inversion that does not belong opens nothing.
+    """
+    if len(encrypted) != EIK_GCM_TOTAL_LEN:
+        return None
+    wrapping_key = hashlib.sha256(previous_key).digest()
+    for do_flip in (False, True):
+        try:
+            return bytes(decrypt_aes_gcm(wrapping_key, flip_bits(encrypted, do_flip)))
+        except (InvalidTag, ValueError):
+            continue
+    return None
+
+
+def rotated_identity_keys(
+    device_registration: Any, paired_keys: Sequence[bytes]
+) -> dict[bytes, bytes]:
+    """Decrypt a tracker's rotated identity keys along their chain.
+
+    Each rotated key is encrypted with AES-GCM like the key from pairing, but
+    under SHA-256 of the identity key before it instead of the owner key, so
+    every holder of the previous key can follow a rotation; the scheme is the
+    one leonboe1/Spot implements (``LocalFindMyDevice.swift``).
+
+    The chain is followed without trusting the listing order or the dates:
+    the known keys start as the 32-byte keys of ``paired_keys``, and every
+    entry not yet decrypted is tried under SHA-256 of each key that became
+    known in the previous round, until a round opens nothing new. An entry
+    that opens under no key (another form, another chain, damaged) costs
+    only itself; it neither ends the chain nor hides the entries after it.
+
+    Returns each rotated encrypted key that decrypted, mapped to its identity
+    key, oldest first: by the number of rotations from a key of
+    ``paired_keys``, then by ``creationDate``, then by listing order. A key
+    can only be opened by the key before it, so the step count is the one
+    order the cryptography proves; the dates only order keys of equal depth,
+    and an entry without a date cannot be mistaken for the oldest of a chain.
+    No request and no cache; a single DEBUG line, holding only counts, is
+    logged when the limit applies. A registration listing more than
+    ``_MAX_ROTATED_EIKS`` entries yields no rotated key at all instead of a
+    shortened chain, which could name an older key as the newest one.
+    """
+    raw_entries = _rotated_key_entries(device_registration)
+    if len(raw_entries) > _MAX_ROTATED_EIKS:
+        _LOGGER.debug(
+            "Rotated identity key chain not followed: %d entries exceed the "
+            "limit of %d",
+            len(raw_entries),
+            _MAX_ROTATED_EIKS,
+        )
+        return {}
+    entries = [
+        (created, index, encrypted)
+        for index, (created, encrypted) in enumerate(raw_entries)
+    ]
+    found: dict[bytes, tuple[tuple[int, int, int], bytes]] = {}
+    known = list(
+        dict.fromkeys(bytes(key) for key in paired_keys if len(key) == _EIK_LEN)
+    )
+    frontier = list(known)
+    depth = 0
+    while frontier and len(found) < len(entries):
+        depth += 1
+        opened: list[bytes] = []
+        for created, index, encrypted in entries:
+            if encrypted in found:
+                continue
+            for previous in frontier:
+                key = _decrypt_rotated_identity_key(previous, encrypted)
+                if key is None:
+                    continue
+                found[encrypted] = ((depth, created, index), key)
+                if key not in known:
+                    known.append(key)
+                    opened.append(key)
+                break
+        frontier = opened
+    return {
+        encrypted: key
+        for encrypted, (_order, key) in sorted(
+            found.items(), key=lambda item: item[1][0]
+        )
+    }
+
+
+# The keys the specification derives from the identity key, by the byte it
+# appends before hashing, and the registration field each is stored in
+# (``docs/FMDN.md``, S1.2).
+_DERIVED_KEY_FIELDS: tuple[tuple[int, str], ...] = (
+    (0x01, "recoveryKey"),
+    (0x02, "ringKey"),
+    (0x03, "unwantedTrackingKey"),
+)
+
+
+def stored_derived_keys_contradict(
+    device_registration: Any, identity_key: bytes
+) -> bool:
+    """Whether the registration stores a derived key ``identity_key`` does not yield.
+
+    The registration may carry the recovery, ring and unwanted tracking
+    protection keys, each the first 8 bytes of ``SHA-256(EIK || n)``. A field
+    that is empty or of another length says nothing either way; only a stored
+    value of the derived length that differs is a contradiction.
+    """
+    for suffix, field_name in _DERIVED_KEY_FIELDS:
+        stored = getattr(device_registration, field_name, None)
+        if not isinstance(stored, (bytes, bytearray)) or not stored:
+            continue
+        derived = calculate_truncated_sha256(identity_key, suffix)
+        if len(stored) == len(derived) and not hmac.compare_digest(
+            bytes(stored), derived
+        ):
+            return True
+    return False
+
+
+def with_rotated_identity_keys(
+    device_registration: Any,
+    candidates: Sequence[bytes],
+    rotated_keys: Sequence[bytes],
+) -> tuple[list[bytes], bool]:
+    """Place the rotated keys among the identity key candidates, in a fixed order.
+
+    ``rotated_keys`` come oldest first, as :func:`rotated_identity_keys`
+    returns them. The newest one goes in front of the candidates, as Spot
+    adopts it, unless the registration's stored derived keys contradict it
+    (:func:`stored_derived_keys_contradict`): then the rotated keys follow the
+    candidates, unless those derived keys contradict every candidate but not
+    an older rotated key (below).
+
+    When the newest rotated key does not lead, the first key the
+    registration's derived keys do not contradict goes in front, searched
+    among the candidates first and then among the rotated keys, oldest first;
+    the others keep their order. Pairing can hand out several 32-byte
+    candidates (two key sources, each also bit-flipped for MCU trackers), and
+    a 48-byte blob "decrypts" under any key, so the first of them may be
+    noise; and the derived keys may belong to a rotated key in the middle of
+    the chain. The stored derived keys are what tells them apart; stored, they
+    match at most one key. Without stored derived keys the first candidate
+    stays in front.
+
+    The order depends only on the registration, never on which report
+    decrypted, so a response without a decryptable report (a sound action
+    acknowledgement, metadata only) names the same identity key as one with
+    a report. The paired key stays a candidate either way.
+
+    Returns the ordered candidates and whether the newest rotated key leads.
+    """
+    ordered = [bytes(key) for key in candidates]
+    # Two entries can seal the same key (same key, another IV); it is one
+    # candidate, kept where the chain first proved it.
+    added = list(
+        dict.fromkeys(bytes(key) for key in rotated_keys if bytes(key) not in ordered)
+    )
+    if not added:
+        return ordered, False
+    newest = added[-1]
+    if bytes(rotated_keys[-1]) == newest and not stored_derived_keys_contradict(
+        device_registration, newest
+    ):
+        return [newest, *ordered, *added[:-1]], True
+    keys = [*ordered, *added]
+    for index, key in enumerate(keys):
+        if not stored_derived_keys_contradict(device_registration, key):
+            keys.insert(0, keys.pop(index))
+            break
+    return keys, False
 
 
 def _status_name_safe(code: Any) -> str:
@@ -1428,6 +1653,17 @@ def _promote_identity_key(
     return key_bytes, list(candidates)
 
 
+def _try_first(key: bytes, candidates: list[bytes]) -> None:
+    """Move ``key`` to the front of the order the remaining reports are tried in.
+
+    Unlike :func:`_promote_identity_key` it records nothing: the identity key
+    and the candidate list of the payload keep the registration's order, which
+    rotated identity keys fix for every response (``docs/FMDN.md`` S6.4).
+    """
+    candidates.remove(key)
+    candidates.insert(0, key)
+
+
 def _component_keys(
     device_registration: object, identity_keys: Sequence[bytes]
 ) -> list[tuple[bytes, bytes]]:
@@ -1829,6 +2065,51 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
             identity_key_candidates = retrieved_candidates
     else:
         identity_key_candidates = retrieved_candidates
+
+    # Rotated identity keys join the candidates in an order fixed by the
+    # registration alone: the newest one first unless the stored derived keys
+    # contradict it, so every response of the device names the same identity
+    # key. As candidates they reach the payload, so the Bluetooth matching
+    # derives EIDs from them too (docs/FMDN.md, S6.4). The chain runs in a
+    # worker thread; a failure there must not cost the paired key's path.
+    # Only a registration that lists rotations needs the worker thread.
+    # Once rotated keys joined, the order stays the registration's for the
+    # whole response: a report that opens under another candidate only moves
+    # that candidate up in the order the remaining reports are tried in
+    # (``_try_first``), never into ``identity_key``.
+    identity_order_fixed = False
+    if getattr(device_registration, "keyRotationInformation", None):
+        try:
+            rotated_keys = list(
+                (
+                    await asyncio.to_thread(
+                        rotated_identity_keys,
+                        device_registration,
+                        [
+                            bytes(key)
+                            for key in identity_key_candidates
+                            if key is not None
+                        ],
+                    )
+                ).values()
+            )
+            ordered_candidates, rotated_first = with_rotated_identity_keys(
+                device_registration, identity_key_candidates, rotated_keys
+            )
+        except Exception as exc:  # noqa: BLE001 - best effort, see above
+            _LOGGER.debug("Rotated identity keys skipped: %s", type(exc).__name__)
+        else:
+            added_count = len(ordered_candidates) - len(identity_key_candidates)
+            identity_key_candidates = ordered_candidates
+            identity_order_fixed = added_count > 0
+            if added_count:
+                _LOGGER.debug(
+                    "Added %d rotated identity key candidate(s) for %s (newest first: %s)",
+                    added_count,
+                    device_name or canonic_id or "unnamed device",
+                    rotated_first,
+                )
+
     identity_key = identity_key_candidates[0] if identity_key_candidates else None
     identity_key_bytes = bytes(identity_key) if identity_key is not None else None
     identity_key_candidate_bytes = [
@@ -2143,18 +2424,28 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
                 if own_key != active_identity_key:
                     # A later candidate authenticated: promote it as the foreign
                     # path does, so the remaining reports try it first and the
-                    # payload carries the key that actually decrypted.
+                    # payload carries the key that actually decrypted. With
+                    # rotated keys the registration fixes the identity key, and
+                    # reports sealed with an earlier key are expected.
                     active_identity_key = own_key
-                    identity_key_bytes, identity_key_candidate_bytes = (
-                        _promote_identity_key(
-                            own_key, all_identity_keys, metadata_update, metadata
+                    if identity_order_fixed:
+                        _try_first(own_key, all_identity_keys)
+                        _LOGGER.debug(
+                            "Own report authenticated with identity key candidate "
+                            "(index=%d); identity key kept in registration order",
+                            own_index,
                         )
-                    )
-                    _LOGGER.info(
-                        "Own report authenticated with alternate identity key "
-                        "candidate (index=%d)",
-                        own_index,
-                    )
+                    else:
+                        identity_key_bytes, identity_key_candidate_bytes = (
+                            _promote_identity_key(
+                                own_key, all_identity_keys, metadata_update, metadata
+                            )
+                        )
+                        _LOGGER.info(
+                            "Own report authenticated with alternate identity key "
+                            "candidate (index=%d)",
+                            own_index,
+                        )
             else:
                 # FIX #155: Foreign/crowdsourced reports use ECDH + AES-EAX
                 # with a different key derivation path than own reports.
@@ -2197,19 +2488,28 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
                     # a per-component key.
                     if candidate_key != active_identity_key:
                         active_identity_key = candidate_key
-                        identity_key_bytes, identity_key_candidate_bytes = (
-                            _promote_identity_key(
-                                candidate_key,
-                                all_identity_keys,
-                                metadata_update,
-                                metadata,
+                        if identity_order_fixed:
+                            _try_first(candidate_key, all_identity_keys)
+                            _LOGGER.debug(
+                                "Foreign decryption succeeded with identity key "
+                                "candidate (index=%d); identity key kept in "
+                                "registration order",
+                                candidate_index,
                             )
-                        )
-                        _LOGGER.info(
-                            "Foreign decryption succeeded with alternate "
-                            "identity key candidate (index=%d)",
-                            candidate_index,
-                        )
+                        else:
+                            identity_key_bytes, identity_key_candidate_bytes = (
+                                _promote_identity_key(
+                                    candidate_key,
+                                    all_identity_keys,
+                                    metadata_update,
+                                    metadata,
+                                )
+                            )
+                            _LOGGER.info(
+                                "Foreign decryption succeeded with alternate "
+                                "identity key candidate (index=%d)",
+                                candidate_index,
+                            )
                     if device_key is not None:
                         FOREIGN_READING_TRACKER.note_success(
                             device_key,
