@@ -12,6 +12,7 @@ from typing import Any, cast
 import pytest
 
 from custom_components.googlefindmy import key_check
+from custom_components.googlefindmy.FMDNCrypto.mcu_utils import flip_bits
 from custom_components.googlefindmy.FMDNCrypto.sha import calculate_truncated_sha256
 from custom_components.googlefindmy.key_check import (
     FRESH_NO_REGISTRATION,
@@ -275,9 +276,55 @@ def test_a_device_is_found_with_or_without_the_account_prefix() -> None:
 def test_a_device_is_found_under_the_phone_form_of_its_ids() -> None:
     device_list = DeviceUpdate_pb2.DevicesList()
     device = device_list.deviceMetadata.add()
+    device.identifierInformation.type = DeviceUpdate_pb2.IDENTIFIER_ANDROID
     ids = device.identifierInformation.phoneInformation.canonicIds
     ids.canonicId.add().id = "device-1"
     assert find_device(device_list, CANONICAL_ID) is device
+
+
+def test_a_fast_pair_entry_is_found_under_its_fast_pair_block() -> None:
+    """The ids the device list decoder reads (``canonic_id_entries``).
+
+    A Fast Pair entry carries its id in the Fast Pair block (field 5); read
+    from field 3 alone, the check reported it as not listed.
+    """
+    block = DeviceUpdate_pb2.FastPairInformation()
+    block.canonicIds.canonicId.add().id = "device-1"
+    device_list = DeviceUpdate_pb2.DevicesList()
+    device = device_list.deviceMetadata.add()
+    device.identifierInformation.type = DeviceUpdate_pb2.IDENTIFIER_FASTPAIR
+    device.identifierInformation.fastPairInformation = block.SerializeToString()
+    assert find_device(device_list, CANONICAL_ID) is device
+
+
+def test_an_entry_whose_ids_do_not_read_is_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    device_list = _device_list(None)
+    real = key_check.canonic_id_entries
+
+    def _entries(device: Any) -> Any:
+        if device is device_list.deviceMetadata[0]:
+            raise ValueError("unreadable")
+        return real(device)
+
+    monkeypatch.setattr(key_check, "canonic_id_entries", _entries)
+    assert find_device(device_list, CANONICAL_ID) is device_list.deviceMetadata[1]
+
+
+def test_an_empty_spelling_does_not_hide_the_next_one() -> None:
+    """The coordinator reads ``a or b``; the check must read the same value."""
+    source = key_check.read_row(
+        SOURCE_LIVE,
+        {
+            "identity_key": "",
+            "identityKey": EIK_NOW.hex(),
+            "encrypted_identity_key": b"",
+            "encryptedIdentityKey": BLOB_NOW,
+        },
+    )
+    assert source.identity_keys == (EIK_NOW,)
+    assert source.encrypted_identity_key == BLOB_NOW
 
 
 def test_derived_keys_that_belong_to_the_decrypted_key_match() -> None:
@@ -329,6 +376,7 @@ def test_a_registration_without_rotation_information_says_so() -> None:
         "encrypted_entries": None,
         "chain_limit": None,
         "chain_followed": None,
+        "chain_error": None,
         "rotated_keys": [],
     }
     assert report["is_shared"] is False
@@ -362,6 +410,7 @@ def test_rotated_keys_are_reported_by_length_and_date_only() -> None:
         "encrypted_entries": 2,
         "chain_limit": 32,
         "chain_followed": True,
+        "chain_error": None,
         "rotated_keys": [
             {
                 "encrypted_key_length": 60,
@@ -401,6 +450,7 @@ def test_rotation_information_that_does_not_parse_is_not_guessed_at() -> None:
         "encrypted_entries": None,
         "chain_limit": None,
         "chain_followed": None,
+        "chain_error": None,
         "rotated_keys": [],
     }
 
@@ -658,8 +708,11 @@ async def test_a_failing_rotation_chain_reports_its_keys_as_not_decrypted(
     assert report["fresh_error"] is None
     assert report["sources"][SOURCE_FRESH]["decrypts_to"] == [fingerprint(EIK_NOW)]
     assert report["registration"]["derived_keys"]["ring_key"]["matches"] is True
-    (rotated,) = report["registration"]["key_rotation"]["rotated_keys"]
-    assert rotated["decrypted"] is False
+    rotation = report["registration"]["key_rotation"]
+    # Not tried, so not "did not decrypt"; the class says why.
+    assert rotation["chain_error"] == "RuntimeError"
+    (rotated,) = rotation["rotated_keys"]
+    assert rotated["decrypted"] is None
     assert rotated["fingerprint"] is None
     assert rotated["derived_keys"] is None
     assert BLOB_OLD.hex() not in json.dumps(report)
@@ -1159,3 +1212,146 @@ async def test_the_fetch_reads_and_writes_the_token_cache_keys_the_poll_does() -
     poll, check = seen
     assert check == poll
     assert not any(key.startswith("entry-1:entry-1:") for key in check[0] + check[1])
+
+
+# ---------------------------------------------------------------------------
+# Choices the real paths make, pinned one by one
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("needed", "error"),
+    [
+        (4, "OwnerKeyVersionGapError"),
+        (3, "IdentityKeyNotDecryptedError"),
+        (None, "IdentityKeyNotDecryptedError"),
+    ],
+)
+async def test_a_key_that_needs_a_newer_owner_key_is_named_a_version_gap(
+    needed: int | None, error: str
+) -> None:
+    decryptor = key_check.ReadOnlyKeyDecryptor(_wrapping_cache(shared=False))
+    hopeless = _seal(EIK_NOW, b"\x42" * 32)
+    with pytest.raises(key_check.IdentityKeyNotDecryptedError) as raised:
+        await decryptor.decrypt(hopeless, needed)
+    assert type(raised.value).__name__ == error
+
+
+@pytest.mark.asyncio
+async def test_an_owner_key_without_a_stored_version_names_no_gap() -> None:
+    from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices import (
+        get_owner_key,
+    )
+
+    cache = _RecordingCache(
+        {"username": ACCOUNT, get_owner_key._user_cache_key(ACCOUNT): OWNER_KEY.hex()}
+    )
+    decryptor = key_check.ReadOnlyKeyDecryptor(cache)
+    with pytest.raises(key_check.IdentityKeyNotDecryptedError) as raised:
+        await decryptor.decrypt(_seal(EIK_NOW, b"\x42" * 32), 9)
+    assert type(raised.value) is key_check.IdentityKeyNotDecryptedError
+
+
+def test_the_owner_key_is_tried_before_the_shared_key_and_flips_follow() -> None:
+    """A 48-byte blob opens under any key: the order decides what comes first.
+
+    The location path tries the owner key, then the shared key, each as
+    stored and then inverted; the resolver tries the inverted blob first for
+    an MCU tracker.
+    """
+    from custom_components.googlefindmy.KeyBackup.cloud_key_decryptor import (
+        decrypt_eik,
+    )
+
+    blob = b"\x5c" * 48
+    keys = key_check.unwrap_identity_key(
+        blob, [OWNER_KEY, SHARED_KEY], envelope_aad=None
+    )
+    assert keys == [
+        decrypt_eik(OWNER_KEY, blob),
+        decrypt_eik(OWNER_KEY, flip_bits(blob, True)),
+        decrypt_eik(SHARED_KEY, blob),
+        decrypt_eik(SHARED_KEY, flip_bits(blob, True)),
+    ]
+    flipped_first = key_check.unwrap_identity_key(
+        blob, [OWNER_KEY], envelope_aad=None, flipped_first=True
+    )
+    assert flipped_first == [
+        decrypt_eik(OWNER_KEY, flip_bits(blob, True)),
+        decrypt_eik(OWNER_KEY, blob),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_resolver_stand_in_takes_the_first_key_that_opens() -> None:
+    from custom_components.googlefindmy.KeyBackup.cloud_key_decryptor import (
+        decrypt_eik,
+    )
+
+    blob = b"\x5c" * 48
+    decryptor = key_check.ReadOnlyKeyDecryptor(_wrapping_cache())
+    mcu = SimpleNamespace(
+        identity_key=None, encrypted_identity_key=blob, fast_pair_model_id="003200"
+    )
+    (identity,) = await key_check.async_resolver_identities([mcu], decryptor)
+    assert identity.identity_key == decrypt_eik(OWNER_KEY, flip_bits(blob, True))
+
+
+@pytest.mark.asyncio
+async def test_only_identity_keys_of_the_right_length_count_for_the_resolver() -> None:
+    report = await _check(
+        _coordinator(live=[_row()]),
+        resolver=[_identity(EIK_NOW[:16]), _identity(EIK_NOW)],
+    )
+    assert report["resolver"]["identity_keys"] == [fingerprint(EIK_NOW)]
+
+
+@pytest.mark.asyncio
+async def test_one_shared_key_is_enough_for_a_match() -> None:
+    """One key in common is a match, on either side of the comparison."""
+    other = bytes(range(150, 182))
+    row = _row(key=EIK_NOW) | {"identity_key_candidates": [EIK_NOW, other]}
+    report = await _check(
+        _coordinator(live=[row]),
+        resolver=[_identity(EIK_NOW), _identity(EIK_OLD)],
+    )
+    live = report["sources"][SOURCE_LIVE]
+    # The resolver holds two keys, the source yields one of them.
+    assert live["resolver_key_found"] is True
+    # The record carries two plaintext keys, its encrypted key opens to one.
+    assert live["plaintext_matches_encrypted"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_decryption_that_outlasts_its_step_is_reported_by_class(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    monkeypatch.setattr(key_check, "STEP_TIMEOUT_S", 0.01)
+
+    async def _slow(_blob: bytes, _version: int | None) -> list[bytes]:
+        await asyncio.sleep(0.05)
+        return [EIK_NOW]
+
+    report = await _check(_coordinator(live=[_row()]), decrypt=_slow)
+    assert report["sources"][SOURCE_LIVE]["decrypt_error"] == "TimeoutError"
+
+
+def test_the_record_is_looked_up_by_the_ids_in_the_coordinator_order() -> None:
+    """Canonical id, then its last segment, then the Home Assistant device id."""
+    full = {"identity_key": EIK_NOW}
+    short = {"identity_key": EIK_OLD}
+    registry = {"identity_key": bytes(range(150, 182))}
+    for records, expected in (
+        ({CANONICAL_ID: full, "device-1": short, REGISTRY_ID: registry}, EIK_NOW),
+        ({"device-1": short, REGISTRY_ID: registry}, EIK_OLD),
+        ({REGISTRY_ID: registry}, registry["identity_key"]),
+    ):
+        (cache, _live, _last) = key_check.coordinator_sources(
+            _coordinator(cache=records),
+            canonical_id=CANONICAL_ID,
+            registry_id=REGISTRY_ID,
+        )
+        assert cache.identity_keys == (expected,)

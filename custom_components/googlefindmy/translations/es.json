@@ -530,7 +530,7 @@
     },
     "check_device_keys": {
       "name": "Check Device Keys",
-      "description": "Compares the key material held for one tracker: what the integration has in memory, what the last device list carried and, on request, what Google lists right now. For a tracker that is heard over Bluetooth but never matched it shows whether the identity key used for the matching is the one Google stores, and whether Google lists newer, rotated keys for it. Encrypted keys are decrypted with the account keys already stored for this entry; none is fetched or renewed. The response holds truth values, counts, dates and four-character fingerprints, never a key. It reads only: nothing is sent to the tracker and no device data or key is stored; administrators only.",
+      "description": "Compares the key material held for one tracker: what the integration has in memory, what the last device list carried and, on request, what Google lists right now. For a tracker that is heard over Bluetooth but never matched it shows whether the identity key used for the matching is the one Google stores, and whether Google lists newer, rotated keys for it. Encrypted keys are decrypted with the account keys already stored for this entry; none is fetched or renewed. The response holds truth values, counts, dates and four-character fingerprints, never a key. It reads only: nothing is sent to the tracker and no device data or key is stored. Administrators only.",
       "fields": {
         "device_id": {
           "name": "Device",

@@ -74,6 +74,7 @@ from .NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
 )
 from .NovaApi.ListDevices.nbe_list_devices import async_request_device_list
 from .ProtoDecoders import Common_pb2, DeviceUpdate_pb2
+from .ProtoDecoders.decoder import canonic_id_entries
 
 SOURCE_CACHE: Final = "cache"
 SOURCE_LIVE: Final = "live"
@@ -180,10 +181,14 @@ def _unique(keys: Iterable[bytes]) -> tuple[bytes, ...]:
 
 
 def _first(row: Mapping[str, Any], *names: str) -> object:
-    """Return the first value of ``row`` under ``names`` that is set."""
+    """Return the first value of ``row`` under ``names`` that is set.
+
+    An empty value counts as unset, as in the coordinator's lookups
+    (``a or b``), so both read the same spelling.
+    """
     for name in names:
         value = row.get(name)
-        if value is not None:
+        if value:
             return value
     return None
 
@@ -347,6 +352,7 @@ def _key_rotation_report(
     resolver_keys: Sequence[bytes] | None = None,
     *,
     chain_started: bool = True,
+    chain_error: str | None = None,
 ) -> dict[str, Any]:
     """Describe ``keyRotationInformation`` by counts, lengths and dates.
 
@@ -360,8 +366,10 @@ def _key_rotation_report(
     registration's stored derived keys with those of the rotated key alone,
     which tells which of the keys Google holds the tracker was last set up
     with. ``decrypted`` is ``None`` where the chain was not tried: it is not
-    followed (over the limit) or had no key to start from
-    (``chain_started`` false: the encrypted identity key did not decrypt).
+    followed (over the limit), had no key to start from (``chain_started``
+    false: the encrypted identity key did not decrypt) or raised
+    (``chain_error``, its class name), and for an entry without an
+    encrypted key.
     ``resolver_key_found`` says whether the resolver holds that rotated
     key; ``None`` when the entry did not decrypt or the resolver holds no key
     at all (none loaded, its step failed, or nothing to compare), as for the
@@ -376,6 +384,7 @@ def _key_rotation_report(
         "encrypted_entries": None,
         "chain_limit": None,
         "chain_followed": None,
+        "chain_error": chain_error,
         "rotated_keys": [],
     }
     if blob is None:
@@ -393,7 +402,7 @@ def _key_rotation_report(
     report["encrypted_entries"] = len(_rotated_key_entries(registration))
     report["chain_limit"] = _MAX_ROTATED_EIKS
     report["chain_followed"] = chain_followed(registration)
-    tried = chain_started and report["chain_followed"]
+    tried = chain_started and chain_error is None and report["chain_followed"]
     positions = {
         encrypted: position
         for position, encrypted in enumerate(rotated_keys or {}, start=1)
@@ -413,7 +422,9 @@ def _key_rotation_report(
         }
         if rotated_keys is not None:
             key = rotated_keys.get(bytes(entry.encryptedEIK))
-            item["decrypted"] = key is not None if tried else None
+            item["decrypted"] = (
+                key is not None if tried and entry.encryptedEIK else None
+            )
             item["chain_position"] = positions.get(bytes(entry.encryptedEIK))
             item["fingerprint"] = fingerprint(key) if key is not None else None
             item["derived_keys"] = (
@@ -462,11 +473,12 @@ def registration_report(
     keys: Sequence[bytes],
     rotated_keys: Mapping[bytes, bytes | None] | None = None,
     resolver_keys: Sequence[bytes] | None = None,
+    chain_error: str | None = None,
 ) -> dict[str, Any]:
     """Describe a fresh registration beyond what every source holds.
 
     ``keys`` are the identity keys its encrypted identity key decrypted to;
-    ``rotated_keys`` and ``resolver_keys`` are described in
+    ``rotated_keys``, ``resolver_keys`` and ``chain_error`` are described in
     :func:`_key_rotation_report`. With ``rotated_keys`` the report adds
     ``identity_order`` (:func:`_identity_order_report`).
     """
@@ -480,7 +492,11 @@ def registration_report(
         ),
         "derived_keys": _derived_keys_report(registration, keys),
         "key_rotation": _key_rotation_report(
-            registration, rotated_keys, resolver_keys, chain_started=bool(keys)
+            registration,
+            rotated_keys,
+            resolver_keys,
+            chain_started=bool(keys),
+            chain_error=chain_error,
         ),
     }
     if rotated_keys is not None:
@@ -498,11 +514,14 @@ def find_device(device_list: Any, canonical_id: str) -> Any | None:
     """
     wanted = canonical_id.rsplit(":", 1)[-1]
     for device in device_list.deviceMetadata:
-        info = device.identifierInformation
-        for holder in (info.phoneInformation, info):
-            for entry in holder.canonicIds.canonicId:
-                if entry.id and entry.id.rsplit(":", 1)[-1] == wanted:
-                    return device
+        # The ids the device list decoder reads, by identifier type (the Fast
+        # Pair block for a Fast Pair entry, the phone record for a phone).
+        try:
+            entries = list(canonic_id_entries(device))
+        except Exception:  # noqa: BLE001 - an entry that does not read is not it
+            continue
+        if any(entry.id and entry.id.rsplit(":", 1)[-1] == wanted for entry in entries):
+            return device
     return None
 
 
@@ -757,6 +776,7 @@ async def async_check_device_keys(  # noqa: PLR0913 - the collaborators of one c
         # fresh encrypted identity key decrypted to (docs/FMDN.md, S6.4).
         # The chain is pure computation; it runs in a worker thread.
         rotated_keys: dict[bytes, bytes | None] | None = None
+        chain_error: str | None = None
         if registration is not None and not chain_followed(registration):
             # Not followed by the location path either (S6.4).
             rotated_keys = {}
@@ -767,12 +787,17 @@ async def async_check_device_keys(  # noqa: PLR0913 - the collaborators of one c
                         rotated_identity_keys, registration, sources[-1].decrypted
                     )
                 )
-            except Exception:  # noqa: BLE001 - reported as not decrypted
+            except Exception as err:  # noqa: BLE001 - the class is the finding
                 rotated_keys = {}
+                chain_error = type(err).__name__
         # ``sources[-1]`` is the fresh source, appended last above.
         report["registration"] = (
             registration_report(
-                registration, sources[-1].decrypted, rotated_keys, resolver_keys
+                registration,
+                sources[-1].decrypted,
+                rotated_keys,
+                resolver_keys,
+                chain_error,
             )
             if registration is not None
             else None
@@ -789,6 +814,14 @@ class OwnerKeyNotCachedError(LookupError):
 
 class IdentityKeyNotDecryptedError(ValueError):
     """No wrapping key opened the encrypted identity key in any form tried."""
+
+
+class OwnerKeyVersionGapError(IdentityKeyNotDecryptedError):
+    """Nothing opened, and the record needs a newer owner key than is cached.
+
+    The regular path resolves such a gap through the vault or a refresh of
+    the owner key; the check does neither.
+    """
 
 
 def _key_from_text(value: object) -> bytes | None:
@@ -862,6 +895,7 @@ class _WrappingKeys:
 
     owner: bytes | None = field(repr=False)
     shared: bytes | None = field(repr=False)
+    owner_version: int | None = None
 
 
 class ReadOnlyKeyDecryptor:
@@ -872,14 +906,14 @@ class ReadOnlyKeyDecryptor:
     a missing key, no write, no request for EID information, no refresh
     claim, no owner key version register, no log record. Each distinct
     encrypted key is decrypted once per check, in a worker thread. A key that
-    opens under neither wrapping key raises :class:`OwnerKeyNotCachedError`
-    or :class:`IdentityKeyNotDecryptedError`, whose class name the report
-    keeps.
+    opens under neither wrapping key raises :class:`OwnerKeyNotCachedError`,
+    :class:`OwnerKeyVersionGapError` or :class:`IdentityKeyNotDecryptedError`,
+    whose class name the report keeps.
 
     The owner key version a record carries is not used to look up another
     owner key: a tracker that needs a newer one than the cache holds does not
-    decrypt here, and ``owner_key_version`` in the report shows which it
-    needs.
+    decrypt here, and the error says so (:class:`OwnerKeyVersionGapError`,
+    when the cached owner key carries its version).
     """
 
     def __init__(self, cache: Any) -> None:
@@ -888,7 +922,10 @@ class ReadOnlyKeyDecryptor:
         self._wrapping_keys: _WrappingKeys | None = None
         self._results: dict[tuple[bytes, str | None, bool], tuple[bytes, ...]] = {}
 
-    async def _read(self, names: Sequence[str], user: str | None) -> bytes | None:
+    async def _read(
+        self, names: Sequence[str], user: str | None
+    ) -> tuple[bytes | None, int | None]:
+        """Return the first usable key under ``names`` and its stored version."""
         for template in names:
             if "{user}" in template and user is None:
                 continue
@@ -897,8 +934,9 @@ class ReadOnlyKeyDecryptor:
             except Exception:  # noqa: BLE001 - an unreadable entry holds no key
                 continue
             if (key := _key_from_text(value)) is not None:
-                return key
-        return None
+                version = value.get("version") if isinstance(value, Mapping) else None
+                return key, _plain_int(version)
+        return None, None
 
     async def _keys(self) -> _WrappingKeys:
         if self._wrapping_keys is None:
@@ -909,9 +947,10 @@ class ReadOnlyKeyDecryptor:
                 cached_user = None
             if isinstance(cached_user, str) and cached_user:
                 user = cached_user
+            owner, owner_version = await self._read(_OWNER_KEY_ENTRIES, user)
+            shared, _version = await self._read(_SHARED_KEY_ENTRIES, user)
             self._wrapping_keys = _WrappingKeys(
-                owner=await self._read(_OWNER_KEY_ENTRIES, user),
-                shared=await self._read(_SHARED_KEY_ENTRIES, user),
+                owner=owner, shared=shared, owner_version=owner_version
             )
         return self._wrapping_keys
 
@@ -925,10 +964,10 @@ class ReadOnlyKeyDecryptor:
     ) -> list[bytes]:
         """Return the identity keys ``blob`` decrypts to; see the class.
 
-        ``owner_key_version`` is accepted for the :data:`DecryptIdentityKey`
-        signature and not used.
+        ``owner_key_version`` is the version the record says it needs; it
+        does not choose a key, it only tells a version gap
+        (:class:`OwnerKeyVersionGapError`) from a key nothing opens.
         """
-        del owner_key_version  # see the docstring
         wrapping = await self._keys()
         memo_key = (bytes(blob), envelope_aad, flipped_first)
         if memo_key not in self._results:
@@ -953,6 +992,13 @@ class ReadOnlyKeyDecryptor:
             return list(keys)
         if wrapping.owner is None:
             raise OwnerKeyNotCachedError
+        needed = _plain_int(owner_key_version)
+        if (
+            needed is not None
+            and wrapping.owner_version is not None
+            and needed > wrapping.owner_version
+        ):
+            raise OwnerKeyVersionGapError
         raise IdentityKeyNotDecryptedError
 
 

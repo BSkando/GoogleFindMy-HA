@@ -1352,3 +1352,71 @@ async def test_the_fresh_fetch_is_not_cut_short_by_the_step_limit(
     )
     assert report["fresh_error"] is None
     assert report["registration"] is not None
+
+
+def test_the_chain_is_followed_up_to_the_limit_and_not_beyond() -> None:
+    from custom_components.googlefindmy import key_check  # noqa: PLC0415
+
+    limit = decrypt_locations._MAX_ROTATED_EIKS
+    at_limit = _registration(
+        *[(_wrap(bytes([n]) * 32, PAIRED_KEY), DAY_ONE) for n in range(limit)],
+        derived_from=PAIRED_KEY,
+    )
+    over = _registration(
+        *[(_wrap(bytes([n]) * 32, PAIRED_KEY), DAY_ONE) for n in range(limit + 1)],
+        derived_from=PAIRED_KEY,
+    )
+    assert key_check.chain_followed(at_limit) is True
+    assert key_check.chain_followed(over) is False
+    assert decrypt_locations.rotated_identity_keys(at_limit, [PAIRED_KEY])
+    assert decrypt_locations.rotated_identity_keys(over, [PAIRED_KEY]) == {}
+
+
+def test_an_entry_without_an_encrypted_key_is_not_reported_as_failed() -> None:
+    rotation = DeviceUpdate_pb2.DeviceRegistration.KeyRotationInformation()
+    rotation.rotatedEIKs.add().creationDate.seconds = DAY_ONE
+    entry = rotation.rotatedEIKs.add()
+    entry.encryptedEIK = _wrap(ROTATED_KEY, PAIRED_KEY)
+    registration = _registration(derived_from=ROTATED_KEY)
+    registration.keyRotationInformation = rotation.SerializeToString()
+
+    report = _chain_report(registration, [PAIRED_KEY], [PAIRED_KEY])
+    empty, real = report["key_rotation"]["rotated_keys"]
+    assert empty["decrypted"] is None
+    assert real["decrypted"] is True
+    assert report["key_rotation"]["encrypted_entries"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entries", "derived_from"),
+    [
+        ("one", None),
+        ("one", "rotated"),
+        ("one", "paired"),
+        ("two", "rotated"),
+        ("two", "second"),
+    ],
+)
+async def test_the_leading_key_is_the_identity_key_the_location_path_names(
+    monkeypatch: pytest.MonkeyPatch, entries: str, derived_from: str | None
+) -> None:
+    """Differential: the check against the location path, same registration."""
+    keys = {"rotated": ROTATED_KEY, "paired": PAIRED_KEY, "second": SECOND_ROTATED_KEY}
+    chain = [(_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE)]
+    if entries == "two":
+        chain.append((_wrap(SECOND_ROTATED_KEY, ROTATED_KEY), DAY_THREE))
+    rotation = _rotation(*chain)
+    _patch_paired_key(monkeypatch)
+    update = _update_with_own_report(
+        None,
+        rotation=rotation,
+        derived_from=None if derived_from is None else keys[derived_from],
+    )
+    (location,) = await _decrypt(update)
+
+    registration = update.deviceMetadata.information.deviceRegistration
+    report = _chain_report(registration, [PAIRED_KEY], [PAIRED_KEY])
+    assert report["identity_order"]["leading_key"] == fingerprint(
+        location["identity_key"]
+    )

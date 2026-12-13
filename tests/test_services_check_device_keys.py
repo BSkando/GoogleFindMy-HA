@@ -251,6 +251,20 @@ async def test_the_decryption_uses_the_entry_cache_and_the_google_id(
 
 
 @pytest.mark.asyncio
+async def test_the_envelope_is_bound_to_the_google_id_without_its_account_prefix(
+    harness: _Harness,
+) -> None:
+    """The id in a location response lacks the account prefix a caller may hold."""
+    harness.ctx["resolve_canonical"] = lambda _hass, device_id: (
+        f"account:{device_id}",
+        f"account:{device_id}",
+    )
+    await harness.register()
+    await harness.handler(harness.call())
+    assert {call["envelope_aad"] for call in harness.decrypt_calls[1:]} == {DEVICE_ID}
+
+
+@pytest.mark.asyncio
 async def test_the_device_list_is_fetched_only_on_request(harness: _Harness) -> None:
     await harness.register()
     report = await harness.handler(harness.call(refresh=True))
