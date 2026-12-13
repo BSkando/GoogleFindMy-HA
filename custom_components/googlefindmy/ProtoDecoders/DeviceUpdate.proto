@@ -309,7 +309,7 @@ message DeviceRegistration {
   int32 rotationExponent = 24; // Spot@55f87f62
   bytes ringKey = 25; // Spot@55f87f62, key material
   bytes recoveryKey = 26; // Spot@55f87f62, key material
-  bytes keyRotationInformation = 29; // Spot@55f87f62 form: DeviceRegistration.KeyRotationInformation; Name and meaning taken from Spot; not confirmed by an observation.
+  bytes keyRotationInformation = 29; // Spot@55f87f62 form: DeviceRegistration.KeyRotationInformation; Name and meaning taken from Spot. Observed 2026-12-12 (n=2 trackers): one rotated identity key, which decrypted under SHA-256 of the previous identity key and opened the trackers' own reports; about a week after its creationDate the list was empty again and the key was the regular encryptedIdentityKey (docs/FMDN.md S6.4).
   DeviceEncryptionScheme deviceEncryptionScheme = 30; // Spot@55f87f62
   bytes unwantedTrackingKey = 31; // Spot@55f87f62, key material
   bytes lostModeInformation = 32; // Spot@55f87f62 form: DeviceRegistration.LostModeInformation
@@ -320,12 +320,12 @@ message DeviceRegistration {
   bytes registrationField38 = 38; // Meaning unknown, observed 2026-11-10: text, 7 or 11 characters
   bytes registrationField40 = 40; // Meaning unknown, observed 2026-11-10; form: Time
 
-  // Spot@55f87f62, reverse-engineered, not confirmed by Google. Name and meaning taken from Spot; not confirmed by an observation.
+  // Spot@55f87f62, reverse-engineered, not confirmed by Google. Name and meaning taken from Spot; rotatedEIKs observed (see keyRotationInformation), keyRotationNeeded not confirmed by an observation.
   message KeyRotationInformation {
     repeated RotatedEIK rotatedEIKs = 2;
     bool keyRotationNeeded = 3;
 
-    // Spot@55f87f62, reverse-engineered, not confirmed by Google. Name and meaning taken from Spot; not confirmed by an observation.
+    // Spot@55f87f62, reverse-engineered, not confirmed by Google. Name and meaning taken from Spot; encryptedEIK observed (60 bytes, AES-GCM under SHA-256 of the previous identity key, docs/FMDN.md S6.4), the meaning of the two dates not confirmed by an observation.
     message RotatedEIK {
       bytes encryptedEIK = 1;
       Time creationDate = 8;

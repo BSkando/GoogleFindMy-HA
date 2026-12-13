@@ -839,6 +839,8 @@ Side effects:
 - Google gives the phone a new ID (three of three times on one phone, 2026-11-12), so the integration creates a new device; its entity ID may end in `_2`. Update automations, dashboards and scripts that use the old entity. The old device is removed after two consecutive complete device lists no longer show it.
 - The new device's history starts with its first new position. In the reported case no positions from the time without updates appeared afterwards (#243).
 
+For a tracker, the cause can be a rotated identity key. Google can rotate a tracker's identity key and list the new key, encrypted under the old one, in the device list (`keyRotationInformation`). In the observed case (two trackers, December 2026) this happened without a reset or a new pairing, on the day the own reports stopped decrypting; about a week later the device list carried the new key as the tracker's regular key. The integration follows such a rotation on its own: it uses the newest rotated key first, unless the keys Google stores beside it belong to another key, and keeps the key from pairing as a fallback, for location reports and for the Bluetooth matching. Nothing needs to be done, and nothing is written to Google (`docs/FMDN.md`, S6.4).
+
 ### FCM Connection Problems
 - The integration waits up to 30 seconds for a device response pushed over FCM
 - Check firewall settings for Firebase Cloud Messaging
