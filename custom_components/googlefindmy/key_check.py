@@ -345,6 +345,8 @@ def _key_rotation_report(
     registration: Any,
     rotated_keys: Mapping[bytes, bytes | None] | None = None,
     resolver_keys: Sequence[bytes] | None = None,
+    *,
+    chain_started: bool = True,
 ) -> dict[str, Any]:
     """Describe ``keyRotationInformation`` by counts, lengths and dates.
 
@@ -357,7 +359,10 @@ def _key_rotation_report(
     ``derived_keys`` or ``resolver_key_found``. ``derived_keys`` compares the
     registration's stored derived keys with those of the rotated key alone,
     which tells which of the keys Google holds the tracker was last set up
-    with. ``resolver_key_found`` says whether the resolver holds that rotated
+    with. ``decrypted`` is ``None`` where the chain was not tried: it is not
+    followed (over the limit) or had no key to start from
+    (``chain_started`` false: the encrypted identity key did not decrypt).
+    ``resolver_key_found`` says whether the resolver holds that rotated
     key; ``None`` when the entry did not decrypt or the resolver holds no key
     at all (none loaded, its step failed, or nothing to compare), as for the
     sources: ``None`` is not ``False``.
@@ -383,11 +388,12 @@ def _key_rotation_report(
         return report
     report["parsed"] = True
     report["rotation_needed"] = bool(message.keyRotationNeeded)
-    # A chain over the limit is not followed, so its entries do not decrypt:
-    # that must not read as a wrong chain or a damaged entry.
+    # A chain that was not tried (over the limit, or nothing to start from)
+    # must not read as a wrong chain or a damaged entry.
     report["encrypted_entries"] = len(_rotated_key_entries(registration))
     report["chain_limit"] = _MAX_ROTATED_EIKS
     report["chain_followed"] = chain_followed(registration)
+    tried = chain_started and report["chain_followed"]
     positions = {
         encrypted: position
         for position, encrypted in enumerate(rotated_keys or {}, start=1)
@@ -407,7 +413,7 @@ def _key_rotation_report(
         }
         if rotated_keys is not None:
             key = rotated_keys.get(bytes(entry.encryptedEIK))
-            item["decrypted"] = key is not None
+            item["decrypted"] = key is not None if tried else None
             item["chain_position"] = positions.get(bytes(entry.encryptedEIK))
             item["fingerprint"] = fingerprint(key) if key is not None else None
             item["derived_keys"] = (
@@ -442,8 +448,9 @@ def _identity_order_report(
     leading = ordered[0] if ordered else None
     return {
         "leading_key": fingerprint(leading) if leading is not None else None,
-        "rotated_key_leads": leading is not None and leading not in keys,
-        "newest_rotated_key_leads": newest_leads,
+        # Without any key there is nothing that leads: null, not false.
+        "rotated_key_leads": leading not in keys if leading is not None else None,
+        "newest_rotated_key_leads": newest_leads if leading is not None else None,
         "resolver_key_found": (
             leading in resolver_keys if leading is not None and resolver_keys else None
         ),
@@ -472,7 +479,9 @@ def registration_report(
             _time_seconds(registration.firstSecretsCreationDate)
         ),
         "derived_keys": _derived_keys_report(registration, keys),
-        "key_rotation": _key_rotation_report(registration, rotated_keys, resolver_keys),
+        "key_rotation": _key_rotation_report(
+            registration, rotated_keys, resolver_keys, chain_started=bool(keys)
+        ),
     }
     if rotated_keys is not None:
         report["identity_order"] = _identity_order_report(

@@ -911,8 +911,10 @@ _DEVICE_HANDLERS = (
     "async_read_beacon_state_service",
     "async_check_device_keys_service",
 )
-# Device handlers with no coordinator call: the registry state only has to hold from
-# the permission check to the resolver, so the span ends there.
+# Device handlers whose registry span ends at the resolver: the diagnostic makes no
+# coordinator call, and the key check only reads (a device removed while it runs
+# yields a report on what was held, never a command), so the registry state only has
+# to hold from the permission check to the resolver.
 _RESOLVER_ONLY_HANDLERS = (
     "async_read_beacon_state_service",
     "async_check_device_keys_service",

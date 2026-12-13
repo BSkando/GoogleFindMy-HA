@@ -1241,12 +1241,15 @@ def test_without_any_key_no_key_leads() -> None:
     registration = _registration(
         (_wrap(ROTATED_KEY, PAIRED_KEY), DAY_ONE), derived_from=ROTATED_KEY
     )
-    assert _chain_report(registration, [], [])["identity_order"] == {
+    report = _chain_report(registration, [], [])
+    assert report["identity_order"] == {
         "leading_key": None,
-        "rotated_key_leads": False,
-        "newest_rotated_key_leads": False,
+        "rotated_key_leads": None,
+        "newest_rotated_key_leads": None,
         "resolver_key_found": None,
     }
+    # The chain had no key to start from: not tried, so not "did not decrypt".
+    assert report["key_rotation"]["rotated_keys"][0]["decrypted"] is None
 
 
 @pytest.mark.asyncio
@@ -1261,8 +1264,13 @@ async def test_a_chain_over_the_limit_is_reported_as_not_followed(
     ]
     registration = _registration(*entries, derived_from=PAIRED_KEY)
 
-    def _not_followed(*_args: Any) -> dict[bytes, bytes]:
-        raise AssertionError("a chain over the limit is not followed")
+    followed: list[Any] = []
+
+    def _not_followed(*args: Any) -> dict[bytes, bytes]:
+        # Recorded, not raised: the check turns an exception here into an
+        # empty chain, which would hide that the chain was followed.
+        followed.append(args)
+        return {}
 
     monkeypatch.setattr(key_check, "rotated_identity_keys", _not_followed)
 
@@ -1290,10 +1298,11 @@ async def test_a_chain_over_the_limit_is_reported_as_not_followed(
     assert rotation["chain_followed"] is False
     assert rotation["encrypted_entries"] == decrypt_locations._MAX_ROTATED_EIKS + 1
     assert rotation["chain_limit"] == decrypt_locations._MAX_ROTATED_EIKS
-    assert all(entry["decrypted"] is False for entry in rotation["rotated_keys"])
+    assert all(entry["decrypted"] is None for entry in rotation["rotated_keys"])
     assert report["registration"]["identity_order"]["leading_key"] == fingerprint(
         PAIRED_KEY
     )
+    assert followed == []
     assert caplog.records == []
 
 
