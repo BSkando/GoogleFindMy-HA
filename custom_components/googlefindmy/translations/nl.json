@@ -531,36 +531,36 @@
       }
     },
     "recover_beacon_clock": {
-      "name": "Recover Beacon Clock",
-      "description": "Finds the clock of a tracker that is heard over Bluetooth but never matched, because its clock fell behind (a battery change) or runs ahead of its pairing date. Compares the advertisements that matched no device with this tracker's keys and remembers the clock on a match, so that local Bluetooth attribution works again. It sends nothing to the tracker, runs only when called and loads the CPU for up to 15 minutes unless you set another time budget; administrators only.",
+      "name": "Klok van tracker herstellen",
+      "description": "Zoekt de klok van een tracker die via Bluetooth wordt gehoord maar nooit wordt gekoppeld aan een apparaat, omdat zijn klok achterloopt (batterijwissel) of voorloopt op zijn koppelingsdatum. Vergelijkt de advertenties die bij geen enkel apparaat pasten met de sleutels van deze tracker en onthoudt bij een treffer de klok, zodat de lokale Bluetooth-toewijzing weer werkt. Stuurt niets naar de tracker, draait alleen wanneer aangeroepen en belast de CPU tot 15 minuten als je geen ander tijdbudget instelt; er draait telkens maar één zoekopdracht en het opnieuw laden van de integratie beëindigt die; alleen voor beheerders.",
       "fields": {
         "device_id": {
-          "name": "Device",
-          "description": "Select a Google Find My device (or pass a canonical ID via Developer Tools)."
+          "name": "Apparaat",
+          "description": "Selecteer een Google Find My-apparaat (of geef een canoniek ID door via Ontwikkelaarstools)."
         },
         "listen_seconds": {
-          "name": "Listen first (optional)",
-          "description": "Seconds to wait before the search, 0 to 600, so that advertisements heard meanwhile count as targets. Use it shortly after a start, when little has been heard yet."
+          "name": "Eerst luisteren (optioneel)",
+          "description": "Seconden wachten voor het zoeken, 0 tot 600, zodat advertenties die intussen zijn gehoord als doelen meetellen. Handig kort na een start, wanneer nog weinig is gehoord."
         },
         "ahead_days": {
-          "name": "Search ahead (optional)",
-          "description": "How many days past the expected clock the search reaches, 0 to 49711. The search always reaches back to zero. Around a counter hint and around each clock stored for another tracker it reaches this many days to either side. The default of 1095 days (three years) covers a tracker that kept its clock when it was paired anew; 49711 covers every possible clock and takes the longest."
+          "name": "Vooruit zoeken (optioneel)",
+          "description": "Hoeveel dagen voorbij de verwachte klok het zoeken reikt, 0 tot 49711. Achteruit reikt het zoeken altijd tot nul. Rond een tellerhint en rond elke klok die voor een andere tracker is opgeslagen reikt het zoveel dagen naar beide kanten. De standaardwaarde van 1095 dagen (drie jaar) dekt een tracker die zijn klok behield toen hij opnieuw werd gekoppeld; 49711 dekt elke mogelijke klok en duurt het langst."
         },
         "counter_hint": {
-          "name": "Counter hint (optional)",
-          "description": "A counter the search starts at as well, 0 to 4294967295: the `counter` of an earlier match, for example of another tracker of the same model. Without a hint the search already starts at the expected clock and at the clocks stored for other trackers; a hint adds one more place and is tried first. Leave empty to search without one."
+          "name": "Tellerhint (optioneel)",
+          "description": "Een teller waar het zoeken ook begint, 0 tot 4294967295: de `counter` van een eerdere treffer, bijvoorbeeld van een andere tracker van hetzelfde model. Zonder hint begint het zoeken al bij de verwachte klok en bij de klokken die voor andere trackers zijn opgeslagen; een hint voegt een extra plek toe en wordt als eerste geprobeerd. Laat leeg om zonder hint te zoeken."
         },
         "time_budget_seconds": {
-          "name": "Time budget (optional)",
-          "description": "Seconds the search may run, 10 to 86400. It tries the clocks nearest to each place it starts at first, so a search that runs out of time has covered the likely part."
+          "name": "Tijdbudget (optioneel)",
+          "description": "Seconden dat het zoeken mag duren, 10 tot 86400. Het probeert eerst de klokken die het dichtst bij elke startplek liggen, dus een zoekopdracht die zonder tijd komt te zitten heeft het waarschijnlijke deel al gedekt."
         },
         "min_rssi": {
-          "name": "Minimum signal strength (optional)",
-          "description": "Only advertisements heard at this signal strength or stronger are searched for, -127 to 0 dBm. Hold the tracker next to a Bluetooth scanner and set about -50 to leave other trackers out. Leave empty to search for everything that was heard."
+          "name": "Minimale signaalsterkte (optioneel)",
+          "description": "Alleen advertenties die met deze signaalsterkte of sterker zijn gehoord, worden doorzocht, -127 tot 0 dBm. Houd de tracker vlak bij een Bluetooth-scanner en stel ongeveer -50 in om andere trackers buiten te sluiten. Laat leeg om alles te doorzoeken wat is gehoord."
         },
         "include_matched": {
-          "name": "Include matched advertisements (optional)",
-          "description": "Also search among the advertisements that were matched to a device. A check of the search itself: for a tracker that is matched normally the result is a match with an offset near zero, and nothing is stored."
+          "name": "Gekoppelde advertenties meenemen (optioneel)",
+          "description": "Zoekt ook tussen de advertenties die aan een apparaat zijn gekoppeld. Een controle van het zoeken zelf: voor een tracker die normaal wordt gekoppeld is het resultaat een treffer met een afwijking dicht bij nul, en er wordt niets opgeslagen."
         }
       }
     },
@@ -1156,7 +1156,7 @@
       "message": "Another beacon diagnostic is running. Try again when it has finished."
     },
     "beacon_clock_recovery_busy": {
-      "message": "Another beacon clock search is running. Try again when it has finished."
+      "message": "Er loopt al een andere zoekopdracht naar de klok van een tracker. Probeer het opnieuw als die klaar is."
     },
     "poll_interval_not_whole_minutes": {
       "message": "Het locatie-pollinginterval moet een geheel aantal minuten zijn; {value} is dat niet."

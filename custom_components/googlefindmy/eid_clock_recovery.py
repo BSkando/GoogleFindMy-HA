@@ -94,9 +94,10 @@ _PRUNE_EVERY_S: Final = 60.0
 # for another reach. A clock that started at provisioning cannot run ahead of
 # the pairing date by more than its drift. A clock that kept counting across
 # a new provisioning (a hypothesis, not measured) would be ahead by the
-# tracker's age at that provisioning, so the default reaches three years: about 92 000 rotation windows, which the
-# slower rate measured below covers in little more than a minute per identity
-# key, well inside the default time budget.
+# tracker's age at that provisioning, so the default reaches three years:
+# about 92 000 rotation windows, which the slower rate measured below covers
+# in little more than a minute per identity key, well inside the default time
+# budget.
 SEARCH_AHEAD_DEFAULT_DAYS: Final = 3 * 365
 
 # The reach that covers the whole 32-bit counter, whatever the expectation.
@@ -119,10 +120,9 @@ SEARCH_COUNTER_MAX: Final = FHNA_COUNTER_MASK
 SEARCH_TIME_BUDGET_S: Final = 900.0
 SEARCH_TIME_BUDGET_MAX_S: Final = 24 * 60 * 60
 
-# The stop flag and the time budget are checked once per this many counters:
-# at the rates above a fraction of a second, so a cancelled search ends
-# promptly and the budget is overrun by no more than that.
-_CHECK_EVERY: Final = 256
+# A sighting may carry a time this far past the wall clock (sources differ a
+# little) before the buffer takes the wall clock to have been set back.
+_CLOCK_STEP_BACK_S: Final = 60.0
 
 # A search is CPU-bound Python in a worker thread, so it competes with the
 # event loop for the interpreter lock, and a waiting thread only gets the lock
@@ -203,6 +203,11 @@ class HeardEidBuffer:
     without new sightings an aged entry stays until the next read or
     :meth:`clear`. The buffer is written on the event loop only; a search
     receives a snapshot (:meth:`targets`), never the buffer itself.
+
+    A wall clock set back would leave the newest sighting noted in its
+    future, and every later sighting would count as aged against it. The
+    buffer therefore starts its age reckoning anew once the newest sighting
+    lies more than :data:`_CLOCK_STEP_BACK_S` past ``time.time()``.
     """
 
     __slots__ = ("_entries", "_max_age", "_max_entries", "_newest", "_next_prune")
@@ -244,6 +249,10 @@ class HeardEidBuffer:
             # The value comes from whoever called the resolver, which may be
             # another integration; anything but a plain number is no strength.
             rssi = None
+        if self._newest is not None and self._newest > time.time() + _CLOCK_STEP_BACK_S:
+            # The wall clock was set back: what was newest lies ahead of it.
+            self._newest = None
+            self._next_prune = None
         if self._newest is None or observed_at > self._newest:
             self._newest = observed_at
         horizon = self._newest - self._max_age
@@ -534,8 +543,8 @@ class ClockSearchResult:
         """Return this outcome as cancelled, without what a match found.
 
         For a search whose stop flag was set while it ran: the thread reads
-        the flag only every :data:`_CHECK_EVERY` counters and may still
-        return a match, which must then not be applied. How far it got stays.
+        the flag before each counter and may still return a match found on
+        the counter it was deriving, which must then not be applied. How far it got stays.
         """
         return replace(
             self,
@@ -741,8 +750,9 @@ def search_clock_counter(  # noqa: PLR0912, PLR0913, PLR0915 - one loop, keyword
     key as a forward legacy EID, the only form measured for it.
 
     Pure and synchronous: it reads no resolver state and is meant to run in
-    an executor thread. ``stop`` ends it within :data:`_CHECK_EVERY` counters
-    when the caller is cancelled.
+    an executor thread. ``stop`` ends it before the next counter when the
+    caller is cancelled, and the budget is read before every counter too, so
+    it is overrun by at most one counter's derivations.
 
     Args:
         keys: The keys to derive from (:func:`build_search_keys`).
@@ -854,18 +864,19 @@ def search_clock_counter(  # noqa: PLR0912, PLR0913, PLR0915 - one loop, keyword
 
     legacy = EidVariant.LEGACY_SECP160R1_X20_BE
     for cell, counter in _round_robin(cells):
-        if checked % _CHECK_EVERY == 0:
-            if stop is not None and stop.is_set():
-                result = RESULT_CANCELLED
-                break
-            if now() - started > time_budget:
-                result = RESULT_TIME_BUDGET_EXHAUSTED
-                break
-        if pause is not None:
-            moment = now()
-            if moment - last_pause >= _YIELD_AFTER_S:
-                pause()
-                last_pause = now()
+        # Read before every counter, not every so many: one counter costs a
+        # derivation per key series, so a fixed count would overrun the
+        # budget by seconds for a device with many series on a slow CPU.
+        if stop is not None and stop.is_set():
+            result = RESULT_CANCELLED
+            break
+        moment = now()
+        if moment - started > time_budget:
+            result = RESULT_TIME_BUDGET_EXHAUSTED
+            break
+        if pause is not None and moment - last_pause >= _YIELD_AFTER_S:
+            pause()
+            last_pause = now()
         checked += 1
         if reached_low is None or counter < reached_low:
             reached_low = counter

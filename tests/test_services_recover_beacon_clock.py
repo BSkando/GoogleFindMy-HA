@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import voluptuous as vol
@@ -16,6 +19,7 @@ from custom_components.googlefindmy.eid_clock_recovery import (
     SEARCH_AHEAD_MAX_DAYS,
     SEARCH_COUNTER_MAX,
     SEARCH_TIME_BUDGET_MAX_S,
+    SEARCH_TIME_BUDGET_S,
 )
 from custom_components.googlefindmy.eid_resolver import (
     CLOCK_RECOVERY_BUSY,
@@ -415,3 +419,48 @@ async def test_key_path_failure_leaks_nothing(
     assert "secret-detail" not in caplog.text
     assert "RuntimeError" in caplog.text
     assert harness.resolver.recover_calls == []
+
+
+# --- The texts of the action -----------------------------------------------------
+
+_COMPONENT = Path(services.__file__).parent
+
+
+def _translations(language: str) -> dict[str, Any]:
+    path = _COMPONENT / "translations" / f"{language}.json"
+    return cast("dict[str, Any]", json.loads(path.read_text(encoding="utf-8")))
+
+
+def test_the_action_text_names_the_default_budget() -> None:
+    """The description states the default load in minutes, as the code has it."""
+    text = (_COMPONENT / "services.yaml").read_text(encoding="utf-8")
+    block = text[text.index("recover_beacon_clock:") :]
+    block = block[: block.index("\n  fields:")]
+    minutes = re.search(r"for up to (\d+) minutes", " ".join(block.split()))
+    assert minutes is not None
+    assert int(minutes.group(1)) * 60 == SEARCH_TIME_BUDGET_S
+    english = _translations("en")["services"]["recover_beacon_clock"]
+    assert f"up to {int(SEARCH_TIME_BUDGET_S) // 60} minutes" in english["description"]
+
+
+@pytest.mark.parametrize(
+    "language", ["de", "es", "fr", "he", "it", "nl", "pl", "pt", "pt-BR"]
+)
+def test_the_action_is_translated(language: str) -> None:
+    """Every text of the action differs from the English one, key for key."""
+    english = _translations("en")
+    local = _translations(language)
+    action, source = (
+        local["services"]["recover_beacon_clock"],
+        english["services"]["recover_beacon_clock"],
+    )
+    assert action["name"] != source["name"]
+    assert action["description"] != source["description"]
+    assert set(action["fields"]) == set(source["fields"])
+    for field, texts in action["fields"].items():
+        assert texts["name"] != source["fields"][field]["name"], field
+        assert texts["description"] != source["fields"][field]["description"], field
+    busy = "beacon_clock_recovery_busy"
+    assert (
+        local["exceptions"][busy]["message"] != english["exceptions"][busy]["message"]
+    )

@@ -531,36 +531,36 @@
       }
     },
     "recover_beacon_clock": {
-      "name": "Recover Beacon Clock",
-      "description": "Finds the clock of a tracker that is heard over Bluetooth but never matched, because its clock fell behind (a battery change) or runs ahead of its pairing date. Compares the advertisements that matched no device with this tracker's keys and remembers the clock on a match, so that local Bluetooth attribution works again. It sends nothing to the tracker, runs only when called and loads the CPU for up to 15 minutes unless you set another time budget; administrators only.",
+      "name": "שחזור שעון המכשיר",
+      "description": "מוצא את השעון של מכשיר שנשמע דרך Bluetooth אך אף פעם לא מותאם, מכיוון שהשעון שלו נשאר מאחור (החלפת סוללה) או מקדים את תאריך הצימוד שלו. משווה את הפרסומים שלא התאימו לאף התקן אל המפתחות של המכשיר הזה, ובהתאמה זוכר את השעון כדי שההתאמה המקומית דרך Bluetooth תעבוד שוב. לא שולח דבר למכשיר, רץ רק כשמפעילים אותו ומעמיס על המעבד עד 15 דקות אם לא הגדרת תקציב זמן אחר; רץ חיפוש אחד בכל פעם, וטעינה מחדש של השילוב מסיימת אותו; למנהלים בלבד.",
       "fields": {
         "device_id": {
-          "name": "Device",
-          "description": "Select a Google Find My device (or pass a canonical ID via Developer Tools)."
+          "name": "התקן",
+          "description": "בחירת התקן Google Find My (או העבר ID קנוני דרך כלי המפתחים)."
         },
         "listen_seconds": {
-          "name": "Listen first (optional)",
-          "description": "Seconds to wait before the search, 0 to 600, so that advertisements heard meanwhile count as targets. Use it shortly after a start, when little has been heard yet."
+          "name": "האזנה תחילה (אופציונלי)",
+          "description": "שניות להמתנה לפני החיפוש, 0 עד 600, כך שפרסומים שנשמעו בינתיים ייספרו כיעדים. שימושי זמן קצר אחרי הפעלה, כשעדיין נשמע מעט."
         },
         "ahead_days": {
-          "name": "Search ahead (optional)",
-          "description": "How many days past the expected clock the search reaches, 0 to 49711. The search always reaches back to zero. Around a counter hint and around each clock stored for another tracker it reaches this many days to either side. The default of 1095 days (three years) covers a tracker that kept its clock when it was paired anew; 49711 covers every possible clock and takes the longest."
+          "name": "חיפוש קדימה (אופציונלי)",
+          "description": "כמה ימים מעבר לשעון הצפוי מגיע החיפוש, 0 עד 49711. לאחור החיפוש תמיד מגיע עד אפס. סביב רמז מונה וסביב כל שעון ששמור עבור מכשיר אחר הוא מגיע כך הרבה ימים לשני הצדדים. ברירת המחדל של 1095 ימים (שלוש שנים) מכסה מכשיר ששמר על השעון שלו כשצומד מחדש; 49711 מכסה כל שעון אפשרי ונמשך הכי הרבה זמן."
         },
         "counter_hint": {
-          "name": "Counter hint (optional)",
-          "description": "A counter the search starts at as well, 0 to 4294967295: the `counter` of an earlier match, for example of another tracker of the same model. Without a hint the search already starts at the expected clock and at the clocks stored for other trackers; a hint adds one more place and is tried first. Leave empty to search without one."
+          "name": "רמז מונה (אופציונלי)",
+          "description": "מונה שהחיפוש מתחיל גם ממנו, 0 עד 4294967295: הערך `counter` של התאמה קודמת, למשל של מכשיר אחר מאותו דגם. בלי רמז החיפוש כבר מתחיל בשעון הצפוי ובשעונים ששמורים עבור מכשירים אחרים; רמז מוסיף מקום נוסף ונבדק ראשון. השאר ריק כדי לחפש בלי רמז."
         },
         "time_budget_seconds": {
-          "name": "Time budget (optional)",
-          "description": "Seconds the search may run, 10 to 86400. It tries the clocks nearest to each place it starts at first, so a search that runs out of time has covered the likely part."
+          "name": "תקציב זמן (אופציונלי)",
+          "description": "שניות שהחיפוש רשאי לרוץ, 10 עד 86400. הוא בודק תחילה את השעונים הקרובים ביותר לכל מקום התחלה, ולכן חיפוש שנגמר לו הזמן כבר כיסה את החלק הסביר."
         },
         "min_rssi": {
-          "name": "Minimum signal strength (optional)",
-          "description": "Only advertisements heard at this signal strength or stronger are searched for, -127 to 0 dBm. Hold the tracker next to a Bluetooth scanner and set about -50 to leave other trackers out. Leave empty to search for everything that was heard."
+          "name": "עוצמת אות מינימלית (אופציונלי)",
+          "description": "מחפשים רק פרסומים שנשמעו בעוצמת אות זו או חזקה יותר, -127 עד 0 dBm. החזק את המכשיר ליד סורק Bluetooth והגדר בערך -50 כדי להוציא מכשירים אחרים. השאר ריק כדי לחפש את כל מה שנשמע."
         },
         "include_matched": {
-          "name": "Include matched advertisements (optional)",
-          "description": "Also search among the advertisements that were matched to a device. A check of the search itself: for a tracker that is matched normally the result is a match with an offset near zero, and nothing is stored."
+          "name": "כלול פרסומים שהותאמו (אופציונלי)",
+          "description": "מחפש גם בין הפרסומים שהותאמו להתקן. בדיקה של החיפוש עצמו: עבור מכשיר שמותאם כרגיל התוצאה היא התאמה עם הסטה קרובה לאפס, ושום דבר לא נשמר."
         }
       }
     },
@@ -1156,7 +1156,7 @@
       "message": "Another beacon diagnostic is running. Try again when it has finished."
     },
     "beacon_clock_recovery_busy": {
-      "message": "Another beacon clock search is running. Try again when it has finished."
+      "message": "חיפוש אחר שעון מכשיר אחר רץ כעת. נסה שוב כשהוא יסתיים."
     },
     "poll_interval_not_whole_minutes": {
       "message": "מרווח סריקת המיקום חייב להיות מספר שלם של דקות; {value} אינו כזה."
