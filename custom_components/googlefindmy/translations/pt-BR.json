@@ -529,36 +529,36 @@
       }
     },
     "recover_beacon_clock": {
-      "name": "Recover Beacon Clock",
-      "description": "Finds the clock of a tracker that is heard over Bluetooth but never matched, because its clock fell behind (a battery change) or runs ahead of its pairing date. Compares the advertisements that matched no device with this tracker's keys and remembers the clock on a match, so that local Bluetooth attribution works again. It sends nothing to the tracker, runs only when called and loads the CPU for up to 15 minutes unless you set another time budget; administrators only.",
+      "name": "Recuperar relógio do rastreador",
+      "description": "Encontra o relógio de um rastreador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de pareamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste rastreador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao rastreador, só é executada quando chamada e carrega a CPU por até 15 minutos se você não definir outro orçamento de tempo; apenas uma busca é executada por vez e recarregar a integração a encerra; somente para administradores.",
       "fields": {
         "device_id": {
-          "name": "Device",
-          "description": "Select a Google Find My device (or pass a canonical ID via Developer Tools)."
+          "name": "Dispositivo",
+          "description": "Selecione um dispositivo Encontre Meu Google (ou passe um ID canônico por meio das Ferramentas do Desenvolvedor)."
         },
         "listen_seconds": {
-          "name": "Listen first (optional)",
-          "description": "Seconds to wait before the search, 0 to 600, so that advertisements heard meanwhile count as targets. Use it shortly after a start, when little has been heard yet."
+          "name": "Ouvir primeiro (opcional)",
+          "description": "Segundos de espera antes da busca, de 0 a 600, para que os anúncios ouvidos nesse meio-tempo contem como alvos. Útil logo após uma inicialização, quando pouco foi ouvido."
         },
         "ahead_days": {
-          "name": "Search ahead (optional)",
-          "description": "How many days past the expected clock the search reaches, 0 to 49711. The search always reaches back to zero. Around a counter hint and around each clock stored for another tracker it reaches this many days to either side. The default of 1095 days (three years) covers a tracker that kept its clock when it was paired anew; 49711 covers every possible clock and takes the longest."
+          "name": "Buscar adiante (opcional)",
+          "description": "Quantos dias além do relógio esperado a busca alcança, de 0 a 49711. Para trás, a busca sempre chega até zero. Em torno de uma dica de contador e de cada relógio armazenado para outro rastreador, ela alcança essa quantidade de dias para os dois lados. O padrão de 1095 dias (três anos) cobre um rastreador que manteve o relógio ao ser pareado de novo; 49711 cobre todos os relógios possíveis e leva mais tempo."
         },
         "counter_hint": {
-          "name": "Counter hint (optional)",
-          "description": "A counter the search starts at as well, 0 to 4294967295: the `counter` of an earlier match, for example of another tracker of the same model. Without a hint the search already starts at the expected clock and at the clocks stored for other trackers; a hint adds one more place and is tried first. Leave empty to search without one."
+          "name": "Dica de contador (opcional)",
+          "description": "Um contador em que a busca também começa, de 0 a 4294967295: o `counter` de uma correspondência anterior, por exemplo de outro rastreador do mesmo modelo. Sem dica, a busca já começa no relógio esperado e nos relógios armazenados para outros rastreadores; uma dica acrescenta mais um ponto e é testada primeiro. Deixe vazio para buscar sem dica."
         },
         "time_budget_seconds": {
-          "name": "Time budget (optional)",
-          "description": "Seconds the search may run, 10 to 86400. It tries the clocks nearest to each place it starts at first, so a search that runs out of time has covered the likely part."
+          "name": "Orçamento de tempo (opcional)",
+          "description": "Segundos que a busca pode durar, de 10 a 86400. Ela testa primeiro os relógios mais próximos de cada ponto de partida, então uma busca que fica sem tempo já cobriu a parte provável."
         },
         "min_rssi": {
-          "name": "Minimum signal strength (optional)",
-          "description": "Only advertisements heard at this signal strength or stronger are searched for, -127 to 0 dBm. Hold the tracker next to a Bluetooth scanner and set about -50 to leave other trackers out. Leave empty to search for everything that was heard."
+          "name": "Intensidade mínima do sinal (opcional)",
+          "description": "Apenas os anúncios ouvidos com esta intensidade de sinal ou mais forte são buscados, de -127 a 0 dBm. Segure o rastreador perto de um scanner Bluetooth e defina cerca de -50 para deixar outros rastreadores de fora. Deixe vazio para buscar tudo o que foi ouvido."
         },
         "include_matched": {
-          "name": "Include matched advertisements (optional)",
-          "description": "Also search among the advertisements that were matched to a device. A check of the search itself: for a tracker that is matched normally the result is a match with an offset near zero, and nothing is stored."
+          "name": "Incluir anúncios associados (opcional)",
+          "description": "Busca também entre os anúncios que foram associados a um dispositivo. Uma verificação da própria busca: para um rastreador associado normalmente, o resultado é uma correspondência com deslocamento próximo de zero, e nada é armazenado."
         }
       }
     },
@@ -1122,7 +1122,7 @@
       "message": "Another beacon diagnostic is running. Try again when it has finished."
     },
     "beacon_clock_recovery_busy": {
-      "message": "Another beacon clock search is running. Try again when it has finished."
+      "message": "Outra busca de relógio de rastreador está em execução. Tente novamente quando ela terminar."
     },
     "poll_interval_not_whole_minutes": {
       "message": "O intervalo de pesquisa de localização deve ser um número inteiro de minutos; {value} não é."

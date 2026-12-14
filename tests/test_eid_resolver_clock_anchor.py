@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -51,6 +52,7 @@ from custom_components.googlefindmy.eid_resolver import (
     _anchor_fingerprint,
 )
 from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
+    FHNA_COUNTER_MASK,
     MEASURED_COMPONENT_ROWS,
     ROTATION_PERIOD,
     EidVariant,
@@ -937,19 +939,22 @@ async def test_min_rssi_includes_an_advertisement_of_exactly_that_strength(
 
 
 @pytest.mark.asyncio
-async def test_a_clock_one_rotation_off_counts_as_expected(at: Any) -> None:
+@pytest.mark.parametrize("rotations", [-1, 1])
+async def test_a_clock_one_rotation_off_counts_as_expected(
+    at: Any, rotations: int
+) -> None:
     """A rotation late or early is within tolerance: no recovery, no anchor."""
     resolver = _new_resolver()
     await resolver.async_refresh(wait=True)
-    late = generate_eid_variant(
-        EIK, _aligned(NOW - PAIR_DATE) - ROTATION_PERIOD, LEGACY
+    off = generate_eid_variant(
+        EIK, _aligned(NOW - PAIR_DATE) + rotations * ROTATION_PERIOD, LEGACY
     )
-    assert _hear(resolver, late) is not None
+    _hear(resolver, off)
 
     report = await _recover(resolver, [_identity()], include_matched=True)
 
     assert report["result"] == RESULT_MATCH
-    assert report["offset_seconds"] == -ROTATION_PERIOD
+    assert report["offset_seconds"] == rotations * ROTATION_PERIOD
     assert report["direction"] == "as_expected"
     assert report["anchor_stored"] is False
 
@@ -1591,20 +1596,27 @@ async def test_anchor_survives_a_pairing_date_that_flips_and_flips_back() -> Non
 
 
 @pytest.mark.asyncio
-async def test_anchor_is_dropped_when_the_device_is_paired_again() -> None:
-    """A pairing date after the sighting: provisioned again, the clock restarted."""
+async def test_anchor_no_longer_applies_once_the_device_is_paired_again() -> None:
+    """A pairing date after the sighting: provisioned again, the anchor is out.
+
+    It stays all the same, unchanged in the store, as the place where the
+    next search starts: a clock may keep counting across a new provisioning.
+    A date that flips back to the old one finds it again.
+    """
     store = _Store([_anchor().to_dict()])
     resolver = _new_resolver(anchor_store=store)
     resolver._clock_anchors[REGISTRY_ID] = _anchor()
 
     item = _work_item(resolver, _identity(pair_date=_anchor().learned_at + DAY))
-    back = _work_item(resolver, _identity())
-
     assert item.clock_anchor_epoch is None
-    assert back.clock_anchor_epoch is None
-    assert resolver._clock_anchors == {}
+    assert set(resolver._clock_anchors) == {REGISTRY_ID}
+    centres = resolver._anchor_search_centres(NOW + DAY, 100)
+    assert [centre.counter for centre in centres] == [NOW + DAY - _anchor().epoch]
+
+    back = _work_item(resolver, _identity())
+    assert back.clock_anchor_epoch == _anchor().epoch
     await resolver.hass.drain()  # type: ignore[attr-defined]
-    assert store.payload == []
+    assert store.saves == 0
 
 
 @pytest.mark.asyncio
@@ -1627,7 +1639,7 @@ async def test_a_later_pairing_date_before_the_sighting_keeps_the_anchor(
 
 
 @pytest.mark.asyncio
-async def test_anchor_without_a_pairing_date_is_dropped_by_a_later_pairing() -> None:
+async def test_anchor_without_a_pairing_date_stops_applying_after_a_later_one() -> None:
     """Learned without a pairing date: one after the sighting means paired again."""
     store = _Store()
     resolver = _new_resolver(anchor_store=store)
@@ -1635,14 +1647,35 @@ async def test_anchor_without_a_pairing_date_is_dropped_by_a_later_pairing() -> 
 
     kept = _work_item(resolver, _identity(pair_date=PAIR_DATE))
     assert kept.clock_anchor_epoch == _anchor().epoch
+
+    later = _work_item(resolver, _identity(pair_date=_anchor().learned_at + DAY))
+
+    assert later.clock_anchor_epoch is None
+    assert set(resolver._clock_anchors) == {REGISTRY_ID}
     assert resolver.hass.pending == []  # type: ignore[attr-defined]
 
-    dropped = _work_item(resolver, _identity(pair_date=_anchor().learned_at + DAY))
 
-    assert dropped.clock_anchor_epoch is None
-    assert resolver._clock_anchors == {}
-    await resolver.hass.drain()  # type: ignore[attr-defined]
-    assert store.payload == []
+@pytest.mark.parametrize(
+    ("anchor_pair_date", "reported", "applies"),
+    [
+        # Paired between the sighting and the search: the date it was
+        # learned under is part of the clock seen.
+        (NOW + 600, NOW + 600, True),
+        (NOW + 600, NOW + 601, False),
+        # Paired at the second of the sighting: no later provisioning.
+        (PAIR_DATE, NOW, True),
+        (PAIR_DATE, NOW + 1, False),
+    ],
+)
+def test_a_later_pairing_is_counted_from_the_sighting_or_the_date_learned_under(
+    anchor_pair_date: int, reported: int, applies: bool
+) -> None:
+    resolver = _new_resolver()
+    resolver._clock_anchors[REGISTRY_ID] = _anchor(pair_date=anchor_pair_date)
+
+    item = _work_item(resolver, _identity(pair_date=reported))
+
+    assert (item.clock_anchor_epoch == _anchor().epoch) is applies
 
 
 @pytest.mark.parametrize(
@@ -2127,14 +2160,31 @@ def test_a_shared_anchor_needs_the_same_key_and_no_later_pairing() -> None:
     assert resolver.hass.pending == []  # type: ignore[attr-defined]
 
 
-def test_an_own_anchor_wins_over_a_shared_one() -> None:
-    """A device with an anchor of its own for the key keeps using it."""
+@pytest.mark.parametrize(
+    ("own_learned_at", "applies"),
+    [
+        pytest.param(NOW - DAY, "shared", id="the shared anchor is newer"),
+        pytest.param(NOW + DAY, "own", id="the own anchor is newer"),
+        pytest.param(NOW, "own", id="learned at the same second"),
+    ],
+)
+def test_the_anchor_learned_last_under_the_key_applies(
+    own_learned_at: int, applies: str
+) -> None:
+    """One tracker, one clock: the newest knowledge of it wins, whoever has it.
+
+    A shared tracker whose clock moved again and was found through the other
+    account would otherwise stay on the old clock for this one for good.
+    """
     resolver = _new_resolver()
     resolver._clock_anchors[REGISTRY_ID] = _anchor()
-    own = _anchor(device_id="reg-b", epoch=_anchor().epoch - 7 * DAY)
+    own = _anchor(
+        device_id="reg-b", epoch=_anchor().epoch - 7 * DAY, learned_at=own_learned_at
+    )
     resolver._clock_anchors["reg-b"] = own
 
-    assert _work_item(resolver, _shared()).clock_anchor_epoch == own.epoch
+    expected = own.epoch if applies == "own" else _anchor().epoch
+    assert _work_item(resolver, _shared()).clock_anchor_epoch == expected
 
 
 def test_a_stale_own_anchor_gives_way_to_a_shared_one() -> None:
@@ -2150,4 +2200,187 @@ def test_a_stale_own_anchor_gives_way_to_a_shared_one() -> None:
     )
 
     assert item.clock_anchor_epoch == _anchor().epoch
-    assert set(resolver._clock_anchors) == {REGISTRY_ID}
+    assert set(resolver._clock_anchors) == {"reg-b", REGISTRY_ID}
+
+
+# --- Review round with Fable (2026-12-14) ------------------------------------
+
+
+async def _shared_after_a_second_shift(at: Any) -> tuple[Any, bytes]:
+    """A shared tracker recovered through one account, then through the other."""
+    resolver = _new_resolver(identities=[_identity(), _shared()])
+    await resolver.async_refresh(wait=True)
+    _hear(resolver, _tracker_eid(NOW))
+    first = await _recover(resolver, [_identity()])
+    assert first["anchor_stored"] is True
+    later = NOW + 10 * DAY
+    at(later)
+    await resolver.async_refresh(wait=True)
+    # Another battery change: two more days behind.
+    eid = _tracker_eid(later, lag=LAG + 2 * DAY)
+    assert resolver.resolve_eid_all(eid) == []
+    second = await _recover(resolver, [_shared()])
+    assert second["anchor_stored"] is True
+    return resolver, eid
+
+
+@pytest.mark.asyncio
+async def test_a_second_recovery_through_the_other_account_serves_both(
+    at: Any,
+) -> None:
+    resolver, eid = await _shared_after_a_second_shift(at)
+
+    assert {m.device_id for m in resolver.resolve_eid_all(eid)} == {
+        REGISTRY_ID,
+        "reg-b",
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_anchor_epoch_is_taken_at_the_sighting(at: Any) -> None:
+    """The search starts 40 minutes after the sighting; the clock is the sighting's."""
+    resolver = _new_resolver()
+    await resolver.async_refresh(wait=True)
+    _hear(resolver, _tracker_eid(NOW))
+    at(NOW + 40 * 60)
+
+    report = await _recover(resolver, [_identity()])
+
+    assert report["anchor_stored"] is True
+    anchor = resolver._clock_anchors[REGISTRY_ID]
+    assert anchor.epoch == _anchor().epoch
+    assert (anchor.learned_at, anchor.pair_date) == (NOW, PAIR_DATE)
+
+
+@pytest.mark.asyncio
+async def test_anchor_windows_wrap_at_the_end_of_the_counter(at: Any) -> None:
+    resolver = _new_resolver()
+    resolver._clock_anchors[REGISTRY_ID] = _anchor(
+        epoch=NOW - (_aligned(FHNA_COUNTER_MASK) - ROTATION_PERIOD) - 512
+    )
+    # Six rotations later the tracker has wrapped to counter 4 * 1024.
+    at(NOW + 6 * ROTATION_PERIOD)
+    await resolver.async_refresh(wait=True)
+
+    wrapped = generate_eid_variant(EIK, 4 * ROTATION_PERIOD, LEGACY)
+    assert resolver.resolve_eid_all(wrapped)
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_clears_the_lock_of_a_device_with_the_key_as_text(
+    at: Any,
+) -> None:
+    """The coordinator may hand a key over as a hex string; it is the same key."""
+    as_text = _identity(
+        registry_id="reg-b", config_entry_id="entry-b", identity_key=EIK.hex()
+    )
+    resolver = _new_resolver(identities=[_identity(), as_text])
+    await resolver.async_refresh(wait=True)
+    on_time = generate_eid_variant(EIK, _aligned(NOW - PAIR_DATE), LEGACY)
+    resolver.resolve_eid_all(on_time)
+    assert "reg-b" in resolver._known_timebases
+
+    _hear(resolver, _tracker_eid(NOW))
+    report = await _recover(resolver, [_identity()])
+
+    assert report["anchor_stored"] is True
+    assert "reg-b" not in resolver._known_timebases
+
+
+@pytest.mark.asyncio
+async def test_an_anchor_applied_without_its_file_says_so(
+    at: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    resolver = _new_resolver()
+    resolver._clock_anchor_store_unreadable = True
+    await resolver.async_refresh(wait=True)
+    _hear(resolver, _tracker_eid(NOW))
+
+    with caplog.at_level(logging.WARNING, logger=resolver_module.__name__):
+        report = await _recover(resolver, [_identity()])
+
+    assert report["anchor_stored"] is True
+    assert "until the next restart" in caplog.text
+    assert REGISTRY_ID in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_anchor_file_goes_with_the_last_config_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    removed: list[str] = []
+
+    class _RemovableStore(_Store):
+        def __init__(self, _hass: Any, _version: int, key: str) -> None:
+            super().__init__()
+            self.key = key
+
+        async def async_remove(self) -> None:
+            removed.append(self.key)
+
+    monkeypatch.setattr(resolver_module, "Store", _RemovableStore)
+    await resolver_module.async_remove_clock_anchors(object())  # type: ignore[arg-type]
+    assert removed == [resolver_module.ANCHOR_STORAGE_KEY]
+
+    class _BrokenStore(_RemovableStore):
+        async def async_remove(self) -> None:
+            raise OSError("read-only")
+
+    monkeypatch.setattr(resolver_module, "Store", _BrokenStore)
+    await resolver_module.async_remove_clock_anchors(object())  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("other_source", "other_disabled", "removed"),
+    [
+        pytest.param(None, None, True, id="last entry"),
+        pytest.param("ignore", None, True, id="an ignored entry remains"),
+        pytest.param("user", None, False, id="another entry remains"),
+        pytest.param("user", "user", False, id="a disabled entry remains"),
+    ],
+)
+async def test_the_removal_of_an_entry_keeps_the_anchors_for_remaining_entries(
+    monkeypatch: pytest.MonkeyPatch,
+    issue_registry_capture: Any,
+    other_source: str | None,
+    other_disabled: str | None,
+    removed: bool,
+) -> None:
+    """An ignored entry of the domain holds no devices and does not count."""
+    import custom_components.googlefindmy as integration  # noqa: PLC0415
+    from custom_components.googlefindmy.const import DOMAIN  # noqa: PLC0415
+    from tests.helpers.config_entries_stub import make_config_entry  # noqa: PLC0415
+
+    calls: list[Any] = []
+
+    async def _remove(hass: Any) -> None:
+        calls.append(hass)
+
+    async def _no_fcm_release(_hass: Any, _entry: Any = None) -> None:
+        return None
+
+    monkeypatch.setattr(integration, "async_remove_clock_anchors", _remove)
+    monkeypatch.setattr(integration, "_async_release_shared_fcm", _no_fcm_release)
+    monkeypatch.setattr(integration, "_unregister_instance", lambda _entry_id: None)
+
+    entry = make_config_entry(entry_id="entry-remove", title="Removed")
+    entries = [entry]
+    if other_source is not None:
+        entries.append(
+            make_config_entry(
+                entry_id="entry-other", source=other_source, disabled_by=other_disabled
+            )
+        )
+    hass = SimpleNamespace(
+        data={DOMAIN: {"entries": {}, "device_owner_index": {}}},
+        config_entries=SimpleNamespace(
+            async_entries=lambda domain=None: (
+                list(entries) if domain in (None, DOMAIN) else []
+            )
+        ),
+    )
+
+    await integration.async_remove_entry(hass, entry)
+
+    assert calls == ([hass] if removed else [])

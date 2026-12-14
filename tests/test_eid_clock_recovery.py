@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 
@@ -334,7 +335,7 @@ def test_search_stops_on_the_stop_flag() -> None:
 
 
 def test_search_stops_when_the_time_budget_is_spent() -> None:
-    """The budget is checked between batches and reported as such.
+    """The budget is checked before every counter and reported as such.
 
     Cut short, the search has covered the counters nearest to the centre on
     both sides, which is the point of the search order.
@@ -346,16 +347,50 @@ def test_search_stops_when_the_time_budget_is_spent() -> None:
         {_eid(0)},
         centre=centre,
         upper=4_000 * ROTATION_PERIOD,
-        time_budget=15.0,
+        time_budget=2_565.0,
         now=lambda: float(next(ticks)),
     )
 
-    # Clock readings: start 0, first check 10 (within budget), second 20.
+    # Clock readings: start 0, then one before every counter, 10 apart; the
+    # reading 2 570 before the 257th counter is past the budget.
     assert outcome.result == RESULT_TIME_BUDGET_EXHAUSTED
     assert outcome.counters_checked == 256
     assert outcome.searched_highest == centre + 128 * ROTATION_PERIOD
     assert outcome.searched_lowest == centre - 127 * ROTATION_PERIOD
     assert outcome.counter is None
+
+
+def test_search_may_use_its_whole_budget_but_no_more() -> None:
+    """A reading exactly at the budget still searches; the next one ends it."""
+    ticks = iter(range(10_000))
+
+    outcome = _search(
+        {_eid(BEHIND, eik=OTHER_EIK)},
+        time_budget=3.0,
+        now=lambda: float(next(ticks)),
+    )
+
+    assert outcome.result == RESULT_TIME_BUDGET_EXHAUSTED
+    assert outcome.counters_checked == 3
+
+
+def test_a_stop_ends_the_search_before_the_next_counter() -> None:
+    """The flag is read before every counter, not every so many counters."""
+    stop = threading.Event()
+    seen: list[float] = []
+
+    def _now() -> float:
+        seen.append(0.0)
+        if len(seen) == 4:
+            stop.set()
+        return 0.0
+
+    outcome = _search(
+        {_eid(BEHIND, eik=OTHER_EIK)}, time_budget=1e9, now=_now, stop=stop
+    )
+
+    assert outcome.result == RESULT_CANCELLED
+    assert outcome.counters_checked == 3
 
 
 def test_search_pauses_while_it_works() -> None:
@@ -637,7 +672,7 @@ def test_a_search_cut_short_went_equally_far_around_every_centre() -> None:
         {_eid(BEHIND, eik=OTHER_EIK)},
         upper=FHNA_COUNTER_MASK,
         extra_centres=[SearchCentre(FAR, CENTRE_HINT, 100_000 * ROTATION_PERIOD)],
-        time_budget=2.5,
+        time_budget=20.5,
         now=lambda: float(next(ticks)),
     )
 
@@ -906,6 +941,32 @@ def test_buffer_does_not_keep_a_sighting_that_arrives_aged() -> None:
     buffer.note(_legacy(1), 1_000.0, rssi=-30)
 
     assert buffer.targets(2_000.0) == {_legacy(1): HeardEid(2_000.0)}
+
+
+def test_buffer_keeps_what_a_sighting_at_the_same_second_recorded() -> None:
+    """Of two sightings at the same time, the first stays, apart from signal."""
+    buffer = HeardEidBuffer()
+    buffer.note(_legacy(1), 1_000.0, frame_length=20, device_ids=("a",))
+    buffer.note(_legacy(1), 1_000.0, frame_length=32, device_ids=("b",))
+
+    assert buffer.targets(1_000.0) == {_legacy(1): HeardEid(1_000.0, None, 20, ("a",))}
+
+
+def test_buffer_survives_a_wall_clock_set_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sightings after the clock was set back are not taken for aged ones."""
+    monkeypatch.setattr(time, "time", lambda: 100_000.0)
+    buffer = HeardEidBuffer(max_age=600.0)
+    buffer.note(_legacy(1), 100_000.0)
+    # A replayed sighting from before the age limit is still none.
+    buffer.note(_legacy(2), 99_000.0)
+    assert _legacy(2) not in buffer.targets(100_000.0)
+
+    monkeypatch.setattr(time, "time", lambda: 90_000.0)
+    buffer.note(_legacy(3), 90_000.0)
+
+    assert _legacy(3) in buffer.targets(90_000.0)
 
 
 def test_buffer_starts_over_after_clear() -> None:

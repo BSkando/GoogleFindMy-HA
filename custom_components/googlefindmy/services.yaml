@@ -253,8 +253,9 @@ recover_beacon_clock:
     the advertisements that matched no device with this tracker's keys and remembers the
     clock on a match, so that local Bluetooth attribution works again. It sends nothing
     to the tracker, and it runs only when you call it.
-    Administrators only. The search loads the CPU for up to 5 minutes unless you set
-    another time budget.
+    Administrators only. The search loads the CPU for up to 15 minutes unless you set
+    another time budget; one search runs at a time, and reloading the integration ends
+    it.
   fields:
     device_id:
       name: Device
