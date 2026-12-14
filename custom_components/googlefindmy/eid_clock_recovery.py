@@ -4,15 +4,16 @@
 The resolver derives the EID counter of a tracker from its pairing date and
 scans a few rotation periods around that expectation. A tracker whose clock
 runs elsewhere advertises EIDs of a counter far outside that window and is
-never matched, although its identity key is right. Two causes are known: the
-clock fell behind (a battery change: it continues from the last value it
-stored, or from zero if it stores none), or it runs ahead of the pairing date
-(a tracker that keeps counting across a new provisioning instead of starting
-at zero). A third case is measured and unexplained (``docs/FMDN.md``
-S3.3.1, "Further places to start"): trackers provisioned anew shortly before
-were found on counters decades ahead of their pairing date, values neither
-cause yields. The search therefore assumes nothing about why a clock is where
-it is; it only chooses where to look first.
+never matched, although its identity key is right. A clock behind the
+pairing date is inferred from the specification (a battery change: it
+continues from the last value it stored, or from zero if it stores none). A
+clock ahead of it is measured (``docs/FMDN.md`` S3.3.1, "Further places to
+start"): trackers provisioned anew shortly before were found on counters
+decades ahead of their pairing date. Why is not known; a tracker that keeps
+counting across a new provisioning instead of starting at zero is a
+hypothesis, and it would not yield values that large. The search therefore
+assumes nothing about why a clock is where it is; it only chooses where to
+look first.
 
 Units: a counter is the tracker's clock in seconds, a 32-bit value from 0 to
 ``FHNA_COUNTER_MASK``. EIDs change once per rotation window, so the search
@@ -92,8 +93,8 @@ _PRUNE_EVERY_S: Final = 60.0
 # How far past the expected counter a search reaches unless the caller asks
 # for another reach. A clock that started at provisioning cannot run ahead of
 # the pairing date by more than its drift. A clock that kept counting across
-# a new provisioning is ahead by the tracker's age at that provisioning, so
-# the default reaches three years: about 92 000 rotation windows, which the
+# a new provisioning (a hypothesis, not measured) would be ahead by the
+# tracker's age at that provisioning, so the default reaches three years: about 92 000 rotation windows, which the
 # slower rate measured below covers in little more than a minute per identity
 # key, well inside the default time budget.
 SEARCH_AHEAD_DEFAULT_DAYS: Final = 3 * 365
@@ -191,8 +192,9 @@ class HeardEidBuffer:
     """Bounded, in-memory record of advertised EIDs.
 
     Maps each EID to a :class:`HeardEid`. Entries leave by age
-    (:data:`UNRESOLVED_MAX_AGE_S`) or, when the buffer is full, oldest
-    sighting first. Age is swept on every read and, while sightings keep
+    (:data:`UNRESOLVED_MAX_AGE_S`) or, when the buffer is full, the one
+    added or updated longest ago first (insertion order, not the time a
+    sighting carries). Age is swept on every read and, while sightings keep
     arriving, at least every :data:`_PRUNE_EVERY_S` on write, measured
     against the newest sighting; the buffer has no timer of its own, so
     without new sightings an aged entry stays until the next read or

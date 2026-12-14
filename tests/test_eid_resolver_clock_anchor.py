@@ -65,7 +65,9 @@ LEGACY = EidVariant.LEGACY_SECP160R1_X20_BE
 
 DAY = 24 * 60 * 60
 NOW = 1_800_000_000
-PAIR_DATE = NOW - 400 * DAY
+# Not a whole number of rotation windows before NOW, so that an expected
+# counter left unaligned differs from the aligned one.
+PAIR_DATE = NOW - 400 * DAY - 300
 # The UTC calendar date of PAIR_DATE, as a report shows it.
 PAIR_DAY = "2025-12-11"
 # The tracker's clock fell three days and a bit behind: far outside the
@@ -539,6 +541,52 @@ async def test_listening_collects_targets_before_the_search(at: Any) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_stop_while_listening_cancels_the_recovery(at: Any) -> None:
+    """Unloaded during the wait: nothing is searched, the result says why."""
+    resolver = _new_resolver()
+    await resolver.async_refresh(wait=True)
+    assert _hear(resolver, _tracker_eid(NOW)) is None
+
+    async def _sleep(_seconds: float) -> None:
+        resolver._stopped = True
+
+    with patch.object(resolver_module.asyncio, "sleep", _sleep):
+        report = await _recover(resolver, [_identity()], listen_seconds=120)
+
+    assert report == {"result": RESULT_CANCELLED}
+    assert resolver._clock_anchors == {}
+
+
+class _UnreadableStore(_Store):
+    async def async_load(self) -> Any:
+        raise RuntimeError("unsupported storage version")
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_anchor_file_leaves_matching_running(
+    at: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Anchors are optional: the resolver runs without them and keeps the file."""
+    store = _UnreadableStore([_anchor().to_dict()])
+    resolver = _new_resolver(anchor_store=store)
+
+    await resolver._async_load_clock_anchors()
+    await resolver.async_refresh(wait=True)
+    on_time = generate_eid_variant(EIK, _aligned(NOW - PAIR_DATE), LEGACY)
+    assert _hear(resolver, on_time) is not None
+    assert _hear(resolver, _tracker_eid(NOW)) is None
+    report = await _recover(resolver, [_identity()])
+    await resolver.hass.drain()  # type: ignore[attr-defined]
+
+    # The new anchor serves in memory; the unread file stays as it was.
+    assert report["anchor_stored"] is True
+    assert REGISTRY_ID in resolver._clock_anchors
+    assert store.saves == 0
+    assert store.payload == [_anchor().to_dict()]
+    assert "could not be loaded (RuntimeError)" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_foreign_advertisements_give_no_match_and_no_anchor(at: Any) -> None:
     """Only other trackers were heard: the whole range is searched in vain."""
     resolver = _new_resolver()
@@ -871,6 +919,39 @@ async def test_min_rssi_narrows_the_targets_to_the_tracker_at_the_scanner(
     ]
     assert report["target_rssi"] == -41
     assert report["target_source"] == HEARD_UNRESOLVED
+
+
+@pytest.mark.asyncio
+async def test_min_rssi_includes_an_advertisement_of_exactly_that_strength(
+    at: Any,
+) -> None:
+    """``min_rssi`` means this strength or stronger."""
+    resolver = _new_resolver()
+    await resolver.async_refresh(wait=True)
+    assert _hear(resolver, _tracker_eid(NOW), rssi=-50) is None
+
+    report = await _recover(resolver, [_identity()], min_rssi=-50)
+
+    assert report["result"] == RESULT_MATCH
+    assert report["targets"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_clock_one_rotation_off_counts_as_expected(at: Any) -> None:
+    """A rotation late or early is within tolerance: no recovery, no anchor."""
+    resolver = _new_resolver()
+    await resolver.async_refresh(wait=True)
+    late = generate_eid_variant(
+        EIK, _aligned(NOW - PAIR_DATE) - ROTATION_PERIOD, LEGACY
+    )
+    assert _hear(resolver, late) is not None
+
+    report = await _recover(resolver, [_identity()], include_matched=True)
+
+    assert report["result"] == RESULT_MATCH
+    assert report["offset_seconds"] == -ROTATION_PERIOD
+    assert report["direction"] == "as_expected"
+    assert report["anchor_stored"] is False
 
 
 @pytest.mark.asyncio
@@ -1271,12 +1352,13 @@ async def test_component_series_of_a_multi_component_device_is_searched(
 @pytest.mark.asyncio
 async def test_an_ordinary_tracker_gets_no_component_series(at: Any) -> None:
     """One component: only the identity key is searched."""
-    resolver = _new_resolver()
+    single = _identity(trackable_components=1)
+    resolver = _new_resolver(identities=[single])
     await resolver.async_refresh(wait=True)
     series_eid = _tracker_eid(NOW, eik=derive_component_key(EIK, 1))
     assert _hear(resolver, series_eid) is None
 
-    report = await _recover(resolver, [_identity()])
+    report = await _recover(resolver, [single])
 
     assert report["result"] == RESULT_NO_MATCH
     assert report["component_series"] == 0
@@ -1510,12 +1592,12 @@ async def test_anchor_survives_a_pairing_date_that_flips_and_flips_back() -> Non
 
 @pytest.mark.asyncio
 async def test_anchor_is_dropped_when_the_device_is_paired_again() -> None:
-    """A later pairing date: the tracker was provisioned again, its clock restarted."""
+    """A pairing date after the sighting: provisioned again, the clock restarted."""
     store = _Store([_anchor().to_dict()])
     resolver = _new_resolver(anchor_store=store)
     resolver._clock_anchors[REGISTRY_ID] = _anchor()
 
-    item = _work_item(resolver, _identity(pair_date=PAIR_DATE + 30 * DAY))
+    item = _work_item(resolver, _identity(pair_date=_anchor().learned_at + DAY))
     back = _work_item(resolver, _identity())
 
     assert item.clock_anchor_epoch is None
@@ -1523,6 +1605,25 @@ async def test_anchor_is_dropped_when_the_device_is_paired_again() -> None:
     assert resolver._clock_anchors == {}
     await resolver.hass.drain()  # type: ignore[attr-defined]
     assert store.payload == []
+
+
+@pytest.mark.asyncio
+async def test_a_later_pairing_date_before_the_sighting_keeps_the_anchor(
+    at: Any,
+) -> None:
+    """A provisioning before the sighting is part of the clock seen there.
+
+    The anchor was learned while the coordinator still handed over an older
+    pairing date; the next refresh reports a later one that still lies
+    before the sighting, as a substitute date can.
+    """
+    store = _Store([_anchor(pair_date=PAIR_DATE - 30 * DAY).to_dict()])
+    resolver = _new_resolver(anchor_store=store, identities=[_identity()])
+    await resolver._async_load_clock_anchors()
+    await resolver.async_refresh(wait=True)
+
+    assert REGISTRY_ID in resolver._clock_anchors
+    assert _hear(resolver, _tracker_eid(NOW)) is not None
 
 
 @pytest.mark.asyncio
@@ -1959,3 +2060,94 @@ async def test_dropping_an_anchor_that_is_not_there_writes_nothing() -> None:
 
     await resolver.hass.drain()  # type: ignore[attr-defined]
     assert store.saves == 0
+
+
+# --- a tracker shared between accounts -------------------------------------
+
+
+def _shared() -> DeviceIdentity:
+    """The same tracker as seen by a second account: own device, same key."""
+    return _identity(registry_id="reg-b", config_entry_id="entry-b")
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_resolves_a_shared_tracker_for_every_account(
+    at: Any,
+) -> None:
+    """One tracker runs one clock: the anchor of one account serves the other.
+
+    Both accounts held a lock on the old clock; the recovery clears both, or
+    the second account's basis hint would keep the anchor windows out of its
+    build.
+    """
+    resolver = _new_resolver(identities=[_identity(), _shared()])
+    await resolver.async_refresh(wait=True)
+    on_time = generate_eid_variant(EIK, _aligned(NOW - PAIR_DATE), LEGACY)
+    assert {m.device_id for m in resolver.resolve_eid_all(on_time)} == {
+        REGISTRY_ID,
+        "reg-b",
+    }
+    assert {"reg-b", REGISTRY_ID} <= set(resolver._known_timebases)
+
+    shifted = _tracker_eid(NOW)
+    assert resolver.resolve_eid_all(shifted) == []
+    report = await _recover(resolver, [_identity()])
+    assert report["result"] == RESULT_MATCH
+    assert report["anchor_stored"] is True
+    assert set(resolver._clock_anchors) == {REGISTRY_ID}
+    assert "reg-b" not in resolver._known_timebases
+
+    for step in (0, 1, 4):
+        at(NOW + step * 1800)
+        await resolver.async_refresh(wait=True)
+        eid = _tracker_eid(NOW + step * 1800)
+        assert {m.device_id for m in resolver.resolve_eid_all(eid)} == {
+            REGISTRY_ID,
+            "reg-b",
+        }, step
+
+
+def test_a_shared_anchor_needs_the_same_key_and_no_later_pairing() -> None:
+    """Another device's anchor serves only its key, and is never dropped by it."""
+    resolver = _new_resolver()
+    resolver._clock_anchors[REGISTRY_ID] = _anchor()
+
+    shared = _work_item(resolver, _shared())
+    other_key = _work_item(
+        resolver, _identity(registry_id="reg-b", identity_key=OTHER_EIK)
+    )
+    paired_after = _work_item(
+        resolver, _identity(registry_id="reg-b", pair_date=_anchor().learned_at + DAY)
+    )
+
+    assert shared.clock_anchor_epoch == _anchor().epoch
+    assert other_key.clock_anchor_epoch is None
+    assert paired_after.clock_anchor_epoch is None
+    assert set(resolver._clock_anchors) == {REGISTRY_ID}
+    assert resolver.hass.pending == []  # type: ignore[attr-defined]
+
+
+def test_an_own_anchor_wins_over_a_shared_one() -> None:
+    """A device with an anchor of its own for the key keeps using it."""
+    resolver = _new_resolver()
+    resolver._clock_anchors[REGISTRY_ID] = _anchor()
+    own = _anchor(device_id="reg-b", epoch=_anchor().epoch - 7 * DAY)
+    resolver._clock_anchors["reg-b"] = own
+
+    assert _work_item(resolver, _shared()).clock_anchor_epoch == own.epoch
+
+
+def test_a_stale_own_anchor_gives_way_to_a_shared_one() -> None:
+    """Paired again after its own anchor: that one goes, a newer shared one serves."""
+    resolver = _new_resolver()
+    resolver._clock_anchors["reg-b"] = _anchor(
+        device_id="reg-b", learned_at=NOW - 30 * DAY
+    )
+    resolver._clock_anchors[REGISTRY_ID] = _anchor()
+
+    item = _work_item(
+        resolver, _identity(registry_id="reg-b", pair_date=NOW - 10 * DAY)
+    )
+
+    assert item.clock_anchor_epoch == _anchor().epoch
+    assert set(resolver._clock_anchors) == {REGISTRY_ID}

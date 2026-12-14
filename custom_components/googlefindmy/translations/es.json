@@ -530,7 +530,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recover Beacon Clock",
-      "description": "Finds the clock of a tracker that is heard over Bluetooth but never matched, because its clock fell behind (a battery change) or runs ahead of its pairing date. Compares the advertisements that matched no device with this tracker's keys and remembers the clock on a match, so that local Bluetooth attribution works again. It sends nothing, runs only when called and loads the CPU for up to 5 minutes unless you set another time budget; administrators only.",
+      "description": "Finds the clock of a tracker that is heard over Bluetooth but never matched, because its clock fell behind (a battery change) or runs ahead of its pairing date. Compares the advertisements that matched no device with this tracker's keys and remembers the clock on a match, so that local Bluetooth attribution works again. It sends nothing to the tracker, runs only when called and loads the CPU for up to 5 minutes unless you set another time budget; administrators only.",
       "fields": {
         "device_id": {
           "name": "Device",

@@ -51,6 +51,7 @@ from .coordinator.helpers.identity import normalize_component_count
 from .eid_clock_recovery import (
     CENTRE_ANCHOR,
     CENTRE_HINT,
+    RESULT_CANCELLED,
     RESULT_MATCH,
     RESULT_NO_TARGETS,
     SEARCH_AHEAD_DEFAULT_DAYS,
@@ -1667,6 +1668,8 @@ class GoogleFindMyEIDResolver:
     # Set by ``stop()`` for good: a stopped resolver neither applies a search
     # result nor writes the anchor store, whose in-memory copy it has cleared.
     _stopped: bool = field(init=False, default=False)
+    # Set when the anchor file could not be read: no save replaces it.
+    _clock_anchor_store_unreadable: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
         """Set up caches and schedule the first rotation-aligned refresh."""
@@ -1875,11 +1878,25 @@ class GoogleFindMyEIDResolver:
         (``ClockAnchor.from_dict``); whether an anchor still fits its device
         is decided per refresh in ``_valid_clock_anchor_epoch``, where the
         identity is known.
+
+        Anchors are optional: a file that cannot be read (a newer storage
+        version after a downgrade, for example) leaves the resolver without
+        them instead of failing the load task, which every refresh awaits,
+        and blocks every save, which would replace that file.
         """
         store = getattr(self, "_anchor_store", None)
         if store is None:  # stubs that bypass __init__
             return
-        payload = await store.async_load()
+        try:
+            payload = await store.async_load()
+        except Exception as err:  # noqa: BLE001 - anchors are optional
+            self._clock_anchor_store_unreadable = True
+            _LOGGER.warning(
+                "Beacon clock anchors could not be loaded (%s); running without "
+                "them and leaving their file unchanged",
+                type(err).__name__,
+            )
+            return
         if not isinstance(payload, list):
             return
         for entry in payload:
@@ -1901,6 +1918,9 @@ class GoogleFindMyEIDResolver:
         """
         if getattr(self, "_stopped", False):
             _LOGGER.debug("Clock anchor save skipped: the resolver is stopped")
+            return
+        if getattr(self, "_clock_anchor_store_unreadable", False):
+            _LOGGER.debug("Clock anchor save skipped: the stored file was unreadable")
             return
         await self._anchor_store.async_save(
             [anchor.to_dict() for anchor in self._clock_anchors.values()]
@@ -2321,49 +2341,67 @@ class GoogleFindMyEIDResolver:
     def _valid_clock_anchor_epoch(
         self, identity: DeviceIdentity, key_bytes: bytes
     ) -> int | None:
-        """Return the epoch of the device's clock anchor, dropping a stale one.
+        """Return the epoch of the clock anchor for this key, dropping a stale one.
 
         An anchor describes the clock of one provisioning under one identity
         key. It is dropped, and the drop persisted, only when the device now
-        reports a pairing date later than the one the anchor was learned
-        under (provisioned again, so the clock started anew), or, for an
-        anchor learned without a pairing date, later than the sighting it was
-        learned from. A missing or earlier pairing date is no such evidence:
-        the coordinator merges several sources (``IdentityOperations``) that
-        can disagree for a while, after a restart for example, so the date it
-        hands over may flip and flip back. The anchor keeps the date it was
-        learned under; nothing about it grows.
+        reports a pairing date later than the sighting the anchor was learned
+        from (provisioned again, so the clock started anew). A provisioning
+        before that sighting is already part of the clock seen there, so a
+        missing pairing date, an earlier one or one between the date the
+        anchor was learned under and the sighting is no such evidence: the
+        coordinator merges several sources (``IdentityOperations``) that can
+        disagree for a while, after a restart for example, and may hand over
+        a substitute date, so the date may flip and flip back. The anchor
+        keeps the date it was learned under; nothing about it grows.
 
         A device can carry several candidate identity keys, one work item
         each, and the set can change from one refresh to the next (the
         coordinator merges several sources). The anchor belongs to the
-        key it was learned under: for any other key this returns ``None`` and
-        leaves the anchor alone, so its windows are built only for that key.
-        A refresh without that key does not drop it either; the key may come
-        back with the next one. A device that leaves the registry loses its
-        anchor (``_prune_clock_anchors``), and a later search replaces it.
+        key it was learned under: for any other key the device's anchor is
+        left alone, so its windows are built only for that key. A refresh
+        without that key does not drop it either; the key may come back with
+        the next one. A device that leaves the registry loses its anchor
+        (``_prune_clock_anchors``), and a later search replaces it.
+
+        A tracker shared between accounts is one device per account under
+        the same identity key, and one tracker runs one clock. Without an
+        anchor of its own for this key, a device takes the anchor another
+        device learned under the same key (key fingerprint), unless its own
+        pairing date lies after that anchor's sighting; it never drops
+        another device's anchor.
 
         Runs on the event loop (``_prepare_work_item``); the window
         computation in the executor only sees the returned value.
         """
         # getattr: test doubles built via ``__new__`` skip field defaults.
         anchors: dict[str, ClockAnchor] | None = getattr(self, "_clock_anchors", None)
-        anchor = anchors.get(identity.registry_id) if anchors else None
-        if anchor is None:
+        if not anchors:
             return None
 
         pair_date = _plain_positive_int(getattr(identity, "pair_date", None))
-        learned_under = (
-            anchor.pair_date if anchor.pair_date is not None else anchor.learned_at
-        )
-        if pair_date is not None and pair_date > learned_under:
-            self._drop_clock_anchor(
-                identity.registry_id, reason="paired again after the anchor"
-            )
-            return None
-        if anchor.key_fingerprint != _anchor_fingerprint(key_bytes):
-            return None
-        return anchor.epoch
+        fingerprint = _anchor_fingerprint(key_bytes)
+
+        def paired_after(anchor: ClockAnchor) -> bool:
+            sighting = max(anchor.learned_at, anchor.pair_date or 0)
+            return pair_date is not None and pair_date > sighting
+
+        own = anchors.get(identity.registry_id)
+        if own is not None:
+            if paired_after(own):
+                self._drop_clock_anchor(
+                    identity.registry_id, reason="paired again after the anchor"
+                )
+            elif own.key_fingerprint == fingerprint:
+                return own.epoch
+        for anchor in anchors.values():
+            if (
+                anchor.device_id != identity.registry_id
+                and anchor.key_fingerprint == fingerprint
+                and not paired_after(anchor)
+            ):
+                return anchor.epoch
+        return None
 
     def _drop_clock_anchor(self, registry_id: str, *, reason: str) -> bool:
         """Forget the clock anchor of a device and persist that; ``True`` if one existed."""
@@ -5634,6 +5672,8 @@ class GoogleFindMyEIDResolver:
         # ``busy``; the targets and ``now`` are read after it.
         if listen_seconds > 0:
             await asyncio.sleep(listen_seconds)
+            if self._stopped:
+                return {"result": RESULT_CANCELLED}
 
         now_wall = time.time()
         expected_now = int(now_wall) - provisioned_at
@@ -5877,8 +5917,21 @@ class GoogleFindMyEIDResolver:
         # A lock the device still holds describes a clock it no longer runs
         # on, or the matched EID would have resolved. Left in place, its
         # basis hint would narrow the next build to that basis and keep the
-        # anchor windows out of the lookup until the lock expired.
-        if self._clear_lock_state(registry_id):
+        # anchor windows out of the lookup until the lock expired. The same
+        # holds for every other device under this key (a tracker shared
+        # between accounts), which takes the anchor too.
+        sharing = {
+            other.registry_id
+            for other in self._cached_identities
+            if other.registry_id
+            and other.registry_id != registry_id
+            and other.identity_key == key_bytes
+        }
+        cleared = [
+            self._clear_lock_state(device_id)
+            for device_id in (registry_id, *sorted(sharing))
+        ]
+        if any(cleared):
             self._schedule_lock_save()
 
         # Rebuild the lookup so that the anchor windows exist before the
