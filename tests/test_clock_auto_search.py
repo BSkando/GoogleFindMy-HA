@@ -16,12 +16,12 @@ import pytest
 from custom_components.googlefindmy import clock_auto_search, repairs
 from custom_components.googlefindmy.clock_auto_search import (
     AUTO_SEARCH_AHEAD_DAYS,
+    AUTO_SEARCH_FULL_MIN_BUDGET_S,
     AUTO_SEARCH_GRACE_S,
     AUTO_SEARCH_NEAR_MIN_RSSI,
     AUTO_SEARCH_PAIR_DATE_MAX_AGE_S,
     AUTO_SEARCH_PRESENCE_MAX_AGE_S,
     AUTO_SEARCH_SHORT_BUDGET_S,
-    AUTO_SEARCH_TIME_BUDGET_S,
     AUTO_SEARCH_WAIT_LIMIT_S,
     RETRY_NOT_LOADED,
     RETRY_REQUESTED,
@@ -57,6 +57,8 @@ OTHER = "reg-two"
 ENTRY = "entry-1"
 # Arbitrary test bytes, no real key material.
 EIK = bytes(range(32))
+# The key of OTHER: another tracker, unless a test shares a key on purpose.
+OTHER_EIK = bytes(range(1, 33))
 
 # Arbitrary coordinates of the home zone of the tests.
 HOME = (10.0, 20.0)
@@ -71,7 +73,7 @@ def _identity(registry_id: str = DEVICE, **overrides: Any) -> DeviceIdentity:
     fields: dict[str, Any] = {
         "registry_id": registry_id,
         "canonical_id": f"account:{registry_id}",
-        "identity_key": EIK,
+        "identity_key": EIK if registry_id == DEVICE else OTHER_EIK,
         "config_entry_id": ENTRY,
         "pair_date": PAIR_DATE,
     }
@@ -363,6 +365,8 @@ async def test_a_new_pairing_date_raises_one_event_and_is_remembered(
                     "pair_date": PAIR_DATE,
                     "retry": False,
                     "full": False,
+                    "short_done": False,
+                    "rate": None,
                 },
             }
         }
@@ -545,7 +549,7 @@ _ABSENT_ROWS: Final = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("row", _ABSENT_ROWS)
-async def test_an_absent_tracker_is_not_searched_after_a_new_pairing_date(
+async def test_a_tracker_not_known_at_home_is_searched_briefly_without_a_request(
     harness: _Harness, row: dict[str, Any] | None, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO, logger=MODULE_LOGGER)
@@ -553,42 +557,189 @@ async def test_an_absent_tracker_is_not_searched_after_a_new_pairing_date(
     await harness.raised()
 
     # Foreign advertisements are in range the whole time, the grace period is
-    # over, and the tracker of the event is away: for minutes, for days, and
-    # until its pairing date is no longer recent.
+    # over, and the tracker of the event is not known to be at home: for
+    # minutes, for days, and until its pairing date is no longer recent. One
+    # short search runs (a match would be proof by the key), and its failure
+    # raises no request.
     last = PAIR_DATE + AUTO_SEARCH_PAIR_DATE_MAX_AGE_S
     for now in (NOW + AUTO_SEARCH_GRACE_S, NOW + 5 * DAY, last):
         if row is not None:
             overrides = dict(row)
             harness.at_home(now - overrides.pop("age", 600), **overrides)
         await harness.tick(now)
-        assert harness.search.event_for(DEVICE) is not None
+        await harness.finish()
+        event = harness.search.event_for(DEVICE)
+        assert event is not None and event.short_done
+        assert event.state == STATE_PENDING
+    assert len(harness.resolver.calls) == 1
+    assert harness.issues == {}
 
     await harness.tick(last + 1)
     assert harness.search.event_for(DEVICE) is None
-    assert harness.resolver.calls == []
+    assert len(harness.resolver.calls) == 1
     assert harness.issues == {}
-    assert caplog.records == []
+    assert [record.levelno for record in caplog.records] == [logging.INFO] * 2
+    assert "waiting for the tracker to be reported at home" in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_a_new_pairing_date_is_searched_after_the_return_home(
+async def test_a_tracker_away_whose_clock_is_found_needs_no_presence(
     harness: _Harness,
 ) -> None:
     harness.everybody_home = False
     harness.resolver.report = {"result": RESULT_MATCH}
     await harness.raised()
-    for now in (NOW + AUTO_SEARCH_GRACE_S, NOW + 3 * DAY):
-        harness.away(now)
-        await harness.tick(now)
-    assert harness.resolver.calls == []
+    harness.away(NOW + AUTO_SEARCH_GRACE_S)
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+    assert await harness.finish() == [clock_auto_search.OUTCOME_FOUND]
+    assert harness.search.event_for(DEVICE) is None
     assert harness.issues == {}
 
-    back = NOW + 3 * DAY + 3600
+
+@pytest.mark.asyncio
+async def test_the_request_waits_for_the_tracker_to_come_home(
+    harness: _Harness,
+) -> None:
+    harness.everybody_home = False
+    harness.resolver.report = {
+        "result": RESULT_NO_MATCH,
+        "counters_checked": 600,
+        "duration_s": 30.0,
+    }
+    await harness.raised()
+    harness.away(NOW + AUTO_SEARCH_GRACE_S)
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+    assert await harness.finish() == [clock_auto_search.OUTCOME_NOT_FOUND]
+    assert harness.issues == {}
+
+    # Still away: nothing, and no second short search.
+    harness.away(NOW + DAY)
+    await harness.tick(NOW + DAY)
+    assert await harness.finish() == []
+    assert harness.issues == {}
+
+    # Reported at home: the request, from the rate measured before.
+    back = NOW + 2 * DAY
     harness.at_home(back - 600)
     await harness.tick(back)
-    assert await harness.finish() == [clock_auto_search.OUTCOME_FOUND]
+    assert await harness.finish() == []
     assert len(harness.resolver.calls) == 1
-    assert harness.search.event_for(DEVICE) is None
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.state == STATE_NOT_FOUND
+    issue = harness.issues[ISSUE_ID]
+    assert issue["translation_key"] == "beacon_clock_near_scanner"
+    windows = clock_auto_search.AUTO_SEARCH_COUNTER_WINDOWS
+    assert issue["translation_placeholders"]["hours"] == str(-(-windows // (20 * 3600)))
+    # It survives a restart as the waiting state did.
+    assert _Store.payload is not None
+    stored = _Store.payload["devices"][DEVICE]["event"]
+    assert (stored["short_done"], stored["rate"]) == (True, 20.0)
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_request_is_kept_across_a_restart(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness.everybody_home = False
+    harness.resolver.report = {
+        "result": RESULT_NO_MATCH,
+        "counters_checked": 600,
+        "duration_s": 30.0,
+    }
+    await harness.raised()
+    harness.away(NOW + AUTO_SEARCH_GRACE_S)
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+    await harness.finish()
+
+    restarted = BeaconClockAutoSearch(harness.hass, harness.resolver)
+    await restarted.async_start()
+    event = restarted.event_for(DEVICE)
+    assert event is not None
+    assert (event.state, event.short_done, event.rate) == (STATE_PENDING, True, 20.0)
+    harness.at_home(NOW + DAY - 60)
+    await restarted.async_tick(now=NOW + DAY)
+    assert len(harness.resolver.calls) == 1
+    assert ISSUE_ID in harness.issues
+    restarted.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_requested_search_reports_even_if_the_tracker_seems_away(
+    harness: _Harness,
+) -> None:
+    # The user placed the tracker next to a scanner; an old cloud position
+    # elsewhere does not hold back the finding.
+    await harness.not_found()
+    harness.everybody_home = False
+    harness.away(NOW + DAY)
+    await harness.flow().async_step_confirm({})
+    assert await harness.finish() == [clock_auto_search.OUTCOME_NOT_FOUND]
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.full
+    assert harness.issues[ISSUE_ID]["translation_key"] == "beacon_clock_not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_full_search_without_a_rate_keeps_the_measured_one(
+    harness: _Harness,
+) -> None:
+    harness.resolver.report = {
+        "result": RESULT_NO_MATCH,
+        "counters_checked": 600,
+        "duration_s": 30.0,
+    }
+    await harness.raised()
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+    assert await harness.finish() == [clock_auto_search.OUTCOME_NOT_FOUND]
+    harness.resolver.report = {"result": RESULT_NO_MATCH}
+    await harness.flow().async_step_confirm({})
+    await harness.finish()
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.rate == 20.0
+
+
+@pytest.mark.parametrize("rate", [0, -5.0, float("inf"), float("nan"), True, "20"])
+def test_a_stored_rate_that_is_no_rate_is_forgotten(rate: Any) -> None:
+    records = records_from_stored(
+        {
+            "devices": {
+                DEVICE: {
+                    "pair_date": PAIR_DATE,
+                    "event": {
+                        "trigger": TRIGGER_PAIR_DATE,
+                        "created": NOW,
+                        "state": STATE_PENDING,
+                        "rate": rate,
+                    },
+                }
+            }
+        }
+    )
+    event = records[DEVICE].event
+    assert event is not None and event.rate is None
+
+
+@pytest.mark.parametrize(
+    ("offset", "accuracy", "home"),
+    [
+        (0.0015, None, False),  # about 167 m from the centre of a 100 m zone
+        (0.0, -500.0, True),
+        (0.00091, None, False),  # about 100.7 m
+        (0.00091, 1.0, True),
+        (0.0015, 50.0, False),
+        (0.0015, 100.0, True),  # as Home Assistant's zone test counts it
+        (0.0015, True, False),
+        (0.00091, True, False),
+        (0.0015, -500.0, False),
+        (0.0015, float("inf"), False),
+        (0.0015, "far", False),
+    ],
+)
+def test_presence_counts_the_accuracy_of_the_report(
+    harness: _Harness, offset: float, accuracy: Any, home: bool
+) -> None:
+    harness.at_home(NOW - 60, latitude=HOME[0] + offset, accuracy=accuracy)
+    assert harness.search._present_at_home(_identity(), NOW) is home
 
 
 @pytest.mark.asyncio
@@ -613,12 +764,13 @@ async def test_an_issue_needs_a_search_at_home_that_found_nothing(
     await harness.raised()
     harness.away(NOW + AUTO_SEARCH_GRACE_S)
     await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+    assert await harness.finish() == [clock_auto_search.OUTCOME_NOT_FOUND]
     assert harness.issues == {}
 
     back = NOW + DAY
     harness.at_home(back - 600)
     await harness.tick(back)
-    assert await harness.finish() == [clock_auto_search.OUTCOME_NOT_FOUND]
+    assert await harness.finish() == []
     assert set(harness.issues) == {ISSUE_ID}
 
 
@@ -675,10 +827,10 @@ async def test_the_requested_search_is_full_and_compares_only_near_targets(
     _identities, options = harness.resolver.calls[1]
     assert options == {
         "ahead_days": AUTO_SEARCH_AHEAD_DAYS,
-        "time_budget_seconds": AUTO_SEARCH_TIME_BUDGET_S,
+        "time_budget_seconds": AUTO_SEARCH_FULL_MIN_BUDGET_S,
         "min_rssi": AUTO_SEARCH_NEAR_MIN_RSSI,
     }
-    assert AUTO_SEARCH_TIME_BUDGET_S == 7200
+    assert AUTO_SEARCH_FULL_MIN_BUDGET_S == 24 * 3600
     assert AUTO_SEARCH_NEAR_MIN_RSSI == -70
     assert harness.resolver.target_filters[-1] == AUTO_SEARCH_NEAR_MIN_RSSI
 
@@ -1120,7 +1272,11 @@ async def test_a_search_that_finds_nothing_raises_one_fixable_issue(
     # After the short search a request, not a finding.
     assert issue["translation_key"] == "beacon_clock_near_scanner"
     # The Repairs UI names the device as the user does; the data carries the id.
-    assert issue["translation_placeholders"] == {"device": "Keys", "targets": "0"}
+    assert issue["translation_placeholders"] == {
+        "device": "Keys",
+        "targets": "0",
+        "hours": "2",
+    }
     assert issue["data"] == {"device_id": DEVICE}
 
 
@@ -1361,18 +1517,17 @@ async def test_a_full_search_that_ran_out_of_time_is_no_finding(
     assert harness.issues[ISSUE_ID]["translation_key"] == "beacon_clock_near_scanner"
 
 
-def test_the_full_budget_grows_with_the_candidate_keys() -> None:
-    budget = clock_auto_search.AUTO_SEARCH_TIME_BUDGET_S
+def test_the_key_series_count_keys_and_component_series() -> None:
     one = _identity()
     same = _identity(canonical_id="account:other-row")
     other = _identity(identity_key=b"\x02" * 32)
-    assert clock_auto_search.full_search_budget([]) == budget
-    assert clock_auto_search.full_search_budget([one, same]) == budget
-    assert clock_auto_search.full_search_budget([one, same, other]) == 2 * budget
+    assert clock_auto_search.key_series([]) == 1
+    assert clock_auto_search.key_series([one, same]) == 1
+    assert clock_auto_search.key_series([one, same, other]) == 2
 
 
 @pytest.mark.parametrize(("components", "series"), [(None, 1), (1, 1), (2, 6)])
-def test_the_full_budget_grows_with_the_component_series(
+def test_a_device_with_components_has_six_series_per_key(
     components: int | None, series: int
 ) -> None:
     # The resolver searches the identity key and, for a device with several
@@ -1382,26 +1537,92 @@ def test_the_full_budget_grows_with_the_component_series(
     )
 
     assert len(MEASURED_COMPONENT_ROWS) == 5
-    budget = clock_auto_search.AUTO_SEARCH_TIME_BUDGET_S
     one = _identity(trackable_components=components)
     other = _identity(identity_key=b"\x02" * 32, trackable_components=components)
-    assert clock_auto_search.full_search_budget([one]) == series * budget
-    assert clock_auto_search.full_search_budget([one, other]) == 2 * series * budget
+    assert clock_auto_search.key_series([one]) == series
+    assert clock_auto_search.key_series([one, other]) == 2 * series
+
+
+def test_the_full_search_is_estimated_from_the_measured_rate() -> None:
+    windows = clock_auto_search.AUTO_SEARCH_COUNTER_WINDOWS
+    assert windows == 4_194_304
+    one = _identity()
+    earbuds = _identity(trackable_components=3)
+    # Measured on this machine: all series of the device together.
+    assert clock_auto_search.full_search_seconds([earbuds], 400.0) == windows / 400
+    # Not measured: the reference rate per key series.
+    reference = clock_auto_search.AUTO_SEARCH_REFERENCE_RATE
+    assert reference == 1140.0
+    assert clock_auto_search.full_search_seconds([one]) == windows / reference
+    assert clock_auto_search.full_search_seconds([earbuds], None) == pytest.approx(
+        6 * windows / reference
+    )
+    assert clock_auto_search.full_search_seconds([one], 0.0) == windows / reference
+
+
+def test_the_full_search_may_run_twice_the_estimate_and_at_least_a_day() -> None:
+    one = _identity()
+    windows = clock_auto_search.AUTO_SEARCH_COUNTER_WINDOWS
+    # A fast machine: the day.
+    assert clock_auto_search.full_search_budget([one], 4000.0) == 86400
+    # A slow one: twice its estimate.
+    assert clock_auto_search.full_search_budget([one], 20.0) == 2 * windows / 20
+
+
+@pytest.mark.parametrize(
+    ("rate", "hours"),
+    [(4_194_304 / 3600, 1), (4_194_304 / 3601, 2), (300.0, 4), (50_000.0, 1)],
+)
+def test_the_expected_hours_round_up_and_are_at_least_one(
+    rate: float, hours: int
+) -> None:
+    assert clock_auto_search.full_search_hours([_identity()], rate) == hours
+
+
+@pytest.mark.parametrize(
+    ("report", "rate"),
+    [
+        ({"counters_checked": 34_200, "duration_s": 30.0}, 1140.0),
+        ({"counters_checked": 1000, "duration_s": 3}, 333.3),
+        ({"counters_checked": 0, "duration_s": 30.0}, None),
+        ({"counters_checked": 100, "duration_s": 0.0}, None),
+        ({"counters_checked": True, "duration_s": 30.0}, None),
+        ({"counters_checked": 100, "duration_s": True}, None),
+        ({"counters_checked": "100", "duration_s": 30.0}, None),
+        ({"counters_checked": 100, "duration_s": "30"}, None),
+        ({}, None),
+    ],
+)
+def test_the_rate_is_read_from_a_search_report(
+    report: dict[str, Any], rate: float | None
+) -> None:
+    assert clock_auto_search.search_rate(report) == rate
 
 
 @pytest.mark.asyncio
-async def test_the_full_search_gets_the_budget_of_all_its_keys(
+async def test_the_full_search_gets_twice_the_time_the_short_one_suggests(
     harness: _Harness,
 ) -> None:
-    harness.resolver.identities = [_identity(), _identity(identity_key=b"\x02" * 32)]
-    await harness.not_found()
+    # A slow machine: the short search checked 600 windows in 30 seconds.
+    harness.resolver.report = {
+        "result": RESULT_NO_MATCH,
+        "counters_checked": 600,
+        "duration_s": 30.0,
+    }
+    await harness.raised()
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+    await harness.finish()
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.rate == 20.0
+    windows = clock_auto_search.AUTO_SEARCH_COUNTER_WINDOWS
+    # The request names the hours of the full search on this machine.
+    hours = harness.issues[ISSUE_ID]["translation_placeholders"]["hours"]
+    assert hours == str(-(-windows // (20 * 3600)))
 
     await harness.flow().async_step_confirm({})
     await harness.finish()
     _identities, options = harness.resolver.calls[-1]
-    assert options["time_budget_seconds"] == (
-        2 * clock_auto_search.AUTO_SEARCH_TIME_BUDGET_S
-    )
+    assert options["time_budget_seconds"] == pytest.approx(2 * windows / 20)
 
 
 @pytest.mark.asyncio
@@ -2124,6 +2345,7 @@ async def test_the_finding_names_the_advertisements_it_compared(
     assert harness.issues[ISSUE_ID]["translation_placeholders"] == {
         "device": "Keys",
         "targets": "3",
+        "hours": "2",
     }
 
 
@@ -2209,12 +2431,35 @@ async def test_a_report_exactly_as_old_as_allowed_places_the_tracker_at_home(
     harness: _Harness,
 ) -> None:
     harness.everybody_home = False
+    harness.at_home(NOW - AUTO_SEARCH_PRESENCE_MAX_AGE_S)
+    assert harness.search._present_at_home(_identity(), NOW)
+    harness.at_home(NOW - AUTO_SEARCH_PRESENCE_MAX_AGE_S - 1)
+    assert not harness.search._present_at_home(_identity(), NOW)
+
+
+@pytest.mark.asyncio
+async def test_a_requested_search_is_not_turned_back_into_a_request(
+    harness: _Harness,
+) -> None:
+    # The request was raised once the tracker came home; the user confirmed,
+    # and the full search waits for an advertisement next to a scanner.
+    harness.everybody_home = False
+    harness.resolver.report = {"result": RESULT_NO_MATCH}
     await harness.raised()
-    start = NOW + AUTO_SEARCH_GRACE_S
-    harness.at_home(start - AUTO_SEARCH_PRESENCE_MAX_AGE_S)
-    await harness.tick(start)
+    harness.away(NOW + AUTO_SEARCH_GRACE_S)
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
     await harness.finish()
-    assert len(harness.resolver.calls) == 1
+    harness.at_home(NOW + DAY - 60)
+    await harness.tick(NOW + DAY)
+    assert ISSUE_ID in harness.issues
+    harness.resolver.near_targets = 0
+    await harness.search.async_request_retry(DEVICE, now=NOW + DAY + 60)
+
+    harness.at_home(NOW + DAY + 60)
+    await harness.tick(NOW + DAY + 120)
+    event = harness.search.event_for(DEVICE)
+    assert event is not None
+    assert (event.state, event.retry) == (STATE_PENDING, True)
 
 
 @pytest.mark.asyncio
@@ -2231,3 +2476,67 @@ async def test_the_option_of_the_options_wins_over_the_entry_data(
     entry.data[OPT_AUTOMATIC_CLOCK_SEARCH] = True
     await harness.tick(NOW + 60)
     assert harness.search.event_for(DEVICE) is None
+
+
+# --- A tracker shared between accounts ------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_shared_tracker_is_searched_once_under_its_key(
+    harness: _Harness,
+) -> None:
+    # One tracker, one device per account, the same key; listed in any order.
+    harness.resolver.identities = [_identity(OTHER, identity_key=EIK), _identity()]
+    await harness.raised()
+    assert harness.search.event_for(OTHER) is None
+
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+    await harness.finish()
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S + 60)
+    await harness.finish()
+    assert [call[0][0].registry_id for call in harness.resolver.calls] == [DEVICE]
+    assert set(harness.issues) == {ISSUE_ID}
+
+
+@pytest.mark.asyncio
+async def test_a_shared_tracker_is_searched_by_the_account_that_has_it_on(
+    harness: _Harness,
+) -> None:
+    harness.resolver.identities = [
+        _identity(config_entry_id="gone"),
+        _identity(OTHER, identity_key=EIK),
+    ]
+    await harness.search.async_start()
+    await harness.tick(NOW)
+    assert harness.search.event_for(DEVICE) is None
+    assert harness.search.event_for(OTHER) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_new_provisioning_under_a_shared_key_keeps_one_event(
+    harness: _Harness,
+) -> None:
+    # OTHER had an event of its own; the tracker is now shared with DEVICE,
+    # and both report a new provisioning: the old event goes, one new one
+    # stands for the key.
+    harness.resolver.identities = [_identity(OTHER, identity_key=EIK)]
+    await harness.search.async_start()
+    await harness.tick(NOW)
+    assert harness.search.event_for(OTHER) is not None
+    harness.resolver.identities = [
+        _identity(pair_date=PAIR_DATE + 60),
+        _identity(OTHER, identity_key=EIK, pair_date=PAIR_DATE + 60),
+    ]
+    await harness.tick(NOW + 60)
+    assert harness.search.event_for(DEVICE) is None
+    event = harness.search.event_for(OTHER)
+    assert event is not None and event.pair_date == PAIR_DATE + 60
+
+
+@pytest.mark.asyncio
+async def test_trackers_with_their_own_keys_are_searched_each(
+    harness: _Harness,
+) -> None:
+    harness.resolver.identities = [_identity(), _identity(OTHER)]
+    await harness.raised()
+    assert harness.search.event_for(OTHER) is not None

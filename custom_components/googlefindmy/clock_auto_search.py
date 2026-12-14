@@ -19,21 +19,25 @@ out of reach of every scanner looks the same, and advertisements that match
 no device are there whenever trackers of other accounts are in range, so
 neither tells a shifted clock apart. A phone raises nothing either
 (``_advertises_fmdn``): it is at home by its own reports but never heard as
-an FMDN frame.
+an FMDN frame. A tracker shared between accounts is one device per account
+under one identity key and runs one clock: of the devices under one key only
+one has an event at a time (the first by device id), and the anchor its
+search stores serves the others (``_event_under_same_key``).
 
 An event is not a search yet. It waits, in this order:
 
 1. for ``AUTO_SEARCH_GRACE_S`` after it was raised, so that the regular
    lookup can match the tracker first. A match at or after the pairing date
    settles the event without a search: the clock is where it is expected.
-2. for the device to be present at home: a fresh own report inside
-   ``zone.home``. A tracker that is away is not searched, whatever else is
-   heard meanwhile; its event waits for the return.
-3. for advertisements that matched no device. Without them a search has
+2. for advertisements that matched no device. Without them a search has
    nothing to compare.
-4. for a running search to end. One search runs at a time, in the
+3. for a running search to end. One search runs at a time, in the
    resolver: while it runs, the action reports ``busy``, and an automatic
    search waits for a search of the action.
+
+The short search does not wait for the device to be at home: it runs once,
+costs ``AUTO_SEARCH_SHORT_BUDGET_S``, and a match is proof by the key, so it
+needs no presence. Presence decides what its failure means.
 
 A search that does not run (an error, no pairing date or key, no targets any
 more) is tried again after ``AUTO_SEARCH_DEFER_BACKOFF_S``, doubled with each
@@ -47,13 +51,16 @@ anew can lie close to the anchor of another one (``docs/FMDN.md`` S3.3.1).
 If it finds nothing, that says nothing yet: the tracker may simply be out of
 range. The module therefore raises no error but a request, the repair issue
 ``beacon_clock_not_found_<device id>`` with the text "place the tracker next
-to a scanner and confirm".
+to a scanner and confirm", and only while the device is present at home: a
+fresh own report whose position, less its accuracy, lies inside
+``zone.home`` (Home Assistant's own zone test). A tracker that is not known
+to be at home gets no request; its event waits, without a second search,
+and the request is raised once it is reported at home
+(``_request_when_present``).
 
 Confirming (``async_request_retry``) requests the full search: the whole
-counter, ``AUTO_SEARCH_TIME_BUDGET_S`` per key series the resolver searches,
-that is per candidate identity key and, for a device with several
-components, per component series as well (``full_search_budget``), compared
-only with advertisements heard at ``AUTO_SEARCH_NEAR_MIN_RSSI`` or stronger,
+counter (``AUTO_SEARCH_COUNTER_WINDOWS``), compared only with advertisements
+heard at ``AUTO_SEARCH_NEAR_MIN_RSSI`` or stronger,
 so that trackers in other rooms drop out. It starts only once such an
 advertisement is heard and waits for one for ``AUTO_SEARCH_WAIT_LIMIT_S``;
 one that cannot start in time falls back to the request, with the issue
@@ -64,8 +71,18 @@ caveat: the issue says that no clock fits the advertisements heard close to
 a scanner, and that the key or the clock may not fit only if the tracker lay
 there; its fix flow offers one more full search. One that ran out of time is
 none: the issue stays as it was, a request or a finding. Nothing
-repeats a search on its own. A full search holds the resolver's search lock
-for up to its whole budget, so the action reports ``busy`` meanwhile. The
+repeats a search on its own.
+
+How long a full search takes depends on the CPU and on the key series the
+resolver derives per window: every candidate identity key and, for a device
+with several components, the component series of each (``key_series``). It
+is therefore estimated from the rate the short search of the same event
+measured on this machine (``SearchEvent.rate``, ``full_search_seconds``);
+both issue texts name the estimate in hours. The search may run twice the
+estimate and at least ``AUTO_SEARCH_FULL_MIN_BUDGET_S``
+(``full_search_budget``); it ends on its own once the counter is covered.
+It holds the resolver's search lock meanwhile, so the action reports
+``busy``. The
 issues and both stores go with the last config entry
 (``async_remove_clock_search_data``); an ignored entry does not count.
 
@@ -79,8 +96,8 @@ that date) and is then dropped without a log record above DEBUG and without
 a repair issue. A request lapses at the same time, with its repair issue: a
 short search without a match is no finding, and the request should not
 outlive the provisioning it was raised for. A finding stays until a match,
-a new pairing date or the option switched off. A match, by a search or by the regular lookup, closes the
-event and its issue; so does the device leaving the registry, turning out to
+a new pairing date or the option switched off. A match, by a search or by
+the regular lookup, closes the event and its issue; so does the device leaving the registry, turning out to
 be a phone, or the option below switched off. A search that runs for an
 event that ends is cancelled, and so is one whose event a new pairing date
 replaces. What is remembered per device, the latest pairing date seen and the
@@ -88,14 +105,16 @@ open event, is kept in a store of its own so that a restart neither repeats
 nor loses an event.
 
 The start of a search writes one INFO record (device id, short or full,
-targets, budget), a match one WARNING record, a search without a match one
-INFO record.
+targets, expected duration, budget), a match one WARNING record, a search
+without a match one INFO record, and so does a request raised once the
+device is reported at home.
 
 Limits, stated because they follow from what the module can know:
 
 * Presence rests on the cloud position. With automatic location polling off
   for a device (the default) no fresh own report arrives unless something
-  else locates the device, and its ``pair_date`` event waits and expires.
+  else locates the device: the short search still runs, but a failed one
+  raises no request, and the event expires with its pairing date.
 * The config entry option ``automatic_clock_search`` (off by default) switches
   the events of that entry's devices on; off, none is raised, and open or
   failed ones are dropped with their repair issue. It is off by default
@@ -111,6 +130,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -136,8 +156,9 @@ from .eid_clock_recovery import (
     RESULT_NO_MATCH,
     RESULT_TIME_BUDGET_EXHAUSTED,
     SEARCH_AHEAD_MAX_DAYS,
+    SEARCH_COUNTER_MAX,
 )
-from .FMDNCrypto.eid_generator import MEASURED_COMPONENT_ROWS
+from .FMDNCrypto.eid_generator import MEASURED_COMPONENT_ROWS, ROTATION_PERIOD
 from .phone_identity import is_phone_id
 
 if TYPE_CHECKING:
@@ -169,11 +190,20 @@ AUTO_SEARCH_WAIT_LIMIT_S: Final = 48 * 3600
 # It reaches a clock near the expectation or near a stored anchor.
 AUTO_SEARCH_SHORT_BUDGET_S: Final = 30.0
 
-# The full search on request, in seconds of wall time per candidate identity
-# key: the whole counter is 4 194 304 windows, close to an hour per key at the
-# slower rate measured in ``docs/FMDN.md`` S3.3.1 ("Cost"). The budget leaves
-# room above that for a slower or busier machine.
-AUTO_SEARCH_TIME_BUDGET_S: Final = 2 * 3600.0
+# The full search on request covers the whole counter: this many rotation
+# windows. How long that takes depends on the CPU and on the number of key
+# series the resolver searches per window (``key_series``), so it is not
+# fixed in advance but estimated from the rate the short search of the same
+# event measured on this machine (``SearchEvent.rate``). The search may run
+# twice that estimate, and at least ``AUTO_SEARCH_FULL_MIN_BUDGET_S``: the
+# limit is a safety net, since the search ends on its own once the counter
+# is covered.
+AUTO_SEARCH_COUNTER_WINDOWS: Final = (SEARCH_COUNTER_MAX + 1) // ROTATION_PERIOD
+AUTO_SEARCH_FULL_MIN_BUDGET_S: Final = 24 * 3600.0
+# Windows per second and key series where this machine's rate is not known
+# (an event stored before rates were kept): the rate measured with the
+# pauses on one small virtual machine (``docs/FMDN.md`` S3.3.1, "Cost").
+AUTO_SEARCH_REFERENCE_RATE: Final = 1140.0
 AUTO_SEARCH_AHEAD_DAYS: Final = SEARCH_AHEAD_MAX_DAYS
 
 # A search that did not run (an error, no pairing date or key, no targets
@@ -189,24 +219,68 @@ AUTO_SEARCH_DEFER_BACKOFF_MAX_S: Final = 3600
 AUTO_SEARCH_NEAR_MIN_RSSI: Final = -70
 
 
-def full_search_budget(identities: Sequence[DeviceIdentity]) -> float:
-    """Return the wall-time budget of a full search for a device's identities.
+def _identity_keys(identities: Sequence[DeviceIdentity]) -> set[bytes]:
+    """Return the distinct identity keys of a device's identities."""
+    return {
+        bytes(getattr(identity, "identity_key", b"") or b"") for identity in identities
+    }
+
+
+def key_series(identities: Sequence[DeviceIdentity]) -> int:
+    """Return how many key series a search derives per rotation window.
 
     The resolver searches every candidate identity key and, for a device with
     several components, the component series of each key
-    (``MEASURED_COMPONENT_ROWS``, ``_async_recover_beacon_clock``), so the
-    budget grows with the number of key series; a device without a key still
-    gets one.
+    (``MEASURED_COMPONENT_ROWS``, ``_async_recover_beacon_clock``); a device
+    without a key counts as one.
     """
-    keys = {
-        bytes(getattr(identity, "identity_key", b"") or b"") for identity in identities
-    }
     components = any(
         (getattr(identity, "trackable_components", None) or 0) > 1
         for identity in identities
     )
     series = 1 + (len(MEASURED_COMPONENT_ROWS) if components else 0)
-    return AUTO_SEARCH_TIME_BUDGET_S * max(1, len(keys)) * series
+    return max(1, len(_identity_keys(identities))) * series
+
+
+def full_search_seconds(
+    identities: Sequence[DeviceIdentity], rate: float | None = None
+) -> float:
+    """Return how long a full search of a device is expected to take.
+
+    ``rate`` is the number of rotation windows per second a search of this
+    device measured on this machine, all its key series together. Without
+    one the reference rate per key series stands in.
+    """
+    if rate is None or not rate > 0:
+        rate = AUTO_SEARCH_REFERENCE_RATE / key_series(identities)
+    return AUTO_SEARCH_COUNTER_WINDOWS / rate
+
+
+def full_search_budget(
+    identities: Sequence[DeviceIdentity], rate: float | None = None
+) -> float:
+    """Return the wall-time limit of a full search: twice the estimate, or more."""
+    return max(AUTO_SEARCH_FULL_MIN_BUDGET_S, 2 * full_search_seconds(identities, rate))
+
+
+def full_search_hours(
+    identities: Sequence[DeviceIdentity], rate: float | None = None
+) -> int:
+    """Return the expected duration of a full search in whole hours, rounded up."""
+    return math.ceil(full_search_seconds(identities, rate) / 3600)
+
+
+def search_rate(report: Mapping[str, Any]) -> float | None:
+    """Return the rotation windows per second a search report shows, if any."""
+    checked = report.get("counters_checked")
+    duration = report.get("duration_s")
+    if isinstance(checked, bool) or isinstance(duration, bool):
+        return None
+    if not isinstance(checked, int) or not isinstance(duration, (int, float)):
+        return None
+    if checked <= 0 or not duration > 0:
+        return None
+    return round(checked / duration, 1)
 
 
 # The own report that places a device at home may be this old.
@@ -294,6 +368,13 @@ class SearchEvent:
             request.
         full: The search that found nothing was the full one, so the issue
             reports a finding rather than a request.
+        short_done: The short search ran and found nothing while the device
+            was not known to be at home: the event stays pending without a
+            repair issue, and the request is raised once the device is
+            reported at home. No second short search runs for it.
+        rate: Rotation windows per second the last search of the event
+            measured, all key series together; the full search is estimated
+            from it (``full_search_seconds``).
     """
 
     trigger: str
@@ -302,6 +383,8 @@ class SearchEvent:
     pair_date: int | None = None
     retry: bool = False
     full: bool = False
+    short_done: bool = False
+    rate: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """Return the stored form."""
@@ -312,6 +395,8 @@ class SearchEvent:
             "pair_date": self.pair_date,
             "retry": self.retry,
             "full": self.full,
+            "short_done": self.short_done,
+            "rate": self.rate,
         }
 
 
@@ -361,6 +446,13 @@ def _positive_int(value: object) -> int | None:
     return value if value > 0 else None
 
 
+def _positive_float(value: object) -> float | None:
+    """Return ``value`` as a positive ``float``; ``None`` for anything else."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if value > 0 and math.isfinite(value) else None
+
+
 def _event_from_stored(raw: object) -> SearchEvent | None:
     """Rebuild an event from its stored form; ``None`` if it is not one."""
     if not isinstance(raw, Mapping):
@@ -377,6 +469,8 @@ def _event_from_stored(raw: object) -> SearchEvent | None:
         pair_date=_positive_int(raw.get("pair_date")),
         retry=raw.get("retry") is True,
         full=raw.get("full") is True,
+        short_done=raw.get("short_done") is True,
+        rate=_positive_float(raw.get("rate")),
     )
 
 
@@ -627,6 +721,7 @@ class BeaconClockAutoSearch:
         changed = self._prune_records(identities)
         changed |= self._note_identities(identities, now_s)
         changed |= self._settle_events(identities, now_s)
+        changed |= self._request_when_present(identities, now_s)
         if changed:
             await self._async_save()
             if self._stopped:
@@ -651,7 +746,9 @@ class BeaconClockAutoSearch:
     ) -> bool:
         """Remember each device's pairing date and raise the events it calls for."""
         changed = False
-        for registry_id, device_identities in identities.items():
+        # Sorted, so that of two devices under one key the same one is
+        # searched whatever order the resolver lists them in.
+        for registry_id, device_identities in sorted(identities.items()):
             # One identity per candidate identity key; the coordinator gives
             # them all the device's pairing date and config entry, so the
             # first stands for the device.
@@ -690,6 +787,22 @@ class BeaconClockAutoSearch:
             if record.event is not None:
                 self._clear_issue(registry_id)
                 self._cancel_search_of(registry_id)
+                record.event = None
+            shared_with = self._event_under_same_key(
+                registry_id, device_identities, identities
+            )
+            if shared_with is not None:
+                # A tracker shared between accounts is one device per account
+                # under one key and runs one clock: one search and one issue
+                # do for all of them, and the anchor it stores serves the
+                # others (``_valid_clock_anchor_epoch``).
+                _LOGGER.debug(
+                    "Automatic clock search: no event for device %s; device %s "
+                    "has one under the same identity key",
+                    registry_id,
+                    shared_with,
+                )
+                continue
             record.event = SearchEvent(
                 trigger=TRIGGER_PAIR_DATE, created=now_s, pair_date=pair_date
             )
@@ -699,6 +812,24 @@ class BeaconClockAutoSearch:
                 registry_id,
             )
         return changed
+
+    def _event_under_same_key(
+        self,
+        registry_id: str,
+        device_identities: Sequence[DeviceIdentity],
+        identities: Mapping[str, Sequence[DeviceIdentity]],
+    ) -> str | None:
+        """Return another device with an event under one of these keys, if any.
+
+        The device's own event, if it had one, was dropped before.
+        """
+        keys = _identity_keys(device_identities)
+        for other_id, other in sorted(self._records.items()):
+            if other.event is not None and keys & _identity_keys(
+                identities.get(other_id, ())
+            ):
+                return other_id
+        return None
 
     def _settle_events(
         self, identities: Mapping[str, Sequence[DeviceIdentity]], now_s: int
@@ -724,6 +855,41 @@ class BeaconClockAutoSearch:
                 )
             else:
                 self._drop_event(registry_id, reason)
+        return changed
+
+    def _request_when_present(
+        self, identities: Mapping[str, Sequence[DeviceIdentity]], now_s: int
+    ) -> bool:
+        """Raise the request of each event whose short search waits for presence.
+
+        The short search ran and found nothing while the device was not known
+        to be at home (``SearchEvent.short_done``). Once it is reported at
+        home, the request to place it next to a scanner makes sense: it was
+        in range and still not matched. No search runs for it here.
+        """
+        changed = False
+        for registry_id, record in self._records.items():
+            event = record.event
+            if (
+                event is None
+                or event.state != STATE_PENDING
+                or event.retry
+                or not event.short_done
+            ):
+                continue
+            device_identities = identities.get(registry_id)
+            if not device_identities or not self._present_at_home(
+                device_identities[0], now_s
+            ):
+                continue
+            event.state = STATE_NOT_FOUND
+            self._raise_issue(registry_id, event=event)
+            changed = True
+            _LOGGER.info(
+                "Automatic beacon clock search: device %s is reported at home "
+                "and still not matched; asking for the tracker next to a scanner",
+                registry_id,
+            )
         return changed
 
     def _drop_event(self, registry_id: str, reason: str) -> None:
@@ -802,7 +968,7 @@ class BeaconClockAutoSearch:
                 and record.event.state == STATE_PENDING
                 and identities.get(registry_id)
                 and not self._backing_off(registry_id, record.event, now_s)
-                and self._event_ready(record.event, identities[registry_id][0], now_s)
+                and self._event_ready(record.event, now_s)
             ),
             key=lambda item: (item[1].created, item[0]),
         )
@@ -821,16 +987,21 @@ class BeaconClockAutoSearch:
                 # Nothing (near enough) was heard that matched no device.
                 continue
             # INFO, like the end without a match: a full search keeps a CPU
-            # core busy for up to AUTO_SEARCH_TIME_BUDGET_S.
+            # core busy for hours.
             _LOGGER.info(
                 "Automatic beacon clock search started for device %s "
-                "(%s, trigger=%s, targets=%s, budget=%ss)",
+                "(%s, trigger=%s, targets=%s, expected=%ss, budget=%ss)",
                 registry_id,
                 "full, requested" if full else "short",
                 event.trigger,
                 targets,
                 int(
-                    full_search_budget(identities[registry_id])
+                    full_search_seconds(identities[registry_id], event.rate)
+                    if full
+                    else AUTO_SEARCH_SHORT_BUDGET_S
+                ),
+                int(
+                    full_search_budget(identities[registry_id], event.rate)
                     if full
                     else AUTO_SEARCH_SHORT_BUDGET_S
                 ),
@@ -851,21 +1022,21 @@ class BeaconClockAutoSearch:
             )
             return
 
-    def _event_ready(
-        self, event: SearchEvent, identity: DeviceIdentity, now_s: int
-    ) -> bool:
+    def _event_ready(self, event: SearchEvent, now_s: int) -> bool:
         """Return whether a pending event may be searched now.
 
         A requested full search is: the user asked for it after placing the
-        tracker next to a scanner. The short search runs only while its
-        device is present at home, so that a tracker that is away is never
-        searched, and after the grace period.
+        tracker next to a scanner. The short search runs once, after the
+        grace period, wherever the device is: it costs
+        ``AUTO_SEARCH_SHORT_BUDGET_S`` and a match is proof by the key, so it
+        needs no presence. Presence decides only whether its failure raises
+        a request (``_request_when_present``).
         """
         if event.retry:
             return True
-        if now_s - event.created < AUTO_SEARCH_GRACE_S:
+        if event.short_done:
             return False
-        return self._present_at_home(identity, now_s)
+        return now_s - event.created >= AUTO_SEARCH_GRACE_S
 
     def _coordinator_method(
         self, identity: DeviceIdentity, name: str
@@ -914,9 +1085,13 @@ class BeaconClockAutoSearch:
     ) -> bool:
         """Return whether a fresh own report places the device inside ``zone.home``.
 
-        Fails closed: no row, a report of the network, an old report, no
-        coordinates or no home zone all mean "not known to be at home". The
-        position is compared, never logged.
+        Inside means what Home Assistant's own zone test means
+        (``homeassistant.components.zone.in_zone``): the distance less the
+        report's accuracy is below the zone's radius, so that a report from
+        a small home zone with a coarse position still counts. Fails closed:
+        no row, a report of the network, an old report, no coordinates or no
+        home zone all mean "not known to be at home". The position is
+        compared, never logged.
         """
         row = self._cloud_row(identity)
         if row is None:
@@ -946,7 +1121,14 @@ class BeaconClockAutoSearch:
             return False
         latitude, longitude, home_latitude, home_longitude, radius = values
         away = distance(latitude, longitude, home_latitude, home_longitude)
-        return away is not None and away <= radius
+        accuracy = row.get("accuracy")
+        if (
+            isinstance(accuracy, bool)
+            or not isinstance(accuracy, (int, float))
+            or not 0 < accuracy < math.inf
+        ):
+            accuracy = 0.0
+        return away is not None and away - accuracy < radius
 
     # ------------------------------------------------------------------
     # The search
@@ -967,7 +1149,9 @@ class BeaconClockAutoSearch:
                 identities,
                 ahead_days=AUTO_SEARCH_AHEAD_DAYS,
                 time_budget_seconds=(
-                    full_search_budget(identities)
+                    full_search_budget(
+                        identities, searched.rate if searched is not None else None
+                    )
                     if full
                     else AUTO_SEARCH_SHORT_BUDGET_S
                 ),
@@ -987,8 +1171,14 @@ class BeaconClockAutoSearch:
             )
             self._note_deferral(registry_id, searched, started_at)
             return OUTCOME_DEFERRED
+        present = (
+            full
+            or not identities
+            or started_at is None
+            or self._present_at_home(identities[0], started_at)
+        )
         outcome = await self._async_record_result(
-            registry_id, report, full=full, searched=searched
+            registry_id, report, full=full, searched=searched, present=present
         )
         if outcome == OUTCOME_DEFERRED:
             self._note_deferral(registry_id, searched, started_at)
@@ -1033,12 +1223,15 @@ class BeaconClockAutoSearch:
         *,
         full: bool = False,
         searched: SearchEvent | None = None,
+        present: bool = True,
     ) -> str:
         """Close or keep the event according to the search report.
 
         ``searched`` is the event the search was started for. The report
         belongs to it alone: a new pairing date raised during the search
         replaces the event, and the new one waits for a search of its own.
+        ``present`` says whether the device was at home when the search
+        started; a short search without a match raises its request only then.
         """
         if self._stopped:
             return OUTCOME_DEFERRED
@@ -1068,24 +1261,8 @@ class BeaconClockAutoSearch:
             )
             return OUTCOME_FOUND
         if result in (RESULT_NO_MATCH, RESULT_TIME_BUDGET_EXHAUSTED):
-            # Only a full search that covered the whole counter is a finding;
-            # one that ran out of time is not, and the issue stays as it was.
-            finding = full and (result == RESULT_NO_MATCH or event.full)
-            event.state = STATE_NOT_FOUND
-            event.retry = False
-            event.full = finding
-            self._raise_issue(registry_id, full=finding, targets=report.get("targets"))
-            await self._async_save()
-            _LOGGER.info(
-                "Automatic beacon clock search found no clock for device %s "
-                "(%s, %s, targets=%s, counters_checked=%s, duration=%ss)%s",
-                registry_id,
-                "full" if full else "short",
-                result,
-                report.get("targets"),
-                report.get("counters_checked"),
-                report.get("duration_s"),
-                "" if full else "; asking for the tracker next to a scanner",
+            await self._async_record_no_match(
+                registry_id, event, report, full=full, present=present
             )
             return OUTCOME_NOT_FOUND
         # Nothing to search for, another search running, cancelled, or no
@@ -1095,6 +1272,56 @@ class BeaconClockAutoSearch:
             "Automatic clock search for device %s deferred: %s", registry_id, result
         )
         return OUTCOME_DEFERRED
+
+    async def _async_record_no_match(
+        self,
+        registry_id: str,
+        event: SearchEvent,
+        report: Mapping[str, Any],
+        *,
+        full: bool,
+        present: bool,
+    ) -> None:
+        """Keep the event of a search without a match and raise its issue."""
+        result = report.get("result")
+        event.rate = search_rate(report) or event.rate
+        if not present:
+            # No request yet: the tracker may simply be away. It is raised
+            # once the device is reported at home (``_request_when_present``).
+            event.short_done = True
+            await self._async_save()
+            _LOGGER.info(
+                "Automatic beacon clock search found no clock for device %s "
+                "(short, %s, targets=%s, counters_checked=%s, duration=%ss); "
+                "waiting for the tracker to be reported at home",
+                registry_id,
+                result,
+                report.get("targets"),
+                report.get("counters_checked"),
+                report.get("duration_s"),
+            )
+            return
+        # Only a full search that covered the whole counter is a finding;
+        # one that ran out of time is not, and the issue stays as it was.
+        finding = full and (result == RESULT_NO_MATCH or event.full)
+        event.state = STATE_NOT_FOUND
+        event.retry = False
+        event.full = finding
+        self._raise_issue(
+            registry_id, full=finding, targets=report.get("targets"), event=event
+        )
+        await self._async_save()
+        _LOGGER.info(
+            "Automatic beacon clock search found no clock for device %s "
+            "(%s, %s, targets=%s, counters_checked=%s, duration=%ss)%s",
+            registry_id,
+            "full" if full else "short",
+            result,
+            report.get("targets"),
+            report.get("counters_checked"),
+            report.get("duration_s"),
+            "" if full else "; asking for the tracker next to a scanner",
+        )
 
     # ------------------------------------------------------------------
     # The repair issue and the search it requests
@@ -1157,7 +1384,12 @@ class BeaconClockAutoSearch:
         return RETRY_REQUESTED
 
     def _raise_issue(
-        self, registry_id: str, *, full: bool = False, targets: object = None
+        self,
+        registry_id: str,
+        *,
+        full: bool = False,
+        targets: object = None,
+        event: SearchEvent | None = None,
     ) -> None:
         """Create the repair issue of a device whose clock was not found.
 
@@ -1165,8 +1397,13 @@ class BeaconClockAutoSearch:
         to a scanner, then confirm), after the full one a finding. Both use
         the same issue id and fix flow. ``targets`` is the number of
         advertisements the search compared; the finding names it, so that a
-        reader can tell one stray advertisement from many.
+        reader can tell one stray advertisement from many. Both name the
+        hours a full search is expected to take on this machine
+        (``full_search_hours``), from the rate the event's last search
+        measured.
         """
+        identities = self._resolver.clock_search_identities().get(registry_id, [])
+        hours = full_search_hours(identities, event.rate if event is not None else None)
         try:
             ir.async_create_issue(
                 self.hass,
@@ -1185,6 +1422,7 @@ class BeaconClockAutoSearch:
                 translation_placeholders={
                     "device": device_label(self.hass, registry_id),
                     "targets": str(_positive_int(targets) or 0),
+                    "hours": str(hours),
                 },
                 data={"device_id": registry_id},
             )
