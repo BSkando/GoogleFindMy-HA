@@ -246,6 +246,54 @@ async def test_unload_of_last_loaded_entry_unregisters_exactly_once() -> None:
 
 
 @pytest.mark.asyncio
+async def test_unload_of_last_loaded_entry_stops_the_automatic_clock_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last entry takes the automatic clock search along: its timer would
+    otherwise keep starting searches on a resolver that was released."""
+    from custom_components.googlefindmy import clock_auto_search  # noqa: PLC0415
+
+    monkeypatch.setattr(clock_auto_search, "Store", lambda *_a, **_k: object())
+    stops: list[int] = []
+
+    class _AutoSearch(clock_auto_search.BeaconClockAutoSearch):
+        def stop(self) -> None:
+            stops.append(1)
+
+    auto = _AutoSearch(SimpleNamespace(), SimpleNamespace())
+    bucket: dict[str, Any] = {gfm.DATA_CLOCK_AUTO_SEARCH: auto}
+    hass = _hass_with_entries(
+        bucket, _entry("entry_a", ConfigEntryState.UNLOAD_IN_PROGRESS)
+    )
+
+    assert await gfm._async_release_shared_singletons_if_last(hass, bucket, "entry_a")
+
+    assert stops == [1]
+    assert gfm.DATA_CLOCK_AUTO_SEARCH not in bucket
+
+
+@pytest.mark.asyncio
+async def test_unload_with_remaining_loaded_entry_keeps_the_automatic_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from custom_components.googlefindmy import clock_auto_search  # noqa: PLC0415
+
+    monkeypatch.setattr(clock_auto_search, "Store", lambda *_a, **_k: object())
+    auto = clock_auto_search.BeaconClockAutoSearch(SimpleNamespace(), SimpleNamespace())
+    bucket: dict[str, Any] = {gfm.DATA_CLOCK_AUTO_SEARCH: auto}
+    hass = _hass_with_entries(
+        bucket,
+        _entry("entry_a", ConfigEntryState.UNLOAD_IN_PROGRESS),
+        _entry("entry_b", ConfigEntryState.LOADED),
+    )
+
+    assert not await gfm._async_release_shared_singletons_if_last(
+        hass, bucket, "entry_a"
+    )
+    assert bucket[gfm.DATA_CLOCK_AUTO_SEARCH] is auto
+
+
+@pytest.mark.asyncio
 async def test_unload_unregisters_when_other_entry_is_in_setup_retry() -> None:
     """An entry stuck in SETUP_RETRY does not keep the callback registered.
 

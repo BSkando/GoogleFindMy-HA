@@ -40,8 +40,9 @@ more) is tried again after ``AUTO_SEARCH_DEFER_BACKOFF_S``, doubled with each
 further attempt up to ``AUTO_SEARCH_DEFER_BACKOFF_MAX_S``.
 
 Then the short search runs: ``AUTO_SEARCH_SHORT_BUDGET_S`` seconds of wall
-time, outwards from the expectation and from the stored clock anchors of all
-devices, so that it reaches a clock near either of them; trackers provisioned
+time, outwards from the expectation and from the clock anchors stored for any
+device (the resolver takes the 8 learned last), so that it reaches a clock
+near either of them; trackers provisioned
 anew can lie close to the anchor of another one (``docs/FMDN.md`` S3.3.1).
 If it finds nothing, that says nothing yet: the tracker may simply be out of
 range. The module therefore raises no error but a request, the repair issue
@@ -49,15 +50,20 @@ range. The module therefore raises no error but a request, the repair issue
 to a scanner and confirm".
 
 Confirming (``async_request_retry``) requests the full search: the whole
-counter, ``AUTO_SEARCH_TIME_BUDGET_S`` per candidate identity key
-(``full_search_budget``), compared only with advertisements
-heard at ``AUTO_SEARCH_NEAR_MIN_RSSI`` or stronger, so that trackers in other
-rooms drop out. It starts only once such an advertisement is heard and waits
-for one for ``AUTO_SEARCH_WAIT_LIMIT_S``; one that cannot start in time falls
-back to the request, with the issue still open. A full search that covered
-the whole counter and found nothing is a finding: the issue then says that
-neither key nor clock fit, and its fix flow offers exactly one more full
-search. One that ran out of time is none: the request stands. Nothing
+counter, ``AUTO_SEARCH_TIME_BUDGET_S`` per key series the resolver searches,
+that is per candidate identity key and, for a device with several
+components, per component series as well (``full_search_budget``), compared
+only with advertisements heard at ``AUTO_SEARCH_NEAR_MIN_RSSI`` or stronger,
+so that trackers in other rooms drop out. It starts only once such an
+advertisement is heard and waits for one for ``AUTO_SEARCH_WAIT_LIMIT_S``;
+one that cannot start in time falls back to the request, with the issue
+still open. Which tracker sent that advertisement is not known: another
+tracker near the scanner starts the search as well. A full search that
+covered the whole counter and found nothing is therefore a finding with a
+caveat: the issue says that no clock fits the advertisements heard close to
+a scanner, and that the key or the clock may not fit only if the tracker lay
+there; its fix flow offers one more full search. One that ran out of time is
+none: the issue stays as it was, a request or a finding. Nothing
 repeats a search on its own. A full search holds the resolver's search lock
 for up to its whole budget, so the action reports ``busy`` meanwhile. The
 issues and both stores go with the last config entry
@@ -70,7 +76,10 @@ CPU time.
 No event waits for ever. A ``pair_date`` event waits for as long as its
 pairing date would still raise it (``AUTO_SEARCH_PAIR_DATE_MAX_AGE_S`` after
 that date) and is then dropped without a log record above DEBUG and without
-a repair issue. A match, by a search or by the regular lookup, closes the
+a repair issue. A request lapses at the same time, with its repair issue: a
+short search without a match is no finding, and the request should not
+outlive the provisioning it was raised for. A finding stays until a match,
+a new pairing date or the option switched off. A match, by a search or by the regular lookup, closes the
 event and its issue; so does the device leaving the registry, turning out to
 be a phone, or the option below switched off. A search that runs for an
 event that ends is cancelled, and so is one whose event a new pairing date
@@ -87,9 +96,12 @@ Limits, stated because they follow from what the module can know:
 * Presence rests on the cloud position. With automatic location polling off
   for a device (the default) no fresh own report arrives unless something
   else locates the device, and its ``pair_date`` event waits and expires.
-* The config entry option ``automatic_clock_search`` (on by default) switches
-  the events of that entry's devices off: none is raised, and open or failed
-  ones are dropped with their repair issue. The action is not affected.
+* The config entry option ``automatic_clock_search`` (off by default) switches
+  the events of that entry's devices on; off, none is raised, and open or
+  failed ones are dropped with their repair issue. It is off by default
+  because a short search without a match raises a repair issue for a
+  tracker that may only have been out of range, which a user should opt
+  into. The action is not affected.
 
 Log records name a device by its Home Assistant device id only, never by its
 name, an EID, an address or key material.
@@ -125,6 +137,7 @@ from .eid_clock_recovery import (
     RESULT_TIME_BUDGET_EXHAUSTED,
     SEARCH_AHEAD_MAX_DAYS,
 )
+from .FMDNCrypto.eid_generator import MEASURED_COMPONENT_ROWS
 from .phone_identity import is_phone_id
 
 if TYPE_CHECKING:
@@ -179,13 +192,21 @@ AUTO_SEARCH_NEAR_MIN_RSSI: Final = -70
 def full_search_budget(identities: Sequence[DeviceIdentity]) -> float:
     """Return the wall-time budget of a full search for a device's identities.
 
-    The resolver searches every candidate identity key in turn, so the
-    budget grows with their number; a device without one still gets one.
+    The resolver searches every candidate identity key and, for a device with
+    several components, the component series of each key
+    (``MEASURED_COMPONENT_ROWS``, ``_async_recover_beacon_clock``), so the
+    budget grows with the number of key series; a device without a key still
+    gets one.
     """
     keys = {
         bytes(getattr(identity, "identity_key", b"") or b"") for identity in identities
     }
-    return AUTO_SEARCH_TIME_BUDGET_S * max(1, len(keys))
+    components = any(
+        (getattr(identity, "trackable_components", None) or 0) > 1
+        for identity in identities
+    )
+    series = 1 + (len(MEASURED_COMPONENT_ROWS) if components else 0)
+    return AUTO_SEARCH_TIME_BUDGET_S * max(1, len(keys)) * series
 
 
 # The own report that places a device at home may be this old.
@@ -576,6 +597,9 @@ class BeaconClockAutoSearch:
             return
         if self._search_for[0] != registry_id:
             return
+        # Not awaited: this runs inside a look, which must not wait for the
+        # search thread. Until the task is done, ``search_task`` still
+        # returns it, so no look starts a second search meanwhile.
         task.cancel()
         _LOGGER.debug(
             "Automatic clock search for device %s cancelled: its event ended",
@@ -635,6 +659,11 @@ class BeaconClockAutoSearch:
             pair_date = _positive_int(getattr(identity, "pair_date", None))
             if pair_date is None:
                 # Missing for a moment is not a change (as for the anchor).
+                continue
+            if pair_date > now_s:
+                # Not remembered: once it is no longer in the future, the
+                # same date would otherwise count as already seen and never
+                # raise its event (clock skew, or a bad value).
                 continue
             record = self._records.get(registry_id)
             if (
@@ -725,7 +754,8 @@ class BeaconClockAutoSearch:
         frames (``_advertises_fmdn``) or its config entry switches the
         automatic search off; a failed one with its repair issue, whose fix
         flow would otherwise request a search that never starts. A pending
-        event also ends when it waited too long (``_wait_over``).
+        event also ends when it waited too long (``_wait_over``), and a
+        request when its pairing date is no longer recent.
         """
         sighting = self._resolver.last_confirmed_sighting(registry_id)
         since = event.pair_date if event.pair_date is not None else event.created
@@ -739,6 +769,14 @@ class BeaconClockAutoSearch:
         ):
             return _REASON_SWITCHED_OFF
         if event.state != STATE_PENDING:
+            # A request (no finding) lapses with its provisioning, like a
+            # pending event; a finding stays.
+            if (
+                not event.full
+                and event.pair_date is not None
+                and now_s - event.pair_date > AUTO_SEARCH_PAIR_DATE_MAX_AGE_S
+            ):
+                return "request lapsed with its pairing date"
             return None
         # A search that runs for the event is not cut off by the wait limit:
         # the limit is for an event that cannot start.
@@ -1031,19 +1069,20 @@ class BeaconClockAutoSearch:
             return OUTCOME_FOUND
         if result in (RESULT_NO_MATCH, RESULT_TIME_BUDGET_EXHAUSTED):
             # Only a full search that covered the whole counter is a finding;
-            # one that ran out of time is not, and the request stands.
-            finding = full and result == RESULT_NO_MATCH
+            # one that ran out of time is not, and the issue stays as it was.
+            finding = full and (result == RESULT_NO_MATCH or event.full)
             event.state = STATE_NOT_FOUND
             event.retry = False
             event.full = finding
-            self._raise_issue(registry_id, full=finding)
+            self._raise_issue(registry_id, full=finding, targets=report.get("targets"))
             await self._async_save()
             _LOGGER.info(
                 "Automatic beacon clock search found no clock for device %s "
-                "(%s, %s, counters_checked=%s, duration=%ss)%s",
+                "(%s, %s, targets=%s, counters_checked=%s, duration=%ss)%s",
                 registry_id,
                 "full" if full else "short",
                 result,
+                report.get("targets"),
                 report.get("counters_checked"),
                 report.get("duration_s"),
                 "" if full else "; asking for the tracker next to a scanner",
@@ -1117,12 +1156,16 @@ class BeaconClockAutoSearch:
             return RETRY_NOTHING_TO_REPAIR
         return RETRY_REQUESTED
 
-    def _raise_issue(self, registry_id: str, *, full: bool = False) -> None:
+    def _raise_issue(
+        self, registry_id: str, *, full: bool = False, targets: object = None
+    ) -> None:
         """Create the repair issue of a device whose clock was not found.
 
         After the short search the issue is a request (place the tracker next
         to a scanner, then confirm), after the full one a finding. Both use
-        the same issue id and fix flow.
+        the same issue id and fix flow. ``targets`` is the number of
+        advertisements the search compared; the finding names it, so that a
+        reader can tell one stray advertisement from many.
         """
         try:
             ir.async_create_issue(
@@ -1140,7 +1183,8 @@ class BeaconClockAutoSearch:
                     else ISSUE_BEACON_CLOCK_NEAR_SCANNER_KEY
                 ),
                 translation_placeholders={
-                    "device": device_label(self.hass, registry_id)
+                    "device": device_label(self.hass, registry_id),
+                    "targets": str(_positive_int(targets) or 0),
                 },
                 data={"device_id": registry_id},
             )

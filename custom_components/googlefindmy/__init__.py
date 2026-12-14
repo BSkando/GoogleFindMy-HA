@@ -10513,6 +10513,11 @@ async def _async_ensure_shared_eid_resolver(
     its own requested pass, is done. The caller registers the BLE scanner
     afterwards, and Home Assistant replays the advertisement history into the
     callback on registration, which needs a filled lookup table.
+
+    It then creates or reuses the domain-wide automatic clock search
+    (``clock_auto_search.py``), bound to the resolver in the bucket, and
+    starts it; the search is created whatever its option says, because the
+    option is read per config entry on every look.
     """
     resolver = domain_bucket.get(DATA_EID_RESOLVER)
     if not isinstance(resolver, GoogleFindMyEIDResolver):
@@ -10640,8 +10645,8 @@ async def _async_release_shared_singletons_if_last(
 ) -> bool:
     """Release the domain-wide singletons unless another entry is still LOADED.
 
-    Released together: the EID resolver, the restart watchdog, the daily URL
-    refresh timer and the FMDN BLE callback. Nothing in this function yields
+    Released together: the automatic clock search, the EID resolver, the
+    restart watchdog, the daily URL refresh timer and the FMDN BLE callback. Nothing in this function yields
     between the predicate and the last release (the scanner unload runs last
     and does not suspend), so a setup that checks the resolver afterwards
     sees either all of them or none. Returns True when they were released;

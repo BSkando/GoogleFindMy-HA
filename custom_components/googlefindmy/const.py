@@ -780,7 +780,7 @@ DEFAULT_MAP_VIEW_TOKEN_EXPIRATION: bool = False
 DEFAULT_MAP_VIEW_ENABLED: bool = True
 
 DEFAULT_DELETE_CACHES_ON_REMOVE: bool = True
-DEFAULT_AUTOMATIC_CLOCK_SEARCH: bool = True
+DEFAULT_AUTOMATIC_CLOCK_SEARCH: bool = False
 
 # Stale threshold: After this many seconds without a location update,
 # the tracker state becomes "unknown". This is always enabled.
