@@ -1727,11 +1727,16 @@ class _Registry:
 async def test_anchor_of_a_removed_device_is_dropped_on_refresh(
     at: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A device the registry no longer knows is gone for good."""
+    """A device the registry no longer knows is gone for good.
+
+    So is its anchor, as no device of the refresh carries its key.
+    """
     store = _Store()
     resolver = _new_resolver(anchor_store=store)
     resolver._clock_anchors[REGISTRY_ID] = _anchor()
-    resolver._clock_anchors["reg-gone"] = _anchor(device_id="reg-gone")
+    resolver._clock_anchors["reg-gone"] = _anchor(
+        device_id="reg-gone", key_fingerprint=_anchor_fingerprint(OTHER_EIK)
+    )
     monkeypatch.setattr(
         resolver_module.dr, "async_get", lambda _hass: _Registry({REGISTRY_ID})
     )
@@ -2305,6 +2310,8 @@ async def test_anchor_windows_wrap_at_the_end_of_the_counter(at: Any) -> None:
 
     wrapped = generate_eid_variant(EIK, 4 * ROTATION_PERIOD, LEGACY)
     assert resolver.resolve_eid_all(wrapped)
+    # The lock holds the wrapped counter, not one past the 32 bits.
+    assert resolver._locks[REGISTRY_ID].rotation_timestamp == 4 * ROTATION_PERIOD
 
 
 @pytest.mark.asyncio
@@ -2425,3 +2432,138 @@ async def test_the_removal_of_an_entry_keeps_the_anchors_for_remaining_entries(
     await integration.async_remove_entry(hass, entry)
 
     assert calls == ([hass] if removed else [])
+
+
+# --- Review round with Opus (2026-12-14) ------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_removing_the_learning_account_keeps_the_shared_clock(
+    at: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolver = _new_resolver(identities=[_identity(), _shared()])
+    await resolver.async_refresh(wait=True)
+    _hear(resolver, _tracker_eid(NOW))
+    report = await _recover(resolver, [_identity()])
+    assert report["anchor_stored"] is True
+
+    # The account that learned the clock is removed; the other one stays.
+    resolver.identities = [_shared()]
+    monkeypatch.setattr(
+        resolver_module.dr, "async_get", lambda _hass: _Registry({"reg-b"})
+    )
+    later = NOW + 3 * 3600
+    at(later)
+    await resolver.async_refresh(wait=True)
+
+    assert REGISTRY_ID in resolver._clock_anchors
+    matched = {m.device_id for m in resolver.resolve_eid_all(_tracker_eid(later))}
+    assert matched == {"reg-b"}
+
+
+@pytest.mark.asyncio
+async def test_a_rebuilt_registry_keeps_the_recovered_clock(
+    at: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ``rebuild_registry`` gives the tracker a new device id, same key.
+    resolver = _new_resolver(identities=[_identity(registry_id="reg-new")])
+    resolver._clock_anchors[REGISTRY_ID] = _anchor()
+    monkeypatch.setattr(
+        resolver_module.dr, "async_get", lambda _hass: _Registry({"reg-new"})
+    )
+
+    await resolver.async_refresh(wait=True)
+
+    assert resolver._anchor_search_centres(float(NOW), 0)
+    matched = {m.device_id for m in resolver.resolve_eid_all(_tracker_eid(NOW))}
+    assert matched == {"reg-new"}
+
+
+@pytest.mark.asyncio
+async def test_an_anchor_goes_once_no_device_carries_its_key(
+    at: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The device left the registry, and the device left carries another key.
+    resolver = _new_resolver(
+        identities=[_identity(registry_id="reg-new", identity_key=OTHER_EIK)]
+    )
+    resolver._clock_anchors[REGISTRY_ID] = _anchor()
+    monkeypatch.setattr(
+        resolver_module.dr, "async_get", lambda _hass: _Registry({"reg-new"})
+    )
+
+    await resolver.async_refresh(wait=True)
+
+    assert REGISTRY_ID not in resolver._clock_anchors
+
+
+class _Bus:
+    """Event bus double: records the stop listener, may fire it at once."""
+
+    def __init__(self, *, fire: bool = False) -> None:
+        self.fire = fire
+        self.listened: list[str] = []
+        self.removed = 0
+
+    def async_listen_once(self, event_type: str, listener: Any) -> Any:
+        self.listened.append(event_type)
+        if self.fire:
+            listener(object())
+
+        def _remove() -> None:
+            self.removed += 1
+
+        return _remove
+
+
+@pytest.mark.asyncio
+async def test_home_assistant_stopping_ends_a_running_search(at: Any) -> None:
+    resolver = _new_resolver()
+    bus = _Bus(fire=True)
+    resolver.hass.bus = bus  # type: ignore[attr-defined]
+    await resolver.async_refresh(wait=True)
+    _hear(resolver, _tracker_eid(NOW))
+
+    report = await _recover(resolver, [_identity()])
+
+    assert report["result"] == RESULT_CANCELLED
+    assert bus.listened == [resolver_module.EVENT_HOMEASSISTANT_STOP]
+    # A listener that fired is gone already; it is not removed twice.
+    assert bus.removed == 0
+    assert REGISTRY_ID not in resolver._clock_anchors
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_ends_removes_its_stop_listener(at: Any) -> None:
+    resolver = _new_resolver()
+    bus = _Bus()
+    resolver.hass.bus = bus  # type: ignore[attr-defined]
+    await resolver.async_refresh(wait=True)
+    _hear(resolver, _tracker_eid(NOW))
+
+    report = await _recover(resolver, [_identity()])
+
+    assert report["anchor_stored"] is True
+    assert (bus.listened, bus.removed) == (
+        [resolver_module.EVENT_HOMEASSISTANT_STOP],
+        1,
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_cleared_lock_is_written(
+    at: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolver = _new_resolver()
+    await resolver.async_refresh(wait=True)
+    on_time = generate_eid_variant(EIK, _aligned(NOW - PAIR_DATE), LEGACY)
+    resolver.resolve_eid_all(on_time)
+    assert REGISTRY_ID in resolver._locks
+    saves: list[None] = []
+    monkeypatch.setattr(resolver, "_schedule_lock_save", lambda: saves.append(None))
+
+    _hear(resolver, _tracker_eid(NOW))
+    report = await _recover(resolver, [_identity()])
+
+    assert report["anchor_stored"] is True
+    assert saves

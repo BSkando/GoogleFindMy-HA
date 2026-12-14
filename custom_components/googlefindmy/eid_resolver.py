@@ -38,7 +38,8 @@ from typing import (
     runtime_checkable,
 )
 
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.storage import Store
@@ -89,6 +90,7 @@ from .FMDNCrypto.eid_generator import (
     generate_heuristic_eid,
 )
 from .FMDNCrypto.mcu_utils import flip_bits, is_mcu_tracker
+from .ha_typing import callback
 from .KeyBackup.cloud_key_decryptor import decrypt_eik
 from .KeyBackup.shared_key_retrieval import async_get_shared_key
 from .NovaApi.ExecuteAction.LocateTracker.foreign_reading_tracker import (
@@ -2442,14 +2444,26 @@ class GoogleFindMyEIDResolver:
         A device that is merely absent from this refresh keeps its anchor: its
         config entry may be unloaded or its key may not decrypt for a moment,
         and the anchor is what a later refresh needs to match it again. Only
-        a device the registry no longer knows is gone for good.
+        a device the registry no longer knows is gone for good, and even then
+        its anchor stays while a device of this refresh carries the key it
+        was learned under: it serves every device under that key (a tracker
+        shared between accounts whose learning account was removed, or a
+        device the registry rebuild gave a new id).
         """
         # getattr: test doubles built via ``__new__`` skip field defaults.
         if not getattr(self, "_clock_anchors", None):
             return
+        identities = list(identities)
         active = {identity.registry_id for identity in identities}
+        carried = {
+            _anchor_fingerprint(key_bytes)
+            for identity in identities
+            if (key_bytes := _normalize_encrypted_blob(identity.identity_key))
+        }
         orphaned = [
-            device_id for device_id in self._clock_anchors if device_id not in active
+            device_id
+            for device_id, anchor in self._clock_anchors.items()
+            if device_id not in active and anchor.key_fingerprint not in carried
         ]
         if not orphaned:
             return
@@ -5845,16 +5859,33 @@ class GoogleFindMyEIDResolver:
         sets the flag kept in ``_clock_search_stop``).
 
         The thread reads the flag before each counter, so it may return a
-        match found on the counter it was deriving when ``stop()`` came. Such a result is reported
-        as cancelled and carries no match: applying it would write an anchor
-        into the emptied state of a stopped resolver and from there into the
-        anchor file, replacing every other anchor stored there.
+        match found on the counter it was deriving when ``stop()`` came. Such
+        a result is reported as cancelled and carries no match: applying it
+        would write an anchor into the emptied state of a stopped resolver and
+        from there into the anchor file, replacing every other anchor stored
+        there. Home Assistant stopping sets the flag as well, since config
+        entries are not unloaded at shutdown and the thread would otherwise
+        hold the executor until its budget ends.
         """
         # On cancellation the lock is released at once, while the thread runs
         # on until it next reads the flag (before its next counter), so a new
         # search may overlap its last moments; each has its own flag.
         stop = threading.Event()
         self._clock_search_stop = stop
+        stopping = False
+
+        @callback
+        def _on_stop(_event: Event) -> None:
+            nonlocal stopping
+            stopping = True
+            stop.set()
+
+        bus = getattr(self.hass, "bus", None)
+        unsub_stop = (
+            bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop)
+            if bus is not None
+            else None
+        )
         try:
             outcome: ClockSearchResult = await self.hass.async_add_executor_job(
                 functools.partial(search, stop=stop)
@@ -5864,6 +5895,9 @@ class GoogleFindMyEIDResolver:
             raise
         finally:
             self._clock_search_stop = None
+            # A listener that fired is removed already.
+            if unsub_stop is not None and not stopping:
+                unsub_stop()
         if stop.is_set() or self._stopped:
             return outcome.as_cancelled()
         return outcome
