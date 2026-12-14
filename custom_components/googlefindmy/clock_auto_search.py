@@ -11,18 +11,24 @@ that is later than the latest one this installation has seen for it and that
 is recent. A tracker that was provisioned anew does not have to restart its
 clock (``docs/FMDN.md`` S3.3.1). An earlier date never replaces the latest
 one, so a date that goes back and forth (the coordinator falls back to
-another date while the pairing date is missing) raises nothing again. On the
-first start nothing is remembered yet, so every device with a pairing date
-from the last ``AUTO_SEARCH_PAIR_DATE_MAX_AGE_S`` raises an event. A tracker
+another date while the pairing date is missing) raises nothing again. A
+date is remembered only while the option is on for the device's config
+entry: on the first start with the option, and after switching it on later,
+every device with a pairing date from the last
+``AUTO_SEARCH_PAIR_DATE_MAX_AGE_S`` raises an event. A tracker
 that merely stops being matched raises nothing: a tracker that is at home but
 out of reach of every scanner looks the same, and advertisements that match
 no device are there whenever trackers of other accounts are in range, so
 neither tells a shifted clock apart. A phone raises nothing either
 (``_advertises_fmdn``): it is at home by its own reports but never heard as
 an FMDN frame. A tracker shared between accounts is one device per account
-under one identity key and runs one clock: of the devices under one key only
-one has an event at a time (the first by device id), and the anchor its
-search stores serves the others (``_event_under_same_key``).
+under one identity key and runs one clock: each device has its own event,
+so none is lost with the device that would hold it, and the anchor the first
+search stores serves the others, whose regular lookup then settles theirs.
+One short search and one repair issue, with it the full search, do for the
+key: a device waits while another one under its key, whose config entry is
+loaded, has searched or has the issue (``_key_held_by_other``), and takes
+over once that one's event is gone.
 
 An event is not a search yet. It waits, in this order:
 
@@ -97,8 +103,9 @@ a repair issue. A request lapses at the same time, with its repair issue: a
 short search without a match is no finding, and the request should not
 outlive the provisioning it was raised for. A finding stays until a match,
 a new pairing date or the option switched off. A match, by a search or by
-the regular lookup, closes the event and its issue; so does the device leaving the registry, turning out to
-be a phone, or the option below switched off. A search that runs for an
+the regular lookup, closes the event and its issue; so does the device
+leaving the registry, turning out to be a phone, or the option below
+switched off. A search that runs for an
 event that ends is cancelled, and so is one whose event a new pairing date
 replaces. What is remembered per device, the latest pairing date seen and the
 open event, is kept in a store of its own so that a restart neither repeats
@@ -129,6 +136,7 @@ name, an EID, an address or key material.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import math
 import time
@@ -137,6 +145,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Protocol, cast
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
@@ -159,6 +168,7 @@ from .eid_clock_recovery import (
     SEARCH_COUNTER_MAX,
 )
 from .FMDNCrypto.eid_generator import MEASURED_COMPONENT_ROWS, ROTATION_PERIOD
+from .location_row_markers import geometry_seen
 from .phone_identity import is_phone_id
 
 if TYPE_CHECKING:
@@ -201,8 +211,8 @@ AUTO_SEARCH_SHORT_BUDGET_S: Final = 30.0
 AUTO_SEARCH_COUNTER_WINDOWS: Final = (SEARCH_COUNTER_MAX + 1) // ROTATION_PERIOD
 AUTO_SEARCH_FULL_MIN_BUDGET_S: Final = 24 * 3600.0
 # Windows per second and key series where this machine's rate is not known
-# (an event stored before rates were kept): the rate measured with the
-# pauses on one small virtual machine (``docs/FMDN.md`` S3.3.1, "Cost").
+# (no search of the event reported one): the rate measured with the pauses
+# on one small virtual machine (``docs/FMDN.md`` S3.3.1, "Cost").
 AUTO_SEARCH_REFERENCE_RATE: Final = 1140.0
 AUTO_SEARCH_AHEAD_DAYS: Final = SEARCH_AHEAD_MAX_DAYS
 
@@ -219,10 +229,36 @@ AUTO_SEARCH_DEFER_BACKOFF_MAX_S: Final = 3600
 AUTO_SEARCH_NEAR_MIN_RSSI: Final = -70
 
 
+def _key_prints(identities: Sequence[DeviceIdentity]) -> frozenset[bytes]:
+    """Return one-way prints of a device's identity keys, to compare devices.
+
+    SHA3-256 over a domain prefix, not the key itself and not SHA-256 of it
+    (that is the AES key of the device's own reports): what is kept in
+    memory to tell devices under one key apart reveals nothing of the key.
+    """
+    return frozenset(
+        hashlib.sha3_256(b"gfmy-clock-auto-search\x00" + key).digest()
+        for key in _identity_keys(identities)
+        if key
+    )
+
+
+def _key_bytes(value: object) -> bytes:
+    """Return an identity key as bytes; the coordinator may give hex text."""
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    if isinstance(value, str):
+        try:
+            return bytes.fromhex(value)
+        except ValueError:
+            return b""
+    return b""
+
+
 def _identity_keys(identities: Sequence[DeviceIdentity]) -> set[bytes]:
     """Return the distinct identity keys of a device's identities."""
     return {
-        bytes(getattr(identity, "identity_key", b"") or b"") for identity in identities
+        _key_bytes(getattr(identity, "identity_key", None)) for identity in identities
     }
 
 
@@ -478,10 +514,11 @@ def _wait_over(event: SearchEvent, now_s: int) -> str | None:
     """Return why a pending event waited too long, ``None`` while it may wait.
 
     How long is too long depends on what waits. A ``pair_date`` event waits
-    for its tracker to come home, which may take weeks, so it stands for as
-    long as its pairing date would still raise it. A requested full search
-    was asked for by somebody who placed the tracker and is waiting; it gets
-    ``AUTO_SEARCH_WAIT_LIMIT_S``.
+    for advertisements to compare and, after a short search without a
+    match, for its tracker to be reported at home, which may take weeks, so
+    it stands for as long as its pairing date would still raise it. A
+    requested full search was asked for by somebody who placed the tracker
+    and is waiting; it gets ``AUTO_SEARCH_WAIT_LIMIT_S``.
     """
     if event.retry:
         if now_s - event.created > AUTO_SEARCH_WAIT_LIMIT_S:
@@ -602,6 +639,12 @@ class BeaconClockAutoSearch:
         # Set by ``stop``: a start that was still loading must not arm a
         # timer on an instance that was released meanwhile.
         self._stopped = False
+        # Per device, from the last refresh that listed it, in memory only:
+        # prints of its identity keys (``_key_held_by_other``) and its
+        # config entry (``_end_search_of_unloaded_entry``). A device absent
+        # from one refresh keeps them.
+        self._key_prints: dict[str, frozenset[bytes]] = {}
+        self._entry_of: dict[str, str] = {}
 
     @property
     def resolver(self) -> ClockSearchResolver:
@@ -714,6 +757,11 @@ class BeaconClockAutoSearch:
             return
         now_s = int(time.time() if now is None else now)
         identities = self._resolver.clock_search_identities()
+        for registry_id, device_identities in identities.items():
+            self._key_prints[registry_id] = _key_prints(device_identities)
+            entry_id = getattr(device_identities[0], "config_entry_id", None)
+            if entry_id:
+                self._entry_of[registry_id] = entry_id
         # The order matters: an event raised by a new pairing date is settled
         # in the same look if the regular lookup matched the tracker already,
         # and the records are saved before a search starts, so that a restart
@@ -722,6 +770,7 @@ class BeaconClockAutoSearch:
         changed |= self._note_identities(identities, now_s)
         changed |= self._settle_events(identities, now_s)
         changed |= self._request_when_present(identities, now_s)
+        changed |= self._end_search_of_unloaded_entry()
         if changed:
             await self._async_save()
             if self._stopped:
@@ -746,9 +795,7 @@ class BeaconClockAutoSearch:
     ) -> bool:
         """Remember each device's pairing date and raise the events it calls for."""
         changed = False
-        # Sorted, so that of two devices under one key the same one is
-        # searched whatever order the resolver lists them in.
-        for registry_id, device_identities in sorted(identities.items()):
+        for registry_id, device_identities in identities.items():
             # One identity per candidate identity key; the coordinator gives
             # them all the device's pairing date and config entry, so the
             # first stands for the device.
@@ -761,6 +808,12 @@ class BeaconClockAutoSearch:
                 # Not remembered: once it is no longer in the future, the
                 # same date would otherwise count as already seen and never
                 # raise its event (clock skew, or a bad value).
+                continue
+            if not self._entry_enabled(getattr(identity, "config_entry_id", None)):
+                # Not remembered while the option is off: switched on later,
+                # a recent pairing date counts as new, so that a user who
+                # turns the option on for a tracker paired again gets its
+                # search.
                 continue
             record = self._records.get(registry_id)
             if (
@@ -776,33 +829,13 @@ class BeaconClockAutoSearch:
                 record = self._records[registry_id] = DeviceRecord()
             record.pair_date = pair_date
             changed = True
-            if (
-                not raises
-                or not self._entry_enabled(getattr(identity, "config_entry_id", None))
-                or not self._advertises_fmdn(identity)
-            ):
+            if not raises or not self._advertises_fmdn(identity):
                 continue
             # A new provisioning replaces whatever was open for the old one,
             # and the search of the old one, if it runs.
             if record.event is not None:
                 self._clear_issue(registry_id)
                 self._cancel_search_of(registry_id)
-                record.event = None
-            shared_with = self._event_under_same_key(
-                registry_id, device_identities, identities
-            )
-            if shared_with is not None:
-                # A tracker shared between accounts is one device per account
-                # under one key and runs one clock: one search and one issue
-                # do for all of them, and the anchor it stores serves the
-                # others (``_valid_clock_anchor_epoch``).
-                _LOGGER.debug(
-                    "Automatic clock search: no event for device %s; device %s "
-                    "has one under the same identity key",
-                    registry_id,
-                    shared_with,
-                )
-                continue
             record.event = SearchEvent(
                 trigger=TRIGGER_PAIR_DATE, created=now_s, pair_date=pair_date
             )
@@ -813,20 +846,41 @@ class BeaconClockAutoSearch:
             )
         return changed
 
-    def _event_under_same_key(
-        self,
-        registry_id: str,
-        device_identities: Sequence[DeviceIdentity],
-        identities: Mapping[str, Sequence[DeviceIdentity]],
-    ) -> str | None:
-        """Return another device with an event under one of these keys, if any.
+    def _entry_loaded(self, registry_id: str) -> bool:
+        """Return whether the config entry last seen for a device is loaded.
 
-        The device's own event, if it had one, was dropped before.
+        A device never listed with an entry has none: no entry has the id "".
         """
-        keys = _identity_keys(device_identities)
+        entry = self.hass.config_entries.async_get_entry(
+            self._entry_of.get(registry_id, "")
+        )
+        return entry is not None and entry.state == ConfigEntryState.LOADED
+
+    def _key_held_by_other(self, registry_id: str) -> str | None:
+        """Return another device under one of this device's keys that holds it.
+
+        A tracker shared between accounts is one device per account under one
+        key and runs one clock. Each device keeps an event of its own, so that
+        none is lost with the device that would hold it (removed, switched
+        off, its entry unloaded), and the anchor one search stores serves the
+        others (``_valid_clock_anchor_epoch``), whose regular lookup then
+        settles theirs. A device holds the key while its event has had its
+        short search or is a request or finding, and its config entry is
+        loaded: one short search and one repair issue, with it the full
+        search, do for the key. The keys are those of the last refresh that
+        listed each device.
+        """
+        prints = self._key_prints.get(registry_id)
+        if not prints:
+            return None
         for other_id, other in sorted(self._records.items()):
-            if other.event is not None and keys & _identity_keys(
-                identities.get(other_id, ())
+            event = other.event
+            if (
+                other_id != registry_id
+                and event is not None
+                and (event.short_done or event.state != STATE_PENDING)
+                and prints & self._key_prints.get(other_id, frozenset())
+                and self._entry_loaded(other_id)
             ):
                 return other_id
         return None
@@ -882,6 +936,8 @@ class BeaconClockAutoSearch:
                 device_identities[0], now_s
             ):
                 continue
+            if self._key_held_by_other(registry_id) is not None:
+                continue
             event.state = STATE_NOT_FOUND
             self._raise_issue(registry_id, event=event)
             changed = True
@@ -891,6 +947,33 @@ class BeaconClockAutoSearch:
                 registry_id,
             )
         return changed
+
+    def _end_search_of_unloaded_entry(self) -> bool:
+        """Cancel a running search whose device's config entry is not loaded.
+
+        Another entry may keep the shared resolver, and with it the search,
+        running for a device no loaded entry holds. Judged by the entry's
+        state, not by the device missing from a refresh, which can be a
+        moment's gap. A requested full search goes back to the request, with
+        its issue as it was; a short one stays pending and runs again once the
+        entry is loaded.
+        """
+        task = self.search_task
+        if task is None or self._search_for is None:
+            return False
+        registry_id, event = self._search_for
+        if self._entry_loaded(registry_id):
+            return False
+        task.cancel()
+        if event.retry:
+            event.state = STATE_NOT_FOUND
+            event.retry = False
+        _LOGGER.debug(
+            "Automatic clock search for device %s cancelled: its config entry "
+            "is not loaded",
+            registry_id,
+        )
+        return True
 
     def _drop_event(self, registry_id: str, reason: str) -> None:
         """Drop a device's event with its repair issue and its running search."""
@@ -967,6 +1050,7 @@ class BeaconClockAutoSearch:
                 if record.event is not None
                 and record.event.state == STATE_PENDING
                 and identities.get(registry_id)
+                and (record.event.retry or self._key_held_by_other(registry_id) is None)
                 and not self._backing_off(registry_id, record.event, now_s)
                 and self._event_ready(record.event, now_s)
             ),
@@ -1098,7 +1182,9 @@ class BeaconClockAutoSearch:
             return False
         if not row.get("is_own_report") or row.get("is_network_report"):
             return False
-        seen = row.get("last_seen")
+        # The age of the position, not of the row: an update that renews
+        # only the place carries the old coordinates forward.
+        seen = geometry_seen(row)
         if isinstance(seen, bool) or not isinstance(seen, (int, float)):
             return False
         if not 0 <= now_s - seen <= AUTO_SEARCH_PRESENCE_MAX_AGE_S:
@@ -1285,20 +1371,25 @@ class BeaconClockAutoSearch:
         """Keep the event of a search without a match and raise its issue."""
         result = report.get("result")
         event.rate = search_rate(report) or event.rate
-        if not present:
-            # No request yet: the tracker may simply be away. It is raised
-            # once the device is reported at home (``_request_when_present``).
+        holder = None if full else self._key_held_by_other(registry_id)
+        if not present or holder is not None:
+            # No request yet: the tracker may simply be away, or another
+            # device under its key has the request. It is raised once the
+            # device is reported at home and no other one has it
+            # (``_request_when_present``).
             event.short_done = True
             await self._async_save()
             _LOGGER.info(
                 "Automatic beacon clock search found no clock for device %s "
-                "(short, %s, targets=%s, counters_checked=%s, duration=%ss); "
-                "waiting for the tracker to be reported at home",
+                "(short, %s, targets=%s, counters_checked=%s, duration=%ss); %s",
                 registry_id,
                 result,
                 report.get("targets"),
                 report.get("counters_checked"),
                 report.get("duration_s"),
+                "waiting for the tracker to be reported at home"
+                if holder is None
+                else f"device {holder} under the same key has the request",
             )
             return
         # Only a full search that covered the whole counter is a finding;
@@ -1500,12 +1591,9 @@ async def async_remove_clock_search_data(hass: HomeAssistant) -> None:
     The repair issues are persistent and the stores outlive unloads on
     purpose; after the removal of the last entry nothing would close or
     read them again. Called by ``async_remove_entry`` only when no other
-    entry of the domain remains.
+    entry of the domain remains, beside ``async_remove_clock_anchors``, which
+    removes the anchors the searches stored.
     """
-    # Imported on use: nothing else here needs the resolver module, which is
-    # large; the store names are its own.
-    from .eid_resolver import ANCHOR_STORAGE_KEY, ANCHOR_STORAGE_VERSION  # noqa: PLC0415
-
     prefix = f"{ISSUE_BEACON_CLOCK_NOT_FOUND_KEY}_"
     try:
         issue_ids = [
@@ -1518,14 +1606,10 @@ async def async_remove_clock_search_data(hass: HomeAssistant) -> None:
         issue_ids = []
     for issue_id in issue_ids:
         ir.async_delete_issue(hass, DOMAIN, issue_id)
-    for version, key in (
-        (AUTO_SEARCH_STORAGE_VERSION, AUTO_SEARCH_STORAGE_KEY),
-        (ANCHOR_STORAGE_VERSION, ANCHOR_STORAGE_KEY),
-    ):
-        store: Store[dict[str, Any]] = Store(hass, version, key)
-        try:
-            await store.async_remove()
-        except Exception as err:  # noqa: BLE001 - best effort during removal
-            _LOGGER.debug(
-                "Clock search store could not be removed: %s", type(err).__name__
-            )
+    store: Store[dict[str, Any]] = Store(
+        hass, AUTO_SEARCH_STORAGE_VERSION, AUTO_SEARCH_STORAGE_KEY
+    )
+    try:
+        await store.async_remove()
+    except Exception as err:  # noqa: BLE001 - best effort during removal
+        _LOGGER.debug("Clock search store could not be removed: %s", type(err).__name__)

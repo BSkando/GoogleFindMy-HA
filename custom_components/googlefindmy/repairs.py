@@ -10,6 +10,7 @@ import voluptuous as vol
 from homeassistant.components.repairs import ConfirmRepairFlow, RepairsFlow
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers import issue_registry as ir
 
 from ._reauth_reason import ReauthReasonCode
 from .clock_auto_search import (
@@ -17,6 +18,7 @@ from .clock_auto_search import (
     RETRY_REQUESTED,
     RETRY_SWITCHED_OFF,
     BeaconClockAutoSearch,
+    beacon_clock_not_found_issue_id,
     device_label,
 )
 from .const import (
@@ -223,10 +225,21 @@ class BeaconClockSearchRepairFlow(RepairsFlow):  # type: ignore[misc]
             return self.async_create_entry(data={})
 
         label = device_label(self.hass, self._device_id) if self._device_id else ""
+        # The step text uses the issue's placeholders (``hours``, ``targets``)
+        # as well; passed here, as Home Assistant's ``ConfirmRepairFlow`` does,
+        # so that the form does not rely on the frontend to merge them in.
+        placeholders: dict[str, str] = {}
+        if self._device_id:
+            issue = ir.async_get(self.hass).async_get_issue(
+                DOMAIN, beacon_clock_not_found_issue_id(self._device_id)
+            )
+            if issue is not None and issue.translation_placeholders:
+                placeholders.update(issue.translation_placeholders)
+        placeholders["device"] = label
         return self.async_show_form(
             step_id="confirm",
             data_schema=vol.Schema({}),
-            description_placeholders={"device": label},
+            description_placeholders=placeholders,
         )
 
 
