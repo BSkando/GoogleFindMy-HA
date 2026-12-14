@@ -310,15 +310,15 @@ recover_beacon_clock:
     time_budget_seconds:
       name: Time budget (optional)
       description: >-
-        Seconds the search may run, 10 to 14400. It tries the clocks nearest to each
+        Seconds the search may run, 10 to 86400. It tries the clocks nearest to each
         place it starts at first, so a search that runs out of time has covered the
         likely part.
       required: false
-      default: 300
+      default: 900
       selector:
         number:
           min: 10
-          max: 14400
+          max: 86400
           mode: box
           unit_of_measurement: s
     min_rssi:

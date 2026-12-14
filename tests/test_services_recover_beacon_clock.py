@@ -158,11 +158,11 @@ async def test_returns_the_resolver_report_for_the_selected_device(
     ]
     identities, options = harness.resolver.recover_calls[0]
     assert [identity.identity_key for identity in identities] == [EIK]
-    # The defaults: three years ahead, five minutes, every heard advertisement.
+    # The defaults: three years ahead, fifteen minutes, every heard advertisement.
     assert options == {
         "listen_seconds": 0,
         "ahead_days": 1095,
-        "time_budget_seconds": 300,
+        "time_budget_seconds": 900,
         "min_rssi": None,
         "include_matched": False,
         "counter_hint": None,
@@ -256,6 +256,19 @@ async def test_the_whole_counter_is_within_the_accepted_reach(
     )
 
     assert call.data["ahead_days"] * 86400 > 0xFFFFFFFF
+
+
+@pytest.mark.asyncio
+async def test_a_whole_day_is_the_largest_budget_the_action_accepts(
+    harness: _Harness,
+) -> None:
+    """Room for the whole counter on a CPU several times slower than measured."""
+    await harness.register()
+
+    call = harness.call(time_budget_seconds=86400)
+
+    assert call.data["time_budget_seconds"] == 86400
+    assert SEARCH_TIME_BUDGET_MAX_S == 86400
 
 
 @pytest.mark.asyncio
