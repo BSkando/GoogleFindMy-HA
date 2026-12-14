@@ -109,12 +109,15 @@ SEARCH_COUNTER_MAX: Final = FHNA_COUNTER_MASK
 # for 20-byte targets and one identity key where measured (``docs/FMDN.md``
 # S3.3.1, "Cost"): about 4 000 counters per second on a desktop CPU, about
 # 1 400 on a small virtual machine (that one without the pauses below). The
-# default covers a clock that is a few years off; the whole counter
-# (4 194 304 rotation windows) takes close to an hour at the slower rate.
-# The rate falls with every further candidate identity key and component
-# series, since each adds derivations per counter.
-SEARCH_TIME_BUDGET_S: Final = 300.0
-SEARCH_TIME_BUDGET_MAX_S: Final = 4 * 60 * 60
+# derivation runs in Python, so a slower CPU (a single-board computer) is
+# expected to search several times slower; that is not measured. The default
+# leaves room for that and covers a clock that is a few years off; the whole
+# counter (4 194 304 rotation windows) takes close to an hour at the slower
+# measured rate, and the maximum leaves room to cover it on a slower CPU and
+# for several keys. The rate falls with every further candidate identity key
+# and component series, since each adds derivations per counter.
+SEARCH_TIME_BUDGET_S: Final = 900.0
+SEARCH_TIME_BUDGET_MAX_S: Final = 24 * 60 * 60
 
 # The stop flag and the time budget are checked once per this many counters:
 # at the rates above a fraction of a second, so a cancelled search ends
