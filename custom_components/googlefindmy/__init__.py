@@ -10660,6 +10660,10 @@ async def _async_release_shared_singletons_if_last(
     resolver = bucket.get(DATA_EID_RESOLVER)
     if _another_entry_loaded(hass, entry_id):
         _LOGGER.debug("Shared BLE singletons kept; another entry is still loaded")
+        auto_search = bucket.get(DATA_CLOCK_AUTO_SEARCH)
+        if isinstance(auto_search, BeaconClockAutoSearch):
+            # Its running search, if it is for a device of this entry, ends.
+            auto_search.entry_unloaded(entry_id)
         if isinstance(resolver, GoogleFindMyEIDResolver):
             hass.async_create_task(resolver.async_refresh())
         return False

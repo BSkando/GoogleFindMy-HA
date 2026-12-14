@@ -279,7 +279,13 @@ async def test_unload_with_remaining_loaded_entry_keeps_the_automatic_search(
     from custom_components.googlefindmy import clock_auto_search  # noqa: PLC0415
 
     monkeypatch.setattr(clock_auto_search, "Store", lambda *_a, **_k: object())
-    auto = clock_auto_search.BeaconClockAutoSearch(SimpleNamespace(), SimpleNamespace())
+    unloaded: list[str] = []
+
+    class _AutoSearch(clock_auto_search.BeaconClockAutoSearch):
+        def entry_unloaded(self, entry_id: str) -> None:
+            unloaded.append(entry_id)
+
+    auto = _AutoSearch(SimpleNamespace(), SimpleNamespace())
     bucket: dict[str, Any] = {gfm.DATA_CLOCK_AUTO_SEARCH: auto}
     hass = _hass_with_entries(
         bucket,
@@ -291,6 +297,8 @@ async def test_unload_with_remaining_loaded_entry_keeps_the_automatic_search(
         hass, bucket, "entry_a"
     )
     assert bucket[gfm.DATA_CLOCK_AUTO_SEARCH] is auto
+    # Its search, if it runs for a device of the entry, ends.
+    assert unloaded == ["entry_a"]
 
 
 @pytest.mark.asyncio

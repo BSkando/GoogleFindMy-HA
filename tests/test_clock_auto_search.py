@@ -2911,3 +2911,190 @@ def test_devices_are_compared_by_prints_that_reveal_no_key() -> None:
     assert clock_auto_search.key_series(
         [_identity(), _identity(identity_key=EIK.hex())]
     ) == clock_auto_search.key_series([_identity()])
+
+
+# --- Review round with Opus (2026-12-14) ----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_confirmed_request_still_holds_its_key(harness: _Harness) -> None:
+    # The other device must not search and ask for itself while the
+    # requested full search of the key waits or runs.
+    harness.resolver.identities = [_identity(), _identity(OTHER, identity_key=EIK)]
+    failed_at = await harness.not_found()
+
+    retry = await harness.search.async_request_retry(DEVICE, now=failed_at + 60)
+    assert retry == RETRY_REQUESTED
+    await harness.finish()
+    for later in (120, 180, 240):
+        await harness.tick(failed_at + later)
+        await harness.finish()
+
+    assert set(harness.issues) == {ISSUE_ID}
+    assert [call[0][0].registry_id for call in harness.resolver.calls] == [
+        DEVICE,
+        DEVICE,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_of_two_waiting_devices_the_first_at_home_raises_the_request(
+    harness: _Harness,
+) -> None:
+    # Both searched away from home: DEVICE first, OTHER while DEVICE's
+    # entry was not loaded. Neither waits for the other.
+    _shared_across_entries(harness)
+    started = NOW + AUTO_SEARCH_GRACE_S
+    harness.away(started, DEVICE)
+    harness.away(started, OTHER)
+    await harness.raised()
+    await harness.tick(started)
+    assert await harness.finish() == [clock_auto_search.OUTCOME_NOT_FOUND]
+    harness.entries[ENTRY].state = ConfigEntryState.NOT_LOADED
+    harness.resolver.identities = [
+        _identity(OTHER, identity_key=EIK, config_entry_id=OTHER_ENTRY)
+    ]
+    await harness.tick(started + 60)
+    assert await harness.finish() == [clock_auto_search.OUTCOME_NOT_FOUND]
+    harness.entries[ENTRY].state = ConfigEntryState.LOADED
+    _shared_across_entries(harness)
+
+    # Only OTHER's account reports it at home: OTHER asks, DEVICE waits.
+    later = started + 3600
+    harness.at_home(later - 60, OTHER)
+    await harness.tick(later)
+    assert set(harness.issues) == {OTHER_ISSUE_ID}
+
+    # Now DEVICE's account reports it at home as well: still one request.
+    harness.at_home(later, DEVICE)
+    await harness.tick(later + 60)
+    assert set(harness.issues) == {OTHER_ISSUE_ID}
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.state == STATE_PENDING
+
+
+@pytest.mark.asyncio
+async def test_switching_the_option_off_and_on_again_raises_the_event_again(
+    harness: _Harness,
+) -> None:
+    await harness.raised()
+    harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = False
+    await harness.tick(NOW + 60)
+    assert harness.search.event_for(DEVICE) is None
+    assert _Store.payload["devices"][DEVICE]["pair_date"] is None
+
+    harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = True
+    await harness.tick(NOW + 120)
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.pair_date == PAIR_DATE
+
+
+@pytest.mark.asyncio
+async def test_a_requested_full_search_goes_back_to_the_request_on_reload(
+    harness: _Harness,
+) -> None:
+    failed_at = await harness.not_found()
+    harness.resolver.gate = asyncio.Event()
+    await harness.search.async_request_retry(DEVICE, now=failed_at + 60)
+    await asyncio.sleep(0)
+    assert harness.search.search_task is not None
+    calls = len(harness.resolver.calls)
+    assert _Store.payload["devices"][DEVICE]["event"]["retry"] is True
+
+    # The last entry is reloaded: the instance stops, a new one loads.
+    harness.search.stop()
+    assert await harness.finish() == [CANCELLED]
+    harness.resolver.gate = None
+    harness.search = BeaconClockAutoSearch(harness.hass, harness.resolver)
+    await harness.search.async_start()
+    await harness.tick(failed_at + 120)
+    await harness.finish()
+
+    event = harness.search.event_for(DEVICE)
+    assert event is not None
+    assert (event.state, event.retry) == (STATE_NOT_FOUND, False)
+    assert len(harness.resolver.calls) == calls
+    assert set(harness.issues) == {ISSUE_ID}
+
+
+@pytest.mark.asyncio
+async def test_unloading_the_entry_of_the_search_ends_it_at_once(
+    harness: _Harness,
+) -> None:
+    failed_at = await harness.not_found()
+    harness.resolver.gate = asyncio.Event()
+    await harness.search.async_request_retry(DEVICE, now=failed_at + 60)
+    await asyncio.sleep(0)
+    task = harness.search.search_task
+    assert task is not None
+
+    # Another entry is unloaded: nothing happens to this search.
+    harness.search.entry_unloaded(OTHER_ENTRY)
+    await asyncio.sleep(0)
+    assert harness.search.search_task is task
+
+    # Its own entry is unloaded and loaded again before the next look.
+    harness.search.entry_unloaded(ENTRY)
+    assert await harness.finish() == [CANCELLED]
+    event = harness.search.event_for(DEVICE)
+    assert event is not None
+    assert (event.state, event.retry) == (STATE_NOT_FOUND, False)
+    harness.resolver.gate = None
+    await harness.tick(failed_at + 120)
+    await harness.finish()
+    assert harness.search.event_for(DEVICE) is event
+    assert event.state == STATE_NOT_FOUND
+
+
+def test_unloading_an_entry_without_a_search_changes_nothing(
+    harness: _Harness,
+) -> None:
+    harness.search.entry_unloaded(ENTRY)
+    assert harness.search.search_task is None
+
+
+@pytest.mark.asyncio
+async def test_a_device_leaving_the_registry_is_forgotten_entirely(
+    harness: _Harness,
+) -> None:
+    await harness.raised()
+    assert DEVICE in harness.search._key_prints
+    harness.resolver.identities = []
+    del harness.devices[DEVICE]
+    await harness.tick(NOW + 60)
+
+    assert DEVICE not in harness.search._key_prints
+    assert DEVICE not in harness.search._entry_of
+    assert harness.search.event_for(DEVICE) is None
+
+
+@pytest.mark.asyncio
+async def test_a_device_whose_key_was_searched_does_not_search_again(
+    harness: _Harness,
+) -> None:
+    # DEVICE searched away from home and waits for presence: OTHER, under
+    # the same key, does not run a second short search meanwhile.
+    harness.resolver.identities = [_identity(), _identity(OTHER, identity_key=EIK)]
+    started = NOW + AUTO_SEARCH_GRACE_S
+    harness.away(started, DEVICE)
+    harness.away(started, OTHER)
+    await harness.raised()
+    for later in (0, 60, 120):
+        await harness.tick(started + later)
+        await harness.finish()
+
+    assert [call[0][0].registry_id for call in harness.resolver.calls] == [DEVICE]
+    assert harness.issues == {}
+
+
+@pytest.mark.asyncio
+async def test_a_match_keeps_the_pairing_date_remembered(harness: _Harness) -> None:
+    # Only switching the option off forgets the date: a settled event does
+    # not come back.
+    await harness.raised()
+    harness.resolver.sightings[DEVICE] = SimpleNamespace(observed_at=PAIR_DATE)
+    await harness.tick(NOW + 60)
+    assert harness.search.event_for(DEVICE) is None
+    assert _Store.payload["devices"][DEVICE]["pair_date"] == PAIR_DATE
+    await harness.tick(NOW + 120)
+    assert harness.search.event_for(DEVICE) is None

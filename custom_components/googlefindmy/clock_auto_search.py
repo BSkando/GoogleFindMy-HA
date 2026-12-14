@@ -669,6 +669,13 @@ class BeaconClockAutoSearch:
                     )
                     stored = None
                 self._records = records_from_stored(stored)
+                for record in self._records.values():
+                    if record.event is not None and record.event.retry:
+                        # A requested full search does not outlast a reload
+                        # or restart: the request stands again, and a new
+                        # confirmation starts it (as after an unload).
+                        record.event.state = STATE_NOT_FOUND
+                        record.event.retry = False
                 self._loaded = True
         if self._stopped:
             return
@@ -856,7 +863,9 @@ class BeaconClockAutoSearch:
         )
         return entry is not None and entry.state == ConfigEntryState.LOADED
 
-    def _key_held_by_other(self, registry_id: str) -> str | None:
+    def _key_held_by_other(
+        self, registry_id: str, *, for_request: bool = False
+    ) -> str | None:
         """Return another device under one of this device's keys that holds it.
 
         A tracker shared between accounts is one device per account under one
@@ -864,11 +873,18 @@ class BeaconClockAutoSearch:
         none is lost with the device that would hold it (removed, switched
         off, its entry unloaded), and the anchor one search stores serves the
         others (``_valid_clock_anchor_epoch``), whose regular lookup then
-        settles theirs. A device holds the key while its event has had its
-        short search or is a request or finding, and its config entry is
-        loaded: one short search and one repair issue, with it the full
-        search, do for the key. The keys are those of the last refresh that
-        listed each device.
+        settles theirs. One short search and one repair issue, with it the
+        full search, do for the key, so a device whose config entry is loaded
+        holds it:
+
+        * for a short search, while its event has had its short search or has
+          the issue (a request, a requested full search, a finding);
+        * for a request (``for_request``), only while its event has the
+          issue. Of two devices that both searched and wait for presence, the
+          first reported at home raises the request, and the other one waits
+          from then on; neither waits for the other while none has it.
+
+        The keys are those of the last refresh that listed each device.
         """
         prints = self._key_prints.get(registry_id)
         if not prints:
@@ -878,7 +894,11 @@ class BeaconClockAutoSearch:
             if (
                 other_id != registry_id
                 and event is not None
-                and (event.short_done or event.state != STATE_PENDING)
+                and (
+                    event.retry
+                    or event.state != STATE_PENDING
+                    or (event.short_done and not for_request)
+                )
                 and prints & self._key_prints.get(other_id, frozenset())
                 and self._entry_loaded(other_id)
             ):
@@ -909,6 +929,10 @@ class BeaconClockAutoSearch:
                 )
             else:
                 self._drop_event(registry_id, reason)
+                if reason == _REASON_SWITCHED_OFF:
+                    # Dates are remembered only while the option is on:
+                    # switched on again, a recent pairing counts as new.
+                    record.pair_date = None
         return changed
 
     def _request_when_present(
@@ -936,7 +960,7 @@ class BeaconClockAutoSearch:
                 device_identities[0], now_s
             ):
                 continue
-            if self._key_held_by_other(registry_id) is not None:
+            if self._key_held_by_other(registry_id, for_request=True) is not None:
                 continue
             event.state = STATE_NOT_FOUND
             self._raise_issue(registry_id, event=event)
@@ -974,6 +998,19 @@ class BeaconClockAutoSearch:
             registry_id,
         )
         return True
+
+    def entry_unloaded(self, entry_id: str) -> None:
+        """End the running search of a device of a config entry being unloaded.
+
+        Called by the unload while another entry keeps this instance, so that
+        a quick reload between two looks ends the search as well, as a reload
+        of the last entry does (``stop``). The next look saves the request.
+        """
+        if self._search_for is not None and (
+            self._entry_of.get(self._search_for[0]) == entry_id
+        ):
+            self._entry_of.pop(self._search_for[0])
+            self._end_search_of_unloaded_entry()
 
     def _drop_event(self, registry_id: str, reason: str) -> None:
         """Drop a device's event with its repair issue and its running search."""
@@ -1371,7 +1408,9 @@ class BeaconClockAutoSearch:
         """Keep the event of a search without a match and raise its issue."""
         result = report.get("result")
         event.rate = search_rate(report) or event.rate
-        holder = None if full else self._key_held_by_other(registry_id)
+        holder = (
+            None if full else self._key_held_by_other(registry_id, for_request=True)
+        )
         if not present or holder is not None:
             # No request yet: the tracker may simply be away, or another
             # device under its key has the request. It is raised once the
@@ -1552,6 +1591,8 @@ class BeaconClockAutoSearch:
         for registry_id in absent:
             if registry.async_get(registry_id) is None:
                 self._deferrals.pop(registry_id, None)
+                self._key_prints.pop(registry_id, None)
+                self._entry_of.pop(registry_id, None)
                 if self._records.pop(registry_id).event is not None:
                     self._clear_issue(registry_id)
                     self._cancel_search_of(registry_id)
