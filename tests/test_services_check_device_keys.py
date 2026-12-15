@@ -42,6 +42,7 @@ class _Harness:
         self.decrypt_calls: list[dict[str, Any]] = []
         self.decryptor_caches: list[Any] = []
         self.fetch_calls: list[dict[str, Any]] = []
+        self.undecryptable: dict[bytes, Exception] = {}
         self.identities = [
             SimpleNamespace(canonical_id="account:other", identity_key=OTHER_EIK),
             SimpleNamespace(
@@ -51,6 +52,7 @@ class _Harness:
                 registry_id=REGISTRY_ID,
                 pair_date=PAIR_DATE,
                 secrets_creation_date=None,
+                owner_key_version=4,
             ),
         ]
         harness = self
@@ -67,6 +69,8 @@ class _Harness:
                 harness.decrypt_calls.append(
                     {"blob": blob, "version": version, **kwargs}
                 )
+                if blob in harness.undecryptable:
+                    raise harness.undecryptable[blob]
                 return [EIK]
 
         async def _fetch(**kwargs: Any) -> Any:
@@ -221,7 +225,7 @@ async def test_the_resolver_keys_are_derived_for_this_device_only(
     assert fingerprint(OTHER_EIK) not in json.dumps(report)
     assert harness.decrypt_calls[0] == {
         "blob": BLOB,
-        "version": None,
+        "version": 4,
         "envelope_aad": REGISTRY_ID,
         "flipped_first": False,
     }
@@ -335,3 +339,45 @@ async def test_an_unknown_device_is_a_translated_error(harness: _Harness) -> Non
         await harness.handler(harness.call(device_id="nope"))
     assert raised.value.translation_key == "device_not_found"
     assert harness.decrypt_calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_report_names_the_identities_the_resolver_left_out(
+    harness: _Harness,
+) -> None:
+    from custom_components.googlefindmy import key_check
+
+    gap_blob = b"\xb3" * 60
+    harness.identities.append(
+        SimpleNamespace(
+            canonical_id=f"account:{DEVICE_ID}",
+            identity_key=None,
+            encrypted_identity_key=gap_blob,
+            registry_id=REGISTRY_ID,
+            owner_key_version=5,
+        )
+    )
+    harness.undecryptable[gap_blob] = key_check.OwnerKeyVersionGapError()
+    await harness.register()
+    report = await harness.handler(harness.call())
+    assert report["resolver"]["identity_keys"] == [fingerprint(EIK)]
+    assert report["resolver"]["not_decrypted"] == ["OwnerKeyVersionGapError"]
+    assert report["resolver"]["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_not_decrypted_stays_empty_when_the_resolver_fails(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step that timed out lists nothing, even what it had left out."""
+    from custom_components.googlefindmy import key_check
+
+    async def _timeout(*_args: Any, **_kwargs: Any) -> Any:
+        raise TimeoutError
+
+    harness.undecryptable[BLOB] = key_check.OwnerKeyVersionGapError()
+    monkeypatch.setattr(services, "async_resolver_identities", _timeout)
+    await harness.register()
+    report = await harness.handler(harness.call())
+    assert report["resolver"]["error"] == "TimeoutError"
+    assert report["resolver"]["not_decrypted"] == []

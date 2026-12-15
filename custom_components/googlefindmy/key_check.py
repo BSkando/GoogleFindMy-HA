@@ -48,10 +48,11 @@ import binascii
 import hashlib
 import hmac
 import math
+import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from cryptography.exceptions import InvalidTag
 
@@ -64,7 +65,12 @@ from .coordinator.helpers.identity import (
 )
 from .FMDNCrypto.mcu_utils import flip_bits, is_mcu_tracker
 from .FMDNCrypto.sha import calculate_truncated_sha256
-from .KeyBackup.cloud_key_decryptor import decrypt_eik
+from .KeyBackup.cloud_key_decryptor import decrypt_eik, decrypt_owner_key
+from .KeyBackup.vault_web_api import (
+    OWNER_KEY_VERSIONS_FIELD,
+    VaultEntry,
+    from_bundle_field,
+)
 from .NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
     _MAX_ROTATED_EIKS,
     _rotated_key_entries,
@@ -118,6 +124,10 @@ _UNIX_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 _OWNER_KEY_ENTRIES: Final = ("owner_key_{user}", "owner_key")
 _SHARED_KEY_ENTRIES: Final = ("shared_key", "shared_key_{user}")
 _WRAPPING_KEY_LENGTH: Final = 32
+# The PEM armour both regular readers strip before decoding
+# (``_try_base64_like`` in ``get_owner_key.py`` and
+# ``shared_key_retrieval.py``).
+_PEM_ARMOUR: Final = re.compile(r"-{5}BEGIN[^-]+-{5}|-{5}END[^-]+-{5}")
 
 DecryptIdentityKey = Callable[[bytes, int | None], Awaitable[Sequence[bytes]]]
 FetchDeviceList = Callable[[], Awaitable[Any]]
@@ -604,6 +614,7 @@ def build_report(
             "pair_date": utc_date(resolver_pair_date),
             "secrets_creation_date": utc_date(resolver_secrets_creation_date),
             "error": None,
+            "not_decrypted": [],
         },
         "sources": {
             source.name: _source_report(source, resolver_keys) for source in sources
@@ -700,6 +711,7 @@ async def async_check_device_keys(  # noqa: PLR0913 - the collaborators of one c
     decrypt: DecryptIdentityKey,
     fetch_device_list: FetchDeviceList | None = None,
     resolver_error: str | None = None,
+    resolver_not_decrypted: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Compare the key material of one tracker across its sources.
 
@@ -718,6 +730,9 @@ async def async_check_device_keys(  # noqa: PLR0913 - the collaborators of one c
         resolver_error: The class name of what deriving the resolver's
             identities raised, if it did; an empty ``resolver_identities``
             then means the step failed, not that the resolver holds no key.
+        resolver_not_decrypted: The class names of what each identity left
+            out of ``resolver_identities`` raised when its encrypted key was
+            decrypted, in the order of the identities.
 
     Returns:
         The report; see ``docs/FMDN.md``, section S14.
@@ -770,6 +785,7 @@ async def async_check_device_keys(  # noqa: PLR0913 - the collaborators of one c
         refresh=fetch_device_list is not None,
     )
     report["resolver"]["error"] = resolver_error
+    report["resolver"]["not_decrypted"] = list(resolver_not_decrypted)
     if fetch_device_list is not None:
         report["fresh_error"] = fresh_error
         # The rotated keys are decrypted along their chain from the keys the
@@ -817,25 +833,25 @@ class IdentityKeyNotDecryptedError(ValueError):
 
 
 class OwnerKeyVersionGapError(IdentityKeyNotDecryptedError):
-    """Nothing opened, and the record needs a newer owner key than is cached.
+    """Nothing opened, the record needs a newer owner key than is cached,
+    and no vault entry for that version opened.
 
-    The regular path resolves such a gap through the vault or a refresh of
-    the owner key; the check does neither.
+    The regular path then refreshes the owner key; the check does not.
     """
 
 
 def _key_from_text(value: object) -> bytes | None:
     """Return a 32-byte key stored as hex or base64 text, ``None`` otherwise.
 
-    The forms the owner key and shared key readers accept; a stored value in
-    another form is left alone here, where the regular readers would rewrite
-    or clear it.
+    The forms the owner key and shared key readers accept, PEM armour
+    included; a stored value in another form is left alone here, where the
+    regular readers would rewrite or clear it.
     """
     if isinstance(value, Mapping):
         value = value.get("key")
     if not isinstance(value, str) or not value.strip():
         return None
-    text = "".join(value.split())
+    text = "".join(_PEM_ARMOUR.sub("", value).split())
     if text.lower().startswith("0x"):
         text = text[2:]
     try:
@@ -896,6 +912,9 @@ class _WrappingKeys:
     owner: bytes | None = field(repr=False)
     shared: bytes | None = field(repr=False)
     owner_version: int | None = None
+    # What reading an owner key entry raised first; reported by its class
+    # when no owner key was read.
+    owner_error: Exception | None = field(default=None, repr=False, compare=False)
 
 
 class ReadOnlyKeyDecryptor:
@@ -906,37 +925,50 @@ class ReadOnlyKeyDecryptor:
     a missing key, no write, no request for EID information, no refresh
     claim, no owner key version register, no log record. Each distinct
     encrypted key is decrypted once per check, in a worker thread. A key that
-    opens under neither wrapping key raises :class:`OwnerKeyNotCachedError`,
+    opens under neither wrapping key raises :class:`OwnerKeyNotCachedError`
+    (or the class of what reading the owner key entry raised),
     :class:`OwnerKeyVersionGapError` or :class:`IdentityKeyNotDecryptedError`,
     whose class name the report keeps.
 
-    The owner key version a record carries is not used to look up another
-    owner key: a tracker that needs a newer one than the cache holds does not
-    decrypt here, and the error says so (:class:`OwnerKeyVersionGapError`,
-    when the cached owner key carries its version).
+    A record that needs a newer owner key than the cache holds is decrypted
+    as the resolver decrypts it (``_resolve_owner_key``): the vault entry of
+    that version in the bundle field ``owner_key_versions`` is unwrapped
+    with the cached shared key and used in place of the cached owner key.
+    The field is read once, also through ``get`` alone, and only for such a
+    record; the owner key is not refreshed.
     """
 
     def __init__(self, cache: Any) -> None:
         """Remember the entry's token cache; nothing is read yet."""
         self._cache = cache
         self._wrapping_keys: _WrappingKeys | None = None
-        self._results: dict[tuple[bytes, str | None, bool], tuple[bytes, ...]] = {}
+        self._vault: tuple[VaultEntry, ...] | None = None
+        self._vault_keys: dict[int, bytes | None] = {}
+        # Keyed by the blob, its envelope AAD, the flip order and the version
+        # of the vault owner key used (``None``: the cached owner key).
+        self._results: dict[
+            tuple[bytes, str | None, bool, int | None], tuple[bytes, ...]
+        ] = {}
 
     async def _read(
         self, names: Sequence[str], user: str | None
-    ) -> tuple[bytes | None, int | None]:
-        """Return the first usable key under ``names`` and its stored version."""
+    ) -> tuple[bytes | None, int | None, Exception | None]:
+        """Return the first usable key under ``names``, its stored version and
+        what reading an entry raised first."""
+        first_error: Exception | None = None
         for template in names:
             if "{user}" in template and user is None:
                 continue
             try:
                 value = await self._cache.get(template.format(user=user))
-            except Exception:  # noqa: BLE001 - an unreadable entry holds no key
+            except Exception as err:  # noqa: BLE001 - an unreadable entry holds no key
+                if first_error is None:
+                    first_error = err
                 continue
             if (key := _key_from_text(value)) is not None:
                 version = value.get("version") if isinstance(value, Mapping) else None
-                return key, _plain_int(version)
-        return None, None
+                return key, _plain_int(version), first_error
+        return None, None, first_error
 
     async def _keys(self) -> _WrappingKeys:
         if self._wrapping_keys is None:
@@ -947,12 +979,58 @@ class ReadOnlyKeyDecryptor:
                 cached_user = None
             if isinstance(cached_user, str) and cached_user:
                 user = cached_user
-            owner, owner_version = await self._read(_OWNER_KEY_ENTRIES, user)
-            shared, _version = await self._read(_SHARED_KEY_ENTRIES, user)
+            owner, owner_version, owner_error = await self._read(
+                _OWNER_KEY_ENTRIES, user
+            )
+            shared, _version, _error = await self._read(_SHARED_KEY_ENTRIES, user)
             self._wrapping_keys = _WrappingKeys(
-                owner=owner, shared=shared, owner_version=owner_version
+                owner=owner,
+                shared=shared,
+                owner_version=owner_version,
+                owner_error=owner_error,
             )
         return self._wrapping_keys
+
+    async def _vault_entries(self) -> tuple[VaultEntry, ...]:
+        """Return the entries of the bundle field, read once; ``()`` if none.
+
+        A failing read and a field in a foreign shape hold no entry, as in
+        ``async_get_vault_owner_key``; nothing is logged.
+        """
+        if self._vault is None:
+            try:
+                raw = await self._cache.get(OWNER_KEY_VERSIONS_FIELD)
+            except Exception:  # noqa: BLE001 - an unreadable field holds no entry
+                raw = None
+            self._vault = from_bundle_field(raw) or ()
+        return self._vault
+
+    async def _vault_owner_key(self, version: int) -> bytes | None:
+        """Return the owner key of ``version`` from the vault, unwrapped once."""
+        if version not in self._vault_keys:
+            self._vault_keys[version] = await self._unwrap_vault_entry(version)
+        return self._vault_keys[version]
+
+    async def _unwrap_vault_entry(self, version: int) -> bytes | None:
+        """Unwrap the vault entry of ``version`` with the cached shared key.
+
+        The choice of ``async_get_vault_owner_key``: the entry of exactly
+        that version, unwrapped in a worker thread, kept only if exactly 32
+        bytes; ``None`` without an entry, without a shared key or when the
+        entry does not open.
+        """
+        entries = await self._vault_entries()
+        entry = next((item for item in entries if item.version == version), None)
+        shared = (await self._keys()).shared
+        if entry is None or shared is None:
+            return None
+        try:
+            key = await asyncio.to_thread(decrypt_owner_key, shared, entry.key)
+        except Exception:  # noqa: BLE001 - an entry that does not open holds no key
+            return None
+        if len(key) != _WRAPPING_KEY_LENGTH:
+            return None
+        return key
 
     async def decrypt(
         self,
@@ -964,16 +1042,35 @@ class ReadOnlyKeyDecryptor:
     ) -> list[bytes]:
         """Return the identity keys ``blob`` decrypts to; see the class.
 
-        ``owner_key_version`` is the version the record says it needs; it
-        does not choose a key, it only tells a version gap
-        (:class:`OwnerKeyVersionGapError`) from a key nothing opens.
+        ``owner_key_version`` is the version the record says it needs. Newer
+        than the cached owner key's version, it selects the vault entry of
+        that version, which then stands in for the cached owner key; without
+        one that opens, a key nothing opens is a version gap
+        (:class:`OwnerKeyVersionGapError`).
         """
         wrapping = await self._keys()
-        memo_key = (bytes(blob), envelope_aad, flipped_first)
+        needed = _plain_int(owner_key_version)
+        gap_version = (
+            needed
+            if needed is not None
+            and wrapping.owner_version is not None
+            and needed > wrapping.owner_version
+            else None
+        )
+        vault_owner = (
+            await self._vault_owner_key(gap_version)
+            if gap_version is not None
+            else None
+        )
+        owner = wrapping.owner if vault_owner is None else vault_owner
+        memo_key = (
+            bytes(blob),
+            envelope_aad,
+            flipped_first,
+            None if vault_owner is None else gap_version,
+        )
         if memo_key not in self._results:
-            wrapping_keys = [
-                key for key in (wrapping.owner, wrapping.shared) if key is not None
-            ]
+            wrapping_keys = [key for key in (owner, wrapping.shared) if key is not None]
             self._results[memo_key] = (
                 tuple(
                     await asyncio.to_thread(
@@ -990,14 +1087,13 @@ class ReadOnlyKeyDecryptor:
         keys = self._results[memo_key]
         if keys:
             return list(keys)
-        if wrapping.owner is None:
+        if owner is None:
+            if wrapping.owner_error is not None:
+                # The class is the finding; a fresh traceback per raise keeps
+                # repeated checks of one entry from chaining them.
+                raise wrapping.owner_error.with_traceback(None)
             raise OwnerKeyNotCachedError
-        needed = _plain_int(owner_key_version)
-        if (
-            needed is not None
-            and wrapping.owner_version is not None
-            and needed > wrapping.owner_version
-        ):
+        if gap_version is not None and vault_owner is None:
             raise OwnerKeyVersionGapError
         raise IdentityKeyNotDecryptedError
 
@@ -1011,20 +1107,31 @@ class ResolverIdentity:
     secrets_creation_date: Any = None
 
 
+class ResolverDerivation(NamedTuple):
+    """The identities the resolver would use, and what was left out."""
+
+    identities: list[Any]
+    # The class name of what each identity with an encrypted key that did
+    # not decrypt raised, in the order of the identities.
+    not_decrypted: list[str]
+
+
 async def async_resolver_identities(
     identities: Sequence[Any], decryptor: ReadOnlyKeyDecryptor
-) -> list[Any]:
+) -> ResolverDerivation:
     """Return the identities the resolver would build, without its key path.
 
     An identity that carries a plaintext key is used as it is, as the
     resolver does. For one without, the resolver decrypts its encrypted key
     with its own owner key lookup, which can fetch or refresh the owner key;
     here the read-only decryptor stands in, with the resolver's choices: the
-    inverted blob first for an MCU tracker, the registry id as envelope AAD,
-    and the first key that opens. An identity that does not decrypt is left
-    out, as the resolver leaves it out.
+    owner key version the identity needs, the inverted blob first for an MCU
+    tracker, the registry id as envelope AAD, and the first key that opens.
+    An identity that does not decrypt is left out, as the resolver leaves it
+    out, and the class of what it raised is listed in ``not_decrypted``.
     """
     result: list[Any] = []
+    not_decrypted: list[str] = []
     for identity in identities:
         if getattr(identity, "identity_key", None) is not None:
             result.append(identity)
@@ -1036,13 +1143,15 @@ async def async_resolver_identities(
         try:
             keys = await decryptor.decrypt(
                 blob,
+                getattr(identity, "owner_key_version", None),
                 envelope_aad=registry_id if isinstance(registry_id, str) else None,
                 flipped_first=is_mcu_tracker(
                     device_type=getattr(identity, "device_type", None),
                     fast_pair_model_id=getattr(identity, "fast_pair_model_id", None),
                 ),
             )
-        except Exception:  # noqa: BLE001 - not decrypted: left out
+        except Exception as err:  # noqa: BLE001 - not decrypted: left out
+            not_decrypted.append(type(err).__name__)
             continue
         result.append(
             ResolverIdentity(
@@ -1051,7 +1160,7 @@ async def async_resolver_identities(
                 secrets_creation_date=getattr(identity, "secrets_creation_date", None),
             )
         )
-    return result
+    return ResolverDerivation(result, not_decrypted)
 
 
 async def async_fetch_device_list(*, session: Any, cache: Any) -> Any:

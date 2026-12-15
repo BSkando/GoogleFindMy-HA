@@ -1920,8 +1920,9 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         resolves the device, derives the keys the resolver would use from the
         coordinator's identities and supplies the decryption and, with
         ``refresh``, the one request: the device list once more. The
-        decryption reads the owner key and the shared key from the entry's
-        token cache and sends nothing; the resolver's own key path is not
+        decryption reads the owner key, the shared key and, for a tracker
+        that needs a newer owner key, the bundle field ``owner_key_versions``
+        from the entry's token cache and sends nothing; the resolver's own key path is not
         run, because it may fetch or refresh the owner key. Reads only: no
         device data or key is stored, and nothing is sent to the tracker
         (``docs/FMDN.md``, section S14).
@@ -1942,14 +1943,17 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         # check, not an error: the sources are compared all the same.
         resolver = hass.data.get(DOMAIN, {}).get(DATA_EID_RESOLVER)
         resolver_identities: list[Any] = []
+        resolver_not_decrypted: list[str] = []
         resolver_error: str | None = None
         if resolver is not None:
             try:
                 async with asyncio.timeout(_CHECK_DEVICE_KEYS_RESOLVER_TIMEOUT_S):
-                    resolver_identities = await async_resolver_identities(
+                    derivation = await async_resolver_identities(
                         _active_device_identities(coordinator, canonical_id),
                         decryptor,
                     )
+                resolver_identities = derivation.identities
+                resolver_not_decrypted = derivation.not_decrypted
             except Exception as err:  # noqa: BLE001 - the class is the finding
                 resolver_error = type(err).__name__
 
@@ -1978,6 +1982,7 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
             decrypt=_decrypt,
             fetch_device_list=_fetch if call.data["refresh"] else None,
             resolver_error=resolver_error,
+            resolver_not_decrypted=resolver_not_decrypted,
         )
 
     # ---- Actual service registrations (global; visible even without entries) ----

@@ -501,6 +501,7 @@ async def test_sources_that_agree_are_reported_consistent() -> None:
         "pair_date": "2026-11-16",
         "secrets_creation_date": "2026-11-16",
         "error": None,
+        "not_decrypted": [],
     }
     cache = report["sources"][SOURCE_CACHE]
     assert cache["identity_keys"] == [expected]
@@ -585,6 +586,7 @@ async def test_no_resolver_key_leaves_the_comparison_open() -> None:
         "pair_date": None,
         "secrets_creation_date": None,
         "error": None,
+        "not_decrypted": [],
     }
     assert report["sources"][SOURCE_LIVE]["resolver_key_found"] is None
     assert report["consistent"]["identity_key"] is None
@@ -1039,14 +1041,16 @@ async def test_an_identity_without_a_readable_key_is_left_out(
 ) -> None:
     """As the resolver leaves it out: there is nothing to decrypt."""
     decryptor = key_check.ReadOnlyKeyDecryptor(_wrapping_cache())
-    identities = await key_check.async_resolver_identities(
+    derivation = await key_check.async_resolver_identities(
         [
             SimpleNamespace(identity_key=None, encrypted_identity_key=None),
             SimpleNamespace(identity_key=None, encrypted_identity_key="no hex"),
         ],
         decryptor,
     )
-    assert identities == []
+    assert derivation.identities == []
+    # Nothing was tried, so nothing is listed as not decrypted.
+    assert derivation.not_decrypted == []
     assert outside_calls == []
 
 
@@ -1074,9 +1078,10 @@ async def test_the_resolver_identities_are_derived_without_its_key_path(
         fast_pair_model_id="003200",
     )
 
-    identities = await key_check.async_resolver_identities(
+    derivation = await key_check.async_resolver_identities(
         [plain, sealed, hopeless, mcu], decryptor
     )
+    identities = derivation.identities
 
     assert identities[0] is plain
     assert [identity.identity_key for identity in identities] == [
@@ -1085,6 +1090,7 @@ async def test_the_resolver_identities_are_derived_without_its_key_path(
         EIK_OLD,
     ]
     assert identities[1].pair_date == PAIR_NOW
+    assert derivation.not_decrypted == ["IdentityKeyNotDecryptedError"]
     assert outside_calls == []
 
 
@@ -1294,7 +1300,9 @@ async def test_the_resolver_stand_in_takes_the_first_key_that_opens() -> None:
     mcu = SimpleNamespace(
         identity_key=None, encrypted_identity_key=blob, fast_pair_model_id="003200"
     )
-    (identity,) = await key_check.async_resolver_identities([mcu], decryptor)
+    (identity,) = (
+        await key_check.async_resolver_identities([mcu], decryptor)
+    ).identities
     assert identity.identity_key == decrypt_eik(OWNER_KEY, flip_bits(blob, True))
 
 
@@ -1355,3 +1363,334 @@ def test_the_record_is_looked_up_by_the_ids_in_the_coordinator_order() -> None:
             registry_id=REGISTRY_ID,
         )
         assert cache.identity_keys == (expected,)
+
+
+# ---------------------------------------------------------------------------
+# Owner key version gaps: the vault entry the resolver reads (issue #246)
+# ---------------------------------------------------------------------------
+
+# The owner key of version 4, wrapped in the vault with the shared key; the
+# cache holds version 3 (``_wrapping_cache``). Arbitrary test bytes.
+OWNER_KEY_V4 = bytes(range(64, 96))
+
+
+def _vault_field(*entries: tuple[int, bytes]) -> Any:
+    from custom_components.googlefindmy.KeyBackup.vault_web_api import (
+        FINDER_HW_DOMAIN,
+        VaultEntry,
+        to_bundle_field,
+    )
+
+    return to_bundle_field(
+        VaultEntry(version, 1, FINDER_HW_DOMAIN, wrapped)
+        for version, wrapped in entries
+    )
+
+
+def _gap_cache(**extra: Any) -> _RecordingCache:
+    """Cached owner key version 3, the vault holds version 4."""
+    cache = _wrapping_cache()
+    cache.values["owner_key_versions"] = _vault_field(
+        (4, _seal(OWNER_KEY_V4, SHARED_KEY))
+    )
+    cache.values.update(extra)
+    return cache
+
+
+@pytest.mark.asyncio
+async def test_a_version_gap_is_closed_by_the_vault_entry_as_the_resolver_closes_it(
+    outside_calls: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """The case the regular path decrypts through the vault (issue #246)."""
+    from custom_components.googlefindmy.eid_resolver import DeviceIdentity
+
+    cache = _gap_cache()
+    decryptor = key_check.ReadOnlyKeyDecryptor(cache)
+    blob = _seal(EIK_NOW, OWNER_KEY_V4, aad=REGISTRY_ID.encode())
+    identity = DeviceIdentity(
+        registry_id=REGISTRY_ID,
+        canonical_id="device-1",
+        identity_key=None,
+        encrypted_identity_key=blob,
+        owner_key_version=4,
+    )
+
+    async def _decrypt(blob: bytes, version: int | None) -> list[bytes]:
+        return await decryptor.decrypt(blob, version, envelope_aad=REGISTRY_ID)
+
+    with caplog.at_level(logging.DEBUG):
+        derivation = await key_check.async_resolver_identities([identity], decryptor)
+        report = await _check(
+            _coordinator(live=[{**_row(blob=blob), "owner_key_version": 4}]),
+            resolver=derivation.identities,
+            decrypt=_decrypt,
+        )
+
+    assert [item.identity_key for item in derivation.identities] == [EIK_NOW]
+    assert derivation.not_decrypted == []
+    live = report["sources"][SOURCE_LIVE]
+    assert live["decrypts_to"] == [fingerprint(EIK_NOW)]
+    assert live["decrypt_error"] is None
+    assert report["resolver"]["identity_keys"] == [fingerprint(EIK_NOW)]
+    assert cache.writes == []
+    assert outside_calls == []
+    assert caplog.records == []
+    assert cache.reads.count("owner_key_versions") == 1
+
+
+class _VaultLookupCache:
+    """A token cache the regular vault lookup can read and normalize in."""
+
+    def __init__(self, values: dict[str, Any]) -> None:
+        self.values = dict(values)
+        self.writes: list[str] = []
+
+    async def get(self, name: str) -> Any:
+        return self.values.get(name)
+
+    async def set(self, name: str, value: Any) -> None:
+        self.writes.append(name)
+        self.values[name] = value
+
+    async def async_get_cached_value(self, name: str) -> Any:
+        return await self.get(name)
+
+    async def async_set_cached_value(self, name: str, value: Any) -> None:
+        await self.set(name, value)
+
+
+def _pem(key: bytes) -> str:
+    import base64
+
+    body = base64.b64encode(key).decode()
+    return f"-----BEGIN SHARED KEY-----\n{body}\n-----END SHARED KEY-----\n"
+
+
+def _b64url(key: bytes) -> str:
+    import base64
+
+    return base64.urlsafe_b64encode(key).decode().rstrip("=")
+
+
+_FOUND = _vault_field((4, _seal(OWNER_KEY_V4, SHARED_KEY)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("variant", "field_value", "shared", "version", "short"),
+    [
+        ("found", _FOUND, SHARED_KEY.hex(), 4, False),
+        ("wrong length", _FOUND, SHARED_KEY.hex(), 4, True),
+        ("version missing", _FOUND, SHARED_KEY.hex(), 5, False),
+        ("foreign shape", {"4": "not an entry"}, SHARED_KEY.hex(), 4, False),
+        ("field missing", None, SHARED_KEY.hex(), 4, False),
+        ("shared key base64url", _FOUND, _b64url(SHARED_KEY), 4, False),
+        ("shared key in PEM armour", _FOUND, _pem(SHARED_KEY), 4, False),
+    ],
+)
+async def test_the_vault_stage_matches_the_regular_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+    variant: str,
+    field_value: Any,
+    shared: str,
+    version: int,
+    short: bool,
+) -> None:
+    """The check picks the owner key ``async_get_vault_owner_key`` picks."""
+    from custom_components.googlefindmy.KeyBackup import shared_key_retrieval
+    from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices import (
+        get_owner_key,
+    )
+
+    if short:
+        for module in (key_check, get_owner_key):
+            monkeypatch.setattr(
+                module, "decrypt_owner_key", lambda _shared, _blob: b"\x01" * 16
+            )
+    values: dict[str, Any] = {
+        "username": ACCOUNT,
+        get_owner_key._user_cache_key(ACCOUNT): {"key": OWNER_KEY.hex(), "version": 3},
+        shared_key_retrieval._CACHE_KEY_BASE: shared,
+    }
+    if field_value is not None:
+        values["owner_key_versions"] = field_value
+
+    lookup = await get_owner_key.async_get_vault_owner_key(
+        cache=_VaultLookupCache(values), version=version
+    )
+    checked = await key_check.ReadOnlyKeyDecryptor(
+        _RecordingCache(values)
+    )._vault_owner_key(version)
+
+    assert lookup.key == checked
+    found = variant == "found" or variant.startswith("shared key")
+    # Positive control: the regular lookup really opened the entry, so the
+    # equality above is not two failures agreeing.
+    assert (lookup.status == "found") is found
+    assert (lookup.key == OWNER_KEY_V4) is found
+
+
+@pytest.mark.asyncio
+async def test_with_a_vault_entry_the_cached_owner_key_no_longer_decides() -> None:
+    """As in the resolver, the vault key replaces the cached one."""
+    decryptor = key_check.ReadOnlyKeyDecryptor(_gap_cache())
+    with pytest.raises(key_check.IdentityKeyNotDecryptedError) as raised:
+        await decryptor.decrypt(_seal(EIK_NOW, OWNER_KEY), 4)
+    assert type(raised.value) is key_check.IdentityKeyNotDecryptedError
+    # Without the gap the cached owner key still opens the same blob.
+    assert await decryptor.decrypt(_seal(EIK_NOW, OWNER_KEY), 3) == [EIK_NOW]
+
+
+@pytest.mark.asyncio
+async def test_a_vault_key_is_unwrapped_once_and_memoized_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One unwrap per version; a cached-key result never answers a vault one."""
+    import asyncio
+
+    offloaded: list[Any] = []
+    real_to_thread = asyncio.to_thread
+
+    async def _counting(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+        offloaded.append(func)
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", _counting)
+    decryptor = key_check.ReadOnlyKeyDecryptor(_gap_cache())
+    blob = _seal(EIK_NOW, OWNER_KEY_V4)
+    with pytest.raises(key_check.IdentityKeyNotDecryptedError):
+        await decryptor.decrypt(blob, 3)
+    assert await decryptor.decrypt(blob, 4) == [EIK_NOW]
+    assert await decryptor.decrypt(blob, 4) == [EIK_NOW]
+    assert offloaded.count(key_check.decrypt_owner_key) == 1
+    assert offloaded.count(key_check.unwrap_identity_key) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("variant", "extra"),
+    [
+        ("no entry for the version", {}),
+        (
+            "entry does not open",
+            {"owner_key_versions": _vault_field((4, b"\x00" * 60))},
+        ),
+        ("no shared key", {"shared_key": None}),
+    ],
+)
+async def test_a_gap_the_vault_does_not_close_stays_a_version_gap(
+    variant: str, extra: dict[str, Any]
+) -> None:
+    cache = _gap_cache(**extra)
+    if variant == "no entry for the version":
+        cache.values["owner_key_versions"] = _vault_field(
+            (5, _seal(OWNER_KEY_V4, SHARED_KEY))
+        )
+    decryptor = key_check.ReadOnlyKeyDecryptor(cache)
+    with pytest.raises(key_check.OwnerKeyVersionGapError):
+        await decryptor.decrypt(_seal(EIK_NOW, OWNER_KEY_V4), 4)
+    assert cache.writes == []
+
+
+@pytest.mark.asyncio
+async def test_the_resolver_names_what_it_left_out() -> None:
+    """In the order of the identities; one without a blob is not listed."""
+    without_owner = key_check.ReadOnlyKeyDecryptor(_wrapping_cache(owner=False))
+    gap = key_check.ReadOnlyKeyDecryptor(_wrapping_cache(shared=False))
+    hopeless = _seal(EIK_NOW, b"\x42" * 32)
+    gap_identity = SimpleNamespace(
+        identity_key=None, encrypted_identity_key=hopeless, owner_key_version=4
+    )
+    no_owner_identity = SimpleNamespace(
+        identity_key=None, encrypted_identity_key=hopeless
+    )
+    no_blob = SimpleNamespace(identity_key=None, encrypted_identity_key=None)
+
+    first = await key_check.async_resolver_identities([gap_identity, no_blob], gap)
+    second = await key_check.async_resolver_identities(
+        [no_blob, no_owner_identity], without_owner
+    )
+
+    assert first == key_check.ResolverDerivation([], ["OwnerKeyVersionGapError"])
+    assert second == key_check.ResolverDerivation([], ["OwnerKeyNotCachedError"])
+
+
+@pytest.mark.asyncio
+async def test_an_owner_key_entry_that_cannot_be_read_names_its_error() -> None:
+    """The class of the failing read, not ``OwnerKeyNotCachedError``."""
+    from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices import (
+        get_owner_key,
+    )
+
+    cache = _wrapping_cache(owner=False)
+    cache.values[get_owner_key._user_cache_key(ACCOUNT)] = OSError("not readable")
+    decryptor = key_check.ReadOnlyKeyDecryptor(cache)
+    blob = _seal(EIK_NOW, OWNER_KEY)
+
+    report = await _check(
+        _coordinator(live=[_row(blob=blob)]),
+        decrypt=decryptor.decrypt,
+    )
+    assert report["sources"][SOURCE_LIVE]["decrypt_error"] == "OSError"
+    assert "not readable" not in json.dumps(report)
+    # Raised again from the memo, with a fresh traceback each time.
+    for _ in range(2):
+        with pytest.raises(OSError) as raised:
+            await decryptor.decrypt(blob)
+        assert len(list(_traceback_frames(raised.value))) <= 2
+    assert cache.writes == []
+
+
+def _traceback_frames(err: BaseException) -> Any:
+    tb = err.__traceback__
+    while tb is not None:
+        yield tb
+        tb = tb.tb_next
+
+
+@pytest.mark.asyncio
+async def test_a_later_owner_key_entry_still_counts_after_a_failing_read() -> None:
+    """A failing read is reported only when no owner key was read at all."""
+    from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices import (
+        get_owner_key,
+    )
+
+    cache = _wrapping_cache(owner=False)
+    cache.values[get_owner_key._user_cache_key(ACCOUNT)] = OSError("not readable")
+    cache.values["owner_key"] = OWNER_KEY.hex()
+    decryptor = key_check.ReadOnlyKeyDecryptor(cache)
+    assert await decryptor.decrypt(_seal(EIK_NOW, OWNER_KEY)) == [EIK_NOW]
+    with pytest.raises(key_check.IdentityKeyNotDecryptedError) as raised:
+        await decryptor.decrypt(_seal(EIK_NOW, b"\x42" * 32))
+    assert type(raised.value) is key_check.IdentityKeyNotDecryptedError
+
+
+@pytest.mark.asyncio
+async def test_a_pem_wrapped_key_is_read() -> None:
+    cache = _RecordingCache(
+        {"owner_key": _pem(OWNER_KEY), "shared_key": _pem(SHARED_KEY)}
+    )
+    decryptor = key_check.ReadOnlyKeyDecryptor(cache)
+    assert await decryptor.decrypt(_seal(EIK_NOW, OWNER_KEY)) == [EIK_NOW]
+    assert await decryptor.decrypt(_seal(EIK_OLD, SHARED_KEY)) == [EIK_OLD]
+    assert cache.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_failing_vault_read_writes_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cache = _gap_cache(owner_key_versions=OSError("store not readable"))
+    decryptor = key_check.ReadOnlyKeyDecryptor(cache)
+    with caplog.at_level(logging.DEBUG):
+        report = await _check(
+            _coordinator(
+                live=[
+                    {**_row(blob=_seal(EIK_NOW, OWNER_KEY_V4)), "owner_key_version": 4}
+                ]
+            ),
+            decrypt=decryptor.decrypt,
+        )
+    assert report["sources"][SOURCE_LIVE]["decrypt_error"] == "OwnerKeyVersionGapError"
+    assert cache.writes == []
+    assert caplog.records == []
