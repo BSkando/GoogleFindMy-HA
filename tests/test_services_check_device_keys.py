@@ -9,13 +9,12 @@ from typing import Any
 
 import pytest
 import voluptuous as vol
-from homeassistant.core import ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.googlefindmy import const, services
 from custom_components.googlefindmy.key_check import fingerprint
 from tests.helpers.config_entries_stub import make_config_entry
-from tests.helpers.service_doubles import FakeServiceRegistry
+from tests.helpers.service_doubles import FakeServiceCall, FakeServiceRegistry
 
 # Arbitrary test bytes, no real key material.
 EIK = bytes(range(32))
@@ -37,7 +36,6 @@ class _Harness:
     """Registers the services against doubles and exposes the key check handler."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.registered: dict[str, tuple[Any, Any, Any]] = {}
         self.resolver: _Resolver | None = _Resolver()
         self.cache = object()
         self.session = object()
@@ -57,17 +55,6 @@ class _Harness:
         ]
         harness = self
 
-        def _register_admin(
-            _hass: Any,
-            _domain: str,
-            service: str,
-            func: Any,
-            schema: Any = None,
-            supports_response: Any = SupportsResponse.NONE,
-            **_kwargs: Any,
-        ) -> None:
-            self.registered[service] = (func, schema, supports_response)
-
         class _Decryptor:
             """Read-only decryptor double: records the cache and every call."""
 
@@ -86,7 +73,6 @@ class _Harness:
             self.fetch_calls.append(kwargs)
             raise ConnectionError("no network in tests")
 
-        monkeypatch.setattr(services, "async_register_admin_service", _register_admin)
         monkeypatch.setattr(services, "ReadOnlyKeyDecryptor", _Decryptor)
         monkeypatch.setattr(services, "async_fetch_device_list", _fetch)
         monkeypatch.setattr(
@@ -147,12 +133,19 @@ class _Harness:
         await services.async_register_services(self.hass, self.ctx)
 
     @property
-    def handler(self) -> Any:
-        return self.registered[services.SERVICE_CHECK_DEVICE_KEYS][0]
+    def key(self) -> tuple[str, str]:
+        return (const.DOMAIN, services.SERVICE_CHECK_DEVICE_KEYS)
 
-    def call(self, **data: Any) -> ServiceCall:
-        schema = self.registered[services.SERVICE_CHECK_DEVICE_KEYS][1]
-        return ServiceCall(data=schema({"device_id": DEVICE_ID, **data}))
+    @property
+    def handler(self) -> Any:
+        return self.hass.services.handlers[self.key]
+
+    @property
+    def schema(self) -> Any:
+        return self.hass.services.schemas[self.key]
+
+    def call(self, **data: Any) -> FakeServiceCall:
+        return FakeServiceCall(data=self.schema({"device_id": DEVICE_ID, **data}))
 
 
 @pytest.fixture
@@ -161,16 +154,15 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> _Harness:
 
 
 @pytest.mark.asyncio
-async def test_registered_through_the_admin_helper_with_a_required_response(
-    harness: _Harness,
-) -> None:
+async def test_registered_through_the_admin_helper(harness: _Harness) -> None:
+    """Every caller must be an administrator.
+
+    The shared registry double does not keep ``supports_response``; the
+    response-only registration and the rejection of other users are asserted
+    under real Home Assistant modules in ``tests/test_services_permissions.py``.
+    """
     await harness.register()
-    _func, _schema, support = harness.registered[services.SERVICE_CHECK_DEVICE_KEYS]
-    assert support is SupportsResponse.ONLY
-    # Not through the plain registry: every caller must be an administrator.
-    assert services.SERVICE_CHECK_DEVICE_KEYS not in {
-        service for _domain, service in harness.hass.services.handlers
-    }
+    assert harness.key in harness.hass.services.admin_services
 
 
 @pytest.mark.asyncio
@@ -178,7 +170,7 @@ async def test_the_schema_requires_a_device_and_defaults_to_no_refresh(
     harness: _Harness,
 ) -> None:
     await harness.register()
-    schema = harness.registered[services.SERVICE_CHECK_DEVICE_KEYS][1]
+    schema = harness.schema
     assert schema({"device_id": "d"}) == {"device_id": "d", "refresh": False}
     assert schema({"device_id": "d", "refresh": True})["refresh"] is True
     with pytest.raises(vol.Invalid):
