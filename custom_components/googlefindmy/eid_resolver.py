@@ -903,6 +903,15 @@ class CacheBuilder:
         all matches are stored. For metadata, the entry with the smallest
         time_offset is used as the primary.
         """
+        if __debug__:
+            # Check only the touched key. Comparing the full key sets here
+            # costs O(n) per call and O(n^2) per cache build, which dominated
+            # the build time on slow hosts (BSkando#262). This method writes
+            # metadata only after lookup, so the invariant holds inductively;
+            # finalize() compares both key sets once per build.
+            assert eid_bytes in self.lookup or eid_bytes not in self.metadata, (
+                "metadata key without lookup entry before registration"
+            )
         existing_matches = self.lookup.get(eid_bytes, [])
         existing_metadata = self.metadata.get(eid_bytes)
         existing_bases: set[str] | None = None
@@ -969,11 +978,6 @@ class CacheBuilder:
             self.metadata[eid_bytes] = meta
         elif existing_metadata is not None and existing_bases is not None:
             existing_metadata["timestamp_bases"] = existing_bases
-
-        if __debug__:
-            assert set(self.lookup.keys()).issuperset(self.metadata.keys()), (
-                "metadata keys diverged after registration"
-            )
 
     def finalize(
         self,
