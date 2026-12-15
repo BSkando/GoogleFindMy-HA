@@ -35,6 +35,7 @@ from homeassistant.helpers.event import async_call_later, async_track_time_inter
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .Auth.log_safety import describe_exception
 from .Auth.username_provider import username_string
 from .const import DOMAIN
 from .coordinator import DeviceIdentity, GoogleFindMyCoordinator
@@ -119,11 +120,16 @@ _VARIANT_CURVE_PARAMS: dict[EidVariant, tuple[int, int, ScalarDerivation]] = {
 }
 
 _REFRESH_WAIT_LIMIT_S = 60.0
-"""Upper bound in seconds for ``async_refresh(wait=True)`` to wait on a running refresh.
+"""Upper bound in seconds for ``async_refresh(wait=True)`` to wait for the lock.
 
-A setting, not a measurement: an entry setup should not hang on a refresh that
-does not finish, and a minute is far beyond a normal rebuild of the table.
+It bounds only the wait for a lock held by another refresh, not the pass the
+caller runs afterwards. A setting, not a measurement: an entry setup should not
+hang on a refresh that does not finish. A minute is far beyond a rebuild of the
+table measured on a desktop CPU (about one second with 40 trackers); slower
+devices such as a Raspberry Pi 3 have not been measured.
 """
+
+_REFRESH_DRAIN_TASK_NAME = "googlefindmy_eid_refresh_drain"
 
 # Per-variant crypto memoization (AP-A).
 # Both EID derivation (generate_eid_variant) and the flags XOR mask
@@ -1517,6 +1523,16 @@ class GoogleFindMyEIDResolver:
     _refresh_lock: asyncio.Lock = field(init=False, default_factory=asyncio.Lock)
     _pending_refresh: bool = field(init=False, default=False)
     _refresh_generation: int = field(init=False, default=0)
+    # Pass numbers: the last pass started, and the last one that completed.
+    # A ``wait=True`` caller compares them with the number at its call.
+    _refresh_passes_started: int = field(init=False, default=0)
+    _refresh_last_done_pass: int = field(init=False, default=0)
+    # Runs the passes left after a ``wait=True`` caller returned; see
+    # ``_schedule_refresh_drain``.
+    _refresh_drain_task: asyncio.Task[None] | None = field(init=False, default=None)
+    # Set first in stop(); no pass refills the table and no drain task starts
+    # after it.
+    _stopped: bool = field(init=False, default=False)
     _load_task: asyncio.Task[None] | None = field(init=False, default=None)
     # Heuristic phone discovery state
     _learned_heuristic_params: dict[str, LearnedHeuristicParams] = field(
@@ -1832,57 +1848,93 @@ class GoogleFindMyEIDResolver:
     async def async_refresh(self, *, wait: bool = False) -> None:
         """Trigger a cache refresh immediately.
 
-        While a refresh is running, the call only requests another pass
-        (``_pending_refresh``) and returns at once. With ``wait=True`` it
-        instead waits for the running refresh, at most
-        ``_REFRESH_WAIT_LIMIT_S`` seconds. The holder drains every requested
-        pass before it releases the lock, and ``asyncio.Lock`` wakes waiters
-        in FIFO order, so the waiter finds the table rebuilt including its own
-        request. When the holder raised instead, the waiter runs the pass
-        itself (and may raise in turn). When the limit is reached, the call
-        returns without a finished refresh; the holder runs the queued request
-        if its passes succeed, and drops it with the failure if one raises (a
-        stale request would keep the resolve path from scheduling a refresh).
-        A caller that needs a filled lookup table (an entry setup
-        before it registers the BLE scanner) uses ``wait=True``.
+        Without ``wait``, a call while a refresh is running only requests
+        another pass (``_pending_refresh``) and returns at once; otherwise it
+        runs passes until none is requested. With ``wait=True`` the call is
+        bounded to one pass of its own:
+
+        * It waits for the lock, at most ``_REFRESH_WAIT_LIMIT_S`` seconds;
+          the limit bounds only this wait, also when the lock reads free but
+          woken waiters still queue for it. ``asyncio.Lock`` hands the lock
+          over in FIFO order.
+        * With the lock, it runs one pass unless a pass that started after
+          the call has completed meanwhile (run by a holder without ``wait``,
+          the background task or an earlier waiter). Passes requested during
+          its pass run in one background task (``_schedule_refresh_drain``).
+          The call may raise in turn.
+        * When the limit is reached, the call returns without a finished
+          refresh and leaves its request to the holder or its background
+          task, which drop it with the failure if a pass raises (a stale
+          request would keep the resolve path from scheduling a refresh).
+          If the limit expires in the tick in which the holder released
+          the lock, nobody holds it any more; the call then hands its
+          request to the background task itself.
+
+        So a returning ``wait=True`` caller finds a pass finished that started
+        after its call, except when it gave up at the limit, its own pass
+        raised, or the resolver was stopped. A caller that needs a filled
+        lookup table (an entry setup before it registers the BLE scanner)
+        uses ``wait=True``. After stop() the call does nothing and drops a
+        standing request.
 
         Never call this with ``wait=True`` from inside ``_refresh_cache``:
         the lock is held there, and the call would wait for itself until the
         limit.
         """
-        if self._refresh_lock.locked():
-            self._pending_refresh = True
-            if not wait:
+        # getattr: test doubles built via ``__new__`` skip field defaults.
+        if getattr(self, "_stopped", False):
+            # Nobody runs a request on a stopped resolver; left set, it would
+            # read as "refresh on its way" in the resolve path.
+            self._pending_refresh = False
+            return
+        if not wait:
+            if self._refresh_lock.locked():
+                self._pending_refresh = True
                 return
-            # getattr: test doubles built via ``__new__`` skip field defaults.
-            generation = getattr(self, "_refresh_generation", 0)
-            try:
-                async with asyncio.timeout(_REFRESH_WAIT_LIMIT_S):
-                    await self._refresh_lock.acquire()
-            except TimeoutError:
-                _LOGGER.debug("EID refresh still running at the wait limit; continuing")
-                return
-            try:
-                if getattr(self, "_refresh_generation", 0) == generation:
-                    # The holder raised before its passes completed; the
-                    # requested pass has not run yet.
-                    await self._async_run_refresh_passes()
-            finally:
-                self._refresh_lock.release()
+            async with self._refresh_lock:
+                await self._async_run_refresh_passes()
             return
 
-        async with self._refresh_lock:
-            await self._async_run_refresh_passes()
+        # Passes numbered up to here started before this call.
+        started_before = getattr(self, "_refresh_passes_started", 0)
+        if self._refresh_lock.locked():
+            self._pending_refresh = True
+        try:
+            async with asyncio.timeout(_REFRESH_WAIT_LIMIT_S):
+                await self._refresh_lock.acquire()
+        except TimeoutError:
+            self._pending_refresh = True
+            _LOGGER.debug("EID refresh still running at the wait limit; continuing")
+            # The limit can expire in the tick in which the holder released the
+            # lock after its last pass; then no holder is left to see the request.
+            if not self._refresh_lock.locked():
+                self._schedule_refresh_drain()
+            return
+        try:
+            if getattr(self, "_refresh_last_done_pass", 0) <= started_before:
+                await self._async_run_refresh_passes(max_passes=1)
+        finally:
+            self._refresh_lock.release()
+        # After the release: Home Assistant starts tasks eagerly, and the task
+        # must queue for the lock behind the waiters woken by this release.
+        if self._pending_refresh:
+            self._schedule_refresh_drain()
 
-    async def _async_run_refresh_passes(self) -> None:
-        """Run refresh passes until none is requested; ``_refresh_lock`` is held."""
+    async def _async_run_refresh_passes(self, *, max_passes: int | None = None) -> None:
+        """Run refresh passes while one is requested; ``_refresh_lock`` is held.
+
+        With ``max_passes`` the run ends after that many passes and leaves a
+        request raised meanwhile in ``_pending_refresh`` for the caller.
+        """
         completed = False
         try:
             self._pending_refresh = False
-            await self._refresh_cache()
-            while self._pending_refresh:
+            await self._async_run_one_pass()
+            passes = 1
+            while self._pending_refresh and (max_passes is None or passes < max_passes):
                 self._pending_refresh = False
-                await self._refresh_cache()
+                await self._async_run_one_pass()
+                passes += 1
             completed = True
         finally:
             if not completed:
@@ -1891,12 +1943,99 @@ class GoogleFindMyEIDResolver:
                 # refresh is on its way, and a stale flag would keep it from
                 # scheduling one while the lookup table is empty.
                 self._pending_refresh = False
-        # Counts completed runs; a waiter compares it to see whether the
-        # holder finished its passes or raised before.
+        # Counts completed runs (an observable for tests and debugging; the
+        # bounded wait in async_refresh uses the pass numbers instead).
         self._refresh_generation = getattr(self, "_refresh_generation", 0) + 1
         # Unloading an entry also runs a refresh (or stop() for the last
         # one), so this drops the history of unloaded entries as well.
         self._purge_uwt_state()
+
+    async def _async_run_one_pass(self) -> None:
+        """Run one ``_refresh_cache`` pass and record its number."""
+        number = getattr(self, "_refresh_passes_started", 0) + 1
+        self._refresh_passes_started = number
+        await self._refresh_cache()
+        self._refresh_last_done_pass = number
+
+    def _schedule_refresh_drain(self) -> None:
+        """Run the requested passes left after a ``wait=True`` caller in one task.
+
+        Called after ``_refresh_lock`` was released. At most one task runs at
+        a time; a call while it runs does nothing, because the task runs
+        passes until none is requested. The task runs on the ``hass`` level,
+        not on a config entry: the resolver is shared by all entries, and a task
+        bound to one entry would end with that entry's unload.
+
+        Own pattern, not ``_schedule_lock_save``: a request that no task works
+        on must not stay behind, because ``_pending_refresh`` also tells the
+        resolve path that a refresh is on its way. The attempts in order:
+        ``hass.async_create_background_task(coro, name=...)``; the same helper
+        without ``name`` when it raises ``TypeError``; the running loop's
+        ``create_task`` when ``hass`` or the helper is missing. When the helper
+        raises or returns anything but an ``asyncio.Task`` (``None``, a mock),
+        the coroutine is closed and the request dropped.
+        """
+        if getattr(self, "_stopped", False):
+            self._pending_refresh = False
+            return
+        running = getattr(self, "_refresh_drain_task", None)
+        if running is not None and not running.done():
+            return
+        drain = self._async_drain_refresh()
+        scheduled: object = None
+        helper_failed = False
+        try:
+            create_task = getattr(
+                getattr(self, "hass", None), "async_create_background_task", None
+            )
+            if create_task is None:
+                scheduled = asyncio.get_running_loop().create_task(
+                    drain, name=_REFRESH_DRAIN_TASK_NAME
+                )
+            else:
+                try:
+                    scheduled = create_task(drain, name=_REFRESH_DRAIN_TASK_NAME)
+                except TypeError:
+                    scheduled = create_task(drain)
+        except Exception as err:
+            helper_failed = True
+            _LOGGER.warning(
+                "EID refresh follow-up pass not scheduled: %s", type(err).__name__
+            )
+            _LOGGER.debug(
+                "EID refresh follow-up pass not scheduled: %s", describe_exception(err)
+            )
+        if not isinstance(scheduled, asyncio.Task):
+            drain.close()
+            self._refresh_drain_task = None
+            self._pending_refresh = False
+            if not helper_failed:
+                _LOGGER.debug(
+                    "EID refresh follow-up pass dropped (task helper returned %s)",
+                    type(scheduled).__name__,
+                )
+            return
+        self._refresh_drain_task = scheduled
+        _LOGGER.debug("EID refresh: follow-up pass deferred to background")
+
+    async def _async_drain_refresh(self) -> None:
+        """Run the passes requested after a ``wait=True`` caller returned.
+
+        One pass per lock hold: the lock is released after each pass, so a
+        setup that waits for it queues behind at most one pass of this task.
+        The request is checked before and after taking the lock, and only the
+        second check decides: a waiter queued before this task may have run
+        the pass already. ``CancelledError`` from stop() is not caught.
+        """
+        try:
+            while self._pending_refresh:
+                async with self._refresh_lock:
+                    if not self._pending_refresh:
+                        return
+                    await self._async_run_refresh_passes(max_passes=1)
+        except Exception as err:
+            _LOGGER.warning("EID refresh follow-up pass failed: %s", type(err).__name__)
+            _LOGGER.debug("EID refresh drain failed: %s", describe_exception(err))
 
     def _purge_uwt_state(self) -> None:
         """Drop measurement-channel state of devices and entries now gone.
@@ -2640,6 +2779,8 @@ class GoogleFindMyEIDResolver:
     async def _refresh_cache(self) -> None:
         """Rebuild the EID lookup table for all active devices."""
 
+        if getattr(self, "_stopped", False):
+            return
         self._ensure_cache_defaults()
         if self._load_task is not None:
             await asyncio.shield(self._load_task)
@@ -2702,6 +2843,10 @@ class GoogleFindMyEIDResolver:
             rotation_params,
         )
 
+        if getattr(self, "_stopped", False):
+            # stop() ran while the build was in the executor; a stopped
+            # resolver keeps its table empty.
+            return
         # Loop-side ``self.*`` mutations (single-threaded, no executor in flight).
         for registry_id in invalid_hint_ids:
             self._known_timebases.pop(registry_id, None)
@@ -5135,8 +5280,15 @@ class GoogleFindMyEIDResolver:
         return self._confirmed_sightings.get(registry_id)
 
     def stop(self) -> None:
-        """Cancel background timers and clear cached state."""
+        """Cancel background timers and clear cached state.
 
+        Final: a stopped resolver neither refreshes nor schedules again; a new
+        setup creates a new instance.
+        """
+
+        # First: a pass still in the executor must not refill the table, and
+        # no follow-up task may start after this point.
+        self._stopped = True
         FOREIGN_READING_TRACKER.clear_curve_provider(self.locked_curve_name)
         self._cancel_callback(self._unsub_alignment, "alignment timer")
         self._unsub_alignment = None
@@ -5149,6 +5301,15 @@ class GoogleFindMyEIDResolver:
             self._load_task = None
             if not load_task.done():
                 load_task.cancel()
+
+        drain_task = getattr(self, "_refresh_drain_task", None)
+        self._refresh_drain_task = None
+        if drain_task is not None and not drain_task.done():
+            # Cancelled without ``await`` (unlike AGENTS.md 11.3), as the load
+            # task above: stop() is synchronous, and its caller
+            # ``_async_release_shared_singletons_if_last`` must not yield
+            # between its check and the last release.
+            drain_task.cancel()
 
         self._lookup.clear()
         self._lookup_metadata.clear()

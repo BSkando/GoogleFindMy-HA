@@ -10497,11 +10497,20 @@ async def _async_ensure_shared_eid_resolver(
     The instance goes into the bucket before the first ``await``, so two
     entries that set up concurrently share one resolver instead of the second
     overwriting the first (whose timers would keep running unowned). Both
-    paths then wait with ``wait=True``: a second setup that finds the instance
-    while the first refresh runs returns only after that refresh, including
-    its own requested pass, is done. The caller registers the BLE scanner
+    paths then wait with ``wait=True``, bounded to one pass: the call returns
+    after the pass that includes its own request, and passes requested later
+    run in the background. A second setup that finds the instance while the
+    first refresh runs returns after a pass that started after its call,
+    unless it gave up at the wait limit, its pass raised, or the resolver was
+    stopped (see ``async_refresh``). The caller registers the BLE scanner
     afterwards, and Home Assistant replays the advertisement history into the
-    callback on registration, which needs a filled lookup table.
+    callback on registration, which needs a filled lookup table. A regular
+    setup registers with ``replace_existing=True``, so an entry that returned
+    earlier still gets the full replay with the later setup; only the restore
+    path at the end of a setup, which recreates a missing scanner, uses
+    ``replace_existing=False``. Keys that arrive during the pass resolve only
+    from the next advertisement change, because the replay runs once per
+    registration (checked on Home Assistant 2026.9.3).
     """
     resolver = domain_bucket.get(DATA_EID_RESOLVER)
     if not isinstance(resolver, GoogleFindMyEIDResolver):
