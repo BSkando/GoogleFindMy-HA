@@ -22,7 +22,7 @@ import hashlib
 import logging
 import warnings
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Final
@@ -30,6 +30,7 @@ from typing import Final
 __all__ = [
     "COMPONENT_KEY_LABEL",
     "COMPONENT_MAX",
+    "DerivationMemo",
     "EidVariant",
     "EIK_LENGTH",
     "FHNA_K",
@@ -159,6 +160,45 @@ VARIANT_DERIVATIONS: Final[Mapping[EidVariant, tuple[FmdnCurve, ScalarDerivation
         }
     )
 )
+
+# Each truncated variant and the 32-byte variant whose x-coordinate it keeps
+# the first LEGACY_EID_LENGTH bytes of; both share one VARIANT_DERIVATIONS
+# entry. Used only on the memo path of generate_eid_variant.
+_FULL_X_VARIANT: Final[Mapping[EidVariant, EidVariant]] = MappingProxyType(
+    {
+        EidVariant.MODERN_P256_X20_TRUNC_BE: EidVariant.MODERN_P256_X32_BE,
+        EidVariant.MODERN_P256_X20_TRUNC_LE: EidVariant.MODERN_P256_X32_LE_SCALAR,
+        EidVariant.SPEC_P256_X20_TRUNC_BE: EidVariant.SPEC_P256_X32_BE,
+    }
+)
+
+
+@dataclass(slots=True)
+class DerivationMemo:
+    """Memo of Table 10 outputs and x-coordinates for one lookup build.
+
+    One window of one key yields one PRF output ``r'`` (FHN Accessory
+    Specification v1.3, Table 10: Construction of a pseudorandom number) for
+    all EID variants and flags masks of that window, and one x-coordinate per
+    curve and scalar derivation. ``prf`` maps ``(key, prf_input)`` to ``r'``;
+    ``x_coord`` maps ``(key, prf_input, curve, derivation)`` to the full
+    x-coordinate of ``r * G``.
+
+    Lifetime: one lookup build, cleared by the owner. The values derive from
+    key material, so the owner creates the memo for one build and calls
+    ``clear()`` when the build ends, also when it raises. ``clear()`` drops
+    the references; it does not overwrite the bytes.
+    """
+
+    prf: dict[tuple[bytes, bytes], bytes] = field(default_factory=dict)
+    x_coord: dict[tuple[bytes, bytes, FmdnCurve, ScalarDerivation], bytes] = field(
+        default_factory=dict
+    )
+
+    def clear(self) -> None:
+        """Drop every entry (references only, see the class docstring)."""
+        self.prf.clear()
+        self.x_coord.clear()
 
 
 class HeuristicBasis(StrEnum):
@@ -297,12 +337,29 @@ def _prf_table10(
     *,
     strict: bool = True,
     _normalized: bool = False,
+    memo: DerivationMemo | None = None,
 ) -> bytes:
-    """Derive the Table 10 pseudorandom output for the provided counter."""
+    """Derive the Table 10 pseudorandom output for the provided counter.
+
+    With ``memo`` the output is looked up under ``(identity_key, prf_input)``
+    and computed only on a miss.
+    """
     prf_input = build_table10_prf_input(
         time_counter_u32, k=k, strict=strict, _normalized=_normalized
     )
-    return prf_aes_256_ecb(identity_key, prf_input)
+    if memo is None:
+        return prf_aes_256_ecb(identity_key, prf_input)
+    return _memo_prf(memo, identity_key, prf_input)
+
+
+def _memo_prf(memo: DerivationMemo, identity_key: bytes, prf_input: bytes) -> bytes:
+    """Return ``r'`` for ``(identity_key, prf_input)``, computed on a miss."""
+    memo_key = (identity_key, prf_input)
+    r_dash = memo.prf.get(memo_key)
+    if r_dash is None:
+        r_dash = prf_aes_256_ecb(identity_key, prf_input)
+        memo.prf[memo_key] = r_dash
+    return r_dash
 
 
 def derive_component_key(eik: bytes, component: int) -> bytes:
@@ -325,13 +382,14 @@ def derive_component_key(eik: bytes, component: int) -> bytes:
     return hashlib.sha256(eik + bytes((COMPONENT_KEY_LABEL, component))).digest()
 
 
-def compute_flags_xor_mask(
+def compute_flags_xor_mask(  # noqa: PLR0913
     eik: bytes,
     time_counter_u32: int,
     *,
     curve_byte_len: int = LEGACY_EID_LENGTH,
     curve_order: int | None = None,
     derivation: ScalarDerivation = BE_MOD_N,
+    memo: DerivationMemo | None = None,
 ) -> int:
     """Return the single-byte XOR mask for decoding FMDN Hashed Flags.
 
@@ -346,8 +404,11 @@ def compute_flags_xor_mask(
     into *r*; pass the derivation of the EID variant (``VARIANT_DERIVATIONS``)
     so mask and EID use the same scalar. The default is the specification's
     ``r' mod n`` with ``r'`` read big-endian.
+
+    With ``memo`` (owned by the caller, see ``DerivationMemo``) the PRF output
+    is shared with the EID variants of the same key and window.
     """
-    r_dash: bytes = _prf_table10(eik, time_counter_u32, strict=False)
+    r_dash: bytes = _prf_table10(eik, time_counter_u32, strict=False, memo=memo)
     r_dash_int: int = derivation.read_prf_output(r_dash)
     if curve_order is None:
         curve_order = int(_get_curve().order)
@@ -391,15 +452,21 @@ def _serialize_p256_x(scalar_r: int) -> bytes:
     return x_int.to_bytes(MODERN_EID_LENGTH, byteorder="big")
 
 
-def generate_eid_variant(
+def generate_eid_variant(  # noqa: PLR0913
     eik: bytes,
     time_counter_u32: int,
     variant: EidVariant,
     *,
     k: int = K,
     strict: bool = True,
+    memo: DerivationMemo | None = None,
 ) -> bytes:
-    """Return the explicit EID variant for the given counter and EIK."""
+    """Return the explicit EID variant for the given counter and EIK.
+
+    With ``memo`` (owned by the caller, see ``DerivationMemo``) the PRF output
+    is computed once per key and window, and the x-coordinate once per curve
+    and scalar derivation; the returned bytes are the same as without it.
+    """
     if len(eik) != EIK_LENGTH:
         raise ValueError(f"Ephemeral Identity Key must be {EIK_LENGTH} bytes")
     counter_u32 = _normalize_time_counter(time_counter_u32, strict=strict)
@@ -407,8 +474,36 @@ def generate_eid_variant(
         # Checked before the PRF so an unknown variant is reported as such.
         raise ValueError(f"Unsupported EID variant: {variant}")
 
-    r_dash: bytes = _prf_table10(eik, counter_u32, k, strict=strict, _normalized=True)
-    return _serialize_variant(r_dash, variant)
+    if memo is None:
+        r_dash: bytes = _prf_table10(
+            eik, counter_u32, k, strict=strict, _normalized=True
+        )
+        return _serialize_variant(r_dash, variant)
+    prf_input = build_table10_prf_input(
+        counter_u32, k=k, strict=strict, _normalized=True
+    )
+    return _serialize_variant_memo(eik, prf_input, variant, memo)
+
+
+def _serialize_variant_memo(
+    eik: bytes, prf_input: bytes, variant: EidVariant, memo: DerivationMemo
+) -> bytes:
+    """Return the EID bytes of ``variant`` through ``memo``.
+
+    The full x-coordinate is stored under the curve and derivation of
+    ``variant`` and computed by ``_serialize_variant`` for the 32-byte variant
+    of a truncated one, so both paths share one serializer.
+    """
+    full_variant = _FULL_X_VARIANT.get(variant, variant)
+    curve, derivation = VARIANT_DERIVATIONS[variant]
+    x_key = (eik, prf_input, curve, derivation)
+    full_x = memo.x_coord.get(x_key)
+    if full_x is None:
+        full_x = _serialize_variant(_memo_prf(memo, eik, prf_input), full_variant)
+        memo.x_coord[x_key] = full_x
+    if full_variant is variant:
+        return full_x
+    return full_x[:LEGACY_EID_LENGTH]
 
 
 def _serialize_variant(r_dash: bytes, variant: EidVariant) -> bytes:
