@@ -1024,8 +1024,9 @@ class ReadOnlyKeyDecryptor:
         shared = (await self._keys()).shared
         if entry is None or shared is None:
             return None
+        wrapped = entry.key
         try:
-            key = await asyncio.to_thread(decrypt_owner_key, shared, entry.key)
+            key = await asyncio.to_thread(decrypt_owner_key, shared, wrapped)
         except Exception:  # noqa: BLE001 - an entry that does not open holds no key
             return None
         if len(key) != _WRAPPING_KEY_LENGTH:

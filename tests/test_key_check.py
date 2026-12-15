@@ -1579,8 +1579,18 @@ async def test_a_vault_key_is_unwrapped_once_and_memoized_apart(
     ],
 )
 async def test_a_gap_the_vault_does_not_close_stays_a_version_gap(
-    variant: str, extra: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch, variant: str, extra: dict[str, Any]
 ) -> None:
+    import asyncio
+
+    offloaded: list[Any] = []
+    real_to_thread = asyncio.to_thread
+
+    async def _counting(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+        offloaded.append(func)
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", _counting)
     cache = _gap_cache(**extra)
     if variant == "no entry for the version":
         cache.values["owner_key_versions"] = _vault_field(
@@ -1590,6 +1600,9 @@ async def test_a_gap_the_vault_does_not_close_stays_a_version_gap(
     with pytest.raises(key_check.OwnerKeyVersionGapError):
         await decryptor.decrypt(_seal(EIK_NOW, OWNER_KEY_V4), 4)
     assert cache.writes == []
+    # Without an entry or a shared key nothing is unwrapped at all.
+    unwraps = offloaded.count(key_check.decrypt_owner_key)
+    assert unwraps == (1 if variant == "entry does not open" else 0)
 
 
 @pytest.mark.asyncio
