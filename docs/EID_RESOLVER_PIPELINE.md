@@ -16,6 +16,7 @@ This note summarizes the refactored `_refresh_cache` pipeline inside `custom_com
    - Stale time-basis hints that no longer match supported bases are dropped to avoid empty strategy sets.
 4. **Variant selection** — `_compute_variants` yields variant specifications for each window. Persisted locks constrain the variant; otherwise, all supported variants are considered.
 5. **EID generation** — `_generate_eids_from_spec` calls `_generate_variant` once per specification and emits both forward and reversed EID bytes (when enabled) as `GeneratedEid` objects. Defensive debug logging is kept around failures.
+   - On a miss of the per-resolver caches, one `DerivationMemo` per build shares the Table 10 PRF output and the curve point among the variants and flags masks of a key and window. `_build_lookup_sync` creates it and clears it when the build ends, so it holds no key-derived material beyond the build.
 6. **Registration** — `CacheBuilder.register_eid` enforces collision policy (lowest absolute semantic offset wins), merges `timestamp_bases`, and writes metadata only after the lookup entry, so lookup/metadata coherence holds by construction. In debug mode (no `-O`) it checks only the touched key, in O(1); the full key-set comparison runs once per build in `finalize`.
 7. **Finalization** — `CacheBuilder.finalize` validates invariants (`lookup` keys == `metadata` keys), patches discrepancies defensively, and hands the finalized dictionaries back to the resolver.
 

@@ -54,6 +54,7 @@ from .FMDNCrypto.eid_generator import (
     ROTATION_PERIOD_900,
     ROTATION_PERIOD_3600,
     VARIANT_DERIVATIONS,
+    DerivationMemo,
     EidVariant,
     HeuristicBasis,
     HeuristicEidResult,
@@ -141,6 +142,10 @@ _REFRESH_DRAIN_TASK_NAME = "googlefindmy_eid_refresh_drain"
 # functools.lru_cache is deliberately NOT used: as a method decorator it keys on
 # ``self`` (and pins it), leaking the resolver and preventing per-instance caches.
 # The minimal OrderedDict+Lock helper below keys only on the crypto inputs.
+# Behind their misses, one DerivationMemo per lookup build shares the Table 10
+# PRF output and the curve point among the variants and masks of a key and
+# window. It lives for that build only (created and cleared in
+# _build_lookup_sync), so it keeps no key-derived material beyond it.
 #
 # Both bounds are sized so that one lookup build of 13 unlocked devices fits,
 # with headroom, rounded up to the next power of two. The sizing case is an
@@ -2648,14 +2653,20 @@ class GoogleFindMyEIDResolver:
     def _generate_eids_from_spec(
         self,
         variant_spec: VariantSpec,
+        *,
+        memo: DerivationMemo | None = None,
     ) -> Iterable[GeneratedEid]:
-        """Generate EIDs for a variant specification."""
+        """Generate EIDs for a variant specification.
+
+        ``memo`` is the derivation memo of the running build, if any.
+        """
 
         try:
             eid_bytes = self._generate_variant(
                 variant_spec.key_bytes,
                 time_counter=variant_spec.window.timestamp,
                 variant=variant_spec.variant,
+                memo=memo,
             )
         except Exception as exc:  # pragma: no cover - defensive guard
             _LOGGER.debug(
@@ -2934,6 +2945,9 @@ class GoogleFindMyEIDResolver:
         self._eid_memo.resize(max(eid_bound, self._eid_memo.maxsize))
         self._flags_mask_memo.resize(max(mask_bound, self._flags_mask_memo.maxsize))
 
+        # One PRF output and one point per key, window, curve and derivation
+        # for this build only; cleared in the finally below.
+        memo = DerivationMemo()
         try:
             # Pass two: generate and register.
             for work_item, specs in planned:
@@ -2952,10 +2966,13 @@ class GoogleFindMyEIDResolver:
                             curve_byte_len=curve_len,
                             curve_order=curve_ord,
                             derivation=derivation,
+                            memo=memo,
                         )
                     except Exception:  # noqa: BLE001
                         pass
-                    for generated in self._generate_eids_from_spec(variant_spec):
+                    for generated in self._generate_eids_from_spec(
+                        variant_spec, memo=memo
+                    ):
                         match = EIDMatch(
                             device_id=work_item.registry_id,
                             config_entry_id=work_item.config_entry_id,
@@ -2979,6 +2996,7 @@ class GoogleFindMyEIDResolver:
             # leave the grown bound in place until the next one.
             self._eid_memo.resize(eid_bound)
             self._flags_mask_memo.resize(mask_bound)
+            memo.clear()
 
         lookup, lookup_metadata = builder.finalize()
         return lookup, lookup_metadata, invalid_hint_ids
@@ -3030,6 +3048,7 @@ class GoogleFindMyEIDResolver:
         *,
         time_counter: int,
         variant: EidVariant,
+        memo: DerivationMemo | None = None,
     ) -> bytes:
         """Generate an EID for a specific profile.
 
@@ -3038,6 +3057,8 @@ class GoogleFindMyEIDResolver:
         EID without recomputation. Cache invalidation is implicit: key rotation
         changes ``time_counter`` and re-keying changes ``key_bytes``, both of
         which produce a fresh key and let stale entries age out via the LRU.
+        ``memo`` (the derivation memo of the running build) is used on a miss
+        only and is not part of the key.
         """
 
         cache_key = (key_bytes, time_counter, variant)
@@ -3052,11 +3073,12 @@ class GoogleFindMyEIDResolver:
             time_counter,
             variant,
             strict=False,
+            memo=memo,
         )
         self._eid_memo.put(cache_key, eid_bytes)
         return eid_bytes
 
-    def _compute_flags_xor_mask(
+    def _compute_flags_xor_mask(  # noqa: PLR0913
         self,
         key_bytes: bytes,
         time_counter: int,
@@ -3064,6 +3086,7 @@ class GoogleFindMyEIDResolver:
         curve_byte_len: int,
         curve_order: int | None,
         derivation: ScalarDerivation,
+        memo: DerivationMemo | None = None,
     ) -> int:
         """Memoized wrapper around ``compute_flags_xor_mask``.
 
@@ -3073,7 +3096,7 @@ class GoogleFindMyEIDResolver:
         recomputation. ``derivation`` belongs in the key: two variants on the
         same curve with different derivations have different masks.
         Invalidation is implicit via key rotation, identical to
-        ``_generate_variant``.
+        ``_generate_variant``; ``memo`` is used on a miss only, as there.
         """
 
         cache_key = (key_bytes, time_counter, curve_byte_len, curve_order, derivation)
@@ -3089,6 +3112,7 @@ class GoogleFindMyEIDResolver:
             curve_byte_len=curve_byte_len,
             curve_order=curve_order,
             derivation=derivation,
+            memo=memo,
         )
         self._flags_mask_memo.put(cache_key, mask)
         return mask

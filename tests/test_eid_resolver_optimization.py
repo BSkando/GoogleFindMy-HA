@@ -124,6 +124,7 @@ async def test_known_time_basis_skips_alternate_strategies(
         *,
         time_counter: int,
         variant: EidVariant,
+        **_kwargs: object,
     ) -> bytes:
         _ = variant
         seen_counters.append(time_counter)

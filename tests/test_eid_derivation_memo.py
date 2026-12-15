@@ -4,9 +4,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from typing import Any
 
 import pytest
 
+from custom_components.googlefindmy import eid_resolver as resolver_mod
+from custom_components.googlefindmy.coordinator import DeviceIdentity
+from custom_components.googlefindmy.eid_resolver import (
+    CacheBuilder,
+    GoogleFindMyEIDResolver,
+)
 from custom_components.googlefindmy.FMDNCrypto import eid_generator
 from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
     LEGACY_EID_LENGTH,
@@ -148,3 +155,119 @@ def test_public_generate_eid_variant_is_unchanged_without_memo(
         assert generate_eid_variant(eik, time_counter, variant) == eid
 
     assert counter.calls["prf_aes_256_ecb"] == len(EidVariant)
+
+
+_NOW = 1_780_000_000
+
+
+def _resolver_and_items() -> tuple[GoogleFindMyEIDResolver, list[Any], Any]:
+    """A resolver with fresh caches and two unlocked single-component devices."""
+    resolver = GoogleFindMyEIDResolver.__new__(GoogleFindMyEIDResolver)
+    resolver._ensure_cache_defaults()
+    identities = [
+        DeviceIdentity(
+            registry_id=f"reg-{index}",
+            canonical_id=f"can-{index}",
+            identity_key=key,
+            config_entry_id="entry",
+            pair_date=_NOW - 150_528 - index * ROTATION_PERIOD,
+            trackable_components=None,
+        )
+        for index, key in enumerate(_EIKS)
+    ]
+    items = resolver._collect_work_items(identities, now_unix=_NOW)
+    return resolver, items, resolver._build_rotation_params()
+
+
+class _MemoRecorder:
+    """Replace the resolver's DerivationMemo by a factory that keeps each one."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.memos: list[DerivationMemo] = []
+        monkeypatch.setattr(resolver_mod, "DerivationMemo", self._create)
+
+    def _create(self) -> DerivationMemo:
+        memo = DerivationMemo()
+        self.memos.append(memo)
+        return memo
+
+
+def _assert_resolver_holds_no_memo(resolver: GoogleFindMyEIDResolver) -> None:
+    held: list[object] = list(getattr(resolver, "__dict__", {}).values())
+    for cls in type(resolver).__mro__:
+        for name in getattr(cls, "__slots__", ()):
+            if hasattr(resolver, name):
+                held.append(getattr(resolver, name))
+    assert held
+    assert not any(isinstance(value, DerivationMemo) for value in held)
+
+
+def test_build_memo_is_cleared_and_not_retained(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T3c: the build clears its memo on return and on an exception."""
+    recorder = _MemoRecorder(monkeypatch)
+    real_register = CacheBuilder.register_eid
+    filled: list[int] = []
+
+    def _register(self: CacheBuilder, *args: Any, **kwargs: Any) -> None:
+        filled.append(len(recorder.memos[-1].prf))
+        real_register(self, *args, **kwargs)
+
+    monkeypatch.setattr(CacheBuilder, "register_eid", _register)
+    resolver, items, params = _resolver_and_items()
+
+    lookup, _metadata, _ids = resolver._build_lookup_sync(items, _NOW, params)
+
+    assert lookup
+    assert len(recorder.memos) == 1
+    assert max(filled) > 0, "the build did not use its memo"
+    assert recorder.memos[0].prf == {}
+    assert recorder.memos[0].x_coord == {}
+    _assert_resolver_holds_no_memo(resolver)
+
+    def _raise(self: CacheBuilder, *args: Any, **kwargs: Any) -> None:
+        assert recorder.memos[-1].prf, "pass two filled the memo first"
+        raise RuntimeError("register failed")
+
+    monkeypatch.setattr(CacheBuilder, "register_eid", _raise)
+    failing, items, params = _resolver_and_items()
+
+    with pytest.raises(RuntimeError, match="register failed"):
+        failing._build_lookup_sync(items, _NOW, params)
+
+    assert len(recorder.memos) == 2
+    assert recorder.memos[1].prf == {}
+    assert recorder.memos[1].x_coord == {}
+    _assert_resolver_holds_no_memo(failing)
+
+
+def test_build_with_memo_equals_build_without_memo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T3e (Fable F-9): lookup and metadata, masks included, do not change."""
+    resolver, items, params = _resolver_and_items()
+    lookup, metadata, _ids = resolver._build_lookup_sync(items, _NOW, params)
+
+    passed: list[object] = []
+    real_variant = GoogleFindMyEIDResolver._generate_variant
+    real_mask = GoogleFindMyEIDResolver._compute_flags_xor_mask
+
+    def _variant(self: GoogleFindMyEIDResolver, *args: Any, **kwargs: Any) -> bytes:
+        passed.append(kwargs.pop("memo", None))
+        return real_variant(self, *args, **kwargs)
+
+    def _mask(self: GoogleFindMyEIDResolver, *args: Any, **kwargs: Any) -> int:
+        passed.append(kwargs.pop("memo", None))
+        return real_mask(self, *args, **kwargs)
+
+    monkeypatch.setattr(GoogleFindMyEIDResolver, "_generate_variant", _variant)
+    monkeypatch.setattr(GoogleFindMyEIDResolver, "_compute_flags_xor_mask", _mask)
+    reference, items, params = _resolver_and_items()
+    ref_lookup, ref_metadata, _ids = reference._build_lookup_sync(items, _NOW, params)
+
+    assert passed
+    assert all(isinstance(memo, DerivationMemo) for memo in passed)
+    assert lookup == ref_lookup
+    assert metadata == ref_metadata
+    assert any(meta.get("flags_xor_mask") is not None for meta in metadata.values())
