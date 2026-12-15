@@ -530,7 +530,7 @@
     },
     "check_device_keys": {
       "name": "Geräteschlüssel prüfen",
-      "description": "Vergleicht das Schlüsselmaterial zu einem Tracker: was die Integration im Speicher hält, was die letzte Geräteliste enthielt und, auf Wunsch, was Google gerade jetzt führt. Bei einem Tracker, der per Bluetooth gehört, aber nie zugeordnet wird, zeigt das, ob der für die Zuordnung verwendete Identitätsschlüssel der ist, den Google gespeichert hat, und ob Google neuere, rotierte Schlüssel für ihn führt. Verschlüsselte Schlüssel werden mit den Kontoschlüsseln entschlüsselt, die für diesen Eintrag bereits gespeichert sind; keiner wird abgerufen oder erneuert. Die Antwort enthält Wahrheitswerte, Anzahlen, Daten und vierstellige Fingerabdrücke, nie einen Schlüssel. Es wird nur gelesen: Nichts geht an den Tracker, und weder Gerätedaten noch Schlüssel werden gespeichert; nur für Administratoren.",
+      "description": "Vergleicht das Schlüsselmaterial zu einem Tracker: was die Integration im Speicher hält, was die letzte Geräteliste enthielt und, auf Wunsch, was Google gerade jetzt führt. Bei einem Tracker, der per Bluetooth gehört, aber nie zugeordnet wird, zeigt das, ob der für die Zuordnung verwendete Identitätsschlüssel der ist, den Google gespeichert hat, und ob Google neuere, rotierte Schlüssel für ihn führt. Verschlüsselte Schlüssel werden mit den Kontoschlüsseln entschlüsselt, die für diesen Eintrag bereits gespeichert sind; keiner wird abgerufen oder erneuert. Die Antwort enthält Wahrheitswerte, Anzahlen, Datumsangaben und vierstellige Fingerabdrücke, nie einen Schlüssel. Es wird nur gelesen: Nichts geht an den Tracker, und weder Gerätedaten noch Schlüssel werden gespeichert; nur für Administratoren.",
       "fields": {
         "device_id": {
           "name": "Gerät",
@@ -538,7 +538,7 @@
         },
         "refresh": {
           "name": "Geräteliste abrufen (optional)",
-          "description": "Ruft für diese Prüfung zusätzlich die Geräteliste bei Google ab und vergleicht die darin enthaltene Registrierung, einschließlich rotierter Identitätsschlüssel. Die einzige Anfrage der Prüfung, dieselbe, die eine normale Aktualisierung sendet und die wie jede Aktualisierung das Zugriffstoken erneuern kann; die Antwort wird nur für das Ergebnis verwendet."
+          "description": "Ruft für diese Prüfung zusätzlich die Geräteliste bei Google ab und vergleicht die darin enthaltene Registrierung, einschließlich rotierter Identitätsschlüssel. Die Anfrage ist dieselbe, die eine normale Aktualisierung sendet, und wird genauso behandelt: Wie jede Aktualisierung kann sie das Zugriffstoken holen oder erneuern und die Anfrage erneut senden. Ohne diese Option sendet die Prüfung keine Anfrage. Die Antwort wird nur für das Ergebnis verwendet."
         }
       }
     },

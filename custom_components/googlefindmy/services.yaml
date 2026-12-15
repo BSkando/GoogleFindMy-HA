@@ -269,9 +269,10 @@ check_device_keys:
       name: Fetch the device list (optional)
       description: >-
         Also fetch the device list from Google for this check and compare the
-        registration it carries, including rotated identity keys. The only request of
-        the check, the one a regular update sends, which can renew the access token as
-        any update does; the answer is used for the response only.
+        registration it carries, including rotated identity keys. The request is the
+        one a regular update sends and is handled the same way: like any update, it
+        can obtain or renew the access token and send the request again. Without this
+        option the check sends no request. The answer is used for the response only.
       required: false
       default: false
       selector:
