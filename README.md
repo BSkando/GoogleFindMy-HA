@@ -359,9 +359,67 @@ integration shows this notice:
 > Only poll as often as you really need to, and only locate your own items.
 > You can turn automatic location polling off again at any time.
 
-It is an open hypothesis that location requests contribute to the ringing;
-the [controlled comparison](#controlled-comparison-automatic-location-polling-off-for-one-tracker-242)
+##### Why does a tracker ring by itself?
+
+The integration rings a tracker only when asked to: a request to start a
+sound is built only when someone presses **Play sound** or calls the
+`googlefindmy.play_sound` action, and a locate request carries no sound
+command. A ring that nobody
+started here can come from the Find Hub app or website, used with your Google
+account, or from the tracker's *unwanted tracking protection mode*.
+
+Google does not publish when its server switches that mode on. Published
+research describes it like this (Boettger et al., PoPETs 2025(4), measured in
+early 2025):
+
+- The server switches the mode on once the tracker has been separated from its
+  owner for at least 30 minutes and another person's phone has reported its
+  location. How long the tracker has been separated is taken from the owner's
+  last location report: if the owner reports the tracker at least every 30
+  minutes, the mode is never switched on (section 7.1.2). Switching it on needs
+  an Android phone with an internet connection near the tracker
+  (section 4.2.3).
+- Switching the mode off needs an Android device of the owner near the tracker
+  (section 4.2.3).
+
+The Find Hub specification maps this mode onto the separated state of the
+DULT standard for detecting unwanted location trackers (see the glossary in
+[`docs/PLAY_SOUND_ARCHITECTURE.md`](docs/PLAY_SOUND_ARCHITECTURE.md#glossary)).
+Home Assistant shows the mode as each tracker's *Unwanted Tracking Mode*
+binary sensor while it receives the tracker's Bluetooth advertisements, and
+logs its changes as `FMDN_UWT_TRANSITION` lines (see
+[Reporting unwanted tracking protection mode changes](#reporting-unwanted-tracking-protection-mode-changes-210-211-222)).
+While a tracker is in this mode, it can ring in three ways:
+
+- Another person's phone can play a sound on it without any key (the DULT
+  non-owner sound, row 2 of the
+  [ring sources](docs/PLAY_SOUND_ARCHITECTURE.md#three-ring-sources-confirmed-by-nordic-sdk)).
+- The tracker itself can play a sound when it is moved, once the mode has
+  lasted a random 8 to 24 hours (a DULT requirement, not a measurement; see
+  [`docs/TRIGGER_MECHANISMS.md`](docs/TRIGGER_MECHANISMS.md), section 4).
+- Google's server can send the tracker's ring key to another person's Android
+  phone that has reported the tracker; that phone then tries to connect to the
+  tracker over Bluetooth and play a sound. The research describes this as
+  Google's server-side way of meeting the DULT requirement that a tracker
+  which has been in this mode for several hours plays a sound, and calls it
+  server-dependent (sections 4.2.3 and 7.2.1).
+
+Because the length of the separation is taken from the owner's last report,
+our reading of section 7.1.2 is that the mode can also switch on while the
+tracker is still with you, whenever no device of yours reports it for 30
+minutes or more and another person's phone does, for example while your phone
+is switched off or in airplane mode. This is an inference, not a measurement;
+whether a phone without an internet connection switches the mode off again
+over Bluetooth is not known.
+
+It is an open hypothesis that location requests contribute to the ringing as
+well. *Automatic location polling* is off by default for every tracker, and
+the notice above names the open question: whether frequent automatic polls
+trigger an unknown tracker alert is not known, and it cannot be ruled out.
+The [controlled comparison](#controlled-comparison-automatic-location-polling-off-for-one-tracker-242)
 below describes how to test it with two of your own trackers.
+
+##### What you can do
 
 - **If a tracker rings without anyone pressing Play Sound,** turn its
   *Automatic location polling* switch off, or leave it off. It is off by
