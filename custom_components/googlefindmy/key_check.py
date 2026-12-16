@@ -1038,8 +1038,9 @@ class ReadOnlyKeyDecryptor:
         bytes; ``None`` without an entry, without a shared key or when the
         entry does not open. The shared key is the one every stage here
         uses, the first usable entry; where the cache holds an unusable
-        shared key before a usable one, which no writer of this package
-        stores, the regular lookup stops at the unusable one.
+        shared key before a usable one, which this package does not produce
+        itself but an imported bundle can carry, as it is stored as it is,
+        the regular lookup stops at the unusable one.
         """
         entries = await self._vault_entries()
         entry = next((item for item in entries if item.version == version), None)
