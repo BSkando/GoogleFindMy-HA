@@ -1654,6 +1654,52 @@ async def test_an_owner_key_entry_that_cannot_be_read_names_its_error() -> None:
     assert cache.writes == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cached_version", "vault_reads", "opens"),
+    [
+        (3, 1, True),
+        (0, 1, True),
+        ("0", 1, True),
+        ("3", 1, True),
+        (None, 0, False),
+        ("v3", 0, False),
+    ],
+)
+async def test_the_cached_version_is_read_as_the_regular_reader_reads_it(
+    cached_version: Any, vault_reads: int, opens: bool
+) -> None:
+    """Zero is a version older than 4; no version leaves the gap unknown."""
+    from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices import (
+        get_owner_key,
+    )
+
+    cache = _gap_cache()
+    cache.values[get_owner_key._user_cache_key(ACCOUNT)] = {
+        "key": OWNER_KEY.hex(),
+        "version": cached_version,
+    }
+    decryptor = key_check.ReadOnlyKeyDecryptor(cache)
+    blob = _seal(EIK_NOW, OWNER_KEY_V4)
+
+    if opens:
+        assert await decryptor.decrypt(blob, 4) == [EIK_NOW]
+    else:
+        with pytest.raises(key_check.IdentityKeyNotDecryptedError):
+            await decryptor.decrypt(blob, 4)
+    assert cache.reads.count("owner_key_versions") == vault_reads
+    assert cache.writes == []
+
+
+@pytest.mark.asyncio
+async def test_without_a_token_cache_the_owner_key_is_not_cached() -> None:
+    """No cache is no cached key, not an ``AttributeError`` in the report."""
+    decryptor = key_check.ReadOnlyKeyDecryptor(None)
+
+    with pytest.raises(key_check.OwnerKeyNotCachedError):
+        await decryptor.decrypt(_seal(EIK_NOW, OWNER_KEY), 4)
+
+
 def _traceback_frames(err: BaseException) -> Any:
     tb = err.__traceback__
     while tb is not None:

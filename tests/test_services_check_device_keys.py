@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -43,6 +44,7 @@ class _Harness:
         self.decryptor_caches: list[Any] = []
         self.fetch_calls: list[dict[str, Any]] = []
         self.undecryptable: dict[bytes, Exception] = {}
+        self.hanging: set[bytes] = set()
         self.identities = [
             SimpleNamespace(canonical_id="account:other", identity_key=OTHER_EIK),
             SimpleNamespace(
@@ -71,6 +73,8 @@ class _Harness:
                 )
                 if blob in harness.undecryptable:
                     raise harness.undecryptable[blob]
+                if blob in harness.hanging:
+                    await asyncio.Event().wait()
                 return [EIK]
 
         async def _fetch(**kwargs: Any) -> Any:
@@ -372,12 +376,23 @@ async def test_not_decrypted_stays_empty_when_the_resolver_fails(
     """A step that timed out lists nothing, even what it had left out."""
     from custom_components.googlefindmy import key_check
 
-    async def _timeout(*_args: Any, **_kwargs: Any) -> Any:
-        raise TimeoutError
-
+    hanging_blob = b"\xb4" * 60
+    harness.identities.append(
+        SimpleNamespace(
+            canonical_id=f"account:{DEVICE_ID}",
+            identity_key=None,
+            encrypted_identity_key=hanging_blob,
+            registry_id=REGISTRY_ID,
+            owner_key_version=4,
+        )
+    )
     harness.undecryptable[BLOB] = key_check.OwnerKeyVersionGapError()
-    monkeypatch.setattr(services, "async_resolver_identities", _timeout)
+    harness.hanging.add(hanging_blob)
+    monkeypatch.setattr(services, "_CHECK_DEVICE_KEYS_RESOLVER_TIMEOUT_S", 0.05)
     await harness.register()
     report = await harness.handler(harness.call())
+    # The derivation left BLOB out before it ran into the time limit.
+    resolver_blobs = [call["blob"] for call in harness.decrypt_calls]
+    assert resolver_blobs[:2] == [BLOB, hanging_blob]
     assert report["resolver"]["error"] == "TimeoutError"
     assert report["resolver"]["not_decrypted"] == []

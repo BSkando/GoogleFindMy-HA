@@ -217,6 +217,20 @@ def _plain_int(value: object) -> int | None:
     return None
 
 
+def _stored_version(value: object) -> int | None:
+    """Return the version stored beside a cached owner key.
+
+    Read as ``async_get_owner_key`` reads it: any whole number, zero
+    included, or its text form. The resolver compares that number with the
+    version a tracker needs, so zero is a version here, not a missing one.
+    """
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
+
+
 @dataclass(slots=True)
 class SourceKeys:
     """What one source holds for the device. Key bytes stay in here.
@@ -967,10 +981,15 @@ class ReadOnlyKeyDecryptor:
                 continue
             if (key := _key_from_text(value)) is not None:
                 version = value.get("version") if isinstance(value, Mapping) else None
-                return key, _plain_int(version), first_error
+                return key, _stored_version(version), first_error
         return None, None, first_error
 
     async def _keys(self) -> _WrappingKeys:
+        if self._wrapping_keys is None and self._cache is None:
+            # No token cache: no key is cached, and there is nothing to read.
+            self._wrapping_keys = _WrappingKeys(
+                owner=None, shared=None, owner_version=None
+            )
         if self._wrapping_keys is None:
             user: str | None = None
             try:
@@ -1017,7 +1036,10 @@ class ReadOnlyKeyDecryptor:
         The choice of ``async_get_vault_owner_key``: the entry of exactly
         that version, unwrapped in a worker thread, kept only if exactly 32
         bytes; ``None`` without an entry, without a shared key or when the
-        entry does not open.
+        entry does not open. The shared key is the one every stage here
+        uses, the first usable entry; where the cache holds an unusable
+        shared key before a usable one, which no writer of this package
+        stores, the regular lookup stops at the unusable one.
         """
         entries = await self._vault_entries()
         entry = next((item for item in entries if item.version == version), None)
