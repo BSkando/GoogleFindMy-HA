@@ -10627,7 +10627,7 @@ async def _async_release_shared_singletons_if_last(
     sees either all of them or none. Only then does it await the tasks the
     resolver cancelled. Returns True when they were released;
     the caller then closes the shared SPOT transport as well, unless another
-    entry is still setting up. While another
+    entry is still setting up or became LOADED during that wait. While another
     entry stays loaded, the resolver refreshes to drop this entry's devices.
     """
     resolver = bucket.get(DATA_EID_RESOLVER)
@@ -10991,9 +10991,16 @@ async def _async_unload_parent_entry(hass: HomeAssistant, entry: MyConfigEntry) 
             _LOGGER.debug("Owner-index cleanup failed: %s", err)
 
         # The SPOT channel is lazy and an entry still setting up may already
-        # use it, so it stays open while such an entry exists. An entry in
-        # SETUP_RETRY does not keep it (its next attempt reopens it).
-        if shared_released and not _another_entry_setting_up(hass, entry.entry_id):
+        # use it, so it stays open while such an entry exists. The release
+        # awaits the cancelled resolver tasks after its LOADED check, so an
+        # entry can finish its setup meanwhile; it keeps the channel too.
+        # An entry in SETUP_RETRY does not keep it (its next attempt
+        # reopens it).
+        if (
+            shared_released
+            and not _another_entry_setting_up(hass, entry.entry_id)
+            and not _another_entry_loaded(hass, entry.entry_id)
+        ):
             try:
                 await SPOT_GRPC_TRANSPORT.async_close()
             except Exception as err:  # pragma: no cover - defensive
