@@ -2683,13 +2683,13 @@ class GoogleFindMyEIDResolver:
                 variant=variant_spec.variant,
                 memo=memo,
             )
-        except Exception as exc:  # pragma: no cover - defensive guard
+        except Exception as exc:  # defensive guard
             _LOGGER.debug(
                 "Skipping EID generation for variant=%s basis=%s window_ts=%s: %s",
                 variant_spec.variant.value,
                 variant_spec.window.time_basis,
                 variant_spec.window.timestamp,
-                exc,
+                describe_exception(exc),
             )
             return []
 

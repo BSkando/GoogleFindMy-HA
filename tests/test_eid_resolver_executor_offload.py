@@ -31,6 +31,7 @@ relative (offloaded == reference) so it tracks the live build inputs.
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -490,3 +491,38 @@ async def test_window_derivation_runs_once_and_off_the_loop(
     assert len(seen_idents) == 2
     assert all(ident != loop_thread_ident for ident in seen_idents)
 
+
+def test_skipped_variant_logs_a_log_safe_summary(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A variant that fails to generate is skipped; its record hides the text."""
+
+    def _boom(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(GoogleFindMyEIDResolver, "_generate_variant", _boom)
+    monkeypatch.setattr(
+        "custom_components.googlefindmy.eid_resolver.ENABLE_ABSOLUTE_UNIX_BASIS",
+        True,
+    )
+    resolver = GoogleFindMyEIDResolver.__new__(GoogleFindMyEIDResolver)
+    resolver._ensure_cache_defaults()
+    items = resolver._collect_work_items([_identity()], now_unix=1_780_000_000)
+    params = resolver._build_rotation_params()
+
+    with caplog.at_level(logging.DEBUG, logger=resolver_mod.__name__):
+        lookup, _metadata, _ids = resolver._build_lookup_sync(
+            items, 1_780_000_000, params
+        )
+
+    skipped = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("Skipping EID generation")
+    ]
+    assert lookup == {}
+    assert skipped
+    assert all(
+        message.endswith("RuntimeError (13 chars withheld)") for message in skipped
+    )
+    assert not any("secret detail" in message for message in skipped)
