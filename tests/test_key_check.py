@@ -1567,6 +1567,21 @@ async def test_a_vault_key_is_unwrapped_once_and_memoized_apart(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field", [None, OSError("not readable")], ids=["empty", "unreadable"]
+)
+async def test_a_vault_field_without_entries_is_read_once(field: Any) -> None:
+    """No entry is a result too: a second version gap does not read again."""
+    cache = _gap_cache(owner_key_versions=field)
+    decryptor = key_check.ReadOnlyKeyDecryptor(cache)
+    for version in (4, 5):
+        with pytest.raises(key_check.OwnerKeyVersionGapError):
+            await decryptor.decrypt(_seal(EIK_NOW, OWNER_KEY_V4), version)
+    assert cache.reads.count("owner_key_versions") == 1
+    assert cache.writes == []
+
+
+@pytest.mark.asyncio
 async def test_the_vault_field_is_read_once_for_several_versions() -> None:
     """A second version needed from the vault reuses the entries read before."""
     owner_key_v5 = bytes(range(96, 128))
@@ -1748,12 +1763,14 @@ async def test_the_first_failing_owner_key_read_is_the_one_reported() -> None:
         get_owner_key,
     )
 
+    first = OSError("first")
     cache = _wrapping_cache(owner=False)
-    cache.values[get_owner_key._user_cache_key(ACCOUNT)] = OSError("first")
+    cache.values[get_owner_key._user_cache_key(ACCOUNT)] = first
     cache.values["owner_key"] = ValueError("second")
     decryptor = key_check.ReadOnlyKeyDecryptor(cache)
-    with pytest.raises(OSError):
+    with pytest.raises(OSError) as raised:
         await decryptor.decrypt(_seal(EIK_NOW, OWNER_KEY))
+    assert raised.value is first
     assert cache.reads.count("owner_key") == 1
 
 
