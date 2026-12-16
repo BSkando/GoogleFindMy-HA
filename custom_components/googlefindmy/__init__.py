@@ -10624,7 +10624,8 @@ async def _async_release_shared_singletons_if_last(
     refresh timer and the FMDN BLE callback. Nothing in this function yields
     between the predicate and the last release (the scanner unload runs last
     and does not suspend), so a setup that checks the resolver afterwards
-    sees either all of them or none. Returns True when they were released;
+    sees either all of them or none. Only then does it await the tasks the
+    resolver cancelled. Returns True when they were released;
     the caller then closes the shared SPOT transport as well, unless another
     entry is still setting up. While another
     entry stays loaded, the resolver refreshes to drop this entry's devices.
@@ -10656,6 +10657,10 @@ async def _async_release_shared_singletons_if_last(
         # homeassistant/components/bluetooth/match.py), so a handle removed
         # before (for example by a bluetooth reload) raises ValueError.
         _LOGGER.debug("BLE scanner handle was already removed")
+    # After the last release: awaiting here cannot let a setup see a
+    # partial release (AGENTS.md 11.3, cancel and then await).
+    if isinstance(resolver, GoogleFindMyEIDResolver):
+        await resolver.async_wait_stopped()
     return True
 
 

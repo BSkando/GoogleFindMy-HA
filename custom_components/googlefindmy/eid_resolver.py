@@ -1554,6 +1554,9 @@ class GoogleFindMyEIDResolver:
     # after it.
     _stopped: bool = field(init=False, default=False)
     _load_task: asyncio.Task[None] | None = field(init=False, default=None)
+    _stop_cancelled_tasks: list[asyncio.Task[None]] = field(
+        init=False, default_factory=list
+    )
     # Heuristic phone discovery state
     _learned_heuristic_params: dict[str, LearnedHeuristicParams] = field(
         init=False, default_factory=dict
@@ -5371,16 +5374,42 @@ class GoogleFindMyEIDResolver:
         """
         return self._confirmed_sightings.get(registry_id)
 
+    async def async_wait_stopped(self) -> None:
+        """Wait until the tasks cancelled by :meth:`stop` have finished.
+
+        ``asyncio.wait`` neither raises the tasks' ``CancelledError`` nor
+        swallows a cancellation of the caller. A task that ended with an
+        error is logged by type only.
+        """
+        tasks = getattr(self, "_stop_cancelled_tasks", None) or []
+        self._stop_cancelled_tasks = []
+        current = asyncio.current_task()
+        pending = [task for task in tasks if task is not current]
+        if not pending:
+            return
+        await asyncio.wait(pending)
+        for task in pending:
+            if task.cancelled():
+                continue
+            err = task.exception()
+            if err is not None:
+                _LOGGER.debug(
+                    "EID resolver task ended with %s while stopping",
+                    type(err).__name__,
+                )
+
     def stop(self) -> None:
         """Cancel background timers and clear cached state.
 
         Final: a stopped resolver neither refreshes nor schedules again; a new
-        setup creates a new instance.
+        setup creates a new instance. The cancelled tasks are awaited by
+        :meth:`async_wait_stopped`.
         """
 
         # First: a pass still in the executor must not refill the table, and
         # no follow-up task may start after this point.
         self._stopped = True
+        cancelled: list[asyncio.Task[None]] = []
         FOREIGN_READING_TRACKER.clear_curve_provider(self.locked_curve_name)
         self._cancel_callback(self._unsub_alignment, "alignment timer")
         self._unsub_alignment = None
@@ -5393,15 +5422,22 @@ class GoogleFindMyEIDResolver:
             self._load_task = None
             if not load_task.done():
                 load_task.cancel()
+                cancelled.append(load_task)
 
         drain_task = getattr(self, "_refresh_drain_task", None)
         self._refresh_drain_task = None
         if drain_task is not None and not drain_task.done():
-            # Cancelled without ``await`` (unlike AGENTS.md 11.3), as the load
-            # task above: stop() is synchronous, and its caller
+            # Cancelled here, awaited in async_wait_stopped() (AGENTS.md 11.3):
+            # stop() is synchronous, and its caller
             # ``_async_release_shared_singletons_if_last`` must not yield
             # between its check and the last release.
             drain_task.cancel()
+            cancelled.append(drain_task)
+        # Stubs that bypass __init__ may lack the field.
+        self._stop_cancelled_tasks = [
+            *getattr(self, "_stop_cancelled_tasks", ()),
+            *cancelled,
+        ]
 
         self._lookup.clear()
         self._lookup_metadata.clear()
