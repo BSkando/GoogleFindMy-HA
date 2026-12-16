@@ -70,6 +70,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from .._reauth_reason import ReauthReason, ReauthReasonCode
 from ..Auth.log_safety import describe_exception
+from ..location_row_markers import POSITION_SEEN_KEY
 
 # Operations classes - currently empty mixins for future method extraction
 from .cache import CacheOperations
@@ -90,6 +91,7 @@ from .helpers.geo import (
     ACCURACY_BUCKET_STATS,
     accuracy_bucket,
     recorded_accuracy_pair,
+    recorded_position,
 )
 from .helpers.geo import (
     coerce_float as _coerce_float_impl,
@@ -139,6 +141,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import translation
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import EVENT_DEVICE_REGISTRY_UPDATED
@@ -493,6 +496,13 @@ def _as_ha_attributes(row: dict[str, Any] | None) -> dict[str, Any] | None:
     estimated = r.get("accuracy_estimated")
     if estimated is not None:
         out["accuracy_estimated"] = bool(estimated)
+    # The stamp of the measurement behind the position, present only while the
+    # row carries older geometry under a newer ``last_seen`` (a place-only
+    # answer). Recorded so a restart restores the geometry with its real age
+    # (FUSION-INV-21); same ISO form as ``last_seen``.
+    position_seen = format_epoch_utc(r.get(POSITION_SEEN_KEY))
+    if position_seen is not None:
+        out[POSITION_SEEN_KEY] = position_seen
     return {k: v for k, v in out.items() if v is not None}
 
 
@@ -573,9 +583,9 @@ def _sync_get_last_gps_from_history(
         attrs = getattr(last_state, "attributes", {}) or {}
         # Stale/blank recorded states withhold the plain latitude/longitude keys;
         # the last known fix lives in the recorder-only last_latitude/last_longitude
-        # keys. Fall back to those so history reconstruction still finds a position.
-        lat = attrs.get("latitude", attrs.get("last_latitude"))
-        lon = attrs.get("longitude", attrs.get("last_longitude"))
+        # keys, and a state whose point was moved into its zone names the
+        # measurement separately. recorded_position returns the measured pair.
+        lat, lon = recorded_position(attrs)
         if lat is None or lon is None:
             return None
 
@@ -828,6 +838,9 @@ class GoogleFindMyCoordinator(
         # that the published row was released unconfirmed. RAM-only on purpose:
         # a restart drops a held report without publishing it.
         self._device_outlier_hold: dict[str, dict[str, Any]] = {}
+        # Measurement behind the published row that the protective checks judge
+        # against (``_reference_view``); RAM-only, a restart judges the row.
+        self._device_reference_fix: dict[str, dict[str, Any]] = {}
         self._device_names: dict[str, str] = {}  # device_id -> human name
         self._device_caps: dict[
             str, dict[str, Any]
@@ -890,6 +903,14 @@ class GoogleFindMyCoordinator(
         # Push readiness memoization and cooldown after transport errors
         self._push_ready_memo: bool | None = None
         self._push_cooldown_until: float = 0.0
+        # Sound pair rule: whether the stored list's reported actions are known
+        # (False until a fetched list is not empty, and after a failed fetch), and
+        # per device the lists in a row that offered no sound action.
+        self._sound_actions_valid: bool = False
+        self._sound_button_misses: dict[str, int] = {}
+        # Ids whose location push was dropped because no list names them;
+        # each one is logged once until a list names it or it is purged.
+        self._dropped_push_ids: set[str] = set()
 
         # Manual locate gating (UX + server protection)
         self._locate_inflight: set[str] = set()  # device_id -> in-flight flag
@@ -2394,7 +2415,13 @@ class GoogleFindMyCoordinator(
             return False
 
         if isinstance(cached, Mapping):
+            # The name in the cached row comes from a locate answer and may be
+            # older than a rename; the name of the device list wins. The base
+            # entry carries the id where the list gave no name.
+            listed_name = entry.get("name")
             entry.update(cached)
+            if listed_name and listed_name != dev_id:
+                entry["name"] = listed_name
         else:
             entry.update({"status": "Anchor metadata cached"})
 
@@ -2480,15 +2507,10 @@ class GoogleFindMyCoordinator(
 
             state = self.hass.states.get(entity_id)
             if state:
-                # Stale/blank states withhold the plain latitude/longitude keys;
-                # fall back to the recorder-only last_latitude/last_longitude so
-                # the snapshot keeps the last known position.
-                lat = state.attributes.get(
-                    "latitude", state.attributes.get("last_latitude")
-                )
-                lon = state.attributes.get(
-                    "longitude", state.attributes.get("last_longitude")
-                )
+                # The measured pair, also for a state whose point was moved into
+                # its zone and for a stale/blank state, which keeps the last known
+                # position in last_latitude/last_longitude only.
+                lat, lon = recorded_position(state.attributes)
                 # Same authoritative read as the history path: take accuracy
                 # from accuracy_m (stable producer attribute) over the volatile
                 # gps_accuracy and carry accuracy_estimated, so a fallback radius
@@ -3234,6 +3256,39 @@ class GoogleFindMyCoordinator(
             return None
         return counts.since
 
+    def _forget_device_positions(self, device_id: str) -> None:
+        """Drop every position kept for ``device_id`` and its cached name.
+
+        Shared by ``purge_device`` (the device was deleted) and ``push_updated``
+        (the push names a device this account does not list): both must leave no
+        coordinates behind. Counters and timestamps of past reports carry none
+        and stay for ``push_updated``; ``purge_device`` clears them itself. The
+        other stores are read defensively because some are created lazily.
+        """
+        self._device_location_data.pop(device_id, None)
+        for store_name in (
+            # The last-good fallback: with the current row gone, the display
+            # accessors fall straight through to this map and would keep serving
+            # the dropped coordinates until a restart.
+            "_device_last_good_location",
+            "_round_trip_anchors",
+            # A held report was never published; it goes without counting a discard.
+            "_device_outlier_hold",
+            # The measurement behind the dropped row: a device listed again under
+            # the same id must not have its first report judged against it.
+            "_device_reference_fix",
+            # A device listed again under the same id must fuse its first report,
+            # not refuse it as a repeat.
+            "_fused_report_ids",
+            # The accuracy gate's coarse fix (#216) is a position too and would
+            # leak through ``coarse_latitude``/``coarse_longitude``.
+            "_device_coarse_fix",
+        ):
+            store = getattr(self, store_name, None)
+            if store is not None:
+                store.pop(device_id, None)
+        self._ensure_device_name_cache().pop(device_id, None)
+
     def purge_device(self, device_id: str) -> None:
         """Remove all cached data and cooldown state for a device (thread-safe publish).
 
@@ -3244,40 +3299,20 @@ class GoogleFindMyCoordinator(
             self._run_on_hass_loop(self.purge_device, device_id)
             return
 
-        self._device_location_data.pop(device_id, None)
+        self._forget_device_positions(device_id)
+        # A device re-added under the same id starts its sound-button count anew.
+        sound_misses = getattr(self, "_sound_button_misses", None)
+        if isinstance(sound_misses, dict):
+            sound_misses.pop(device_id, None)
+        dropped_push_ids = getattr(self, "_dropped_push_ids", None)
+        if isinstance(dropped_push_ids, set):
+            dropped_push_ids.discard(device_id)
         # A removed device keeps no notification about its automatic requests.
         self._dismiss_automatic_polling_notice(device_id)
         # A phone's battery level and Wi-Fi name share the lifecycle of its row.
         phone_status = getattr(self, "_phone_status", None)
         if isinstance(phone_status, dict):
             phone_status.pop(device_id, None)
-        # Drop the last-good fallback too: otherwise get_display_location_data
-        # keeps serving the purged device's last Plus Code/coordinates whenever
-        # the current row is gone, leaking a deleted device's position until
-        # restart or re-add (the current-row cache above is cleared, so the
-        # display accessors fall straight through to this map).
-        self._device_last_good_location.pop(device_id, None)
-        # Round-trip anchor shares the same lifecycle as the location caches above.
-        self._round_trip_anchors.pop(device_id, None)
-        # The outlier hold belongs to the purged device; its held report was never
-        # published and is dropped with it, without counting a discard.
-        hold_store = getattr(self, "_device_outlier_hold", None)
-        if hold_store is not None:
-            hold_store.pop(device_id, None)
-        # The identities of fused reports belong to the cached row they describe: a
-        # device re-added under the same id must fuse its first report, not refuse it
-        # as a repeat. Read defensively because the store is created lazily.
-        fused_reports = getattr(self, "_fused_report_ids", None)
-        if fused_reports is not None:
-            fused_reports.pop(device_id, None)
-        # The accuracy gate's coarse fix (#216) is a position too, so it follows the
-        # same lifecycle: without this a deleted device would keep leaking its last
-        # coarse position through ``coarse_latitude``/``coarse_longitude``, and a
-        # device re-added under the same id would inherit it. Read defensively
-        # (getattr) because the store is created lazily on the first rejection.
-        coarse_store = getattr(self, "_device_coarse_fix", None)
-        if coarse_store is not None:
-            coarse_store.pop(device_id, None)
         # A device re-added under the same id must not inherit a silence streak.
         silence_streaks = getattr(self, "_empty_location_streak", None)
         if silence_streaks is not None:
@@ -3322,7 +3357,6 @@ class GoogleFindMyCoordinator(
         # re-added device with the same id starts with clean poll-interval state.
         self._device_update_history.pop(device_id, None)
         self._device_interval_history.pop(device_id, None)
-        self._ensure_device_name_cache().pop(device_id, None)
         self._device_caps.pop(device_id, None)
         self._locate_inflight.discard(device_id)
         request_stamps = getattr(self, "_locate_requested_mono", None)
@@ -3373,6 +3407,33 @@ class GoogleFindMyCoordinator(
         self._async_rearm_poll_wake()
 
     # ---------------------------- Push updates ------------------------------
+    def _push_known_ids(self) -> set[str]:
+        """Return the device ids a location push may update.
+
+        The ids of the last device list; before the first list, the devices
+        this config entry has in the device registry.
+        """
+        if self._last_device_list:
+            return {
+                dev["id"]
+                for dev in self._last_device_list
+                if isinstance(dev, Mapping) and isinstance(dev.get("id"), str)
+            }
+        return self._registered_device_ids()
+
+    def _registered_device_ids(self) -> set[str]:
+        """Return the device ids this config entry has in the device registry."""
+        entry_id = self._entry_id()
+        if not entry_id:
+            return set()
+        known: set[str] = set()
+        dev_reg = dr.async_get(self.hass)
+        for device in dr.async_entries_for_config_entry(dev_reg, entry_id):
+            device_id = self._extract_our_identifier(device)
+            if device_id:
+                known.add(device_id)
+        return known
+
     def push_updated(
         self,
         device_ids: list[str] | None = None,
@@ -3409,14 +3470,15 @@ class GoogleFindMyCoordinator(
         wall_now = time.time()
         self._set_fcm_status(FcmStatus.CONNECTED)
         ignored = self._get_ignored_set()
+        known_ids = self._push_known_ids()
         now_mono = time.monotonic()
 
         # A location report anchors only the trackers it reports; an ignored
-        # tracker is not polled and gets no anchor.
+        # tracker is not polled and gets no anchor, nor does an id no list names.
         if reset_baseline:
             reanchored = False
             for dev_id in device_ids or ():
-                if dev_id in ignored:
+                if dev_id in ignored or dev_id not in known_ids:
                     continue
                 self._reanchor_poll_schedule(dev_id, now_mono)
                 reanchored = True
@@ -3436,6 +3498,30 @@ class GoogleFindMyCoordinator(
         # Apply ignore filter first to avoid touching presence for ignored devices.
         ids = [d for d in ids if d not in ignored]
 
+        # A push may update only a device of this account: one the last device
+        # list names, or before the first list one in this entry's device
+        # registry. Any other id would become a new device with a placeholder
+        # name; its pushed location is dropped instead, from every store the
+        # report wrote, as ``purge_device`` does. A registered device may be
+        # missing from one incomplete list only: it loses the pushed row and its
+        # fused identities, but not its entry in the name cache and the last-good
+        # store (both may already hold what the pushed report brought).
+        dropped_ids = [d for d in ids if d not in known_ids]
+        registered_ids = self._registered_device_ids() if dropped_ids else set()
+        fused_reports = getattr(self, "_fused_report_ids", None) or {}
+        for dev_id in dropped_ids:
+            if dev_id in registered_ids:
+                self._device_location_data.pop(dev_id, None)
+                fused_reports.pop(dev_id, None)
+            else:
+                self._forget_device_positions(dev_id)
+            if dev_id not in self._dropped_push_ids:
+                self._dropped_push_ids.add(dev_id)
+                _LOGGER.debug(
+                    "Dropped a location push for a device that is not in the last device list"
+                )
+        ids = [d for d in ids if d in known_ids]
+
         # Touch presence timestamps for pushed devices (keeps presence stable)
         for dev_id in ids:
             self._present_last_seen[dev_id] = now_mono
@@ -3444,10 +3530,13 @@ class GoogleFindMyCoordinator(
         devices_stub: list[dict[str, Any]] = []
         for dev_id in ids:
             cached_name = name_cache.get(dev_id)
-            if isinstance(cached_name, str) and cached_name.strip():
-                name = cached_name if cached_name != dev_id else "Google Find My Device"
-            else:
-                name = "Google Find My Device"
+            name = (
+                cached_name
+                if isinstance(cached_name, str)
+                and cached_name.strip()
+                and cached_name != dev_id
+                else None
+            )
             devices_stub.append({"id": dev_id, "name": name})
 
         snapshot = self._build_snapshot_from_cache(devices_stub, wall_now=wall_now)

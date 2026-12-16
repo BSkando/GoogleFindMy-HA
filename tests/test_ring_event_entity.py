@@ -1246,7 +1246,7 @@ async def test_hidden_device_gets_no_entity_and_a_failing_check_hides_nothing(
 async def test_devices_without_a_string_id_get_no_entity(
     stub_coordinator_factory: Callable[..., type[Any]],
 ) -> None:
-    """Rows without a non-empty string ``id`` are skipped; a row without name is labelled by id."""
+    """Rows without a non-empty string ``id`` are skipped; a row without name never shows its id."""
     loop = asyncio.get_running_loop()
     hass = _make_hass(loop)
     entry = _entry({_SUBENTRY_ID: _tracker_subentry()})
@@ -1268,7 +1268,10 @@ async def test_devices_without_a_string_id_get_no_entity(
         _uid(entry.entry_id, _SUBENTRY_ID, dev_id) for dev_id in ("dev-a", "dev-d")
     }
     assert calls == [2]
-    assert {entity.device_label() for entity, _ in added} == {"Keys", "dev-d"}
+    assert {entity.device_label() for entity, _ in added} == {
+        "Keys",
+        "Google Find My Device",
+    }
 
 
 @pytest.mark.asyncio
@@ -1296,7 +1299,7 @@ async def test_device_with_only_blank_fields_gets_an_entity_without_a_name(
     }
     assert set(by_serial) == {"dev-a", "   "}
     assert vars(by_serial["dev-a"].device_info)["name"] == "Keys"
-    assert vars(by_serial["   "].device_info)["name"] is None
+    assert "name" not in vars(by_serial["   "].device_info)
 
 
 @pytest.mark.asyncio

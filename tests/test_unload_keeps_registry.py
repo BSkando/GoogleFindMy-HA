@@ -31,9 +31,9 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.ha_plugin import MockConfigEntry
 
 _DOMAIN = "googlefindmy"
 _PKG = "custom_components.googlefindmy"

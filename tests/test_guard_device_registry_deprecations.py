@@ -88,15 +88,13 @@ import pytest
 from tests.helpers import deprecation_recorder as recorder_helpers
 
 try:
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from tests.helpers.ha_plugin import MockConfigEntry
 except ModuleNotFoundError:  # pragma: no cover - environment guard
     pytest.fail(
-        "pytest-homeassistant-custom-component must be installed to run the "
+        "a Home Assistant pytest plugin must be installed to run the "
         "device registry deprecation gate.",
         pytrace=False,
     )
-
-pytest_plugins = ("pytest_homeassistant_custom_component",)
 
 
 @pytest.fixture(autouse=True)

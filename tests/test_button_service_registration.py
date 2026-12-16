@@ -73,6 +73,12 @@ def test_button_setup_skips_service_registration_when_platform_missing(
             self._listeners.append(listener)
             return lambda: None
 
+        def sound_pair_state(self, device_id: str) -> str:
+            # Every device of this test reports a complete sound pair, so it
+            # gets Play, Stop and Locate.
+            del device_id
+            return "complete"
+
         async def async_request_refresh(
             self,
         ) -> None:  # pragma: no cover - compatibility hook

@@ -121,6 +121,28 @@ def test_malformed_supported_actions_do_not_break_the_list(
     assert phone["can_stop_ring"] is False
 
 
+def test_malformed_supported_actions_on_a_tracker_keep_the_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Trackers read their actions too (sound pair rule): a failure costs the
+    actions of the entry, never its row or the rest of the list."""
+
+    def _broken(_device: Any) -> frozenset[int]:
+        raise RuntimeError("supported actions not readable")
+
+    monkeypatch.setattr(decoder, "supported_action_numbers", _broken)
+    rows = _outcome(
+        decoder.get_devices_with_location,
+        _listing(_tracker("Tag", "cid-tag"), _tracker("Keys", "cid-keys")),
+    )
+    assert not isinstance(rows, BaseException), type(rows).__name__
+    assert [row["id"] for row in rows] == ["cid-tag", "cid-keys"]
+    for row in rows:
+        assert row.get("supported_actions") == ()
+        assert row.get("can_ring") is False
+        assert row.get("can_stop_ring") is False
+
+
 def test_owned_phone_target_survives_hostile_int_subtype() -> None:
     result = _outcome(decoder.owned_phone_target, _hostile_phone(canonic_id="cid-1"))
     assert not isinstance(result, BaseException), type(result).__name__

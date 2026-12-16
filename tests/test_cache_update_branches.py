@@ -197,7 +197,10 @@ def test_fusion_of_radii_beyond_float_squares_is_accepted_unfused(huge: float) -
 
 
 def test_one_radius_beyond_float_squares_weighs_nothing() -> None:
-    """One overflowing radius weighs 0: the fix keeps the other side, like 1e100 m."""
+    """One overflowing radius weighs 0: the fix keeps the other side, like 1e100 m.
+
+    FUSION-INV-14: the kept radius is the cached one, aged by the 60 s gap.
+    """
     results = []
     for huge in (1e100, 1e200):
         coord = _coordinator(None)
@@ -210,7 +213,7 @@ def test_one_radius_beyond_float_squares_weighs_nothing() -> None:
     for got_lat, got_lon, accuracy in results:
         assert got_lat == pytest.approx(lat, abs=1e-12)
         assert got_lon == pytest.approx(lon, abs=1e-12)
-        assert accuracy == 20.0
+        assert accuracy == pytest.approx(20.0 + 60 * cache_mod.FUSION_AGING_SPEED_MPS)
 
 
 def test_fusion_still_fuses_just_below_the_overflow_bound() -> None:

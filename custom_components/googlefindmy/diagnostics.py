@@ -189,6 +189,12 @@ TO_REDACT: list[str] = [
     # writes it here today, and the net is spanned for tomorrow.
     "coarse_latitude",
     "coarse_longitude",
+    # State attributes of the tracker, compared by whole name: ``latitude`` above
+    # does not cover them. No path writes them here today either.
+    "measured_latitude",
+    "measured_longitude",
+    "last_latitude",
+    "last_longitude",
 ]
 
 # Key names the token cache builds at run time, so they can never appear in a

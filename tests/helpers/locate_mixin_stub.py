@@ -66,6 +66,9 @@ class LocateStub(LocateOperations):
         self._locate_inflight: set[str] = set()
         self._device_poll_cooldown_until: dict[str, float] = {}
         self._push_cooldown_until: float = 0.0
+        # Sound pair rule (coordinator ``main.py``): no list counts yet.
+        self._sound_actions_valid: bool = False
+        self._sound_button_misses: dict[str, int] = {}
         self._device_location_data: dict[str, dict[str, Any]] = {}
         self._sound_request_uuids: dict[str, str] = {}
         self._sound_request_timestamps: dict[str, float] = {}

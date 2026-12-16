@@ -11,7 +11,7 @@ name = "googlefindmy-ha"
 # script/stamp_version.py, so on those lines the hand-tag/stamp path is primary,
 # not a fallback. Canonical anchor:
 # custom_components/googlefindmy/AGENTS.md ("Version bump touches three files").
-version = "1.10.0"
+version = "1.15.50"
 description = "Home Assistant integration for Google's Find My Device network."
 readme = "README.md"
 license = "MIT"
@@ -27,7 +27,6 @@ packages = [
 [tool.poetry.dependencies]
 python = "^3.14.2"
 aiohttp = ">=3.11.8"
-beautifulsoup4 = ">=4.12.3"
 cryptography = ">=43.0.3"
 ecdsa = ">=0.19.2"
 gpsoauth = ">=2.0.0"
@@ -69,7 +68,6 @@ certifi = ">=2024.7.4"
 
 # Release automation
 python-semantic-release = ">=9.0.0"
-pytest-homeassistant-custom-component = "^0.13.306"
 
 [tool.poetry.group.test.dependencies]
 # Core testing framework
@@ -82,12 +80,17 @@ hypothesis = ">=6.100.0"
 # GitHub's Markdown parser, used by the DocToc pre-commit hook and its tests
 cmarkgfm = ">=2025.10.22"
 
-# Home Assistant testing - ALWAYS use latest version (no upper bound)
-# This ensures we test against the latest HA compatibility
+# Home Assistant testing - no upper bound. poetry.lock pins the newest release
+# Dependabot has raised it to (group ha-test-stack, seven-day cooldown).
+# pytest-homeassistant is Home Assistant's own test harness and carries the
+# version of the release it pins exactly, so the lock always holds a matching
+# pair. The declared floor runs on Python 3.13 with the retired
+# pytest-homeassistant-custom-component instead (test_legacy_python job in
+# .github/workflows/ci.yml).
 # NOTE: Minimum supported HA core is 2025.9.1, the empirical dependency floor
 # (see script/check_ha_compatibility.py --find-minimum). ConfigSubentryFlow first
 # shipped in 2025.8, but bundled dependencies raise the effective minimum to 2025.9.1.
-pytest-homeassistant-custom-component = ">=0.13"
+pytest-homeassistant = ">=2026.12.0"
 homeassistant = ">=2025.9.1"
 
 [build-system]
@@ -302,11 +305,18 @@ exclude = ["*.md"]
 [tool.pytest.ini_options]
 # No -q here on purpose: -q counts up. Every documented invocation already
 # supplies its own (`pytest -q` in AGENTS.md and README.md, the Makefile
-# targets, both CI jobs, script/local_verify.py), and a second one makes
-# pytest drop its summary line, so a red run would show FAILED lines but
-# never say how many tests failed. Measured on 2026-09-12: with one -q the
-# summary line is printed, with two it is not.
-addopts = ["--cov", "--cov-report=term"]
+# targets, script/local_verify.py), and a second one makes pytest drop its
+# summary line, so a red run would show FAILED lines but never say how many
+# tests failed. Measured on 2026-09-12: with one -q the summary line is
+# printed, with two it is not. The CI test jobs run without -q so that
+# pytest-xdist logs its "created: N/N workers" line.
+# --dist=loadfile only takes effect with -n (pytest-xdist): each test file
+# runs on one worker, and tests/conftest.py keeps files that depend on each
+# other in one work unit (_XDIST_SHARED_FILE_SCOPES).
+# -p no:respx follows the setup of pytest-homeassistant: Home Assistant installs
+# its httpx alias before respx is imported. Tests keep using respx directly;
+# only respx's separate pytest plugin stays off.
+addopts =["--cov", "--cov-report=term", "--dist=loadfile", "-p", "no:respx"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 filterwarnings = [
@@ -356,7 +366,6 @@ follow_imports = "skip"
 
 [[tool.mypy.overrides]]
 module = [
-    "bs4",
     "cmarkgfm",
     "cmarkgfm.*",
     "Cryptodome.*",

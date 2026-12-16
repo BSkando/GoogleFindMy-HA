@@ -33,7 +33,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 import custom_components.googlefindmy as integration
 from custom_components.googlefindmy import const, diagnostics
@@ -45,6 +44,7 @@ from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.location
     LocationRequestNotAcceptedError,
 )
 from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.ha_plugin import MockConfigEntry
 from tests.test_coordinator_automatic_polling import (
     _Cache,
     _DispatchingAPI,

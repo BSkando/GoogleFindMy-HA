@@ -333,7 +333,16 @@ def test_entities_remain_available_when_push_disconnected() -> None:
     coordinator._presence_ttl_s = 300
     coordinator._push_cooldown_until = 0.0
     coordinator._push_ready_memo = None
-    coordinator._device_caps = {}
+    # The sound pair rule: the device reported the tracker pair in a list
+    # that counts, so Play and Stop depend on presence and push alone.
+    coordinator._device_caps = {
+        "device-1": {
+            "can_ring": True,
+            "can_stop_ring": True,
+            "supported_actions": (31, 32),
+        }
+    }
+    coordinator._sound_actions_valid = True
     coordinator._fcm_status_state = FcmStatus.DISCONNECTED
     coordinator._fcm_status_reason = "push offline"
     coordinator._fcm_status_changed_at = now_wall

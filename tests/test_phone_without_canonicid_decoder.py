@@ -263,8 +263,9 @@ def test_failing_phone_id_for_drops_the_phone_without_crashing() -> None:
     ("actions", "can_ring", "can_stop_ring"),
     [
         (_ALL_224F_ACTIONS, True, True),
-        ((2, 4, 5), False, True),
-        ((1, 4), True, False),
+        # Half a pair offers neither Play nor Stop (sound pair rule).
+        ((2, 4, 5), False, False),
+        ((1, 4), False, False),
         ((), False, False),
     ],
 )
@@ -276,6 +277,7 @@ def test_ring_capabilities_follow_supported_actions(
     )[0]
     assert row["can_ring"] is can_ring
     assert row["can_stop_ring"] is can_stop_ring
+    assert row["supported_actions"] == tuple(sorted(set(actions)))
 
 
 def test_supported_action_numbers_skip_garbage() -> None:

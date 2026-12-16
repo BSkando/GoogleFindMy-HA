@@ -1,6 +1,7 @@
 .truststore/
 __pycache__/
 pytest_output.log
+pytest_legacy_output.log
 .coverage
 .coverage.*
 .wheelhouse/

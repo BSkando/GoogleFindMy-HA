@@ -9,18 +9,18 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers import ha_plugin
+
 
 def test_missing_optional_helper_skips_startup_module(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Missing the HA pytest helper skips this module instead of raising ImportError."""
-    monkeypatch.setitem(
-        sys.modules, "pytest_homeassistant_custom_component.common", None
-    )
+    monkeypatch.setitem(sys.modules, ha_plugin.COMMON, None)
     module_path = Path(__file__).with_name("test_poll_startup.py")
 
     with pytest.raises(
         pytest.skip.Exception,
-        match="pytest-homeassistant-custom-component is required",
+        match="a Home Assistant pytest plugin is required",
     ):
         runpy.run_path(str(module_path))

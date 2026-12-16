@@ -45,6 +45,7 @@ from typing import Any, NamedTuple, TypeVar
 from homeassistant.config_entries import ConfigEntryAuthFailed
 from homeassistant.core import Event
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
@@ -58,6 +59,7 @@ from ..const import (
     ISSUE_OWNER_KEY_VERSION_VAULT_KEY,
     POLL_DEVICE_OUTER_TIMEOUT_S,
     owner_key_version_issue_id,
+    sound_buttons_removed_signal,
 )
 from ..ha_typing import callback
 from ..NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
@@ -79,6 +81,7 @@ from ..NovaApi.nova_request import (
 )
 from ..phone_identity import is_phone_id
 from ..ProtoDecoders import decoder
+from ..sound_pair import plan_sound_button_misses
 from ..SpotApi.GetEidInfoForE2eeDevices.get_eid_info_request import (
     SpotApiEmptyResponseError,
 )
@@ -109,6 +112,7 @@ from .helpers.poll_schedule import (
     next_wake_at,
     order_due_devices,
 )
+from .helpers.registry import STALE_REMOVAL_REQUIRED_MISSES, stale_list_skip_reason
 from .helpers.stats import ApiStatus, CryptoStatus, FcmStatus, StatusSnapshot
 from .helpers.subentry import normalize_epoch_seconds as _normalize_epoch_seconds
 from .helpers.update import (
@@ -1603,6 +1607,9 @@ class PollingOperations(_MixinBase):
             # devices left the account (stale-device rules S-R1, S-R2).
             fresh_list_ids: set[str] | None = None
             dropped_candidates = 0
+            # True only for a list fetched in this cycle without a skip reason:
+            # the only kind that may count towards removing sound buttons.
+            complete_list = False
             if use_cached_list:
                 filtered_devices = list(self._last_device_list)
                 self._set_api_status(ApiStatus.OK)
@@ -1616,8 +1623,15 @@ class PollingOperations(_MixinBase):
                     len(filtered_devices),
                 )
             else:
-                # 1) Fetch the lightweight FULL device list using the native async API
-                payload = await self.api.async_get_basic_device_list()
+                # 1) Fetch the lightweight FULL device list using the native async API.
+                # A fetch that raises makes the reported sound actions unknown
+                # (sound pair rule). While it runs, the stored list stays the
+                # answer: Play and Stop must not drop out on every fetch.
+                try:
+                    payload = await self.api.async_get_basic_device_list()
+                except Exception:
+                    self._sound_actions_valid = False
+                    raise
 
                 # Mirror the decoder's per-poll canonicless drop tally (written by
                 # the main poll inside the fetch above) into the persisted stats.
@@ -1716,6 +1730,24 @@ class PollingOperations(_MixinBase):
                     self._last_device_list = list(filtered_devices)
                     self._last_list_poll_mono = list_check_mono
                     fresh_list_ids = {dev["id"] for dev in filtered_devices}
+                    # A listed id may be dropped and logged again later.
+                    self._dropped_push_ids.difference_update(fresh_list_ids)
+
+                # The reported actions drive the sound buttons as soon as the
+                # list is fresh and not empty. An entry without a usable id says
+                # nothing about the actions of the other devices, so it does not
+                # make them unknown; it only keeps this list from counting
+                # towards a removal, as in the stale-device rules.
+                self._sound_actions_valid = bool(fresh_list_ids)
+                complete_list = (
+                    stale_list_skip_reason(
+                        self._entry_id(),
+                        fresh_list_ids,
+                        dropped_candidates,
+                        int(self.stats.get("canonicless_drop_warn", 0)),
+                    )
+                    is None
+                )
 
             # Presence is fed by the device list, pushes and manual locates,
             # not by the poll cadence, so its lifetime follows the device
@@ -1755,10 +1787,11 @@ class PollingOperations(_MixinBase):
             for dev in filtered_devices:
                 dev_id = dev["id"]
                 raw_name = dev.get("name")
+                # A device listed without a name keeps what the cache holds,
+                # for example the name of a locate answer; its id never
+                # becomes a name.
                 if isinstance(raw_name, str) and raw_name.strip():
                     name_cache[dev_id] = raw_name
-                elif dev_id not in name_cache:
-                    name_cache[dev_id] = dev_id
 
                 # Normalize and cache the "can ring" capability
                 if "can_ring" in dev:
@@ -1771,6 +1804,11 @@ class PollingOperations(_MixinBase):
                     self._device_caps.setdefault(dev_id, {})["can_stop_ring"] = bool(
                         dev.get("can_stop_ring")
                     )
+                # The reported actions, the single source of the sound pair
+                # rule (``sound_pair``); ``None`` when the row carries none.
+                self._device_caps.setdefault(dev_id, {})["supported_actions"] = dev.get(
+                    "supported_actions"
+                )
 
                 # Google's product image (``get_device_image_url``). Only an
                 # allowed address is stored, and a list without one keeps the
@@ -1859,6 +1897,28 @@ class PollingOperations(_MixinBase):
                         describe_exception(err),
                     )
 
+            # 2.7) Sound buttons of devices that report no sound action go
+            # after STALE_REMOVAL_REQUIRED_MISSES counting lists in a row
+            # (sound pair rule). Only a complete list fetched in this cycle counts.
+            sound_misses = plan_sound_button_misses(
+                self._sound_button_misses,
+                {
+                    dev["id"]: dev.get("supported_actions")
+                    for dev in filtered_devices
+                    if dev["id"] not in ignored
+                },
+                list_counts=complete_list,
+                required=STALE_REMOVAL_REQUIRED_MISSES,
+            )
+            self._sound_button_misses = sound_misses.misses
+            sound_entry_id = self._entry_id()
+            if sound_misses.remove and sound_entry_id:
+                async_dispatcher_send(
+                    self.hass,
+                    sound_buttons_removed_signal(sound_entry_id),
+                    sound_misses.remove,
+                )
+
             # 3) Decide whether to trigger a poll cycle (monotonic clock)
             # Build list of devices to POLL:
             # Poll devices that have at least one enabled DR entry for this config entry;
@@ -1926,19 +1986,13 @@ class PollingOperations(_MixinBase):
             # candidates are kept here; the wake-up filters them again by the
             # switch and the ignore list and picks the trackers due by their
             # own schedule.
-            self._poll_candidates = devices_to_poll
+            self._poll_candidates = self._with_cached_names(devices_to_poll)
             self._async_rearm_poll_wake()
 
             # 4) Build data snapshot for devices visible to the user (ignore-filter applied)
-            visible_devices = [
-                dev for dev in filtered_devices if dev["id"] not in ignored
-            ]
-            for dev in visible_devices:
-                dev_id = dev["id"]
-                cached_name = name_cache.get(dev_id)
-                name = dev.get("name")
-                if cached_name and (not isinstance(name, str) or not name.strip()):
-                    dev["name"] = cached_name
+            visible_devices = self._with_cached_names(
+                [dev for dev in filtered_devices if dev["id"] not in ignored]
+            )
             self._refresh_subentry_index(visible_devices)
             snapshot = await self._async_build_device_snapshot_with_fallbacks(
                 visible_devices
@@ -2105,6 +2159,24 @@ class PollingOperations(_MixinBase):
     def _poll_start_offset(self) -> float:
         """Return the start offset of this account in seconds, 0.0 without one."""
         return finite_or_none(getattr(self, "_poll_start_offset_s", 0.0)) or 0.0
+
+    def _with_cached_names(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Return the list rows, each nameless one as a copy with its cached name.
+
+        A copy, because the stored list must keep showing which devices it left
+        without a name. Whoever shows a list row or names it in a request or a
+        log line takes it from here.
+        """
+        name_cache = self._ensure_device_name_cache()
+        named: list[dict[str, Any]] = []
+        for row in rows:
+            name = row.get("name")
+            cached_name = name_cache.get(row.get("id", ""))
+            if cached_name and (not isinstance(name, str) or not name.strip()):
+                named.append({**row, "name": cached_name})
+            else:
+                named.append(row)
+        return named
 
     def _live_poll_candidates(self) -> list[dict[str, Any]]:
         """Return the stored candidates still enabled and not ignored now.
@@ -4234,7 +4306,7 @@ class PollingOperations(_MixinBase):
                     if d.get("id") not in ignored
                 ]
                 end_snapshot = self._build_snapshot_from_cache(
-                    visible_devices, wall_now=time.time()
+                    self._with_cached_names(visible_devices), wall_now=time.time()
                 )
                 # Not ``async_set_updated_data``: it cancels the 60 s tick and
                 # schedules it from now. Cycles that end less than a tick apart

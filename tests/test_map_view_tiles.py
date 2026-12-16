@@ -117,7 +117,7 @@ def test_map_tiles_access_token_fails_open(value: Any) -> None:
 
 
 def test_map_tiles_contract_matches_core() -> None:
-    """The mirrored key, attribution, zoom limit and raster path match Core.
+    """The mirrored key, attribution link, zoom limit and raster path match Core.
 
     Runs the probe as a clean child interpreter: ``tests/conftest.py`` stubs
     ``homeassistant.const`` without ``__version__``, which ``map_tiles`` imports,
@@ -143,7 +143,10 @@ def test_map_tiles_contract_matches_core() -> None:
     core = json.loads(completed.stdout)
 
     assert core["key"] == map_view._MAP_TILES_DATA_KEY
-    assert core["attribution"] == map_view._OSM_ATTRIBUTION
+    # Core shortened its credit to the bare link; the page keeps the full one, so
+    # everything Core shows has to be part of it, the copyright link included.
+    assert 'href="https://www.openstreetmap.org/copyright"' in core["attribution"]
+    assert core["attribution"] in map_view._OSM_ATTRIBUTION
     assert core["raster_max_zoom"] == map_view._MAP_TILES_RASTER_MAX_NATIVE_ZOOM
     # Core's route carries aiohttp regex constraints (``{z:[0-9]+}``); the page
     # template uses the bare placeholders Leaflet substitutes.

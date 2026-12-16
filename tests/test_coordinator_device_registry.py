@@ -35,7 +35,9 @@ from custom_components.googlefindmy.coordinator import (
     GoogleFindMyCoordinator,
     SubentryMetadata,
 )
-from tests.helpers import service_device_stub
+from custom_components.googlefindmy.entity import GoogleFindMyDeviceEntity
+from custom_components.googlefindmy.ProtoDecoders import DeviceUpdate_pb2, decoder
+from tests.helpers import fastpair_wire, service_device_stub
 from tests.helpers.single_owner_device_registry import SingleOwnerDeviceRegistry
 
 
@@ -3270,3 +3272,230 @@ def test_service_device_update_retries_without_translation_when_rejected(
         {"has_translation_key": False, "has_translation_placeholders": False},
     ]
     assert coordinator._device_registry_supports_translation_update is False
+
+
+def test_fast_pair_row_creates_a_registry_device(
+    fake_registry: _FakeDeviceRegistry,
+) -> None:
+    """The row of a Fast Pair entry (type 5) becomes a device like a tracker row."""
+
+    listing = DeviceUpdate_pb2.DevicesList.FromString(
+        fastpair_wire.devices_list(fastpair_wire.fast_pair_entry())
+    )
+    devices = decoder.get_devices_with_location(listing)
+    coordinator = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
+    entry = _build_entry_with_subentries("entry-fp")
+    _prepare_coordinator_for_registry(coordinator, entry)
+    coordinator.data = devices
+
+    created = coordinator._ensure_registry_for_devices(devices=devices, ignored=set())
+
+    assert created == 1
+    assert fake_registry.created[0]["identifiers"] == {
+        (DOMAIN, f"entry-fp:{fastpair_wire.FAST_PAIR_ID}")
+    }
+
+
+# --- Device names: list name, locate answer, model, type translation key ---
+
+_NAME_ID = fastpair_wire.FAST_PAIR_ID
+_NAME = fastpair_wire.FAST_PAIR_NAME
+_MODEL_NAME = "EX-1234"
+_PLACEHOLDER_NAME = "Google Find My Device"
+
+
+def _name_coordinator(entry_id: str = "entry-names") -> GoogleFindMyCoordinator:
+    coordinator = GoogleFindMyCoordinator.__new__(GoogleFindMyCoordinator)
+    entry = _build_entry_with_subentries(entry_id)
+    _prepare_coordinator_for_registry(coordinator, entry)
+    coordinator._service_device_id = "svc-device-names"
+    return coordinator
+
+
+def _name_row(
+    *,
+    name: str = "",
+    name_from_model: str | None = None,
+    device_type: int | None = fastpair_wire.DEVICE_TYPE_EARBUDS,
+) -> dict[str, Any]:
+    return {
+        "id": _NAME_ID,
+        "device_id": _NAME_ID,
+        "name": name,
+        "name_from_model": name_from_model,
+        "device_type": device_type,
+    }
+
+
+def _sync_names(
+    coordinator: GoogleFindMyCoordinator, row: dict[str, Any]
+) -> dict[str, Any]:
+    coordinator.data = [row]
+    coordinator._ensure_registry_for_devices(devices=[row], ignored=set())
+    return row
+
+
+def _existing_device(
+    registry: _FakeDeviceRegistry,
+    coordinator: GoogleFindMyCoordinator,
+    name: str,
+) -> _FakeDeviceEntry:
+    entry = coordinator.config_entry
+    device = _FakeDeviceEntry(
+        identifiers={(DOMAIN, f"{entry.entry_id}:{_NAME_ID}")},
+        config_entry_id=entry.entry_id,
+        name=name,
+        manufacturer="Google",
+        model="Find My Device",
+        config_subentry_id=entry.tracker_subentry_id,
+    )
+    registry.devices.append(device)
+    return device
+
+
+def _device_info_fields(device: dict[str, Any]) -> dict[str, Any]:
+    entity = GoogleFindMyDeviceEntity(
+        cast(Any, SimpleNamespace(config_entry=None, data=[])),
+        device,
+        subentry_key=TRACKER_SUBENTRY_KEY,
+        subentry_identifier="tracker-subentry",
+    )
+    info = entity.device_info
+    return dict(info) if isinstance(info, dict) else dict(vars(info))
+
+
+def _outcome_of(func: Any, *args: Any, **kwargs: Any) -> Any:
+    """Call ``func`` and return its result, or the raised exception as a value."""
+    try:
+        return func(*args, **kwargs)
+    except Exception as err:  # noqa: BLE001 - the test inspects the failure as a value
+        return err
+
+
+def test_list_name_names_a_new_device(fake_registry: _FakeDeviceRegistry) -> None:
+    coordinator = _name_coordinator()
+    _sync_names(coordinator, _name_row(name=_NAME, name_from_model=_MODEL_NAME))
+
+    assert [item["name"] for item in fake_registry.created] == [_NAME]
+    assert fake_registry.created[0]["translation_key"] is None
+
+
+def test_locate_answer_name_applies_at_the_next_sync(
+    fake_registry: _FakeDeviceRegistry,
+) -> None:
+    coordinator = _name_coordinator()
+    _sync_names(coordinator, _name_row())
+    assert [item["name"] for item in fake_registry.created] == [None]
+    assert fake_registry.created[0]["translation_key"] == "fmdn_device_earbuds"
+
+    # The name of a locate answer reaches the name cache (``update_device_cache``).
+    coordinator._device_names = {_NAME_ID: _NAME}
+    _sync_names(coordinator, _name_row())
+
+    assert len(fake_registry.devices) == 1
+    assert fake_registry.devices[0].name == _NAME
+
+
+def test_model_names_a_new_device_without_list_name(
+    fake_registry: _FakeDeviceRegistry,
+) -> None:
+    coordinator = _name_coordinator()
+    _sync_names(coordinator, _name_row(name_from_model=_MODEL_NAME))
+
+    assert [item["name"] for item in fake_registry.created] == [_MODEL_NAME]
+    assert fake_registry.created[0]["translation_key"] is None
+
+
+@pytest.mark.parametrize(
+    ("device_type", "translation_key"),
+    [
+        pytest.param(
+            fastpair_wire.DEVICE_TYPE_EARBUDS, "fmdn_device_earbuds", id="earbuds"
+        ),
+        pytest.param(0, "fmdn_device_generic", id="generic"),
+    ],
+)
+def test_nameless_new_device_gets_type_translation_key(
+    fake_registry: _FakeDeviceRegistry, device_type: int, translation_key: str
+) -> None:
+    coordinator = _name_coordinator()
+    _sync_names(coordinator, _name_row(device_type=device_type))
+
+    assert len(fake_registry.created) == 1
+    assert fake_registry.created[0]["translation_key"] == translation_key
+    assert fake_registry.created[0]["name"] is None
+
+
+def test_existing_device_keeps_its_name_without_source(
+    fake_registry: _FakeDeviceRegistry,
+) -> None:
+    coordinator = _name_coordinator()
+    device = _existing_device(fake_registry, coordinator, _NAME)
+    row = _sync_names(coordinator, _name_row())
+
+    assert device.name == _NAME
+    assert all("name" not in item for item in fake_registry.updated)
+    assert "name" not in _device_info_fields(row)
+
+
+def test_user_name_survives_a_new_list_name(
+    fake_registry: _FakeDeviceRegistry,
+) -> None:
+    coordinator = _name_coordinator()
+    device = _existing_device(fake_registry, coordinator, "Old Buds")
+    device.name_by_user = "My Buds"
+    _sync_names(coordinator, _name_row(name="New Buds"))
+
+    assert device.name == "New Buds"
+    assert device.name_by_user == "My Buds"
+
+
+def test_placeholder_list_name_is_ignored(
+    fake_registry: _FakeDeviceRegistry,
+) -> None:
+    new_coordinator = _name_coordinator("entry-placeholder-new")
+    _sync_names(new_coordinator, _name_row(name=_PLACEHOLDER_NAME))
+    old_coordinator = _name_coordinator("entry-placeholder-old")
+    device = _existing_device(fake_registry, old_coordinator, _NAME)
+    _sync_names(old_coordinator, _name_row(name=_PLACEHOLDER_NAME))
+
+    assert [item["name"] for item in fake_registry.created] == [None]
+    assert device.name == _NAME
+
+
+def test_device_id_never_becomes_a_name(fake_registry: _FakeDeviceRegistry) -> None:
+    coordinator = _name_coordinator()
+    # What the polling path used to cache for a device listed without a name.
+    coordinator._device_names = {_NAME_ID: _NAME_ID}
+    row = _sync_names(coordinator, _name_row())
+
+    assert [item["name"] for item in fake_registry.created] == [None]
+    assert _device_info_fields(row).get("name") != _NAME_ID
+
+
+def test_model_never_renames_an_existing_device(
+    fake_registry: _FakeDeviceRegistry,
+) -> None:
+    coordinator = _name_coordinator()
+    device = _existing_device(fake_registry, coordinator, _NAME)
+    _sync_names(coordinator, _name_row(name_from_model=_MODEL_NAME))
+
+    assert device.name == _NAME
+
+
+def test_registry_without_translation_key_gets_no_title_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = _TranslationRejectingRegistry()
+    monkeypatch.setattr(dr, "async_get", lambda _hass: registry)
+    coordinator = _name_coordinator()
+    coordinator.data = [_name_row()]
+
+    outcome = _outcome_of(
+        coordinator._ensure_registry_for_devices, devices=[_name_row()], ignored=set()
+    )
+
+    assert isinstance(outcome, TypeError)
+    assert registry.create_attempts
+    assert all(attempt["has_translation_key"] for attempt in registry.create_attempts)
+    assert registry.devices == []

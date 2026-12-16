@@ -11,7 +11,8 @@
 # no browser step. Exception: a secrets.json without the owner-key version
 # field makes each attended run sign in once more to read the key vault. Pass extra flags via the GFMY_ARGS environment variable,
 # e.g. GFMY_ARGS="--reauth" to force a fresh login, or "--debug" for verbose
-# bootstrap/FCM logging.
+# bootstrap/FCM logging. A run that signed in ends by itself after the device
+# list; a run that found a complete secrets.json waits at the tracker menu.
 set -e
 
 # --- Direct-Compose LAN-hardening fallback (AP-7/AP-8 verdict derivation) -----
@@ -331,7 +332,10 @@ function notice_partial_bundle {
   # stops there before any write, so "it left" would blame this run.
   [ "${status}" -ne 3 ] || return 0
   [ -f "${path}" ] || return 0
-  if grep -q '"shared_key"' "${path}" 2>/dev/null; then
+  # Without either token key sign-in 1 of 2 left nothing here, for example when
+  # the file only holds the address the add-on stored before the login.
+  if grep -q '"shared_key"' "${path}" 2>/dev/null ||
+    ! grep -Eq '"(aas|oauth)_token"' "${path}" 2>/dev/null; then
     return 0
   fi
   echo "[entrypoint] The sign-in stopped before it finished. It left an incomplete credential file:" >&2

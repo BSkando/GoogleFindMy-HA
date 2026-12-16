@@ -24,6 +24,8 @@ import pytest
 
 from custom_components.googlefindmy import api as api_module
 from custom_components.googlefindmy.api import GoogleFindMyAPI
+from custom_components.googlefindmy.const import PlaySoundOutcome, StopSoundOutcome
+from custom_components.googlefindmy.coordinator.ring_sessions import WaitResult
 from custom_components.googlefindmy.NovaApi import nova_request
 from custom_components.googlefindmy.ProtoDecoders import DeviceUpdate_pb2, decoder
 
@@ -501,7 +503,17 @@ async def test_the_coordinator_treats_an_owned_phone_by_the_tracker_rules(
     ring._install_wire(monkeypatch, wire)
     api = ring._api(monkeypatch, ring._Receiver())
     api._phone_targets["cid-own"] = _android_id()
-    coordinator = ring._coordinator(api, caps={})
+    # The owned phone reports the tracker pair, as one phone did in one account.
+    coordinator = ring._coordinator(
+        api,
+        caps={
+            "cid-own": {
+                "can_ring": True,
+                "can_stop_ring": True,
+                "supported_actions": (31, 32),
+            }
+        },
+    )
     c = cast(Any, coordinator)
     c._device_location_data = {"cid-own": {}}
     c._ensure_device_name_cache = lambda: {"cid-own": "Phone"}
@@ -511,8 +523,8 @@ async def test_the_coordinator_treats_an_owned_phone_by_the_tracker_rules(
 
     c._async_stop_phone_sound = _phone_stop
 
-    # Tracker rule: optimistic for a known device without cached capability; the
-    # phone rule would answer False here.
+    # The pair rule holds for every id; the stop of a canonical id never takes
+    # the phone stop path of the coordinator.
     assert coordinator.can_play_sound("cid-own") is True
     assert coordinator.can_stop_sound("cid-own") is True
     await coordinator.async_stop_sound("cid-own")
@@ -520,6 +532,92 @@ async def test_the_coordinator_treats_an_owned_phone_by_the_tracker_rules(
         ring._raw_fields(ring._decode(p).action.SerializeToString())
         for p in wire.payloads
     ] == [[32]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("actions", "sent", "held"),
+    [
+        pytest.param((1, 4, 5), [[1], [5]], [], id="phone_route"),
+        pytest.param((1, 4, 5, 31, 32), [[1], [5]], [], id="both_pairs"),
+        pytest.param((4, 31, 32), [[31], [32]], ["cid-own"], id="tracker_route"),
+    ],
+)
+async def test_only_a_stop_on_the_tracker_route_waits_for_the_ring_start(
+    monkeypatch: pytest.MonkeyPatch,
+    actions: tuple[int, ...],
+    sent: list[list[int]],
+    held: list[str],
+) -> None:
+    """The ring-start hold follows the route of the stop, not the kind of id.
+
+    Action 5 needs no confirmed ring start, and nothing shows that a phone
+    confirms one: held back, the stop of an owned phone would let it ring for
+    the whole upper bound of the wait.
+    """
+    from tests import test_phone_ring_paths as ring
+
+    wire = ring._Wire()
+    ring._install_wire(monkeypatch, wire)
+    api = ring._api(monkeypatch, ring._Receiver())
+    api._phone_targets["cid-own"] = _android_id()
+    api._sound_actions = {"cid-own": frozenset(actions)}
+    coordinator = ring._coordinator(
+        api,
+        caps={
+            "cid-own": {
+                "can_ring": True,
+                "can_stop_ring": True,
+                "supported_actions": actions,
+            }
+        },
+    )
+    asked: list[str] = []
+
+    async def _hold(device_id: str) -> WaitResult:
+        asked.append(device_id)
+        return WaitResult.TIMEOUT
+
+    monkeypatch.setattr(coordinator, "_async_hold_stop_until_ring_started", _hold)
+
+    assert await coordinator.async_play_sound("cid-own") is PlaySoundOutcome.ACCEPTED
+    assert await coordinator.async_stop_sound("cid-own") is StopSoundOutcome.CANCELLED
+
+    requests = [ring._decode(p) for p in wire.payloads]
+    assert [ring._raw_fields(r.action.SerializeToString()) for r in requests] == sent
+    assert asked == held
+    # The stop on the wire carries the UUID the coordinator registered, on
+    # either route; with another one its acknowledgement would stay unknown.
+    stop_uuid = requests[1].requestMetadata.requestUuid
+    assert stop_uuid != requests[0].requestMetadata.requestUuid
+    assert coordinator.is_own_sound_request_uuid(stop_uuid)
+
+
+@pytest.mark.parametrize(
+    ("actions", "has_target", "expected"),
+    [
+        pytest.param((1, 4, 5), True, True, id="phone_route"),
+        pytest.param((1, 5), False, False, id="no_target_and_no_tracker_pair"),
+        pytest.param((30,), True, False, id="no_pair"),
+        pytest.param((4, 31, 32), True, False, id="tracker_route"),
+        pytest.param(None, True, False, id="no_list_yet"),
+    ],
+)
+def test_sound_takes_phone_route_only_with_a_phone_route(
+    monkeypatch: pytest.MonkeyPatch,
+    actions: tuple[int, ...] | None,
+    has_target: bool,
+    expected: bool,
+) -> None:
+    """Without any route the answer is no, so such a stop is treated as before."""
+    from tests import test_phone_ring_paths as ring
+
+    api = ring._api(monkeypatch, ring._Receiver())
+    if has_target:
+        api._phone_targets["cid-own"] = _android_id()
+    api._sound_actions = None if actions is None else {"cid-own": frozenset(actions)}
+
+    assert api.sound_takes_phone_route("cid-own") is expected
 
 
 # --- Cycle, switch, open request and age rule for an owned phone -------------------
@@ -1402,7 +1500,8 @@ def test_contract_names_the_second_phone_class_and_the_loop_parse() -> None:
     "every request may show a notification" as the reason for spacing
     automatic requests to a phone; it now cites the measured requests instead.
     This test rejects the old sentence and pins the replacement statements:
-    the owned-phone target, ring and stop staying on the tracker path, the
+    the owned-phone target, ring and stop taking the tracker path when the list
+    reports only the tracker pair, the
     synchronous parse on the event loop and the rule for the ``"manual"``
     dispatch label.
 
@@ -1418,7 +1517,11 @@ def test_contract_names_the_second_phone_class_and_the_loop_parse() -> None:
         _REPO_ROOT / "custom_components" / "googlefindmy" / "AGENTS.md"
     ).read_text(encoding="utf-8")
     assert "owned_phone_target" in contract
-    assert "Ring and stop of such a phone stay on the tracker" in contract
+    assert "Ring and stop of such a phone stay on the tracker" not in contract
+    assert (
+        "Ring and stop of such a phone take the tracker path when the list reports"
+        " 31 and 32 without 1 and 5."
+    ) in contract
     assert "parses the push synchronously on the event loop" in contract
     assert "because every\n  request may show a notification" not in contract
     assert 'nova_request.current_dispatch_kind() == "manual"' in contract

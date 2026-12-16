@@ -25,14 +25,13 @@ from custom_components.googlefindmy.const import (
 from custom_components.googlefindmy.ProtoDecoders import DeviceUpdate_pb2, decoder
 
 try:
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from tests.helpers.ha_plugin import MockConfigEntry
 except ModuleNotFoundError:  # pragma: no cover - environment guard
     pytest.fail(
-        "pytest-homeassistant-custom-component must be installed.",
+        "a Home Assistant pytest plugin must be installed.",
         pytrace=False,
     )
 
-pytest_plugins = ("pytest_homeassistant_custom_component",)
 
 _ANDROID_ID = 1_234_567_890_123_456_789
 _CANONIC_ID = "cid-phone-0001"

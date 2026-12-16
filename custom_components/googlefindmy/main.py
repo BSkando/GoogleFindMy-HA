@@ -17,8 +17,10 @@ Flags:
                ``GOOGLEFINDMY_ENTRY_ID`` environment variable.
     --debug    Enable verbose DEBUG logging for the bootstrap and FCM flow.  The
                package configures no logging otherwise, so bootstrap/FCM diagnostics
-               are invisible without this flag.  May also be enabled via the
-               ``GOOGLEFINDMY_DEBUG`` environment variable.
+               are invisible without this flag.  Only this package logs at DEBUG;
+               libraries stay at INFO, because their DEBUG output carries tokens.
+               May also be enabled via the ``GOOGLEFINDMY_DEBUG`` environment
+               variable.
     --no-account-check
                Do not compare the signed-in Google account with the ``username``
                of the credential file.  Without it, sign-in 1 of 2 with another
@@ -848,8 +850,11 @@ def _report_sign_in_one_mismatch(
 
 def _ensure_authenticated(
     *, reauth: bool | None = None, account_check: bool | None = None
-) -> None:
+) -> bool:
     """Run the Chrome-based OAuth login when no credentials exist yet.
+
+    Returns True when this run signed in, False when the file already held
+    credentials.
 
     This replicates the original GoogleFindMyTools first-run experience:
     Chrome opens for Google login, the user enters their e-mail, and both
@@ -890,7 +895,7 @@ def _ensure_authenticated(
         isinstance(data.get("aas_token"), str) and data["aas_token"]
     )
     if has_user and has_token:
-        return  # Already authenticated
+        return False  # Already authenticated
 
     print("No credentials found. Starting authentication flow...\n")
 
@@ -964,6 +969,7 @@ def _ensure_authenticated(
     _atomic_write_json(secrets_path, data)
 
     print("\nCredentials saved. Continuing...\n")
+    return True
 
 
 async def _ensure_aas_token(cache: object) -> None:
@@ -1303,8 +1309,10 @@ async def _write_owner_key_versions(
     return None
 
 
-async def _ensure_owner_key_versions(cache: object, sink: _VaultSink) -> None:
+async def _ensure_owner_key_versions(cache: object, sink: _VaultSink) -> bool:
     """Write the owner-key version field after a passed self-test, else report once.
+
+    Returns True when the field was written.
 
     The only writer of the field. A run that obtained a new shared key without a
     usable fetch removes an existing field, so the bundle never pairs a new
@@ -1324,19 +1332,25 @@ async def _ensure_owner_key_versions(cache: object, sink: _VaultSink) -> None:
         except Exception:  # noqa: BLE001
             cause = VaultCause.SELF_TEST_FAILED
         if cause is None:
-            return
+            return True
         _print_vault_cause(cause, len(select_finder_hw(result.entries)))
     if not sink.shared_key_refreshed:
-        return
+        return False
     try:
         if await cache.get(OWNER_KEY_VERSIONS_FIELD) is not None:  # type: ignore[attr-defined]
             await cache.set(OWNER_KEY_VERSIONS_FIELD, None)  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001, S110
         pass
+    return False
 
 
-async def _ensure_vault_keys(cache: object) -> None:
+async def _ensure_vault_keys(cache: object) -> bool:
     """Eagerly obtain the vault keys with a per-key criticality boundary.
+
+    Returns True when a browser sign-in of this run stored a vault result: a new
+    shared key, or the owner-key versions a cached key was missing. A fetch that
+    stored nothing does not count. It repeats on every run, so a run that ended
+    on it would keep the tracker menu out of reach for good.
 
     The two eager retrievals have opposite criticality contracts, so each gets
     its own error boundary instead of a single shared ``try`` that flattens both
@@ -1439,7 +1453,8 @@ async def _ensure_vault_keys(cache: object) -> None:
         )
 
     # Owner-key versions: optional, self-tested before the single write.
-    await _ensure_owner_key_versions(cache, sink)
+    versions_written = await _ensure_owner_key_versions(cache, sink)
+    return sink.shared_key_refreshed or versions_written
 
 
 async def _clear_stale_adm_token(cache: object) -> None:
@@ -1824,7 +1839,8 @@ async def _await_push_credentials(cache: object) -> None:
     Google has answered. Leaving the write block earlier published the keys
     without push data, and the push data followed in a second write (Codex,
     PR #1482). When the wait runs out it says so in the terminal and returns;
-    the keys are saved then and the push data follow on their own. A cache
+    the keys are saved then. Push data that arrive before the run ends are still
+    saved, but the menu's ``input()`` blocks the event loop they need. A cache
     without ``get`` is not waited for.
 
     The registration counts as finished once it carries its push token; push
@@ -1845,8 +1861,8 @@ async def _await_push_credentials(cache: object) -> None:
         if loop.time() >= deadline:
             print(
                 "The push registration did not finish within "
-                f"{_PUSH_REGISTRATION_WAIT_S:.0f} s; saving the keys now. The "
-                "push data are saved when the registration completes.",
+                f"{_PUSH_REGISTRATION_WAIT_S:.0f} s; saving the keys now, "
+                "without the push data. Start the login again to retry.",
                 flush=True,
             )
             return
@@ -2095,8 +2111,66 @@ def _hold_stop_signals(*, deliver: bool = True) -> Iterator[None]:
         signal.raise_signal(held)
 
 
-async def _run_cli_bootstrap(file_cache: object, entry_id: str | None) -> None:
+def _ends_after_login(*, signed_in: bool) -> bool:
+    """Return True when the run ends after the tracker list, without the menu.
+
+    The login container exists to sign in. Once that is done, waiting at the
+    tracker menu left users with an open container and no hint that they were
+    finished. A run that found a complete credential file still opens the menu,
+    and so does every run outside the container.
+    """
+    from custom_components.googlefindmy.KeyBackup.shared_key_retrieval import (  # noqa: PLC0415
+        _ENV_CONTAINER_LOGIN,
+    )
+
+    return signed_in and os.environ.get(_ENV_CONTAINER_LOGIN) == "1"
+
+
+async def _print_closing_text(cache: object) -> None:
+    """Tell the user that the login is over, and what is missing if anything is.
+
+    Missing push data are no reason to open the menu instead: its ``input()``
+    blocks the event loop, so the receiver could not finish while it waits. The
+    next start waits for them again. ``Goodbye!`` comes last either way, the
+    Home Assistant login add-on names it as the sign that the login is done.
+    """
+    addon = _is_addon_login()
+    if _push_token(await cache.get("fcm_credentials")) is None:  # type: ignore[attr-defined]
+        again = (
+            "Start the add-on again with the option reauth switched off"
+            if addon
+            else "Start the login again without --reauth"
+        )
+        text = (
+            "The keys are saved, but the push registration is still missing.\n"
+            f"{again} to complete it."
+        )
+    else:
+        text = "The login is complete; this run ends now."
+        # entrypoint.sh prints the bundle after this process and removes the
+        # file, so a later start signs in again and never reaches the menu.
+        if os.environ.get("GFMY_CLEARTEXT") == "1":
+            text += (
+                "\nCopy the secrets.json block printed below into Home Assistant; "
+                "the file is removed afterwards."
+            )
+        elif not addon:
+            text += (
+                "\nTo locate a tracker or to register a new one, start the login "
+                "again without --reauth:\nwith a complete credential file the "
+                "tracker menu opens."
+            )
+    print(f"\n{text}\nGoodbye!")
+
+
+async def _run_cli_bootstrap(
+    file_cache: object, entry_id: str | None, signed_in: bool = False
+) -> None:
     """Run the standalone token bootstrap, then hand off to the interactive CLI.
+
+    ``signed_in`` says whether sign-in 1 of 2 ran in this process. In the login
+    container a run that signed in prints the trackers and ends instead of
+    waiting at the menu (``_ends_after_login``).
 
     A single aiohttp session is shared across the whole flow and managed by
     ``async with`` so it is closed deterministically on *every* exit path,
@@ -2142,7 +2216,7 @@ async def _run_cli_bootstrap(file_cache: object, entry_id: str | None) -> None:
         with _cancel_on_sigterm() as stop:
             try:
                 with _deferred_writes(file_cache):
-                    await _ensure_vault_keys(file_cache)
+                    vault_stored = await _ensure_vault_keys(file_cache)
                     await _clear_stale_adm_token(file_cache)
                     fcm = await _setup_fcm_receiver(file_cache)
                     await _await_push_credentials(file_cache)
@@ -2161,8 +2235,11 @@ async def _run_cli_bootstrap(file_cache: object, entry_id: str | None) -> None:
                 flush=True,
             )
             _end_process_now(_EXIT_TERMINATED)
+        finished = _ends_after_login(signed_in=signed_in or vault_stored)
         try:
-            await _async_cli_main(entry_id=entry_id, session=session)
+            await _async_cli_main(entry_id=entry_id, session=session, menu=not finished)
+            if finished:
+                await _print_closing_text(file_cache)
         finally:
             with contextlib.suppress(Exception):
                 await fcm.async_stop()
@@ -2204,6 +2281,7 @@ def _build_cli_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Enable verbose DEBUG logging for the bootstrap and FCM flow. "
+            "Libraries stay at INFO: their DEBUG output carries tokens. "
             "Also enabled via the GOOGLEFINDMY_DEBUG environment variable."
         ),
     )
@@ -2338,7 +2416,7 @@ def _owner_key_diagnosis_cli(args: argparse.Namespace) -> int:
 
 
 def _configure_cli_logging(*, debug_flag: bool, env: Mapping[str, str]) -> None:
-    """Configure root logging for the standalone CLI.
+    """Configure logging for the standalone CLI.
 
     The package never calls ``logging.basicConfig``; without it the root logger's
     last-resort handler discards everything below WARNING, so every
@@ -2348,6 +2426,11 @@ def _configure_cli_logging(*, debug_flag: bool, env: Mapping[str, str]) -> None:
     default keeps normal runs at WARNING so the critical readiness warning still
     surfaces without extra noise.
 
+    DEBUG applies to this package only, every library stays at INFO. Naming the
+    noisy libraries instead would leave the next one open: ``hpack`` logs each
+    HTTP/2 header, the Google bearer token included, and ``urllib3`` one line per
+    browser poll, which buried the sign-in instructions in the terminal.
+
     Must be called before the bootstrap so the auth and FCM steps emit under the
     configured level.
     """
@@ -2356,14 +2439,17 @@ def _configure_cli_logging(*, debug_flag: bool, env: Mapping[str, str]) -> None:
     env_value = env.get("GOOGLEFINDMY_DEBUG", "").strip().lower()
     debug_enabled = debug_flag or env_value not in ("", "0", "false", "no", "off")
     logging.basicConfig(
-        level=logging.DEBUG if debug_enabled else logging.WARNING,
+        level=logging.INFO if debug_enabled else logging.WARNING,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    if debug_enabled:
+        # Run as a script, this module logs as "__main__", outside the package.
+        for name in ("custom_components.googlefindmy", "__main__"):
+            logging.getLogger(name).setLevel(logging.DEBUG)
     # Selenium logs every command and every response body at DEBUG (its
     # remote_connection, and the BiDi websocket the same way): session cookies,
-    # the OAuth token, the shared key read from the page. The CLI's --debug is
-    # for this package's own records, so Selenium's package logger stays at
-    # INFO; its modules inherit that level.
+    # the OAuth token, the shared key read from the page. Its package logger is
+    # set explicitly, so that a root level changed later cannot open it.
     logging.getLogger("selenium").setLevel(logging.INFO)
     if not debug_enabled:
         # Selenium talks to the local ChromeDriver through urllib3, which warns
@@ -2439,7 +2525,7 @@ def _run_cli(args: argparse.Namespace) -> None:
             if args.reauth:
                 with _hold_stop_signals():
                     restore_cleared_tokens = _clear_stale_tokens_for_reauth()
-            _ensure_authenticated()
+            signed_in = _ensure_authenticated()
     except BaseException as err:
         # A cancelled login, a Ctrl+C, the sys.exit from a driver failure, or a
         # stop from outside (docker stop) all end the run without a new token
@@ -2479,7 +2565,7 @@ def _run_cli(args: argparse.Namespace) -> None:
     file_cache = _register_file_cache(effective_entry_id)
 
     try:
-        asyncio.run(_run_cli_bootstrap(file_cache, effective_entry_id))
+        asyncio.run(_run_cli_bootstrap(file_cache, effective_entry_id, signed_in))
     except KeyboardInterrupt:
         print("\nExiting.")
 

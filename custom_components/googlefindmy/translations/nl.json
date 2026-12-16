@@ -2,6 +2,84 @@
   "device": {
     "google_find_hub_service": {
       "name": "Google Find Hub-service"
+    },
+    "fmdn_device_beacon": {
+      "name": "Tracker"
+    },
+    "fmdn_device_headphones": {
+      "name": "Koptelefoon"
+    },
+    "fmdn_device_keys": {
+      "name": "Sleutels"
+    },
+    "fmdn_device_watch": {
+      "name": "Horloge"
+    },
+    "fmdn_device_wallet": {
+      "name": "Portemonnee"
+    },
+    "fmdn_device_bag": {
+      "name": "Tas"
+    },
+    "fmdn_device_laptop": {
+      "name": "Laptop"
+    },
+    "fmdn_device_car": {
+      "name": "Auto"
+    },
+    "fmdn_device_remote_control": {
+      "name": "Afstandsbediening"
+    },
+    "fmdn_device_badge": {
+      "name": "Pasje"
+    },
+    "fmdn_device_bike": {
+      "name": "Fiets"
+    },
+    "fmdn_device_camera": {
+      "name": "Camera"
+    },
+    "fmdn_device_cat": {
+      "name": "Kat"
+    },
+    "fmdn_device_charger": {
+      "name": "Oplader"
+    },
+    "fmdn_device_clothing": {
+      "name": "Kleding"
+    },
+    "fmdn_device_dog": {
+      "name": "Hond"
+    },
+    "fmdn_device_notebook": {
+      "name": "Notitieboek"
+    },
+    "fmdn_device_passport": {
+      "name": "Paspoort"
+    },
+    "fmdn_device_phone": {
+      "name": "Telefoon"
+    },
+    "fmdn_device_speaker": {
+      "name": "Luidspreker"
+    },
+    "fmdn_device_tablet": {
+      "name": "Tablet"
+    },
+    "fmdn_device_toy": {
+      "name": "Speelgoed"
+    },
+    "fmdn_device_umbrella": {
+      "name": "Paraplu"
+    },
+    "fmdn_device_stylus": {
+      "name": "Stylus"
+    },
+    "fmdn_device_earbuds": {
+      "name": "Oordopjes"
+    },
+    "fmdn_device_generic": {
+      "name": "Find Hub-apparaat"
     }
   },
   "config": {
@@ -125,61 +203,25 @@
   },
   "config_subentries": {
     "hub": {
-      "title": "Google Find My Device Hub",
       "entry_type": "Hub-functiegroep",
       "initiate_flow": {
         "user": "Hub-functiegroep toevoegen"
       },
-      "step": {
-        "user": {
-          "title": "Hub-functiegroep toevoegen",
-          "description": "Maak of vernieuw de hub-functiegroep zodat Home Assistant gedeelde services voor deze integratie kan beschikbaar stellen."
-        },
-        "reconfigure": {
-          "title": "Hub-functiegroep bijwerken",
-          "description": "Vernieuw de hub-functiegroep om ervoor te zorgen dat de nieuwste functieset beschikbaar is."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     },
     "service": {
-      "title": "Google Find Hub-service",
       "entry_type": "Service-functiegroep",
       "initiate_flow": {
         "user": "Service-functiegroep toevoegen"
       },
-      "step": {
-        "user": {
-          "title": "Service-functiegroep toevoegen",
-          "description": "Voorzie de service-functiegroep zodat Home Assistant diagnostiek en hulpservices voor dit account kan beschikbaar stellen."
-        },
-        "reconfigure": {
-          "title": "Service-functiegroep bijwerken",
-          "description": "Vernieuw de service-functiegroep om diagnostiek en hulpservices te synchroniseren met de nieuwste configuratie."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     },
-    "core_tracking": {
-      "title": "Google Find My-apparaten",
+    "tracker": {
       "entry_type": "Apparaat-functiegroep",
       "initiate_flow": {
         "user": "Apparaat-functiegroep toevoegen"
       },
-      "step": {
-        "user": {
-          "title": "Apparaat-functiegroep toevoegen",
-          "description": "Maak de apparaat-functiegroep aan om Google Find My-trackers te beheren die voor dit account zijn ontdekt."
-        },
-        "reconfigure": {
-          "title": "Apparaat-functiegroep bijwerken",
-          "description": "Werk de apparaat-functiegroep bij om trackerzichtbaarheid en metadata te vernieuwen."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     }
   },
   "options": {
@@ -285,6 +327,7 @@
           "roundtrip_confirm_enabled": "Legitieme retourritten herstellen",
           "accuracy_gate_enabled": "Onnauwkeurige locatie negeren die een betere zou verdringen",
           "outlier_hold_enabled": "Een enkele onnauwkeurige melding die een zone zou verlaten vasthouden",
+          "zone_snap_enabled": "De getoonde positie binnen de zone houden waarin de tracker zich bevindt",
           "google_home_filter_enabled": "Google Home-apparaten filteren",
           "google_home_filter_keywords": "Filtertrefwoorden (kommagescheiden)",
           "enable_stats_entities": "Statistiekentiteiten aanmaken",
@@ -301,6 +344,7 @@
           "roundtrip_confirm_enabled": "Wanneer ingeschakeld (standaard) wordt een crowd-locatiebepaling die de snelheidsfilter als teleportatie zou weigeren, toch geaccepteerd als deze weer dicht bij de positie van vlak vóór een eerder geaccepteerde lange sprong terechtkomt, binnen ongeveer 15 minuten. Dit herstelt een legitieme retourrit in plaats van de tracker achter te laten op de verre positie. Het geldt alleen daar waar de snelheidsfilter anders zou weigeren. Schakel dit uit als je ziet dat de tracker heen en weer springt tussen twee plaatsen.",
           "accuracy_gate_enabled": "Wanneer dit is ingeschakeld (standaard), wordt een binnenkomende locatie genegeerd als die duidelijk buiten de onzekerheidscirkel van de opgeslagen positie valt, minstens vier keer onnauwkeuriger is dan die, minstens 200 m onnauwkeurig is en die opgeslagen positie zowel betrouwbaar als recent is. Er wordt nooit iets genegeerd zonder een beter alternatief: een onnauwkeurige locatie wordt altijd geaccepteerd bij een koude start, of wanneer de opgeslagen positie onbetrouwbaar of verouderd is. Zo verplaatst een ruime melding uit het netwerk de tracker niet en meldt Home Assistant hem niet ten onrechte als thuis, doordat het de nauwkeurigheidsstraal als zonetolerantie gebruikt. Schakel dit alleen uit als je vermoedt dat deze controle zelf een probleem veroorzaakt. De sensor 'Genegeerde onnauwkeurige locatie' van het apparaat toont de genegeerde locatie totdat een even recente of nieuwere locatie wordt geaccepteerd, de genegeerde locatie ouder is dan de verouderingsdrempel of de integratie opnieuw wordt geladen (zoals bij een herstart van Home Assistant); de rest van de tijd toont deze sensor 'onbekend', en dat is normaal.",
           "outlier_hold_enabled": "Wanneer dit is ingeschakeld (standaard), wordt een enkele melding uit het netwerk vastgehouden in plaats van getoond als die onnauwkeuriger is dan 75 m, minstens vier keer onnauwkeuriger dan de huidige positie, niet verder weg ligt dan tien keer de eigen onnauwkeurigheid en de tracker uit de zone zou halen waarin hij zich bevindt. De volgende melding beslist: ligt die ook buiten die zone, dan wordt die getoond en de vastgehouden melding verworpen; ligt die weer in de zone, dan wordt de vastgehouden melding verworpen. Komt er binnen 30 minuten geen melding, dan wordt de vastgehouden melding getoond en markeert de sensor 'Vasthoudstatus' van het apparaat die als onbevestigd tot de volgende melding. Meldingen van het apparaat zelf worden nooit vastgehouden en de optie 'Onnauwkeurige locatie negeren die een betere zou verdringen' blijft ongemoeid. Als je een instelling wijzigt, ook als je deze optie uitschakelt, wordt een vastgehouden melding verworpen.",
+          "zone_snap_enabled": "Wanneer dit is ingeschakeld (standaard), blijft de getoonde positie binnen de zone waaraan Home Assistant de tracker toewijst. Dit geldt alleen als het gemeten punt buiten de cirkel van die zone en in geen enkele andere zone ligt (passieve zones tellen niet mee), en alleen voor gemeten posities met een gemeten nauwkeurigheid, niet voor geschatte nauwkeurigheden of plaatsen die je zelf hebt ingesteld. Het punt verschuift hoogstens met zijn nauwkeurigheid, naar de plek in de zone die het dichtst bij het laatst getoonde punt ligt. Status en nauwkeurigheid blijven ongewijzigd en de meting blijft beschikbaar in de attributen measured_latitude en measured_longitude. Verlaat de tracker de zone, dan wordt de gemeten positie getoond.",
           "delete_caches_on_remove": "Verwijder gecachete tokens en apparaatmetadata wanneer dit item wordt verwijderd.",
           "map_view_token_expiration": "Indien ingeschakeld, verlopen kaartweergavetokens na 1 week. Indien uitgeschakeld (standaard), verlopen tokens niet.",
           "map_view_enabled": "Standaard ingeschakeld. Indien uitgeschakeld worden kaartweergave-verzoeken geweigerd als bij een ongeldig token en worden apparaatlinks gewist. Vernieuwt bestaande links niet; als een link mogelijk is gelekt, gebruik 'Kaartweergave-tokenverloopdatum inschakelen' (tot twee weken indien al ingeschakeld).",
@@ -634,6 +678,12 @@
           "last_longitude": {
             "name": "Laatst bekende lengtegraad"
           },
+          "measured_latitude": {
+            "name": "Gemeten breedtegraad"
+          },
+          "measured_longitude": {
+            "name": "Gemeten lengtegraad"
+          },
           "plus_code": {
             "name": "Plus Code"
           }
@@ -692,6 +742,12 @@
           },
           "last_longitude": {
             "name": "Laatst bekende lengtegraad"
+          },
+          "measured_latitude": {
+            "name": "Gemeten breedtegraad"
+          },
+          "measured_longitude": {
+            "name": "Gemeten lengtegraad"
           },
           "plus_code": {
             "name": "Plus Code"

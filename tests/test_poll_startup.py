@@ -13,10 +13,10 @@ import pytest
 from homeassistant.core import HomeAssistant
 
 try:
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from tests.helpers.ha_plugin import MockConfigEntry
 except ImportError:  # pragma: no cover - optional test dependency
     pytest.skip(
-        "pytest-homeassistant-custom-component is required for startup regression tests",
+        "a Home Assistant pytest plugin is required for startup regression tests",
         allow_module_level=True,
     )
 

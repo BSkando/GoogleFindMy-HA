@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 from selenium.common.exceptions import (
+    InvalidSessionIdException,
     NoSuchWindowException,
     TimeoutException,
     WebDriverException,
@@ -222,6 +223,7 @@ from tests.helpers.shared_key_flow_doubles import (  # noqa: E402
     FlowWait,
     NoAlertWait,
     vault_answer,
+    window_list_clock,
 )
 from tests.helpers.shared_key_flow_doubles import (  # noqa: E402
     FakeDriver as StepTwoDriver,
@@ -711,6 +713,11 @@ _README_QUOTES = [
         "account vault:",
         "step-two-reopened-during-vault",
     ),
+    (
+        _CLOSED_SECTION,
+        "as the terminal says before the list appears:",
+        "step-two-reopened-during-vault",
+    ),
     (_CLOSED_SECTION, "When sign-in 1 of 2 is done:", "step-one-reopened"),
     (_CLOSED_SECTION, "When sign-in 2 of 2 is done:", "step-two-finished"),
     (
@@ -805,7 +812,7 @@ def test_every_quote_in_the_closed_window_section_is_guarded() -> None:
 
 _FIRST_RUN_SECTION = "First run (Google login required)"
 # Words, not digits: the guide spells the wait out, the notice prints a number.
-_MINUTES_IN_WORDS = {5: "five"}
+_MINUTES_IN_WORDS = {7: "seven"}
 
 
 def _guide_paragraph(heading: str, anchor: str) -> str:
@@ -842,7 +849,7 @@ async def test_the_guide_names_the_sign_in_two_notice_where_it_describes_it(
     The paragraph under step 6 of the first run quotes the notice's heading
     inline and claims four things about it: it is the second sign-in's own
     block, it carries the same viewer URL and password as the first one, the
-    terminal then stays quiet for up to five minutes, and its lines are the
+    terminal then stays quiet for up to seven minutes, and its lines are the
     first ``[AuthFlow]`` lines of a login that resumes without sign-in 1 of 2.
     Each is rendered through the real flows here. A LAN address and a per-run
     password stand in for the defaults, so "same URL and password" cannot pass
@@ -1133,4 +1140,192 @@ def test_a_crash_while_asking_for_the_windows_keeps_its_traceback_path() -> None
         _sign_in_predicate()(driver)
     assert not isinstance(caught.value, NoSuchWindowException)
     assert auth_flow.describe_lost_session(caught.value) is None
-    assert shared_key_flow._failure_cause(caught.value) == "http_status"
+    assert shared_key_flow._failure_cause(caught.value, driver) == "http_status"
+
+
+# ---------------------------------------------------------------------------
+# A window closed while a page navigates (live test 2026-12-10)
+#
+# Chromedriver then mostly answers ``timeout``, and a crashed tab sends the same
+# text. Only the list of open windows tells them apart (measured with Chromium
+# 154: a closed window leaves the list within 0.7 s, a crashed tab stays listed).
+# ---------------------------------------------------------------------------
+
+_NAVIGATION_TIMEOUT = (
+    "timeout\n  from aborted by navigation: loader has changed while resolving nodes"
+    "\n  from target frame detached"
+)
+_SESSION_GONE = "session deleted as the browser has closed the connection"
+
+
+def _timed_out(
+    windows: list[str] | BaseException, url: str = _SECURITY_URL
+) -> StepTwoDriver:
+    driver = StepTwoDriver([_SET_KEYS])
+    driver.get_error = TimeoutException(_NAVIGATION_TIMEOUT)
+    driver.get_error_url = url
+    driver.windows = windows
+    return driver
+
+
+_CLOSED_WINDOWS = [
+    pytest.param([], id="no_window_left"),
+    pytest.param(InvalidSessionIdException(_SESSION_GONE), id="session_gone"),
+]
+_BROKEN_WINDOWS = [
+    pytest.param(["w1"], id="crashed_tab_still_listed"),
+    pytest.param(TimeoutException("timeout"), id="stalled_driver"),
+    pytest.param(WebDriverException("chrome not reachable"), id="crashed_browser"),
+    pytest.param(ConnectionRefusedError("driver gone"), id="driver_gone"),
+]
+
+
+@pytest.fixture(autouse=True)
+def _window_list_clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    """Ask for the windows without waiting in real time."""
+    return window_list_clock(monkeypatch)
+
+
+class _LaggingListDriver(StepTwoDriver):
+    """Lists the closed window until ``clock`` reaches ``gone_at``."""
+
+    def __init__(self, clock: FakeClock, gone_at: float) -> None:
+        super().__init__()
+        self._clock = clock
+        self._gone_at = gone_at
+
+    @property
+    def window_handles(self) -> list[str]:
+        return ["w1"] if self._clock.now < self._gone_at else []
+
+
+@pytest.mark.parametrize(("gone_at", "closed"), [(0.7, True), (1.5, True), (9, False)])
+def test_a_closed_window_that_is_still_listed_is_asked_for_again(
+    _window_list_clock: FakeClock, gone_at: float, closed: bool
+) -> None:
+    driver = _LaggingListDriver(_window_list_clock, gone_at)
+    timeout = TimeoutException(_NAVIGATION_TIMEOUT)
+    reason = auth_flow.lost_session_reason(timeout, driver)  # type: ignore[arg-type]
+    assert (reason is not None) is closed
+    assert _window_list_clock.now < 2.2
+
+
+@pytest.mark.parametrize("windows", _CLOSED_WINDOWS)
+def test_a_timeout_with_the_window_gone_is_a_closed_window(windows: Any) -> None:
+    driver = _timed_out(windows)
+    assert auth_flow.lost_session_reason(driver.get_error, driver)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("windows", _BROKEN_WINDOWS)
+def test_a_timeout_without_that_proof_stays_a_driver_failure(windows: Any) -> None:
+    driver = _timed_out(windows)
+    assert auth_flow.lost_session_reason(driver.get_error, driver) is None  # type: ignore[arg-type]
+
+
+def test_only_a_timeout_asks_for_the_windows() -> None:
+    """A crash keeps its verdict, whatever the window list would say."""
+    driver = _timed_out([])
+    crash = WebDriverException("tab crashed")
+    assert auth_flow.lost_session_reason(crash, driver) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("windows", _CLOSED_WINDOWS)
+async def test_step_two_closed_during_a_navigation_ends_with_the_message(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    windows: Any,
+) -> None:
+    """What the live test ended with instead: a traceback and no explanation."""
+    started = _step_two(monkeypatch, [_timed_out(windows) for _ in range(3)])
+
+    code = await _run(_CountingCache(_base()))
+    out = _out(capsys)
+
+    assert code == 130
+    assert len(started) == 3
+    assert out.count(_RESTART_TWO) == 2
+    assert "The sign-in window 2 of 2 was closed before Google sent the key" in out
+    assert "terminated unexpectedly" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_step_two_tab_crash_during_a_navigation_is_not_restarted(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    started = _step_two(monkeypatch, [_timed_out(["w1"])])
+
+    code = await _run(_CountingCache(_base()))
+
+    assert code == 1
+    assert len(started) == 1
+    assert "opening it again" not in _out(capsys)
+    assert "terminated unexpectedly" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("windows", "cause"), [([], "window_closed"), (["w1"], "http_status")]
+)
+def test_the_device_page_closed_during_its_navigation_is_a_closed_window(
+    monkeypatch: pytest.MonkeyPatch, windows: list[str], cause: str
+) -> None:
+    """At the navigation itself and during the request in the page."""
+    monkeypatch.setattr(shared_key_flow, "WebDriverWait", FlowWait)
+    at_get = _timed_out(windows, shared_key_flow.FIND_MY_DEVICE_URL)
+    in_page = StepTwoDriver(async_answer=TimeoutException(_NAVIGATION_TIMEOUT))
+    in_page.windows = windows
+
+    assert shared_key_flow.fetch_vault_entries(at_get).cause == cause  # type: ignore[arg-type]
+    assert shared_key_flow.fetch_vault_entries(in_page).cause == cause  # type: ignore[arg-type]
+
+
+def test_step_one_closed_during_a_navigation_is_a_closed_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    driver = _timed_out([], "https://accounts.google.com/EmbeddedSetup")
+    monkeypatch.setattr(auth_flow, "create_driver", lambda **_kwargs: driver)
+
+    with pytest.raises(auth_flow.LoginWindowClosed):
+        auth_flow.request_oauth_account_token_flow(headless=True)
+    assert driver.quit_calls == 1
+
+
+class _ExpiredWait(FlowWait):
+    """Every wait of one second or more runs out of time."""
+
+    def until(self, condition: Any) -> Any:
+        if self.timeout >= 1:
+            raise TimeoutException("deadline")
+        return super().until(condition)
+
+
+@pytest.mark.asyncio
+async def test_an_expired_vault_only_sign_in_is_not_reopened(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The deadline ends the step, also when the user then closes the window."""
+    world = make_vault_world(versions=(1, 2), spot_version=2)
+    driver = StepTwoDriver()
+    driver.windows = []
+    started = _step_two(monkeypatch, [driver], world=world, wait=_ExpiredWait)
+
+    assert await _run(_CountingCache(_base(world))) is None
+    out = _out(capsys)
+
+    assert len(started) == 1
+    assert "opening it again" not in out
+    assert "cause=http_status" in out
+
+
+def test_device_page_data_that_never_comes_is_no_closed_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(shared_key_flow, "WebDriverWait", _ExpiredWait)
+    driver = StepTwoDriver()
+    driver.windows = []
+
+    result = shared_key_flow.fetch_vault_entries(driver)  # type: ignore[arg-type]
+    assert result.cause == "http_status"

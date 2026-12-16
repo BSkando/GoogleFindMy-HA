@@ -135,6 +135,12 @@ def load_gpsoauth_exceptions() -> ModuleType | None:
 class _GpsoauthProxy:
     """Provide a lazy gpsoauth module proxy for monkeypatching in tests."""
 
+    # Without an instance ``__dict__`` a lookup of it falls through to
+    # ``__getattr__`` and answers with that of the module. pytest 9.2 reads it to
+    # decide how to undo ``monkeypatch.setattr``; an empty one makes it delete the
+    # attribute instead of restoring it.
+    __slots__ = ()
+
     def __getattr__(self, name: str) -> Any:
         return getattr(require_gpsoauth(), name)
 

@@ -32,32 +32,40 @@ window would therefore be reopened twice before the user learns of the defect,
 which is why `_describe_lost_session` reads the crash markers first and returns
 `None` for them, so the caller re-raises the driver error instead of raising
 `LoginWindowClosed`. Sign-in 2 of 2 (`KeyBackup/shared_key_flow.py`) uses the
-same classifier through `describe_lost_session`. Tests:
+same classifier through `lost_session_reason`. Tests:
 `tests/test_login_window_restart.py`, among them
 `test_a_closed_first_window_is_reopened_twice_then_aborts`,
 `test_a_crash_is_not_restarted`, `test_an_expired_wait_is_not_restarted` and
 `test_the_program_closing_the_window_never_restarts`.
 
-* **Chromedriver is not known to use the `timeout` error code to *report* a
-  gone window,** so a window phrase inside a `TimeoutException` message is not
-  evidence of one and the type is checked before any phrase matching. The rule
-  is written so that being wrong about that is the cheap direction: a genuine
-  cancellation would then be reported as a driver fault with a traceback,
-  rather than a driver fault being reported as a cancellation the user never
-  made. Note the
-  direction: a window that goes away mid-command often *causes* a timeout
-  ("Timed out receiving message from renderer"), which is exactly why the text
-  cannot be trusted there. Only two W3C codes map to `TimeoutException`
-  (`timeout`, `script timeout`); a gone window arrives as
-  `NoSuchWindowException` or `InvalidSessionIdException`. Without the type check
+* **A `TimeoutException` is never classified by its text; the open windows
+  decide.** A window closed while a page navigates mostly arrives as `timeout`
+  ("aborted by navigation", "target frame detached"): 10 of 12 closes, measured
+  2026-12-10 with Chromium 154. A crashed tab sends the same code (7 of 8), so
+  `_describe_lost_session` returns `None` for the type before any phrase
+  matching, and `lost_session_reason(err, driver)` asks `window_handles`
+  instead: empty or a lost session means closed, while a crashed tab stayed
+  listed (8 of 8). The list lags behind the close (4 of 36 timeouts, up to
+  0.7 s), so the helper asks again for `_WINDOW_LIST_SETTLE_S` before it calls
+  the timeout a driver fault. The handlers that end a sign-in or the vault
+  fetch call `lost_session_reason`; `_register_key_receiver` does not need it,
+  because the navigation right after it reports a closed window. Any other
+  answer leaves the timeout a driver fault with a traceback, which is the cheap
+  direction of being wrong. An expired wait must never reach the helper, or a
+  window closed right after the deadline would be opened again: both sign-ins
+  tell it apart by identity (next rule). Known limit: a browser killed as a
+  whole (SIGKILL) counts as closed. Without the type check
   running first, the navigation, the poll and the cookie read can each sell a
   stalled driver to the user as a cancellation they never made. (The e-mail
-  extraction cannot: it swallows its own failures and returns `None`.) The check
+  extraction cannot: it swallows its own failures and returns `None`. Nor can
+  the page wait right before it: its failures are suppressed, because the token
+  is already there and must not be lost to a slow page or a closed window.) The check
   uses `isinstance`, so a future selenium subclass of `TimeoutException` is
   covered; no test pins that, because no such subclass exists today.
 * **The wait's own deadline and a driver timeout raised by the predicate share
-  one type,** so `request_oauth_account_token_flow` records the predicate's
-  exception and compares by object identity. `WebDriverWait.until` lets a
+  one type,** so `request_oauth_account_token_flow` and, for sign-in 2 of 2,
+  `shared_key_flow._wait_until` record the predicate's
+  exception and compare by object identity. `WebDriverWait.until` lets a
   predicate's exception propagate unchanged and builds a *new* one for the
   deadline, which is what makes identity exact rather than a heuristic. A
   weaker test ("a failure was recorded") passes today and stops being correct

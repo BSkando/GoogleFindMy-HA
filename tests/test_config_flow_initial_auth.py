@@ -84,25 +84,6 @@ def test_config_flow_import_without_gpsoauth(
         assert getattr(flow_cls, "domain", None) == DOMAIN
 
 
-def test_async_step_hub_requires_home_assistant_context() -> None:
-    """Add Hub flows invoked without Home Assistant must abort."""
-
-    async def _exercise() -> dict[str, Any]:
-        hub_flow = config_flow.ConfigFlow()
-        hub_flow.hass = object()  # type: ignore[assignment]
-        hub_flow.context = {"source": "hub"}
-        set_config_flow_unique_id(hub_flow, None)
-        hub_result = await hub_flow.async_step_hub()
-        if inspect.isawaitable(hub_result):
-            hub_result = await hub_result
-        return hub_result
-
-    hub_result = asyncio.run(_exercise())
-
-    assert hub_result["type"] == "abort"
-    assert hub_result["reason"] == "unknown"
-
-
 @pytest.mark.asyncio
 async def test_user_step_allows_additional_accounts(
     hass_executor_stub: Callable[..., SimpleNamespace],
@@ -1742,6 +1723,29 @@ def _pin_watch_paths(monkeypatch: pytest.MonkeyPatch, paths: list[Path]) -> None
     )
 
 
+def _stub_device_probe(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Replace the optional device probe of the create path; return its call log.
+
+    ``async_step_device_selection`` probes the account with a real API before it
+    creates the entry. Unstubbed, that probe runs a real ADM token exchange
+    (three attempts with exponential backoff) and may open sockets to Google;
+    whether it does depends on the runner, so the network guard failed these
+    tests only on some CI axes. Only the probe is replaced: the real ``_async_build_api_and_username``
+    and the real step still run. ``raising=True`` keeps a rename of the private
+    helper from silently re-enabling the network path, and the call log lets the
+    tests assert that the stub was actually reached.
+    """
+
+    calls: list[str] = []
+
+    async def _probe(_api: Any, *, email: str, token: str) -> list[dict[str, Any]]:
+        calls.append(email)
+        return []
+
+    monkeypatch.setattr(config_flow, "_try_probe_devices", _probe, raising=True)
+    return calls
+
+
 @pytest.mark.asyncio
 async def test_preflight_scan_never_runs_inside_the_event_loop(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -2106,6 +2110,7 @@ async def test_creating_the_entry_hands_the_preflight_delete_to_the_gate(
         return candidates[0][1] if candidates else None
 
     monkeypatch.setattr(config_flow, "async_pick_working_token", _pick)
+    probe_calls = _stub_device_probe(monkeypatch)
 
     flow = config_flow.ConfigFlow()
     flow.hass = _preflight_hass([])  # type: ignore[assignment]
@@ -2120,6 +2125,7 @@ async def test_creating_the_entry_hands_the_preflight_delete_to_the_gate(
         created = await created
 
     assert created["type"] == "create_entry"
+    assert probe_calls and set(probe_calls) == {"wired@example.com"}
     tickets = flow.hass.data[config_flow.DOMAIN][
         config_flow.PENDING_CONTAINER_CLEANUP_KEY
     ]
@@ -2160,6 +2166,7 @@ async def test_an_entry_from_the_preview_records_the_imported_bundle(
         return candidates[0][1] if candidates else None
 
     monkeypatch.setattr(config_flow, "async_pick_working_token", _pick)
+    probe_calls = _stub_device_probe(monkeypatch)
 
     flow = config_flow.ConfigFlow()
     flow.hass = _preflight_hass([])  # type: ignore[assignment]
@@ -2175,6 +2182,7 @@ async def test_an_entry_from_the_preview_records_the_imported_bundle(
     scanned = discovery.read_secrets_bundle(bundle)
     assert scanned is not None
     assert created["type"] == "create_entry"
+    assert probe_calls and set(probe_calls) == {"recorded@example.com"}
     assert created["data"][config_flow.DATA_DISCOVERY_IMPORTED_DIGEST] == scanned.digest
     assert created["data"][config_flow.DATA_DISCOVERY_IMPORTED_MTIME] == 2_000
 

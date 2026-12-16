@@ -1211,6 +1211,9 @@ def _push_ready(c: Any) -> dict[str, list[Any]]:
     c._device_location_data = {}
     c._get_ignored_set = set
     c._present_last_seen = {}
+    # A push updates only devices the last device list names.
+    c._last_device_list = []
+    c._dropped_push_ids = set()
     c._build_snapshot_from_cache = lambda devices, wall_now: [
         {"device_id": d["id"], "name": d["name"]} for d in devices
     ]
@@ -1237,6 +1240,7 @@ def test_push_updated_explicit_ids_and_merge() -> None:
     c = _bare()
     sink = _push_ready(c)
     c._ensure_device_name_cache = lambda: {"dev1": "My Phone"}
+    c._last_device_list = [{"id": "dev1"}]
     c.data = [{"device_id": "old", "name": "Old"}]
     c.push_updated(["dev1"], reset_baseline=True)
     published = sink["set"][-1]
@@ -1250,6 +1254,7 @@ def test_push_updated_all_ids_and_ignored_filter() -> None:
     sink = _push_ready(c)
     c._ensure_device_name_cache = lambda: {"keep": "Keep", "drop": "Drop"}
     c._device_location_data = {"keep": {}, "drop": {}}
+    c._last_device_list = [{"id": "keep"}, {"id": "drop"}]
     c._get_ignored_set = lambda: {"drop"}
     c.data = []
     c.push_updated(None, reset_baseline=False)
@@ -1259,11 +1264,12 @@ def test_push_updated_all_ids_and_ignored_filter() -> None:
     assert "keep" in ids
 
 
-def test_push_updated_blank_name_uses_default() -> None:
+def test_push_updated_blank_name_carries_no_placeholder() -> None:
     c = _bare()
     _push_ready(c)
-    # name cache maps the id to a blank string -> default device name is used
+    # name cache maps the id to a blank string -> the stub carries no name
     c._ensure_device_name_cache = lambda: {"dev1": "   "}
+    c._last_device_list = [{"id": "dev1"}]
     stubs: list[dict[str, Any]] = []
     c._build_snapshot_from_cache = lambda devices, wall_now: (
         stubs.extend(devices)
@@ -1271,7 +1277,7 @@ def test_push_updated_blank_name_uses_default() -> None:
     )
     c.data = []
     c.push_updated(["dev1"], reset_baseline=False)
-    assert stubs[0]["name"] == "Google Find My Device"
+    assert stubs[0]["name"] is None
 
 
 # ---------------------------------------------------------------------------

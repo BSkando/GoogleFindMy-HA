@@ -41,6 +41,10 @@ def _run_inner_case() -> subprocess.CompletedProcess[str]:
             # annotation, which would double the reports counted below.
             "-p",
             "no:pytest_github_actions_annotate_failures",
+            # Home Assistant 2026.12 swaps httpx for httpx2 on import and
+            # refuses once httpx is loaded, which the respx plugin does first.
+            "-p",
+            "no:respx",
             "-o",
             "addopts=",
             _INNER_CASE,

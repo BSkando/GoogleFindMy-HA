@@ -21,13 +21,15 @@ from unittest.mock import AsyncMock
 import pytest
 from pytest import importorskip
 
+from tests.helpers import ha_plugin
+
 importorskip(
     "homeassistant",
     reason="homeassistant test stubs must be installed",
 )
 importorskip(
-    "pytest_homeassistant_custom_component",
-    reason="pytest-homeassistant-custom-component must be installed",
+    ha_plugin.PLUGIN,
+    reason="a Home Assistant pytest plugin must be installed",
 )
 
 from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
@@ -458,6 +460,21 @@ def _prepare_async_setup_entry_harness(
     # in ``tests/conftest.py``.
     import_coordinator_consumers()
 
+    # ``async_setup`` starts the discovery runtime, whose secrets.json watcher
+    # polls through ``async_track_time_interval``.  ``discovery`` binds that
+    # helper at import time: the conftest stub while it is first imported here,
+    # the real helper once an earlier test re-imported the module with Home
+    # Assistant in place.  The real one leaves an interval timer on the test's
+    # event loop that no harness test tears down, and the Home Assistant pytest
+    # plugin's ``verify_cleanup`` fails on it.  Pin the no-op so the outcome does
+    # not depend on test order; the watch-path tests below patch it the same way.
+    discovery_module = importlib.import_module(
+        "custom_components.googlefindmy.discovery"
+    )
+    monkeypatch.setattr(
+        discovery_module, "async_track_time_interval", lambda *_: lambda: None
+    )
+
     cache = _StubCache()
     monkeypatch.setattr(integration.TokenCache, "create", AsyncMock(return_value=cache))
     monkeypatch.setattr(integration, "_register_instance", lambda *_: None)
@@ -525,6 +542,35 @@ def _prepare_async_setup_entry_harness(
         coordinator_cls=coordinator_cls,
         dummy_fcm=dummy_fcm,
     )
+
+
+@pytest.mark.asyncio
+async def test_the_harness_keeps_the_discovery_watcher_from_arming_a_timer(
+    monkeypatch: pytest.MonkeyPatch,
+    stub_coordinator_factory: Callable[..., type[Any]],
+) -> None:
+    """A real interval helper bound in ``discovery`` must not reach the loop.
+
+    Stands in for the order in which an earlier test re-imported ``discovery``
+    with Home Assistant in place: the recorder is what that import would bind.
+    """
+
+    discovery = importlib.import_module("custom_components.googlefindmy.discovery")
+    armed: list[tuple[Any, ...]] = []
+
+    def _record(*args: Any, **_kwargs: Any) -> Callable[[], None]:
+        armed.append(args)
+        return lambda: None
+
+    monkeypatch.setattr(discovery, "async_track_time_interval", _record)
+    harness = _prepare_async_setup_entry_harness(
+        monkeypatch, stub_coordinator_factory, asyncio.get_running_loop()
+    )
+
+    assert await harness.integration.async_setup(harness.hass, {}) is True
+    assert await harness.integration.async_setup_entry(harness.hass, harness.entry)
+
+    assert armed == []
 
 
 @pytest.mark.asyncio

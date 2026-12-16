@@ -161,8 +161,8 @@ def test_fusion_neither_valid_marks_estimated() -> None:
     result = CacheOperations._apply_weighted_location_fusion(coord, "dev", new_data)
 
     assert result is True
-    # Neither input valid -> both safe-accuracy values equal the fallback, so the
-    # "both fallback" short-circuit accepts as-is without fusing. The accuracy is
+    # Neither input valid -> both sides carry only the fallback (raw error code),
+    # so the "both fallback" short-circuit accepts as-is without fusing. The accuracy is
     # then sanitized downstream by _is_significant_update, which sets the flag.
     # Drive the full producer path to confirm the estimated flag lands.
     sig = CacheOperations._is_significant_update(coord, "dev", new_data)
@@ -240,7 +240,7 @@ def test_merge_takes_accuracy_estimated_with_accuracy_when_accepted() -> None:
 # ---------------------------------------------------------------------------
 #
 # The four upstream preserve-sites (polling.py Google-Home filter + semantic-only
-# preserve; locate.py manual Google-Home filter + semantic-only setdefault) reuse
+# preserve; locate.py manual Google-Home filter + semantic-only preserve) reuse
 # a previously cached ``accuracy``. The cached value can be the conservative 200m
 # fallback that was flagged ``accuracy_estimated=True``. Copying only the numeric
 # value would let a downstream chokepoint reclassify it as a real measurement.
@@ -271,55 +271,20 @@ def test_carry_assignment_flag_absent_in_source_is_cleared() -> None:
     assert "accuracy_estimated" not in target
 
 
-def test_carry_setdefault_does_not_clobber_present_value() -> None:
-    """setdefault mode leaves an already-present accuracy/flag untouched."""
-
-    target: dict[str, object] = {"accuracy": 12.0, "accuracy_estimated": False}
-    source = {"accuracy": 200.0, "accuracy_estimated": True}
-
-    carry_reused_accuracy(target, source, setdefault=True)
-
-    assert target["accuracy"] == 12.0
-    assert target["accuracy_estimated"] is False
-
-
-def test_carry_setdefault_fills_value_and_flag_when_missing() -> None:
-    """setdefault mode fills both fields only when the target lacks accuracy."""
-
-    target: dict[str, object] = {}
-    source = {"accuracy": 200.0, "accuracy_estimated": True}
-
-    carry_reused_accuracy(target, source, setdefault=True)
-
-    assert target["accuracy"] == 200.0
-    assert target["accuracy_estimated"] is True
-
-
-def test_carry_setdefault_never_injects_none_flag() -> None:
-    """setdefault mode must not inject a None flag when the source lacks one."""
-
-    target: dict[str, object] = {}
-    source = {"accuracy": 200.0}  # no flag in source
-
-    carry_reused_accuracy(target, source, setdefault=True)
-
-    assert target["accuracy"] == 200.0
-    assert "accuracy_estimated" not in target
-
-
 # ---------------------------------------------------------------------------
 # Fusion chokepoint: an estimated input must not count as a real measurement
 # ---------------------------------------------------------------------------
 
 
 def test_fusion_existing_estimated_fallback_stays_estimated() -> None:
-    """A cached estimated 200m fallback fused with a new estimated fallback stays estimated.
+    """A cached estimated fallback met by a new estimated radius stays estimated.
 
-    Both inputs are numerically valid (200m >= MIN_VALID_ACCURACY) but both are
-    flagged estimated, so neither is a real measurement and the fused result must
-    remain estimated. The clear-jump branch is exercised (distinct coordinates,
-    no overlap) so fusion reaches the flag derivation rather than the FIX #155
-    short-circuit.
+    Both radii are numerically valid (200m and 150m >= MIN_VALID_ACCURACY) but
+    both are flagged estimated, so neither is a real measurement. FIX #155 reads
+    that provenance, not the value 200 (FUSION-INV-18 in
+    ``tests/test_cache_fusion_reference.py``): the report passes unaveraged and
+    keeps its flag; the fused flag derivation for one real input is pinned by
+    ``test_fusion_one_real_measurement_marks_not_estimated``.
     """
 
     coord = _mock_cache()
@@ -332,11 +297,8 @@ def test_fusion_existing_estimated_fallback_stays_estimated() -> None:
             "location_type": "sensor",
         }
     }
-    # Near-identical coordinates so the accuracy circles overlap and the
-    # inverse-variance fusion math (line ~931) executes rather than the
-    # clear-jump pass-through. The new accuracy differs from 200m so the FIX #155
-    # both-fallback guard (which requires BOTH safe accuracies to equal the
-    # fallback) does not short-circuit before the flag derivation.
+    # Near-identical coordinates: the accuracy circles overlap, so only the
+    # FIX #155 shortcut keeps the two estimates from being averaged.
     new_data = {
         "latitude": 48.10001,
         "longitude": 11.40001,
@@ -347,7 +309,9 @@ def test_fusion_existing_estimated_fallback_stays_estimated() -> None:
     result = CacheOperations._apply_weighted_location_fusion(coord, "dev", new_data)
 
     assert result is True
-    assert new_data["_fused_applied"] is True
+    assert "_fused_applied" not in new_data
+    assert (new_data["latitude"], new_data["longitude"]) == (48.10001, 11.40001)
+    assert new_data["accuracy"] == 150.0
     assert new_data["accuracy_estimated"] is True
 
 

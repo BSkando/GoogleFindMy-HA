@@ -148,9 +148,6 @@ def install_config_entries_stubs(target: ModuleType) -> None:
                 entry["options"] = dict(options)
             return entry
 
-        def _set_confirm_only(self) -> None:
-            self.context["confirm_only"] = True
-
         def _async_current_entries(self, *, include_ignore: bool = False):
             hass = getattr(self, "hass", None)
             if hass is None:

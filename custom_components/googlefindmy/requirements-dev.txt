@@ -1,11 +1,8 @@
-# Pin Home Assistant stubs to avoid resolver churn during local bootstrap.
--c constraints-test-stubs.txt
 -r requirements.txt
 # Hassfest runs exclusively in CI (.github/workflows/hassfest-auto-fix.yml);
 # please do not add a local wrapper or dependency for it here.
 bandit>=1.7
 homeassistant>=2025.9.1
-beautifulsoup4>=4.12.3
 certifi>=2024.7.4
 cmarkgfm>=2025.10.22
 defusedxml>=0.7.1
@@ -22,10 +19,15 @@ pycares>=4.4.0
 pycryptodomex>=3.21.0
 pyscrypt>=1.6.2
 pytest>=8.3
-pytest-asyncio==1.4.0
+pytest-asyncio>=1.1
 pytest-cov>=5.0
-pytest-homeassistant-custom-component>=0.13
+# Home Assistant's test harness from 2026.11 on (it requires Python 3.14.2);
+# the declared floor (Python 3.13) only exists in the retired custom-component
+# plugin. tests/helpers/ha_plugin.py refuses an environment with both.
+pytest-homeassistant>=2026.12.0; python_full_version >= "3.14.2"
+pytest-homeassistant-custom-component>=0.13; python_full_version < "3.14.2"
 pytest-socket>=0.7.0
+pytest-xdist>=3.5.0
 pyyaml>=6.0.2
 ruff>=0.14.1
 selenium>=4.25.0

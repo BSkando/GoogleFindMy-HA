@@ -256,14 +256,19 @@ read it as your host user. Docker Desktop (Windows/macOS) maps ownership for you
 
 6. When the terminal prints `[AuthFlow] Retrieved Account Token successfully.`
    the CLI continues and lists your Find My Device / Find Hub trackers. Your
-   tokens are now cached to `data/secrets.json` on the host.
+   tokens are now cached to `data/secrets.json` on the host. After a sign-in the
+   run then says `Goodbye!` and ends by itself; see
+   [After the login](#after-the-login-the-menu-q-and-the-wrap-up).
 
    Chrome may close and reopen once or twice along the way. That is expected:
    the sign-in and the encryption-key retrieval are separate browser sessions.
    The second one prints its own instruction block with the same URL and
-   password (`[AuthFlow] Sign-in 2 of 2 needs you in the browser view:`), then
-   the terminal stays quiet for up to five minutes while it waits for you in
-   noVNC. Its lines are also the first `[AuthFlow]` lines a login prints when
+   password (`[AuthFlow] Sign-in 2 of 2 needs you in the browser view:`) and two
+   lines about the system load, then the terminal stays quiet for up to seven
+   minutes while it waits for you in noVNC. After you signed in, that window
+   may show your device list for a moment. This is not the end: leave it open,
+   the page that asks for the PIN comes next, and the window closes by itself.
+   The lines of sign-in 2 of 2 are also the first `[AuthFlow]` lines a login prints when
    it resumes from an incomplete `secrets.json`, which skips sign-in 1 of 2.
    Shorter flickers on top of those two are possible as well: when a browser
    cannot be started the usual way, the driver retries with a different strategy
@@ -335,9 +340,11 @@ dropped without a warning, and only the remainder has to look like a language
 tag. To see which tag actually reached Chrome, add `--debug` to `GFMY_ARGS`
 (`GFMY_ARGS=--debug bash login.sh`, or `set GFMY_ARGS=--debug` before
 `login.cmd`): the login then logs the language it applied, and, if your value
-was shortened, what it was shortened from. Note that `--debug` makes the whole
-run verbose in the launcher terminal and in `docker logs`, your account address
-included, so it is a diagnostic setting rather than an everyday one.
+was shortened, what it was shortened from. `--debug` shows the detailed messages
+of GoogleFindMy only; the libraries it uses stay at their normal level, because
+their detailed messages contain the Google access token and would push the
+sign-in instructions out of view. Your account address, tracker names and
+tracker IDs can still appear, so black them out before you share a log.
 
 ### Typing "@" and other AltGr characters
 
@@ -404,11 +411,11 @@ Closing the sign-in window 1 of 2 a third time, after it was opened again twice:
 an account token. Nothing was saved; start the login again to retry.
 ```
 
-Walking away from sign-in 1 of 2 and letting its five-minute wait expire, with
+Walking away from sign-in 1 of 2 and letting its seven-minute wait expire, with
 the window still open:
 
 ```
-[AuthFlow] No login completed within 5 minutes, so no account token was
+[AuthFlow] No login completed within 7 minutes, so no account token was
 received. Nothing was saved; start the login again when you are ready.
 ```
 
@@ -436,7 +443,7 @@ them: it ends with status `1` as a failed key step, and the window is not opened
 again. The line it prints when the time runs out:
 
 ```
-[AuthFlow] Sign-in 2 of 2 was not finished within 5 minutes. The result of
+[AuthFlow] Sign-in 2 of 2 was not finished within 7 minutes. The result of
 sign-in 1 of 2 is kept; run the login again to finish sign-in 2 of 2.
 ```
 
@@ -544,6 +551,17 @@ quoted under [Cancelling a login](#cancelling-a-login) and exit status `130`.
 Only a window you closed is opened again. A crashed browser, a wait that ran out
 and a cancel on the Google unlock page end the run as before.
 
+Sign-in 2 of 2 shows your device list between the Google sign-in and the PIN,
+because the owner-key versions are read there. The login is not finished at that
+point. To cancel, press `Ctrl+C` in the terminal; otherwise leave the window open,
+as the terminal says before the list appears:
+
+```
+[AuthFlow] Signed in to Google, but not finished yet: the window may show your
+device list for a moment. Leave it open; the page that asks for the PIN comes
+next, and the window closes by itself at the end.
+```
+
 The program closes each window itself once its sign-in is done, and says so
 first, so a window that vanishes is not taken for a failure. Leave it to the
 program at that point. When sign-in 1 of 2 is done:
@@ -575,16 +593,42 @@ This is non-fatal: the generated secrets.json is ready to use.
 
 ## After the login (the menu, `q`, and the wrap-up)
 
-The tracker list is not the end of the run. The CLI stays in a small loop and
-asks:
+**A run in which you signed in ends by itself.** It prints the tracker list,
+then:
+
+```
+The login is complete; this run ends now.
+To locate a tracker or to register a new one, start the login again without --reauth:
+with a complete credential file the tracker menu opens.
+Goodbye!
+```
+
+There is nothing to type; the container does its wrap-up (below) and stops.
+
+If the push registration did not finish in time, the text says so instead and
+asks you to start the login again without `--reauth`. That run needs no new
+sign-in as long as the rest of the file is complete.
+
+With the clear-text handoff (`GFMY_CLEARTEXT=1`) the text asks you to copy the
+printed block instead. That handoff removes the file, so every start signs in
+again and the menu below does not open; use the file handoff if you want to
+locate or register from here.
+
+**A run that finds a complete `data/secrets.json` needs no sign-in and opens the
+tracker menu instead.** It stays in a small loop and asks:
 
 ```
 Type the number of a tracker to locate it, 'r' to register a new tracker, or 'q' to quit:
 ```
 
 Pick a number to locate that tracker, `r` to register a new one, or `q` to
-finish. `q` prints `Goodbye!` and ends the CLI. **Quitting is the normal way to
-end the run** — it is what lets the container do its wrap-up, in this order:
+finish. `q` prints `Goodbye!` and ends the CLI. Use it to leave the menu.
+
+The menu also opens after a sign-in that only looked up the owner-key versions
+and could not save them: that lookup is tried again on every start, and ending
+there would keep the menu out of reach.
+
+After `Goodbye!` the container does its wrap-up, in this order:
 
 1. **The handoff runs** (only if you asked for one, and only after a successful
    login): the clear-text block, described under
@@ -598,8 +642,8 @@ end the run** — it is what lets the container do its wrap-up, in this order:
    and the run exits with the CLI's status.
 
 Steps 2 and 3 also run when you stop the container with Ctrl-C or `docker stop`
-instead of `q`. What you lose by not quitting is step 1 in the middle: a handoff
-cut short that way leaves `data/secrets.json` on disk unless it had already been
+before `Goodbye!`. What you lose that way is step 1: a handoff
+cut short like this leaves `data/secrets.json` on disk unless it had already been
 consumed. That is the safe direction — no login has to be repeated — but the
 bundle is then still sitting there for you to import or delete.
 
@@ -687,7 +731,7 @@ directly. You can ignore the noVNC link.
 
 A `secrets.json` written before that field existed does not have it yet. Then
 each run signs in to Google once more (no unlock page) to read the key vault,
-and waits up to 5 minutes for that sign-in, until one run has written the
+and waits up to 7 minutes for that sign-in, until one run has written the
 field. Open the noVNC link for it. Without a terminal (Container Station
 application) the CLI skips this step silently and lists devices as before.
 
@@ -697,7 +741,7 @@ Some trackers are encrypted with a newer owner-key version than the one Google's
 
 A login run writes this field when both conditions hold:
 
-- The vault was read in the same browser session. A full login (Google sign-in plus the unlock page) reads it together with the shared key; the unlock page waits up to 5 minutes for your PIN or pattern, then the run ends with a timeout. If the shared key is already cached but the field is missing, a normal run signs in to Google once more, without the unlock page, and reads only the vault.
+- The vault was read in the same browser session. A full login (Google sign-in plus the unlock page) reads it together with the shared key; the unlock page waits up to 7 minutes, loading included, for your PIN or pattern, then the run ends with a timeout. If the shared key is already cached but the field is missing, a normal run signs in to Google once more, without the unlock page, and reads only the vault.
 - A self-test passes: the vault entry of the version Spot serves right now must decrypt to the owner key Spot returns. If Spot's version is not in the vault, or the entry does not match, the field is not written and the run prints `Note: owner-key versions were not saved (cause=..., entries=...)`. The `secrets.json` stays usable either way.
 
 When a tracker needs a version that neither Spot nor the field can supply, Home Assistant raises a Repairs issue for that tracker instead of asking you to re-authenticate the whole account. Its text names one of two remedies:
@@ -779,6 +823,13 @@ when the two masked addresses look the same, the message says that they differ
 in characters the mask hides. `--no-account-check` switches the check off for
 one run, for the rare case where Google names the same account in two ways.
 
+If the Google page does not finish loading within two minutes and shows no
+address by then, sign-in 2 of 2 cannot check the account. It stops before it
+fetches the key, says that the signed-in account could not be checked, and the
+run fails with exit status `1`; the result of sign-in 1 of 2 is kept. Run the
+login again. If the page never finishes, `--no-account-check` lets the run go on
+without the check; then make sure yourself that you sign in with the same account.
+
 `GFMY_ARGS` is forwarded to `main.py`. Useful values: `--reauth` (force login),
 `--no-account-check` (skip the account check above for one run), `--debug` (verbose bootstrap/FCM logging), `--entry <id>` (select one config
 entry when the cache holds several).
@@ -836,8 +887,9 @@ local account can — the file is never made world-readable. Treat
 
 **If you started it with the launcher** (`login.sh` / `login.cmd`) or with
 `docker compose run --rm`, there is nothing to stop: that is a one-shot
-container which removes itself when the run ends. Quit the CLI with `q` (see
-[After the login](#after-the-login-the-menu-q-and-the-wrap-up)) and it is gone.
+container which removes itself when the run ends. After a sign-in it ends by
+itself; at the tracker menu, quit with `q` (see
+[After the login](#after-the-login-the-menu-q-and-the-wrap-up)).
 Ctrl-C ends it too and still hands `data/` back, but it cuts a handoff short if
 one is waiting, so prefer `q`.
 

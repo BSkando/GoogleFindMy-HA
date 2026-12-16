@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import sys
+import time
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from custom_components.googlefindmy.browser_deps import missing_browser_dependency
 
@@ -26,7 +28,13 @@ try:
 except ImportError as _err:  # pragma: no cover - needs a selenium-less environment
     raise missing_browser_dependency(_err) from _err
 
-from custom_components.googlefindmy.chrome_driver import create_driver, safe_quit_driver
+from custom_components.googlefindmy.chrome_driver import (
+    PAGE_LOAD_WAIT_S,
+    LoginLoadReport,
+    create_driver,
+    safe_quit_driver,
+    wait_for_page_load,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - import-time typing block
     from collections.abc import Callable
@@ -38,7 +46,9 @@ _ENV_ASSUME_INTERACTIVE = "GOOGLEFINDMY_ASSUME_INTERACTIVE"
 
 # How long the flow waits for the login to produce the ``oauth_token`` cookie.
 # Named so the timeout message can quote it without the two drifting apart.
-_LOGIN_WAIT_SECONDS = 300
+# Five minutes for the user, plus the time the page may need to load: the
+# navigation returns at once, so loading runs inside this wait.
+_LOGIN_WAIT_SECONDS = 300 + PAGE_LOAD_WAIT_S
 
 # True while ``restart_on_closed_window`` runs a step again after its window was
 # closed. The desktop gate reads it: the user already confirmed this sign-in
@@ -156,7 +166,7 @@ def container_sign_in_notice(
     One text for both sign-ins, so the viewer address and its password stand
     directly above every wait, not only above the first one: a sign-in 2 of 2
     that resumes from an incomplete file has no sign-in 1 of 2 before it, and
-    otherwise prints nothing while it waits up to five minutes (host run
+    otherwise prints nothing while it waits up to seven minutes (host run
     2026-11-27, F-H4), and even after sign-in 1 of 2 the password line had
     scrolled 22 to 94 lines up by then (F-H5).
     """
@@ -196,10 +206,10 @@ def _describe_lost_session(err: WebDriverException) -> str | None:
     -- see the first branch.
     """
     if isinstance(err, TimeoutException):
-        # A timeout says a command got no answer in time. It never says the
-        # window is gone: chromedriver reports that with its own error codes
-        # ("no such window", "invalid session id"), which arrive as their own
-        # types. Reading a stray window phrase out of a *timeout* message would
+        # A timeout alone proves nothing about the window. Chromedriver also
+        # reports a window closed during a navigation this way, but a crashed
+        # tab gives the same message; `lost_session_reason` asks the browser.
+        # Reading a stray window phrase out of a *timeout* message would
         # turn a stalled driver into a "you cancelled" line and exit 130 --
         # at the navigation, at the poll and at the cookie read alike, not just
         # at the wait. (The e-mail extraction is not on that list: it swallows
@@ -218,6 +228,48 @@ def _describe_lost_session(err: WebDriverException) -> str | None:
 # Sign-in 2 of 2 (`KeyBackup/shared_key_flow.py`) asks the same question about
 # its own window; one classifier keeps a crash on the traceback path there too.
 describe_lost_session = _describe_lost_session
+
+
+# Chromedriver still lists a closed window for a moment: up to 0.7 s in 40
+# closes, measured 2026-12-10. The margin is for a slow host; a timed-out command
+# with the window still open waits this long before it counts as a failure.
+_WINDOW_LIST_SETTLE_S: Final = 2.0
+_WINDOW_LIST_POLL_S: Final = 0.1
+# Seams for the clock, so tests run without waiting.
+_monotonic = time.monotonic
+_sleep = time.sleep
+
+
+def lost_session_reason(err: WebDriverException, driver: WebDriver) -> str | None:
+    """Return an abort reason like ``describe_lost_session``, timeouts included.
+
+    A window closed while a page navigates mostly arrives as a
+    ``TimeoutException`` ("aborted by navigation", "target frame detached"),
+    and a crashed tab sends the same text. The open windows tell them apart:
+    none left, or a session that is gone, means closed; a crashed tab and a
+    stalled page stay listed. The list can lag behind the close, so it is asked
+    for up to ``_WINDOW_LIST_SETTLE_S``. Any other answer proves nothing, so
+    the timeout stays a driver failure.
+
+    Pass only a command that timed out, never an expired wait: the user may
+    close the window right after the deadline, and that is no reason to reopen
+    it. Limits: a crashed tab that is closed while this asks, and a browser
+    process killed as a whole, count as closed.
+    """
+    reason = _describe_lost_session(err)
+    if reason is not None or not isinstance(err, TimeoutException):
+        return reason
+    deadline = _monotonic() + _WINDOW_LIST_SETTLE_S
+    try:
+        while driver.window_handles:
+            if _monotonic() >= deadline:
+                return None
+            _sleep(_WINDOW_LIST_POLL_S)
+    except WebDriverException as probe:
+        return _describe_lost_session(probe)
+    except Exception:  # noqa: BLE001 - e.g. urllib3, when the driver is gone
+        return None
+    return "the browser window was closed"
 
 
 def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -389,11 +441,13 @@ def request_oauth_account_token_flow(
     if not headless:
         print("[AuthFlow] Installing ChromeDriver...")
 
+    load = LoginLoadReport.begin("sign-in 1 of 2", quiet=headless)
     driver: WebDriver = create_driver(
         chrome_path=chrome_path, chrome_version=chrome_version, headless=headless
     )
 
     try:
+        load.report("browser started")
         # Open the browser and navigate to the URL
         driver.get("https://accounts.google.com/EmbeddedSetup")
 
@@ -453,7 +507,7 @@ def request_oauth_account_token_flow(
             raise RuntimeError(msg)
 
         # Try to extract the logged-in email from the page before closing.
-        email: str | None = _extract_email_from_session(driver)
+        email: str | None = _email_from_finished_page(driver, quiet=headless)
 
         # Print the value of the "oauth_token" cookie
         if not headless:
@@ -474,11 +528,12 @@ def request_oauth_account_token_flow(
     except WebDriverException as err:
         # Closing the window kills the session, and every command issued after
         # that point reports it -- the navigation, the wait, the cookie read.
-        # (Not the e-mail extraction: that one swallows its own failures.)
+        # (Not the page wait and the e-mail extraction after the cookie: those
+        # failures are swallowed, the token is already here.)
         # Catching it around the whole interaction rather
         # than around the wait alone means the user gets the same one-line
         # verdict wherever they happened to close it.
-        reason = _describe_lost_session(err)
+        reason = lost_session_reason(err, driver)
         if reason is None:
             # Not an abort. Let the real failure keep its own type and message
             # rather than dressing a driver defect up as a cancellation.
@@ -490,6 +545,7 @@ def request_oauth_account_token_flow(
         raise LoginWindowClosed(msg) from err
 
     finally:
+        load.report("at the end")
         # Close the browser (safe_quit handles WinError 6 on Windows)
         safe_quit_driver(driver)
 
@@ -559,6 +615,18 @@ def masked_account_pair(
         else ""
     )
     return file_mask, signed_in_mask, note
+
+
+def _email_from_finished_page(driver: WebDriver, *, quiet: bool) -> str | None:
+    """Let the page finish loading, then read the account address from it.
+
+    Never raises: the token is already here when this runs, so nothing that goes
+    wrong in the wait (a window closed by then included) may cost it, like the
+    failures the extraction swallows itself.
+    """
+    with contextlib.suppress(Exception):
+        wait_for_page_load(driver, quiet=quiet)
+    return _extract_email_from_session(driver)
 
 
 def _extract_email_from_session(driver: WebDriver) -> str | None:

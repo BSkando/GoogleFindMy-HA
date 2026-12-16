@@ -35,6 +35,7 @@ from homeassistant.exceptions import (
     UnknownUser,
 )
 from homeassistant.helpers import entity_platform
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
@@ -60,6 +61,7 @@ from .const import (
     SUBENTRY_TYPE_TRACKER,
     TOKEN_REFRESH_COOLDOWN_S,
     TRACKER_SUBENTRY_KEY,
+    sound_buttons_removed_signal,
 )
 from .coordinator import GoogleFindMyCoordinator
 from .entity import (
@@ -114,17 +116,14 @@ def _subentry_type(subentry: Any | None) -> str | None:
 
 
 def _derive_device_label(device: dict[str, Any]) -> str | None:
-    """Return a stable device label without mutating the coordinator snapshot."""
+    """Return the device's name, or ``None`` when Google lists none.
+
+    Never the id: ``device_info`` would send it to the registry as the name.
+    """
 
     name = device.get("name")
     if isinstance(name, str):
         stripped = name.strip()
-        if stripped:
-            return stripped
-
-    fallback = device.get("device_id") or device.get("id")
-    if isinstance(fallback, str):
-        stripped = fallback.strip()
         if stripped:
             return stripped
 
@@ -177,6 +176,23 @@ REGENERATE_ADM_TOKEN_DESCRIPTION = ButtonEntityDescription(
     icon="mdi:key-change",
     entity_category=EntityCategory.CONFIG,
 )
+
+
+_SOUND_BUTTON_ACTIONS: tuple[str, str] = ("play_sound", "stop_sound")
+
+
+def _sound_buttons_wanted(coordinator: GoogleFindMyCoordinator, device_id: str) -> bool:
+    """Return True when the device reports a complete sound pair."""
+    return coordinator.sound_pair_state(device_id) == "complete"
+
+
+def _expected_button_actions(coordinator: Any, device_id: str) -> tuple[str, ...]:
+    """Return the button actions a device gets under the sound pair rule."""
+    return (
+        ("play_sound", "stop_sound", "locate_device")
+        if _sound_buttons_wanted(coordinator, device_id)
+        else ("locate_device",)
+    )
 
 
 async def async_setup_entry(
@@ -525,13 +541,19 @@ async def async_setup_entry(
         if primary_scheduler is None:
             primary_scheduler = _schedule_button_entities
 
-        known_device_ids: set[str] = set()
+        # One key per (device, action): Locate exists for every device, Play
+        # and Stop only while the device reports a complete sound pair, so
+        # they can appear in a later cycle than Locate.
+        known_buttons: set[tuple[str, str]] = set()
 
         def _build_entities(devices: Iterable[dict[str, Any]]) -> list[ButtonEntity]:
             entities: list[ButtonEntity] = []
             for device in devices:
                 dev_id = device.get("id") if isinstance(device, Mapping) else None
-                if not dev_id or dev_id in known_device_ids:
+                if not dev_id:
+                    continue
+                actions = _expected_button_actions(coordinator, dev_id)
+                if all((dev_id, action) in known_buttons for action in actions):
                     continue
 
                 visible = True
@@ -551,18 +573,17 @@ async def async_setup_entry(
                     continue
 
                 label = _derive_device_label(device)
-                for entity_cls in (
-                    GoogleFindMyPlaySoundButton,
-                    GoogleFindMyStopSoundButton,
-                    GoogleFindMyLocateButton,
-                ):
-                    entity = entity_cls(
+                for action in actions:
+                    if (dev_id, action) in known_buttons:
+                        continue
+                    entity = _BUTTON_CLASSES[action](
                         coordinator,
                         device,
                         label,
                         subentry_key=scope.subentry_key,
                         subentry_identifier=tracker_identifier,
                     )
+                    known_buttons.add((dev_id, action))
                     unique_id = getattr(entity, "unique_id", None)
                     if isinstance(unique_id, str):
                         if unique_id in added_unique_ids:
@@ -570,9 +591,45 @@ async def async_setup_entry(
                         added_unique_ids.add(unique_id)
                     entities.append(entity)
 
-                known_device_ids.add(dev_id)
-
             return entities
+
+        @callback
+        def _remove_sound_buttons(device_ids: Iterable[str]) -> None:
+            entry_id = getattr(config_entry, "entry_id", None)
+            ent_reg = er.async_get(hass)
+            removed = 0
+            for dev_id in device_ids:
+                for action in _SOUND_BUTTON_ACTIONS:
+                    known_buttons.discard((dev_id, action))
+                    unique_id = GoogleFindMyEntity.join_parts(
+                        DOMAIN,
+                        entry_id,
+                        tracker_identifier,
+                        dev_id,
+                        action,
+                        separator="_",
+                    )
+                    added_unique_ids.discard(unique_id)
+                    entity_id = ent_reg.async_get_entity_id("button", DOMAIN, unique_id)
+                    if entity_id is None:
+                        continue
+                    ent_reg.async_remove(entity_id)
+                    removed += 1
+            if removed > 0:
+                _LOGGER.info(
+                    "Removed %d sound button(s) without a reported sound action",
+                    removed,
+                )
+
+        entry_id_for_signal = getattr(config_entry, "entry_id", None)
+        if isinstance(entry_id_for_signal, str) and entry_id_for_signal:
+            config_entry.async_on_unload(
+                async_dispatcher_connect(
+                    hass,
+                    sound_buttons_removed_signal(entry_id_for_signal),
+                    _remove_sound_buttons,
+                )
+            )
 
         initial_entities = _build_entities(
             coordinator.get_subentry_snapshot(scope.subentry_key)
@@ -773,11 +830,11 @@ async def async_setup_entry(
             return {
                 f"{DOMAIN}_{entry_id}_{tracker_identifier}_{device.get('id')}_{action}"
                 for device in coordinator.get_subentry_snapshot(tracker_subentry_key)
-                for action in ("play_sound", "stop_sound", "locate_device")
                 if isinstance(device, Mapping)
                 and isinstance(device.get("id"), str)
                 and device.get("id")
                 and _is_visible_device(tracker_subentry_key, device["id"])
+                for action in _expected_button_actions(coordinator, device["id"])
             }
 
         def _build_entities(missing: set[str]) -> list[ButtonEntity]:
@@ -1692,3 +1749,12 @@ class GoogleFindMyRegenerateAdmTokenButton(GoogleFindMyTokenRefreshButtonBase):
                 "ADM token regeneration failed (entry: %s)",
                 entry_id,
             )
+
+
+# Entity class per button action, used when the setup builds the buttons of
+# one device (Locate always, Play and Stop only with a complete sound pair).
+_BUTTON_CLASSES: dict[str, type[GoogleFindMyButtonEntity]] = {
+    "play_sound": GoogleFindMyPlaySoundButton,
+    "stop_sound": GoogleFindMyStopSoundButton,
+    "locate_device": GoogleFindMyLocateButton,
+}

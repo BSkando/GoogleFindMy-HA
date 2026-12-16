@@ -12,8 +12,9 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any, Protocol, cast
+from typing import Any, Final, NamedTuple, Protocol, cast
 
 from custom_components.googlefindmy.browser_deps import (
     MISSING_BROWSER_PACKAGES_HINT,
@@ -22,6 +23,7 @@ from custom_components.googlefindmy.browser_deps import (
 )
 
 try:
+    from selenium.common.exceptions import TimeoutException
     from selenium.webdriver.chrome.webdriver import WebDriver
     from selenium.webdriver.remote.webdriver import WebDriver as RemoteWebDriver
 except ImportError as _err:  # pragma: no cover - needs a selenium-less environment
@@ -53,6 +55,33 @@ except ImportError:
     pass
 
 LOGGER = logging.getLogger(__name__)
+
+# Navigation returns at once instead of waiting for the page's load event. With
+# the default ("normal") one resource that never finishes keeps ``driver.get``
+# blocked until selenium's HTTP client gives up after 120 s with urllib3's
+# ``ReadTimeoutError``, which ended the login on a page that was already usable
+# (BSkando/GoogleFindMy-HA#258). A step that needs the finished page asks for it
+# with ``wait_for_page_load``.
+PAGE_LOAD_STRATEGY: Final = "none"
+# The limit that applied before, as the client's read timeout.
+PAGE_LOAD_WAIT_S: Final = 120
+_PAGE_LOAD_NOTICE_S: Final = 5
+_PAGE_LOAD_POLL_S: Final = 0.5
+# "enter nothing": the login reads this page or leaves it next. On the unlock
+# page it waits only if the browser refused to take the key receiver in advance;
+# there a PIN entered during the wait would be lost.
+PAGE_STILL_LOADING_MESSAGE: Final = (
+    "[AuthFlow] The Google page is still loading. Please keep the browser window "
+    "open and enter nothing there yet; the login goes on when the page is ready, "
+    f"after {PAGE_LOAD_WAIT_S // 60} minutes at the latest."
+)
+PAGE_WAIT_OVER_MESSAGE: Final = (
+    "[AuthFlow] The wait for the Google page is over; the login goes on. You can "
+    "use the browser window again."
+)
+# Seams for the clock, so tests can drive the wait without sleeping.
+_monotonic = time.monotonic
+_sleep = time.sleep
 
 # Environment variable overrides for the layered resolution chain
 # (priority: CLI argument > environment variable > auto-detection).
@@ -369,7 +398,12 @@ def _protected_pids() -> frozenset[int] | None:
             )
             return None
         if parent == 0:
-            # PID 1's parent: the chain is complete.
+            # PPid 0 means the parent is not visible in this PID namespace:
+            # ``current`` is PID 1, or a process that entered the namespace
+            # from outside (``docker exec``, e.g. a dev container terminal;
+            # likewise ``nsenter`` or ``kubectl exec``), whose real parent
+            # lives outside the container. Either way there is nothing above
+            # it to protect, so the chain is complete.
             return frozenset(protected)
         if parent in visited:
             # A cycle proves the PPID data is inconsistent, not that the chain
@@ -717,6 +751,7 @@ def get_options(*, headless: bool = False) -> ChromeOptions:
     """
 
     chrome_options = _get_uc_module().ChromeOptions()
+    chrome_options.page_load_strategy = PAGE_LOAD_STRATEGY
     if not headless:
         chrome_options.add_argument("--start-maximized")
     else:
@@ -848,6 +883,7 @@ def _try_webdriver_manager_fallback(
         LOGGER.info("Attempting webdriver-manager fallback...")
         service = _chrome_service_cls(_chrome_driver_manager_cls().install())
         options = _selenium_webdriver.ChromeOptions()
+        options.page_load_strategy = PAGE_LOAD_STRATEGY
         # Still not a copy of get_options(): the two origin-isolation flags it
         # sets are absent here on purpose, and their absence is the evidence
         # that they are dispensable (see the note there). What does belong on
@@ -855,6 +891,8 @@ def _try_webdriver_manager_fallback(
         # the one path that forgot it (Codex review, PR #1261).
         #
         # What is applied here, and why each is not optional:
+        #   - the page load strategy: the sign-in flows wait for the page
+        #     themselves and must not block in the navigation instead.
         #   - the window mode: a visible window is useless in an environment
         #     that has no display, which is exactly the one that asked for
         #     headless. --disable-gpu rides along because get_options() sets it
@@ -907,6 +945,151 @@ def _try_webdriver_manager_fallback(
         _quit_driver(driver)
         LOGGER.debug("webdriver-manager fallback failed: %s", err)
         return None
+
+
+def _print_status(text: str) -> None:
+    """Print a line whose failure must not matter.
+
+    A closed stdout (``... | tee log`` ended by the same Ctrl+C) would otherwise
+    replace the real outcome and, from a ``finally``, keep the browser open.
+    """
+    with contextlib.suppress(OSError, ValueError):
+        print(text, flush=True)
+
+
+def wait_for_page_load(
+    driver: RemoteWebDriver,
+    timeout: float = PAGE_LOAD_WAIT_S,
+    *,
+    quiet: bool = False,
+    enough: Callable[[RemoteWebDriver], bool] | None = None,
+) -> bool:
+    """Wait until the current page finished loading; False when time ran out.
+
+    With ``enough`` the wait also ends, with False, as soon as that check on the
+    unfinished page is true: the caller then has what it needs.
+
+    Needed because navigation itself no longer waits (``PAGE_LOAD_STRATEGY``).
+    A page that never finishes is not an error: the caller decides what it can
+    still do with it. Chromedriver ends a script after 30 s with
+    ``TimeoutException`` while the server has not answered yet, so that type
+    means "not loaded so far" here and the question is asked again. Every other
+    driver error (closed window, crash) passes through unchanged. A slow page gets
+    one line when the wait shows and one when it is over; ``quiet`` drops both for
+    the automated path, which prints nothing.
+    """
+    start = _monotonic()
+    notice_due = not quiet
+    loaded = False
+    satisfied = False
+    while True:
+        with contextlib.suppress(TimeoutException):
+            loaded = driver.execute_script("return document.readyState") == "complete"
+            satisfied = not loaded and enough is not None and enough(driver)
+        elapsed = _monotonic() - start
+        if loaded or satisfied or elapsed >= timeout:
+            LOGGER.debug("Page finished loading: %s, after %.0f s", loaded, elapsed)
+            if not quiet and not notice_due:
+                _print_status(PAGE_WAIT_OVER_MESSAGE)
+            return loaded
+        if notice_due and elapsed >= _PAGE_LOAD_NOTICE_S:
+            notice_due = False
+            _print_status(PAGE_STILL_LOADING_MESSAGE)
+        _sleep(_PAGE_LOAD_POLL_S)
+
+
+class LoginLoadReport:
+    """Print CPU and memory load at a few moments of one sign-in.
+
+    A sign-in that fails on a small machine looks the same in the log as one
+    that fails for another reason; these lines tell them apart. They are printed
+    rather than logged because the login tool shows log records below WARNING
+    only with ``--debug``. CPU is the average since the previous moment, so the
+    first line has none. Without a readable ``/proc`` nothing is printed: a
+    diagnostic line must never end a login. ``quiet`` is the automated path,
+    which prints nothing at all.
+    """
+
+    def __init__(
+        self, step: str, *, quiet: bool = False, proc: Path = Path("/proc")
+    ) -> None:
+        self._step = step
+        self._quiet = quiet
+        self._proc = proc
+        self._cpu: _CpuTimes | None = None
+
+    @classmethod
+    def begin(cls, step: str, *, quiet: bool = False) -> LoginLoadReport:
+        """Start the report of one sign-in with the line before the browser."""
+        load = cls(step, quiet=quiet)
+        load.report("before the browser start")
+        return load
+
+    def report(self, moment: str) -> None:
+        """Print one line for ``moment``; skip whatever cannot be read."""
+        if self._quiet:
+            return
+        previous, self._cpu = self._cpu, _read_cpu_times(self._proc)
+        parts = [
+            part
+            for part in (_cpu_load(previous, self._cpu), _memory_load(self._proc))
+            if part is not None
+        ]
+        if parts:
+            _print_status(
+                f"[AuthFlow] System load, {self._step}, {moment}: {', '.join(parts)}."
+            )
+
+
+class _CpuTimes(NamedTuple):
+    """Counters of the ``cpu`` line in ``/proc/stat``, in clock ticks."""
+
+    total: int
+    idle: int
+    iowait: int
+    cores: int
+
+
+def _read_cpu_times(proc: Path) -> _CpuTimes | None:
+    """Read the summed CPU counters, or ``None`` when they are not readable."""
+    try:
+        lines = (proc / "stat").read_text(encoding="ascii").splitlines()
+        # user nice system idle iowait irq softirq steal; the guest columns
+        # after them are already part of user and nice.
+        ticks = [int(value) for value in lines[0].split()[1:9]]
+        return _CpuTimes(
+            total=sum(ticks),
+            idle=ticks[3],
+            iowait=ticks[4],
+            cores=sum(re.match(r"cpu\d", line) is not None for line in lines),
+        )
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _cpu_load(before: _CpuTimes | None, now: _CpuTimes | None) -> str | None:
+    """Describe the average CPU load between two readings."""
+    if before is None or now is None or now.total <= before.total:
+        return None
+    total = now.total - before.total
+    # The kernel documents that iowait may decrease; never print below zero.
+    iowait = max(0, now.iowait - before.iowait)
+    busy = max(0, total - (now.idle - before.idle) - iowait)
+    return (
+        f"CPU {100 * busy / total:.0f}% busy, "
+        f"{100 * iowait / total:.0f}% waiting for disk ({now.cores} cores)"
+    )
+
+
+def _memory_load(proc: Path) -> str | None:
+    """Describe the available memory, or ``None`` when it is not readable."""
+    try:
+        lines = (proc / "meminfo").read_text(encoding="ascii").splitlines()
+        kib = {line.split(":")[0]: int(line.split()[1]) for line in lines}
+        available, total = kib["MemAvailable"], kib["MemTotal"]
+    except (OSError, ValueError, IndexError, KeyError):
+        return None
+    return f"memory {available // 1024} of {total // 1024} MiB available"
 
 
 def safe_quit_driver(driver: RemoteWebDriver | None) -> None:
@@ -1278,6 +1461,7 @@ def _try_strategy_headless(
 
     See :func:`_try_strategy_default` for the return contract.
     """
+    LOGGER.info("Trying headless mode...")
     driver: WebDriver | None = None
     try:
         headless_options = get_options(headless=True)
@@ -1374,7 +1558,6 @@ def _create_driver_inner(
             )
         )
     if not headless:
-        LOGGER.info("Trying headless mode...")
         attempts.append(
             lambda: _try_strategy_headless(
                 resolved_path=resolved_path, version_main=resolved_version

@@ -503,8 +503,9 @@ _MAP_TILES_DATA_KEY = "map_tiles"
 _MAP_TILES_RASTER_URL = "/api/map_tiles/raster/{z}/{x}/{y}.png?token={token}"
 # The Core raster proxy answers 404 above this zoom level.
 _MAP_TILES_RASTER_MAX_NATIVE_ZOOM = 19
-# Same wording as the Core map (attribution with the copyright link the OSMF
-# attribution guidelines ask for); shared by the proxy and the fallback layer.
+# The credit the OSMF attribution guidelines ask for, with the copyright link;
+# shared by the proxy and the fallback layer. Core maps used the same wording up
+# to 2026.10 and show only the link in 2026.12; the fuller credit stays here.
 _OSM_ATTRIBUTION = (
     '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
     " contributors"

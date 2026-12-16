@@ -68,6 +68,8 @@ DIGEST_PLACEHOLDER = "armed-together-with-run.sh"
 PINNED_BUILD_DIGESTS = {
     "0.1.0": "579edd8ca77bafc9aa380e6f433cd8423872c489735f60a0f5744e0d11fc7b7e",
     "0.1.1": "af74008cbce4d69e12114bc9d37703deb7cbc04b4932fb1061ca5d4392d20902",
+    "0.1.2": "b0ac074d78ac84fb85a18498dc4ce39722e6f050a0aa705e4ba32f6fb91c1d06",
+    "0.1.3": "542899707560a209dfd299f44f5c329e9de0a6dda604c23c4cbee977f34c5512",
 }
 
 # Build steps of docker-login/Dockerfile that the add-on Dockerfile repeats verbatim.

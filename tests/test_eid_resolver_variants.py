@@ -241,11 +241,12 @@ async def test_refresh_cache_skips_negative_neighbor_windows(
         *,
         time_counter: int,
         variant: EidVariant,
+        **kwargs: object,
     ) -> bytes:
         assert 0 <= time_counter <= FHNA_COUNTER_MASK
         call_log.append(time_counter)
         return original_generate(
-            self, key_bytes, time_counter=time_counter, variant=variant
+            self, key_bytes, time_counter=time_counter, variant=variant, **kwargs
         )
 
     monkeypatch.setattr(GoogleFindMyEIDResolver, "_generate_variant", _guarded_generate)
@@ -296,11 +297,12 @@ async def test_refresh_cache_converts_millisecond_candidates(
         *,
         time_counter: int,
         variant: EidVariant,
+        **kwargs: object,
     ) -> bytes:
         assert 0 <= time_counter <= FHNA_COUNTER_MASK
         call_log.append(time_counter)
         return original_generate(
-            self, key_bytes, time_counter=time_counter, variant=variant
+            self, key_bytes, time_counter=time_counter, variant=variant, **kwargs
         )
 
     monkeypatch.setattr(GoogleFindMyEIDResolver, "_generate_variant", _guarded_generate)

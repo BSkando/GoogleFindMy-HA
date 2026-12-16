@@ -11,6 +11,7 @@ import math
 import os
 import pathlib
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -44,6 +45,12 @@ sys.modules.setdefault(
 )
 
 chrome_driver = importlib.import_module("custom_components.googlefindmy.chrome_driver")
+
+# After the bootstrap above: the helpers import the same module.
+from tests.helpers.shared_key_flow_doubles import (  # noqa: E402
+    fake_page_clock,
+    fixed_load_lines,
+)
 
 
 class FakeChromeOptions:
@@ -764,14 +771,50 @@ def test_kill_existing_chrome_processes_spares_self_and_ancestors(
 # ---------------------------------------------------------------------------
 
 
-def test_protected_pids_contains_self_parent_and_init() -> None:
-    """No mocks: the real ``/proc`` walk must reach the whole ancestry."""
+def test_protected_pids_contains_self_parent_and_namespace_root() -> None:
+    """No mocks: the real walk must reach the top of the visible ancestry.
+
+    The top is the process whose parent PID reads as 0. That is PID 1 when the
+    test runs below init (CI, a plain container), but under ``docker exec`` (a
+    dev container terminal) it is the exec entry process: the kernel reports
+    ``PPid: 0`` for it because its real parent lives outside the container's
+    PID namespace, so PID 1 is not an ancestor at all.
+    """
 
     protected = chrome_driver._protected_pids()
 
+    assert protected is not None, "the walk gave up"
     assert os.getpid() in protected
     assert os.getppid() in protected
-    assert 1 in protected, f"the walk stopped early: {sorted(protected)}"
+
+    # Where /proc exists, the oracle uses a different reader than the walk
+    # (one ps table instead of /proc/<pid>/status), so a walk reader that
+    # cuts the chain short cannot agree with itself. Without /proc (macOS)
+    # both use the ps table; without ps the oracle falls back to /proc.
+    ps_map = chrome_driver._ppid_map_from_ps()
+
+    def _parent(pid: int) -> int | None:
+        if ps_map:
+            return ps_map.get(pid)
+        return chrome_driver._read_ppid_from_proc(pid)
+
+    # When the test process is itself the root (pytest as PID 1, or started
+    # directly by ``docker exec``), ``os.getppid()`` is 0 and the walk seeds
+    # that 0 into the set. 0 is not a process, so it has no parent to check.
+    parents = {pid: _parent(pid) for pid in protected if pid != 0}
+    unreadable = sorted(pid for pid, ppid in parents.items() if ppid is None)
+    assert not unreadable, f"parent PID unreadable for {unreadable}"
+    detached = {
+        pid: ppid
+        for pid, ppid in parents.items()
+        if ppid != 0 and ppid not in protected
+    }
+    assert not detached, f"the walk skipped ancestors: {detached}"
+    roots = [pid for pid, ppid in parents.items() if ppid == 0]
+    assert len(roots) == 1, (
+        f"expected exactly one root with parent PID 0, got {sorted(roots)} "
+        f"in {sorted(protected)}"
+    )
 
 
 def test_protected_pids_falls_back_to_ps_without_proc(
@@ -779,14 +822,20 @@ def test_protected_pids_falls_back_to_ps_without_proc(
 ) -> None:
     """Without ``/proc`` (macOS) the ancestry comes from a single ``ps`` call.
 
-    The table starts at the *real* parent PID on purpose: a walk that uses the
-    protected set as its cycle guard aborts on the first step (the parent is
-    pre-seeded) and would silently return a two-element set.
+    The table starts at the parent that ``os.getppid()`` reports, on purpose: a
+    walk that uses the protected set as its cycle guard aborts on the first
+    step (the parent is pre-seeded) and would silently return a two-element
+    set.
+
+    The PIDs are synthetic: when pytest runs as PID 1, ``os.getppid()`` returns
+    0 and the walk ends there before it ever reaches the table.
     """
 
-    own = os.getpid()
-    real_parent = os.getppid()
-    table = f"{own} {real_parent}\n{real_parent} 400\n400 1\n1 0\n"
+    base = 10**7 + 100
+    own, parent, grand, root = base + 3, base + 2, base + 1, base
+    monkeypatch.setattr(os, "getpid", lambda: own)
+    monkeypatch.setattr(os, "getppid", lambda: parent)
+    table = f"{own} {parent}\n{parent} {grand}\n{grand} {root}\n{root} 0\n"
     monkeypatch.setattr(os.path, "isdir", lambda path: False)
     monkeypatch.setattr(
         subprocess,
@@ -796,7 +845,7 @@ def test_protected_pids_falls_back_to_ps_without_proc(
 
     protected = chrome_driver._protected_pids()
 
-    assert {own, real_parent, 400, 1} <= protected
+    assert {own, parent, grand, root} <= protected
 
 
 def test_protected_pids_refuses_a_cyclic_ppid_table(
@@ -888,11 +937,17 @@ def test_protected_pids_returns_none_when_the_chain_breaks(
 def test_protected_pids_falls_back_to_ps_when_proc_entry_is_unreadable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``/proc`` present but an entry unreadable: ``ps`` completes the chain."""
+    """``/proc`` present but an entry unreadable: ``ps`` completes the chain.
 
-    own = os.getpid()
-    real_parent = os.getppid()
-    table = f"{own} {real_parent}\n{real_parent} 400\n400 1\n1 0\n"
+    The PIDs are synthetic: when pytest runs as PID 1, ``os.getppid()`` returns
+    0 and the walk ends there before it ever reaches the table.
+    """
+
+    base = 10**7 + 100
+    own, parent, grand, root = base + 3, base + 2, base + 1, base
+    monkeypatch.setattr(os, "getpid", lambda: own)
+    monkeypatch.setattr(os, "getppid", lambda: parent)
+    table = f"{own} {parent}\n{parent} {grand}\n{grand} {root}\n{root} 0\n"
 
     monkeypatch.setattr(os.path, "isdir", lambda path: True)
     monkeypatch.setattr(chrome_driver, "_read_ppid_from_proc", lambda _pid: None)
@@ -905,7 +960,153 @@ def test_protected_pids_falls_back_to_ps_when_proc_entry_is_unreadable(
     protected = chrome_driver._protected_pids()
 
     assert protected is not None
-    assert {own, real_parent, 400, 1} <= protected
+    assert {own, parent, grand, root} <= protected
+
+
+# ---------------------------------------------------------------------------
+# over-protection: the cleanup spares self and ancestors, nothing else
+# ---------------------------------------------------------------------------
+
+# Synthetic PIDs above every ``pid_max`` default and above 1, so neither a real
+# process nor the ``pid <= 1`` guard in ``_terminate_matching_processes`` can
+# make a case pass by accident. Keep them there: a root of 1 would be spared by
+# that guard and hide whether the walk itself protects the root.
+_TREE_BASE = 10**7
+_ROOT = _TREE_BASE  # top of this PID namespace: its parent reads as PPid 0
+_SHELL = _TREE_BASE + 1
+_PARENT = _TREE_BASE + 2
+_SELF = _TREE_BASE + 3
+_SIBLING = _TREE_BASE + 10  # another child of our parent
+_AUNT = _TREE_BASE + 11  # another child of our grandparent
+_CHILD = _TREE_BASE + 12  # a Chrome this process started on an earlier attempt
+_GRANDCHILD = _TREE_BASE + 13  # ... and a renderer that Chrome started
+_COUSIN = _TREE_BASE + 14  # an unrelated child of the namespace root
+_OTHER_ROOT = _TREE_BASE + 15  # a second ``docker exec`` session, also PPid 0
+_OTHER_CHILD = _TREE_BASE + 16  # a Chrome started from that other session
+_ORPHAN = _TREE_BASE + 17  # parent not in the table (hidepid, already gone)
+_UNLISTED_PARENT = _TREE_BASE + 99
+
+_PROCESS_TABLE: dict[int, int] = {
+    _ROOT: 0,
+    _SHELL: _ROOT,
+    _PARENT: _SHELL,
+    _SELF: _PARENT,
+    _SIBLING: _PARENT,
+    _AUNT: _SHELL,
+    _CHILD: _SELF,
+    _GRANDCHILD: _CHILD,
+    _COUSIN: _ROOT,
+    _OTHER_ROOT: 0,
+    _OTHER_CHILD: _OTHER_ROOT,
+    _ORPHAN: _UNLISTED_PARENT,
+}
+_ANCESTRY = frozenset({_SELF, _PARENT, _SHELL, _ROOT})
+_FOREIGN = sorted(set(_PROCESS_TABLE) - _ANCESTRY)
+
+
+def _install_process_table(
+    monkeypatch: pytest.MonkeyPatch, reader: str, pgrep: list[int] | None = None
+) -> None:
+    """Serve ``_PROCESS_TABLE`` through exactly one of the two PPID readers.
+
+    ``reader == "proc"`` answers ``/proc`` (the per-PID reader and the
+    ``/proc`` listing) and leaves ``ps`` empty, so a silent fallback to ``ps``
+    cannot carry the walk; ``reader == "ps"`` reports no ``/proc`` and serves
+    the table through ``ps``. ``pgrep`` answers with *pgrep*; any other command
+    fails the test instead of passing on an empty answer.
+    """
+
+    real_isdir = os.path.isdir
+    real_listdir = os.listdir
+    monkeypatch.setattr(os, "getpid", lambda: _SELF)
+    monkeypatch.setattr(os, "getppid", lambda: _PARENT)
+
+    def _isdir(path: Any) -> bool:
+        if os.fspath(path) == "/proc/self":
+            return reader == "proc"
+        return real_isdir(path)
+
+    monkeypatch.setattr(os.path, "isdir", _isdir)
+
+    ps_rows = "".join(f"{pid} {ppid}\n" for pid, ppid in _PROCESS_TABLE.items())
+    if reader == "proc":
+        ps_rows = ""
+        monkeypatch.setattr(chrome_driver, "_read_ppid_from_proc", _PROCESS_TABLE.get)
+
+        def _listdir(path: Any = ".") -> list[str]:
+            if os.fspath(path) == "/proc":
+                return [str(pid) for pid in _PROCESS_TABLE]
+            return real_listdir(path)
+
+        monkeypatch.setattr(os, "listdir", _listdir)
+
+    matches = "".join(f"{pid}\n" for pid in pgrep or [])
+
+    def _run(cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
+        if cmd[0] == "ps":
+            return SimpleNamespace(returncode=0, stdout=ps_rows, stderr="")
+        if cmd[0] == "pgrep":
+            return SimpleNamespace(
+                returncode=0 if matches else 1, stdout=matches, stderr=""
+            )
+        pytest.fail(f"unexpected command {cmd!r}")
+
+    monkeypatch.setattr(subprocess, "run", _run)
+
+
+@pytest.mark.parametrize("reader", ["proc", "ps"])
+def test_protected_pids_is_exactly_self_and_ancestors(
+    monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    """The protected set is self plus ancestors and nothing else.
+
+    The other ancestry tests check that the ancestors are *in* the set and that
+    the chain is closed, not that nothing else is; a walk that also shielded
+    its own descendants, a second root or an orphan passes them (measured by
+    mutation). That is not a harmless surplus: outside the container login,
+    ``_create_driver_inner`` runs the cleanup before it starts a driver, and a
+    Chrome left over from an earlier attempt in the same long-running process
+    is our own descendant. Shielding descendants, siblings, a second
+    namespace root (another ``docker exec`` session) or a process whose parent
+    is unknown would leave exactly those Chromes running.
+
+    Under ``/proc`` the fake covers enumeration through ``os.listdir``; a
+    future enumeration through ``os.scandir`` or a glob would only be caught by
+    the ``ps`` case and the end-to-end test below, where ``ps`` is the single
+    source.
+    """
+
+    _install_process_table(monkeypatch, reader)
+
+    protected = chrome_driver._protected_pids()
+
+    assert protected is not None, "the walk gave up on a complete table"
+    assert protected == _ANCESTRY, (
+        f"over-protected: {sorted(protected - _ANCESTRY)}; "
+        f"missing: {sorted(_ANCESTRY - protected)}"
+    )
+
+
+def test_terminate_matching_processes_signals_every_foreign_chrome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every matching process outside the ancestry gets SIGTERM, none inside.
+
+    ``pgrep`` reports the whole tree, ancestors included, as in the measured
+    incident where the pattern sat in an ancestor's argv.
+    """
+
+    _install_process_table(monkeypatch, "ps", pgrep=sorted(_PROCESS_TABLE))
+    killed: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append((pid, sig)))
+
+    signalled = chrome_driver._terminate_matching_processes("chrome")
+
+    assert sorted(pid for pid, _sig in killed) == _FOREIGN, (
+        f"signalled {sorted(pid for pid, _sig in killed)}, expected {_FOREIGN}"
+    )
+    assert {sig for _pid, sig in killed} == {signal.SIGTERM}
+    assert signalled == len(_FOREIGN)
 
 
 def test_terminate_matching_processes_signals_nothing_on_unknown_ancestry(
@@ -2930,3 +3131,315 @@ def test_a_real_language_starting_with_c_still_gets_through(
     monkeypatch.setenv(chrome_driver.ENV_LOGIN_LOCALE, raw)
 
     assert chrome_driver._login_locale(os.environ) == raw
+
+
+# ---------------------------------------------------------------------------
+# Page load strategy and wait_for_page_load (BSkando/GoogleFindMy-HA#258)
+# ---------------------------------------------------------------------------
+
+_BROWSER_STARTS = {
+    "default": lambda: chrome_driver._try_strategy_default(
+        resolved_path=None, version_main=149, headless=False
+    ),
+    "explicit-path": lambda: chrome_driver._try_strategy_explicit_path(
+        resolved_path="/opt/chrome", version_main=149, headless=False
+    ),
+    "no-version": lambda: chrome_driver._try_strategy_no_version(
+        resolved_path=None, headless=False
+    ),
+    "headless": lambda: chrome_driver._try_strategy_headless(
+        resolved_path=None, version_main=149
+    ),
+    "get-driver": lambda: chrome_driver.get_driver("/opt/chrome", chrome_version=149),
+}
+
+
+@pytest.mark.parametrize("start", list(_BROWSER_STARTS))
+def test_page_load_strategy_reaches_every_browser_start(
+    monkeypatch: pytest.MonkeyPatch, start: str
+) -> None:
+    """No start may block in the navigation until a hanging resource ends."""
+    strategies: list[object] = []
+
+    def _chrome(*, options: object, **_kwargs: object) -> object:
+        strategies.append(getattr(options, "page_load_strategy", None))
+        return object()
+
+    uc_module = chrome_driver._get_uc_module()
+    monkeypatch.setattr(uc_module, "ChromeOptions", FakeChromeOptions)
+    monkeypatch.setattr(uc_module, "Chrome", _chrome)
+
+    _BROWSER_STARTS[start]()
+
+    assert strategies == ["none"]
+
+
+def test_page_load_strategy_reaches_the_webdriver_manager_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fifth start builds its own options and must not forget it."""
+    options = _fallback_options_with_env(monkeypatch, None)
+
+    assert getattr(options, "page_load_strategy", None) == "none"
+
+
+class _PageDriver:
+    """Answers ``document.readyState`` with ``answers`` in turn, then the last."""
+
+    def __init__(self, *answers: str | BaseException) -> None:
+        self._answers = list(answers)
+        self.questions: list[str] = []
+
+    def execute_script(self, script: str) -> str:
+        self.questions.append(script)
+        answer = self._answers.pop(0) if len(self._answers) > 1 else self._answers[0]
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+def test_wait_for_page_load_returns_at_once_on_a_finished_page(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One question, no pause, no notice."""
+    clock = fake_page_clock(monkeypatch)
+    driver = _PageDriver("complete")
+
+    assert chrome_driver.wait_for_page_load(driver) is True
+    assert driver.questions == ["return document.readyState"]
+    assert clock.now == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_wait_for_page_load_prints_its_notice_once_on_a_slow_page(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The notice comes after five seconds and is not repeated."""
+    clock = fake_page_clock(monkeypatch)
+    driver = _PageDriver(*["loading"] * 10, "complete")
+    assert chrome_driver.wait_for_page_load(driver) is True
+    assert clock.now == 5
+    assert capsys.readouterr().out == ""
+
+    driver = _PageDriver(*["loading"] * 11, *["interactive"] * 20, "complete")
+    assert chrome_driver.wait_for_page_load(driver) is True
+    assert capsys.readouterr().out.splitlines() == [
+        chrome_driver.PAGE_STILL_LOADING_MESSAGE,
+        chrome_driver.PAGE_WAIT_OVER_MESSAGE,
+    ]
+
+
+def test_wait_for_page_load_prints_nothing_when_quiet(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The automated path has an empty terminal."""
+    fake_page_clock(monkeypatch)
+
+    assert chrome_driver.wait_for_page_load(_PageDriver("loading"), quiet=True) is False
+    assert capsys.readouterr().out == ""
+
+
+def test_wait_for_page_load_gives_up_at_its_limit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``interactive`` is not finished; the limit is 120 s, or the caller's."""
+    clock = fake_page_clock(monkeypatch)
+
+    assert chrome_driver.wait_for_page_load(_PageDriver("interactive")) is False
+    assert clock.now == 120
+    # The all-clear comes here too: the window was blocked until now.
+    assert capsys.readouterr().out.splitlines() == [
+        chrome_driver.PAGE_STILL_LOADING_MESSAGE,
+        chrome_driver.PAGE_WAIT_OVER_MESSAGE,
+    ]
+
+    clock.now = 0
+    assert chrome_driver.wait_for_page_load(_PageDriver("interactive"), 3) is False
+    assert clock.now == 3
+
+
+def test_wait_for_page_load_asks_again_after_a_command_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chromedriver's 30 s script limit means "not yet", not "failed"."""
+    from selenium.common.exceptions import TimeoutException  # noqa: PLC0415
+
+    fake_page_clock(monkeypatch)
+
+    late = _PageDriver(TimeoutException("script timeout"), "complete")
+    assert chrome_driver.wait_for_page_load(late) is True
+    never = _PageDriver(TimeoutException("script timeout"))
+    assert chrome_driver.wait_for_page_load(never) is False
+
+
+def test_wait_for_page_load_passes_a_closed_window_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the timeout type is absorbed."""
+    from selenium.common.exceptions import NoSuchWindowException  # noqa: PLC0415
+
+    fake_page_clock(monkeypatch)
+    error = NoSuchWindowException("no such window")
+
+    with pytest.raises(NoSuchWindowException) as excinfo:
+        chrome_driver.wait_for_page_load(_PageDriver("loading", error))
+
+    assert excinfo.value is error
+
+
+class _ClosedStdout:
+    """A terminal that is gone, like a pipe whose reader ended first."""
+
+    def __init__(self, error: BaseException) -> None:
+        self._error = error
+
+    def write(self, _text: str) -> int:
+        raise self._error
+
+    def flush(self) -> None:
+        raise self._error
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError(), ValueError("closed file")])
+def test_page_load_notice_and_load_report_survive_a_closed_terminal(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    """Status lines: their failure must not replace the outcome of a login."""
+    fake_page_clock(monkeypatch)
+    fixed_load_lines(monkeypatch)
+    monkeypatch.setattr(sys, "stdout", _ClosedStdout(error))
+
+    assert chrome_driver.wait_for_page_load(_PageDriver("loading")) is False
+    chrome_driver.LoginLoadReport.begin("s")
+
+
+# ---------------------------------------------------------------------------
+# LoginLoadReport
+# ---------------------------------------------------------------------------
+
+# user nice system idle iowait irq softirq steal guest guest_nice
+_STAT_BEFORE = "cpu  100 0 50 800 50 0 0 0 99 0\ncpu0 1 2\ncpu1 1 2\nctxt 5\n"
+# 600 ticks later: 100 idle, 100 iowait, 400 busy.
+_STAT_AFTER = "cpu  400 0 120 900 150 10 10 10 999 0\ncpu0 1 2\ncpu1 1 2\nctxt 5\n"
+_MEMINFO = "MemTotal: 4096000 kB\nMemFree: 1 kB\nMemAvailable: 1024000 kB\n"
+_MEMORY_TEXT = "memory 1000 of 4000 MiB available"
+
+
+def _proc(
+    path: pathlib.Path, stat: str | None = None, meminfo: str | None = None
+) -> None:
+    for name, text in (("stat", stat), ("meminfo", meminfo)):
+        (path / name).unlink(missing_ok=True)
+        if text is not None:
+            (path / name).write_text(text, encoding="ascii")
+
+
+def test_load_report_prints_the_average_since_the_previous_moment(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """400/600 busy, 100/600 iowait; guest columns and core lines do not count."""
+    _proc(tmp_path, _STAT_BEFORE, _MEMINFO)
+    load = chrome_driver.LoginLoadReport("sign-in 1 of 2", proc=tmp_path)
+    load.report("first")
+    _proc(tmp_path, _STAT_AFTER, _MEMINFO)
+    load.report("second")
+
+    prefix = "[AuthFlow] System load, sign-in 1 of 2"
+    assert capsys.readouterr().out.splitlines() == [
+        f"{prefix}, first: {_MEMORY_TEXT}.",
+        f"{prefix}, second: CPU 67% busy, 17% waiting for disk (2 cores), "
+        f"{_MEMORY_TEXT}.",
+    ]
+
+
+def test_load_report_never_goes_below_zero(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The kernel documents that iowait may decrease."""
+    _proc(tmp_path, "cpu 100 0 0 800 50 0 0 0\n")
+    load = chrome_driver.LoginLoadReport("s", proc=tmp_path)
+    load.report("first")
+    # 95 ticks in total: 5 busy, 100 idle, iowait 10 lower.
+    _proc(tmp_path, "cpu 105 0 0 900 40 0 0 0\n")
+    load.report("second")
+
+    assert capsys.readouterr().out.splitlines() == [
+        "[AuthFlow] System load, s, second: CPU 0% busy, 0% waiting for disk (0 cores)."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("stat", "meminfo", "expected"),
+    [
+        pytest.param(None, None, None, id="missing"),
+        pytest.param("", "", None, id="empty"),
+        pytest.param("cpu 1 2\n", "MemTotal:\n", None, id="cut-off"),
+        pytest.param("cpu a b c d e\n", "MemTotal: x kB\n", None, id="no-numbers"),
+        pytest.param(_STAT_BEFORE, "MemTotal: 5 kB\n", None, id="no-available"),
+        pytest.param(_STAT_BEFORE, _MEMINFO, _MEMORY_TEXT, id="same-reading-twice"),
+        pytest.param(None, _MEMINFO, _MEMORY_TEXT, id="memory-only"),
+    ],
+)
+def test_load_report_skips_what_it_cannot_read(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+    stat: str | None,
+    meminfo: str | None,
+    expected: str | None,
+) -> None:
+    """No error and no empty line, whatever ``/proc`` looks like."""
+    _proc(tmp_path, stat, meminfo)
+    load = chrome_driver.LoginLoadReport("s", proc=tmp_path)
+    load.report("m")
+    load.report("m")
+
+    line = f"[AuthFlow] System load, s, m: {expected}."
+    assert capsys.readouterr().out.splitlines() == ([line] * 2 if expected else [])
+
+
+def test_load_report_reads_the_system_by_default(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Against the real ``/proc`` of the machine, where there is one."""
+    if not pathlib.Path("/proc/meminfo").exists():
+        pytest.skip("no /proc on this system")
+
+    chrome_driver.LoginLoadReport.begin("s")
+
+    assert re.fullmatch(
+        r"\[AuthFlow\] System load, s, before the browser start: "
+        r"memory \d+ of \d+ MiB available\.\n",
+        capsys.readouterr().out,
+    )
+
+
+# ---------------------------------------------------------------------------
+# The headless line belongs to the headless attempt
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("visible_start_works", [True, False])
+def test_headless_message_only_when_headless_is_tried(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    visible_start_works: bool,
+) -> None:
+    """A login whose first start works must not claim a headless attempt."""
+    caplog.set_level(logging.INFO, logger=chrome_driver.LOGGER.name)
+
+    def _chrome(*, options: FakeChromeOptions, **_kwargs: object) -> object:
+        if "--headless" in options.arguments or visible_start_works:
+            return object()
+        raise SentinelError("no display")
+
+    uc_module = chrome_driver._get_uc_module()
+    monkeypatch.setattr(uc_module, "ChromeOptions", FakeChromeOptions)
+    monkeypatch.setattr(uc_module, "Chrome", _chrome)
+    monkeypatch.setattr(chrome_driver, "_kill_existing_chrome_processes", lambda: None)
+    monkeypatch.setattr(chrome_driver, "find_chrome", lambda: None)
+    monkeypatch.setattr(chrome_driver, "get_chrome_version", lambda _p, **_k: 149)
+
+    chrome_driver._create_driver_inner(headless=False)
+
+    expected = 0 if visible_start_works else 1
+    assert caplog.messages.count("Trying headless mode...") == expected

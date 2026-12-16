@@ -339,7 +339,7 @@ async def test_self_test_shared_key_missing_fails(
     sink = cli_main._VaultSink()
     sink(_ok(_entries(world)))
 
-    await cli_main._ensure_owner_key_versions(cache, sink)
+    assert await cli_main._ensure_owner_key_versions(cache, sink) is False
 
     assert log == []
     assert flow.shared_calls == 0
@@ -860,13 +860,29 @@ async def test_owner_key_versions_write_error_reports_self_test_failure(
     monkeypatch.setattr(cli_main, "_write_owner_key_versions", _boom)
     cache = _CountingCache(_base(world))
 
-    await cli_main._ensure_owner_key_versions(cache, sink)
+    assert await cli_main._ensure_owner_key_versions(cache, sink) is False
 
     err = capsys.readouterr().err
     assert f"cause={VaultCause.SELF_TEST_FAILED.value}" in err
     assert "entries=2" in err
     assert "SENTINEL-write" not in err
     assert cache.field_sets() == 0
+
+
+@pytest.mark.asyncio
+async def test_a_cached_shared_key_reports_the_versions_it_gained(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sign-in that only adds the field counts; the next run needs none."""
+    world = make_vault_world(versions=(1, 2), spot_version=2)
+    flow = _Flow(shared_hex=world.shared_key.hex(), vault=_ok(_entries(world)))
+    _install(monkeypatch, flow, spot=_spot_serving(world))
+    cache = _CountingCache(_base(world))
+
+    assert await cli_main._ensure_vault_keys(cache) is True
+    assert flow.vault_only_calls == 1
+    assert await cli_main._ensure_vault_keys(cache) is False
+    assert flow.vault_only_calls == 1
 
 
 class _GetRaisingCache(_CountingCache):
@@ -881,7 +897,7 @@ async def test_field_removal_error_after_new_shared_key_is_swallowed() -> None:
     sink.shared_key_refreshed = True
     cache = _GetRaisingCache({})
 
-    await cli_main._ensure_owner_key_versions(cache, sink)
+    assert await cli_main._ensure_owner_key_versions(cache, sink) is False
 
     assert cache.sets == []
 

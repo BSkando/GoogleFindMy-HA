@@ -231,6 +231,10 @@ def _collected_node_ids(modules: list[str], root: Path) -> set[str]:
         "-q",
         "-p",
         "no:cacheprovider",
+        # Home Assistant 2026.12 swaps httpx for httpx2 on import and refuses
+        # once httpx is loaded, which the respx plugin does first.
+        "-p",
+        "no:respx",
         "-o",
         "addopts=",
         "--rootdir",

@@ -46,6 +46,7 @@ from custom_components.googlefindmy.const import (
     OPT_ACCURACY_GATE_ENABLED,
     OPT_STALE_THRESHOLD,
 )
+from custom_components.googlefindmy.coordinator import cache as cache_mod
 from custom_components.googlefindmy.coordinator import main as main_module
 from custom_components.googlefindmy.coordinator.cache import (
     MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S,
@@ -61,6 +62,7 @@ from custom_components.googlefindmy.coordinator.helpers.geo import (
 from tests.helpers import drain_loop
 from tests.helpers.config_entries_stub import make_config_entry
 from tests.helpers.core_shutdown_state import seed_core_shutdown_state
+from tests.helpers.fusion_oracle import haversine_m, normalize_epoch
 
 # These tests examine what an automatic location request does, so every
 # tracker in them is turned on; without a stored choice none would be polled.
@@ -981,9 +983,9 @@ def test_overlapping_coarse_fix_never_reaches_the_gate() -> None:
 
     The gate sits in the clear-jump branch. Where the accuracy circles overlap
     it must NOT fire, because the inverse-square fusion already reduces a coarse
-    fix to near-zero influence and keeps the better accuracy - so there is no
-    displacement to prevent. If this ever starts rejecting, the gate has moved
-    somewhere it does not belong.
+    fix to near-zero influence and keeps the accuracy of the cached fix, aged
+    by the gap - so there is no displacement to prevent. If this ever starts
+    rejecting, the gate has moved somewhere it does not belong (FUSION-INV-12).
     """
     existing = _existing(acc=20.0, age_s=300)
     coord = _coord(existing)
@@ -991,8 +993,16 @@ def test_overlapping_coarse_fix_never_reaches_the_gate() -> None:
     payload = _incoming(acc=1600.0, lat=HOME[0], lon=HOME[1])
     assert _fuse(coord, payload) is True
     assert _rejects(coord) == 0
-    # And the fusion did not degrade the accuracy to the coarse value.
-    assert payload.get("accuracy", 20.0) <= 20.0
+    # And the fusion did not degrade the accuracy to the coarse value: it
+    # keeps the cached radius aged by the gap, and stays near the cached point.
+    dt = normalize_epoch(payload["last_seen"]) - normalize_epoch(existing["last_seen"])
+    aged = 20.0 + cache_mod.FUSION_AGING_SPEED_MPS * dt
+    assert payload["accuracy"] <= aged + 1e-9
+    assert payload["accuracy"] < 1600.0
+    assert (
+        haversine_m(HOME, (payload["latitude"], payload["longitude"]))
+        <= cache_mod.FUSION_MAX_SHIFT_M + 1e-6
+    )
 
 
 def test_round_trip_recovery_outranks_the_accuracy_gate() -> None:

@@ -666,8 +666,8 @@ def test_devices_parked_on_a_mis_keyed_service_twin_are_reclaimed() -> None:
     resolvers in ``config_flow.py`` used to steer it there on the stored key
     alone, while ``_accepts_device_assignment`` kept it out of every choice
     list a user can pick from. Neither does so any more -- the feature sync
-    reads ``_canonical_core_key_of`` and ``_BaseSubentryFlow._resolve_existing``
-    reads ``_may_answer_for`` -- and the ids a release before those fixes wrote
+    reads ``_canonical_core_key_of``, and the subentry flow handlers carrying
+    the other resolver were removed -- and the ids a release before those fixes wrote
     are exactly the residue meant here. That the supply is shut is why this
     stays: the stored ids do not disappear with it.
     Counting them as assigned would keep the unassigned-device merge away from
@@ -794,9 +794,9 @@ def test_a_hub_typed_subentry_never_bears_devices(
 ) -> None:
     """A ``hub``-typed subentry must not hold or attract device ids.
 
-    ``HubSubentryFlowHandler`` sets ``_group_key = SERVICE_SUBENTRY_KEY`` and
-    the service feature platforms, so a hub *is* the service group under a
-    second entry point, and the options flow already refuses it as an
+    Releases up to ``1.7.0-3.146`` let users add a hub group, stored under
+    ``SERVICE_SUBENTRY_KEY`` with the service feature platforms, so a hub *is*
+    the service group under a second entry point, and the options flow already refuses it as an
     assignment target (``_NON_DEVICE_SUBENTRY_TYPES``). The runtime index used
     to fold only ``service``, so a hub left over from an early migration kept a
     device-bearing slot and had visible ids written back onto it.
@@ -857,8 +857,9 @@ def test_a_literal_service_subentry_outranks_a_hub_storing_the_same_key(
 ) -> None:
     """A preserved hub must not take the service slot from the real service.
 
-    ``HubSubentryFlowHandler._group_key`` is ``SERVICE_SUBENTRY_KEY``, so a hub
-    stores that key *literally*, not by folding onto it. The exact-key tie-break
+    Releases up to ``1.7.0-3.146`` stored a hub group under
+    ``SERVICE_SUBENTRY_KEY``, so a hub stores that key *literally*, not by
+    folding onto it. The exact-key tie-break
     below the fold therefore does not separate the two, and whichever the entry
     yielded last used to describe the service group. That is not cosmetic: the
     registry coordinator heals the service device linkage from this metadata,

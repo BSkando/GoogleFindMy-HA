@@ -39,15 +39,14 @@ from custom_components.googlefindmy.coordinator.helpers.registry import (
 from tests.helpers import deprecation_recorder as recorder_helpers
 
 try:
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from tests.helpers.ha_plugin import MockConfigEntry
 except ModuleNotFoundError:  # pragma: no cover - environment guard
     pytest.fail(
-        "pytest-homeassistant-custom-component must be installed to run the "
+        "a Home Assistant pytest plugin must be installed to run the "
         "DeviceEntry shim read test.",
         pytrace=False,
     )
 
-pytest_plugins = ("pytest_homeassistant_custom_component",)
 
 # Explicit marker required by tests/test_guard_async_test_marker.py.
 pytestmark = pytest.mark.asyncio

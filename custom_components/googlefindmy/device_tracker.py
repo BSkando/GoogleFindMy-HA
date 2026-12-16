@@ -58,8 +58,10 @@ from . import (
 )
 from .const import (
     DEFAULT_SHOW_LOCATION_AGE,
+    DEFAULT_ZONE_SNAP_ENABLED,
     DOMAIN,
     OPT_SHOW_LOCATION_AGE,
+    OPT_ZONE_SNAP_ENABLED,
     TRACKER_ATTRS_BREAKS_IN_HA_VERSION,
     TRACKER_SUBENTRY_KEY,
     TRANSLATION_KEY_TRACKER_ATTRIBUTES_FROZEN,
@@ -79,6 +81,11 @@ from .coordinator import (
     resolve_stale_threshold,
     select_display_row,
 )
+from .coordinator.helpers.geo import (
+    coerce_float,
+    has_complete_position,
+    recorded_position,
+)
 from .entity import (
     GoogleFindMyDeviceEntity,
     ensure_config_subentry_id,
@@ -89,7 +96,9 @@ from .entity import (
 )
 from .entry_reload_gate import entry_reload_is_hopeless
 from .ha_typing import RestoreEntity, TrackerEntity, callback
+from .location_row_markers import POSITION_SEEN_KEY, geometry_seen
 from .ProtoDecoders.decoder import is_allowed_image_url
+from .zone_snap import SnapResult, is_assigned_position, snap_into_active_zone
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1248,6 +1257,9 @@ class GoogleFindMyDeviceTracker(GoogleFindMyDeviceEntity, TrackerEntity, Restore
         # _HELD_ATTRIBUTES published with it; see _hold_observation_attributes().
         self._observation_sig: tuple[Any, ...] | None = None
         self._held_attributes: dict[str, Any] = {}
+        # What zone snapping published last, the anchor for the next point. In
+        # memory only: after a restart the first point is measured from itself.
+        self._zone_snap_last: SnapResult | None = None
 
     async def async_added_to_hass(self) -> None:
         """Restore the last known location, then seed the coordinator cache.
@@ -1273,13 +1285,9 @@ class GoogleFindMyDeviceTracker(GoogleFindMyDeviceEntity, TrackerEntity, Restore
         # producer strips them so a withheld position is not republished as the
         # live GPS attribute) and keep the last known fix in the recorder-only
         # last_latitude/last_longitude keys. Fall back to those so a restart still
-        # recovers the last position.
-        lat = last_state.attributes.get(
-            ATTR_LATITUDE, last_state.attributes.get("last_latitude")
-        )
-        lon = last_state.attributes.get(
-            ATTR_LONGITUDE, last_state.attributes.get("last_longitude")
-        )
+        # recovers the last position. A state whose point was moved into its zone
+        # names the measurement separately; the cache must get that one.
+        lat, lon = recorded_position(last_state.attributes)
         # Read the accuracy value AND its estimated-provenance flag from the
         # same authoritative source as map_view and the snapshot builders:
         # accuracy_m (the stable producer attribute) over the volatile core
@@ -1334,6 +1342,14 @@ class GoogleFindMyDeviceTracker(GoogleFindMyDeviceEntity, TrackerEntity, Restore
             )
         if last_seen is not None:
             restored["last_seen"] = last_seen
+        # The geometry's own stamp, published only while the row carried older
+        # geometry under a newer ``last_seen``: without it the restored copy would
+        # be judged as a measurement taken at ``last_seen`` (FUSION-INV-21).
+        position_seen = parse_last_seen_timestamp(
+            last_state.attributes.get(POSITION_SEEN_KEY)
+        )
+        if position_seen is not None and "latitude" in restored:
+            restored[POSITION_SEEN_KEY] = position_seen
 
         # Same retention gate as the operational path and the coordinator
         # prime below (is_reliable_fix + bootstrap): a restored estimated
@@ -1519,6 +1535,51 @@ class GoogleFindMyDeviceTracker(GoogleFindMyDeviceEntity, TrackerEntity, Restore
         value = getter(self.device_id)
         return value if is_allowed_image_url(value) else None
 
+    def _zone_snapped_position(
+        self, display_data: Mapping[str, Any]
+    ) -> SnapResult | None:
+        """Return the point to show instead of the measured one, or None.
+
+        Reads the display row, never writes to it. ``_zone_snap_last`` follows
+        what was really shown: an unavailable entity shows nothing, and a row
+        without a whole position says nothing about the last point.
+        """
+        if not _opt(
+            self.coordinator.config_entry,
+            OPT_ZONE_SNAP_ENABLED,
+            DEFAULT_ZONE_SNAP_ENABLED,
+        ):
+            self._zone_snap_last = None
+            return None
+        try:
+            if not has_complete_position(display_data):
+                return None
+            result: SnapResult | None = None
+            if is_reliable_fix(display_data) and not is_assigned_position(
+                self.hass, display_data, self.coordinator.config_entry
+            ):
+                result = snap_into_active_zone(
+                    self.hass,
+                    float(display_data["latitude"]),
+                    float(display_data["longitude"]),
+                    float(display_data["accuracy"]),
+                    previous=self._zone_snap_last,
+                    seen=coerce_float(geometry_seen(display_data)),
+                    max_anchor_age=self._get_stale_threshold(),
+                )
+            if self.available:
+                anchored = result is not None and result.anchor is not None
+                self._zone_snap_last = result if anchored else None
+        except Exception as err:  # noqa: BLE001 - fail-open by contract
+            _LOGGER.debug(
+                "Zone snapping failed for %s, publishing the measured point: %s",
+                self.device_id,
+                type(err).__name__,
+            )
+            self._zone_snap_last = None
+            return None
+        return result if result is not None and result.snapped else None
+
     def _sync_location_attrs(self) -> None:
         """Recompute and publish every TrackerEntity attribute via _attr_*.
 
@@ -1529,6 +1590,7 @@ class GoogleFindMyDeviceTracker(GoogleFindMyDeviceEntity, TrackerEntity, Restore
         the last observation; see ``_hold_observation_attributes``.
         """
         stale = self._is_location_stale()
+        snapped: SnapResult | None = None
 
         # Published through the entity_picture property, which Home Assistant
         # adds to the state attributes itself; never part of _as_ha_attributes.
@@ -1568,6 +1630,10 @@ class GoogleFindMyDeviceTracker(GoogleFindMyDeviceEntity, TrackerEntity, Restore
                     )
                 except (TypeError, ValueError):
                     self._attr_location_accuracy = 0.0
+                snapped = self._zone_snapped_position(display_data)
+                if snapped is not None:
+                    self._attr_latitude = snapped.latitude
+                    self._attr_longitude = snapped.longitude
 
             # --- location_name (same display row as the coordinates) ---
             if not display_data:
@@ -1608,6 +1674,14 @@ class GoogleFindMyDeviceTracker(GoogleFindMyDeviceEntity, TrackerEntity, Restore
             attributes.pop(ATTR_LATITUDE, None)
             attributes.pop(ATTR_LONGITUDE, None)
         attributes["google_device_id"] = self.device_id
+        if snapped is not None:
+            # Merged last, these keys win over the entity's own coordinates, so
+            # they must name the same point. The measurement stays visible next to
+            # it, and recorded_position() hands it back to the cache.
+            attributes["measured_latitude"] = attributes.pop(ATTR_LATITUDE, None)
+            attributes["measured_longitude"] = attributes.pop(ATTR_LONGITUDE, None)
+            attributes[ATTR_LATITUDE] = snapped.latitude
+            attributes[ATTR_LONGITUDE] = snapped.longitude
 
         location_age = self._get_location_age(display_data)
         # Use the _opt() helper so options-first lookups stay consistent with

@@ -16,8 +16,18 @@ This note summarizes the refactored `_refresh_cache` pipeline inside `custom_com
    - Stale time-basis hints that no longer match supported bases are dropped to avoid empty strategy sets.
 4. **Variant selection** — `_compute_variants` yields variant specifications for each window. Persisted locks constrain the variant; otherwise, all supported variants are considered.
 5. **EID generation** — `_generate_eids_from_spec` calls `_generate_variant` once per specification and emits both forward and reversed EID bytes (when enabled) as `GeneratedEid` objects. Defensive debug logging is kept around failures.
-6. **Registration** — `CacheBuilder.register_eid` enforces collision policy (lowest absolute semantic offset wins), merges `timestamp_bases`, and guarantees lookup/metadata coherence.
+   - On a miss of the per-resolver caches, one `DerivationMemo` per build shares the Table 10 PRF input and output and the curve point among the variants and flags masks of a key and window, and keeps one AES context per key. `_build_lookup_sync` creates it and clears it when the build ends, so it holds no key-derived material beyond the build.
+6. **Registration** — `CacheBuilder.register_eid` enforces collision policy (lowest absolute semantic offset wins), merges `timestamp_bases`, and writes metadata only after the lookup entry, so lookup/metadata coherence holds by construction. In debug mode (no `-O`) it checks only the touched key, in O(1); the full key-set comparison runs once per build in `finalize`.
 7. **Finalization** — `CacheBuilder.finalize` validates invariants (`lookup` keys == `metadata` keys), patches discrepancies defensively, and hands the finalized dictionaries back to the resolver.
+
+## Refresh passes and the setup wait
+
+- `async_refresh()` without `wait` only requests another pass while one runs (`_pending_refresh`). A holder that called without `wait` drains every requested pass; a `wait=True` holder runs one pass and leaves the rest to the background task (below).
+- `async_refresh(wait=True)` runs at most one pass of its own. It waits for the lock and runs one pass unless a pass that started after the call has completed meanwhile (run by a holder without `wait`, the background task or an earlier waiter). Passes requested during its pass are not run by the caller.
+- Passes left over after a `wait=True` caller run in one background task (`_refresh_drain_task`, created after the lock is released). At most one such task runs. It takes the lock for one pass at a time, so a setup waiting for the lock queues behind at most one of its passes; it checks the request before and after taking the lock, and a failure in it is logged and leaves no request behind.
+- `_REFRESH_WAIT_LIMIT_S` bounds only the wait for the lock, also in the moment the lock reads free while woken waiters still queue for it; a caller that gives up at the limit leaves its request to the holder or its task, and schedules the task itself when the lock was released in the same tick.
+- `stop()` is final. It marks the resolver stopped first and cancels the task; the unload awaits it after the last shared release; a pass that starts afterwards builds nothing, a pass still in the executor does not refill the table, and a later `async_refresh()` drops a standing request.
+- The BLE scanner is registered after the setup wait, and Home Assistant (checked on 2026.9.3) replays cached advertisements only on registration. Keys that arrive during the first pass therefore resolve from the next advertisement change.
 
 ## Core invariants
 

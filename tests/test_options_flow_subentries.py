@@ -422,10 +422,10 @@ async def test_subentry_options_are_gathered_from_the_real_read_only_mapping() -
             pytrace=False,
         )
     try:
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from tests.helpers.ha_plugin import MockConfigEntry
     except ModuleNotFoundError:  # pragma: no cover - environment guard
         pytest.fail(
-            "pytest-homeassistant-custom-component must be installed alongside "
+            "a Home Assistant pytest plugin must be installed alongside "
             "homeassistant; see tests/AGENTS.md on the stub pairing.",
             pytrace=False,
         )

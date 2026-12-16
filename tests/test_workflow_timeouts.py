@@ -33,8 +33,9 @@ date the longest test job in the six latest successful runs took 779 s (run
 suite was set aside: it reaches into the Home Assistant fixtures and
 ``pytest-socket``. For ``test`` the larger of the two
 ``Test (Python ...)`` matrix legs is used, for ``test_legacy_python`` the
-larger of its legs. The ``lint`` value is provisional: the ``pre-commit``
-matrix entry is new, and 200 s is a local cold run of it (installing the hook
+larger of its legs at that date (it has one leg since the second Python 3.13
+axis was dropped; the value stays as an upper bound). The ``lint`` value is
+provisional: the ``pre-commit`` matrix entry is new, and 200 s is a local cold run of it (installing the hook
 environments, about 150 s, plus the run itself); the other lint entries took at
 most 77 s. Replace it
 with the first CI measurement when that is longer. The two package steps

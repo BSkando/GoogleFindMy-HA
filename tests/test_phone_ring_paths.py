@@ -205,8 +205,18 @@ def _coordinator(
     c = cast(Any, coordinator)
     c.api = api
     c._device_caps = (
-        {_PHONE: {"can_ring": True, "can_stop_ring": True}} if caps is None else caps
+        {
+            _PHONE: {
+                "can_ring": True,
+                "can_stop_ring": True,
+                "supported_actions": (1, 5),
+            }
+        }
+        if caps is None
+        else caps
     )
+    # The sound pair rule reads the reported actions of a list that counted.
+    c._sound_actions_valid = True
     c._sound_request_uuids = {}
     c._sound_request_timestamps = {}
     c._note_push_transport_problem = lambda: None
@@ -678,16 +688,20 @@ async def test_tracker_registration_still_stamps_through_the_shared_steps(
 async def test_phone_without_action_1_cannot_play(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Never optimistic for a phone row."""
+    """Never optimistic for a phone row: Play needs the complete phone pair."""
     api = _api(monkeypatch, _Receiver())
-    coordinator = _coordinator(api, caps={_PHONE: {"can_ring": False}})
+    coordinator = _coordinator(
+        api, caps={_PHONE: {"can_ring": False, "supported_actions": (5,)}}
+    )
     cast(Any, coordinator)._device_location_data = {_PHONE: {}}
     cast(Any, coordinator)._ensure_device_name_cache = lambda: {_PHONE: "Phone"}
 
     assert coordinator.can_play_sound(_PHONE) is False
     cast(Any, coordinator)._device_caps = {}
     assert coordinator.can_play_sound(_PHONE) is False
-    cast(Any, coordinator)._device_caps = {_PHONE: {"can_ring": True}}
+    cast(Any, coordinator)._device_caps = {
+        _PHONE: {"can_ring": True, "can_stop_ring": True, "supported_actions": (1, 5)}
+    }
     assert coordinator.can_play_sound(_PHONE) is True
 
 
@@ -705,11 +719,30 @@ async def test_coordinator_refuses_ring_and_stop_without_the_actions(
     assert wire.payloads == []
 
 
-async def test_stop_button_follows_can_stop_ring(
+async def test_phone_stop_without_a_device_list_is_suppressed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """After a failed list fetch the phone's actions are unknown, not missing."""
+    wire = _Wire()
+    _install_wire(monkeypatch, wire)
+    coordinator = _coordinator(_api(monkeypatch, _Receiver()))
+    cast(Any, coordinator)._sound_actions_valid = False
+
+    with caplog.at_level(logging.DEBUG):
+        outcome = await coordinator.async_stop_sound(_PHONE)
+
+    assert outcome is StopSoundOutcome.SUPPRESSED
+    assert wire.payloads == []
+    assert "no current device list" in caplog.text
+    assert "does not report the stop-ring" not in caplog.text
+
+
+async def test_stop_button_follows_the_sound_pair(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Stop needs the complete pair, for phones and trackers alike."""
     api = _api(monkeypatch, _Receiver())
-    coordinator = _coordinator(api, caps={_PHONE: {"can_ring": True}})
+    coordinator = _coordinator(api, caps={_PHONE: {"supported_actions": (1,)}})
     button_module = importlib.import_module("custom_components.googlefindmy.button")
 
     class _Stop(button_module.GoogleFindMyStopSoundButton):  # type: ignore[misc, name-defined]
@@ -724,9 +757,11 @@ async def test_stop_button_follows_can_stop_ring(
     button = _Stop.__new__(_Stop)
     cast(Any, button).coordinator = coordinator
     assert button.available is False
-    cast(Any, coordinator)._device_caps[_PHONE]["can_stop_ring"] = True
+    cast(Any, coordinator)._device_caps[_PHONE]["supported_actions"] = (1, 5)
     assert button.available is True
-    # Trackers keep their rule: present means stoppable.
+    # Trackers follow the same rule: present alone is not stoppable.
+    assert coordinator.can_stop_sound(_TRACKER) is False
+    cast(Any, coordinator)._device_caps[_TRACKER] = {"supported_actions": (31, 32)}
     assert coordinator.can_stop_sound(_TRACKER) is True
 
 
@@ -848,12 +883,12 @@ async def test_sound_module_refuses_locate_and_unknown_actions(
 
 
 @pytest.mark.parametrize(
-    ("can_ring", "can_stop_ring"), [(True, True), (True, False), (False, True)]
+    ("actions", "ready"), [((1, 5), True), ((1,), False), ((5,), False)]
 )
 async def test_poll_cycle_caches_both_phone_capabilities(
-    monkeypatch: pytest.MonkeyPatch, can_ring: bool, can_stop_ring: bool
+    monkeypatch: pytest.MonkeyPatch, actions: tuple[int, ...], ready: bool
 ) -> None:
-    """The coordinator takes ``can_ring`` and ``can_stop_ring`` from the row."""
+    """The coordinator takes the reported actions from the row (pair rule)."""
     from tests.test_coordinator_automatic_polling import (
         _DispatchingAPI,
         _make_coordinator,
@@ -864,8 +899,9 @@ async def test_poll_cycle_caches_both_phone_capabilities(
         {
             "id": _PHONE,
             "name": "Phone",
-            "can_ring": can_ring,
-            "can_stop_ring": can_stop_ring,
+            "can_ring": ready,
+            "can_stop_ring": ready,
+            "supported_actions": actions,
         }
     ]
     coord.data = await coord._async_update_data()
@@ -873,10 +909,14 @@ async def test_poll_cycle_caches_both_phone_capabilities(
         task.cancel()
 
     caps = cast(Any, coord)._device_caps[_PHONE]
-    assert caps["can_ring"] is can_ring
-    assert caps["can_stop_ring"] is can_stop_ring
-    assert coord.can_play_sound(_PHONE) is can_ring
-    assert coord.can_stop_sound(_PHONE) is can_stop_ring
+    assert caps["can_ring"] is ready
+    assert caps["can_stop_ring"] is ready
+    assert caps["supported_actions"] == actions
+    # This harness serves the stored list; its validity comes from the fetch
+    # that produced it, which the harness skips.
+    cast(Any, coord)._sound_actions_valid = True
+    assert coord.can_play_sound(_PHONE) is ready
+    assert coord.can_stop_sound(_PHONE) is ready
 
 
 # ---------------------------------------------------------------------------

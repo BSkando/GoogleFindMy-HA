@@ -30,6 +30,7 @@ from .cache import (
     preserve_metadata_fields,
     preserve_monotonic_timestamp,
     select_best_location_source,
+    settle_location_type,
     should_allow_location_update,
     should_clear_metadata_only_flag,
 )
@@ -178,6 +179,7 @@ __all__ = [
     "preserve_metadata_fields",
     "preserve_monotonic_timestamp",
     "select_best_location_source",
+    "settle_location_type",
     "should_allow_location_update",
     "should_clear_metadata_only_flag",
     # identity.py

@@ -66,6 +66,7 @@ __all__ = [
     "resolve_device_by_identifiers",
     "resolve_tracker_subentry_candidate",
     "should_defer_service_subentry",
+    "stale_list_skip_reason",
 ]
 
 
@@ -1258,6 +1259,34 @@ def _device_google_ids(device: Any, domain: str) -> frozenset[str]:
     return frozenset(ids)
 
 
+def stale_list_skip_reason(
+    entry_id: str | None,
+    fresh_list_ids: Collection[str] | None,
+    dropped_candidates: int,
+    canonicless_warn: int,
+) -> str | None:
+    """Return why a fetched device list does not count, or ``None`` when it does.
+
+    A list counts only when it is fresh, not empty and complete (S-R1 to
+    S-R3b, see :func:`plan_stale_device_removals`). The same rule decides
+    whether the ``supportedActions`` of a list may drive the sound buttons.
+
+    Returns:
+        ``"no_fresh_list"`` without an entry or without fresh ids (cached,
+        deferred or accepted empty list), ``"dropped_candidates"`` when the
+        fetch held entries without a valid id, ``"canonicless_warn"`` when the
+        decoder dropped a tracker-like device without canonical id, else
+        ``None``.
+    """
+    if not entry_id or not fresh_list_ids:
+        return "no_fresh_list"
+    if dropped_candidates > 0:
+        return "dropped_candidates"
+    if canonicless_warn > 0:
+        return "canonicless_warn"
+    return None
+
+
 def plan_stale_device_removals(  # noqa: PLR0913 - one parameter per protection rule
     devices: Iterable[Any],
     *,
@@ -1329,13 +1358,9 @@ def plan_stale_device_removals(  # noqa: PLR0913 - one parameter per protection 
         The plan; see :class:`StaleDevicePlan`.
     """
     baseline = dict(name_baseline or {})
-    skipped_reason: str | None = None
-    if not entry_id or not fresh_list_ids:
-        skipped_reason = "no_fresh_list"
-    elif dropped_candidates > 0:
-        skipped_reason = "dropped_candidates"
-    elif canonicless_warn > 0:
-        skipped_reason = "canonicless_warn"
+    skipped_reason = stale_list_skip_reason(
+        entry_id, fresh_list_ids, dropped_candidates, canonicless_warn
+    )
     if skipped_reason is not None:
         return StaleDevicePlan(
             misses=dict(previous_misses),

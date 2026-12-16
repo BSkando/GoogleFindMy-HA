@@ -43,7 +43,7 @@ install:
 
 install-dev:
 	@echo "[make install-dev] Installing Poetry dependencies with dev and test groups"
-	@$(POETRY) install --with dev,test
+	@$(POETRY) sync --with dev,test
 
 translation-check:
 	@echo "[make translation-check] Checking for missing translation keys"

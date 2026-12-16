@@ -733,9 +733,25 @@ class IdentityOperations(_MixinBase):
                 if anchors_debug is not None:
                     cache_time_anchors_debug[dev_id] = anchors_debug
 
+        # Fast Pair rows (identifier type 5) never carry an EID identity key.
+        # Any key found under their IDs (for example in an old cache record)
+        # must not turn them into EID candidates, so they are skipped before
+        # any key lookup.
+        fast_pair_ids: set[str] = set()
+        if isinstance(last_device_list, Iterable):
+            for raw in last_device_list:
+                if (
+                    isinstance(raw, dict)
+                    and raw.get("identifier_type") == "fastpair"
+                    and isinstance(raw.get("id"), str)
+                ):
+                    fast_pair_ids.add(raw["id"])
+
         identities: list[DeviceIdentity] = []
         for canonical_id in device_ids:
             lookup_id = canonical_id.split(":")[-1]
+            if lookup_id in fast_pair_ids or canonical_id in fast_pair_ids:
+                continue
             registry_entry = registry_map.get(canonical_id)
             if registry_entry is None:
                 continue

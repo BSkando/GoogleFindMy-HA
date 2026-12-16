@@ -435,6 +435,19 @@ def create_location_request(
         device_update_pb2.SpotContributorType.FMDN_ALL_LOCATIONS,
     )
 
+    if _LOGGER.isEnabledFor(logging.DEBUG):
+        # The requester type decides whether Google serves crowdsourced reports
+        # (see the comment above). Log what was actually built, so a debug log
+        # shows which request shape ran; the line is absent in older versions.
+        _LOGGER.debug(
+            "Locate request built: requester type %s, scope type %s, contributor type %s",
+            device_update_pb2.DeviceType.Name(action_request.requestMetadata.type),
+            device_update_pb2.DeviceType.Name(action_request.scope.type),
+            device_update_pb2.SpotContributorType.Name(
+                action_request.action.locateTracker.contributorType
+            ),
+        )
+
     # Convert to hex string
     hex_payload = serialize_action_request(action_request)
 

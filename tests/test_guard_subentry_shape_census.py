@@ -6,7 +6,7 @@
 not a claim that the sweep is safe in general; it rests on two *measured*
 properties of today's tree:
 
-* every production writer produces one of exactly three
+* every production writer produces one of exactly two
   ``(subentry_type, group_key)`` pairs, all of which resolve onto a core key, so
   no writer hands the sweep a removal candidate; and
 * all three production callers of ``async_sync`` pass exactly the two core keys
@@ -20,7 +20,7 @@ properties of today's tree:
   caller-to-keys edge was written off as unreadable for all three, when it is
   readable for the one that builds inline. Observation 3c reads it there.
 
-Both are latent premises: nothing in the code enforces either, and a fourth pair
+Both are latent premises: nothing in the code enforces either, and a third pair
 or a caller with a narrower ``desired`` would silently turn a group into a
 removal candidate whose registry bindings ``async_remove`` takes with it. The
 plan's trigger ``T-B`` names that drift; this guard is its observer, and
@@ -29,11 +29,11 @@ observer existed.
 
 Four design choices keep it honest, each one a lesson paid for elsewhere:
 
-* **AST over text.** The census must not grep for ``subentry_type=``. The flow
-  handlers write that field as a dict item
-  (``create_kwargs["subentry_type"] = self._subentry_type``), so a text pattern
-  derived from the keyword form misses the *only* producer of the
-  ``(hub, service)`` pair, the very pair the plan exists for. The near miss is
+* **AST over text.** The census must not grep for ``subentry_type=``. The
+  subentry flow handlers, since removed as unreachable, wrote that field as a
+  dict item (``create_kwargs["subentry_type"] = self._subentry_type``), so a
+  text pattern derived from the keyword form missed the *only* producer of the
+  ``(hub, service)`` pair, the very pair the plan existed for. The near miss is
   recorded as ``CA-SWEEP-PATTERN-COVERS-SURROGATE-001``.
 * **Frozen set, not a count.** ``tests/test_guard_config_entry_stub.py`` states
   the reason: a bare count is defeated by a one-for-one swap. Removing one pair
@@ -60,8 +60,8 @@ earlier draft of this docstring admitted:
   ``_async_create_subentry(..., subentry_type=...)`` without passing the group
   key as an argument. **Neither** half is read at that call site: swapping its
   ``subentry_type`` argument leaves all five observations unchanged. Its types
-  are covered only indirectly, through the handler-class pairs, and its keys
-  only through behaviour tests.
+  were covered indirectly through the flow-handler pairs until those handlers
+  were removed; its keys are covered only through behaviour tests.
 * ``ConfigEntrySubEntryManager.update_visible_device_ids`` writes the group key
   onto an existing subentry of arbitrary type, so it too forms a pair no static
   census can read.
@@ -76,7 +76,7 @@ earlier draft of this docstring admitted:
   factory. Two replace the *class body*: ``setattr`` or a plain assignment onto
   a handler after its ``class`` statement. **The likeliest of the ten is the
   ninth**: a handler subclass overriding one field and inheriting the other, for
-  instance ``class Archive(TrackerSubentryFlowHandler): _group_key = ...``. The
+  instance ``class Archive(SomeSubentryFlow): _group_key = ...``. The
   pair census needs both halves in one class body, so it reads the parent's
   shape and stays green -- and subclassing a handler is the most ordinary
   extension of this tree, not an exotic one. The tenth is a binding form no
@@ -85,9 +85,8 @@ earlier draft of this docstring admitted:
   which is a different tool; ``async_sync`` itself type-checks nothing (it reads
   attributes off whatever it is handed), so no runtime check narrows this
   either. What holds the line instead is that all four definition call sites
-  construct the class directly and all three handlers declare both fields in
-  their own body today, and every one of the ten would be a visible, unusual
-  edit in review.
+  construct the class directly and the tree has no flow-handler class today,
+  and every one of the ten would be a visible, unusual edit in review.
 
 What the census does cover is the *creation* of a group, which is where a new
 shape enters the tree. The first two blind spots rewrite an existing group
@@ -121,7 +120,6 @@ FROZEN_PAIRS: frozenset[tuple[str, str]] = frozenset(
     {
         ("SUBENTRY_TYPE_TRACKER", "TRACKER_SUBENTRY_KEY"),
         ("SUBENTRY_TYPE_SERVICE", "SERVICE_SUBENTRY_KEY"),
-        ("SUBENTRY_TYPE_HUB", "SERVICE_SUBENTRY_KEY"),
     }
 )
 
@@ -264,9 +262,9 @@ def _parse(path: Path) -> ast.Module:
 # the construction instead of skipping it. The policy they encode is one rule,
 # applied by every collector below: a binding that exists and cannot be read is
 # reported; a binding that does not exist stays silent. Only the second half is a
-# genuine non-event, and the distinction is load-bearing -- ``_BaseSubentryFlow``
-# annotates both fields without assigning them (``_group_key: str``), which binds
-# nothing and must not be reported.
+# genuine non-event, and the distinction is load-bearing -- a base class that
+# annotates both fields without assigning them (``_group_key: str``), as the
+# removed flow base class did, binds nothing and must not be reported.
 _OPAQUE = "<opaque>"
 _POSITIONAL = "<positional>"
 _TYPE_DEFAULTED = "<subentry_type defaulted>"
@@ -383,8 +381,8 @@ def _class_attribute_pairs(tree: ast.Module) -> set[tuple[str, str]]:
     """Pairs written as sibling class attributes (the flow handlers).
 
     Both ``x = VALUE`` and ``x: str = VALUE`` are read. The annotated form is
-    not hypothetical: ``_BaseSubentryFlow`` already annotates both fields, so a
-    subclass repeating the annotation is the likelier spelling, and an earlier
+    not hypothetical: the removed flow base class annotated both fields, so a
+    subclass repeating the annotation was the likelier spelling, and an earlier
     draft of this census saw only the bare form.
 
     An unreadable value (``const.ARCHIVE_KEY``, an f-string, a call) is recorded
@@ -1052,7 +1050,7 @@ _SPELLINGS: tuple[tuple[str, str, set[tuple[str, str]]], ...] = (
     (
         "a subclass inheriting one half is silent: the ninth blind construction, "
         "pinned here so the gap is documented rather than believed closed",
-        "class Archive(TrackerSubentryFlowHandler):\n    _group_key = A\n",
+        "class Archive(SomeSubentryFlow):\n    _group_key = A\n",
         set(),
     ),
     (

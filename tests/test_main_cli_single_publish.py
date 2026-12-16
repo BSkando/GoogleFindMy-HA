@@ -458,7 +458,7 @@ async def test_a_registration_that_never_finishes_still_saves_the_keys(
     assert json.loads(path.read_text(encoding="utf-8"))["shared_key"] == "aa" * 32
     out = capsys.readouterr().out
     assert (
-        "The push registration did not finish within 0 s; saving the keys now." in out
+        "The push registration did not finish within 0 s; saving the keys now, " in out
     )
 
 

@@ -72,7 +72,10 @@ def main(*, chrome_path: str | None = None, chrome_version: int | None = None) -
     try:
         from selenium.webdriver.support.ui import WebDriverWait
 
-        from custom_components.googlefindmy.chrome_driver import create_driver
+        from custom_components.googlefindmy.chrome_driver import (
+            PAGE_LOAD_WAIT_S,
+            create_driver,
+        )
     except ImportError as err:
         from custom_components.googlefindmy.browser_deps import (  # noqa: PLC0415
             MISSING_BROWSER_PACKAGES_HINT,
@@ -107,7 +110,7 @@ def main(*, chrome_path: str | None = None, chrome_version: int | None = None) -
         print(
             "Waiting for authentication... Please complete the login process in the browser."
         )
-        WebDriverWait(driver, 300).until(
+        WebDriverWait(driver, 300 + PAGE_LOAD_WAIT_S).until(
             lambda browser: browser.get_cookie(COOKIE_NAME) is not None
         )
 

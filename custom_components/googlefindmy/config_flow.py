@@ -142,6 +142,7 @@ from .const import (
     DEFAULT_SHOW_LOCATION_AGE,
     DEFAULT_SPEED_GATE_ENABLED,
     DEFAULT_STALE_THRESHOLD,
+    DEFAULT_ZONE_SNAP_ENABLED,
     # Core domain & credential keys
     DOMAIN,
     LITERAL_CORE_KEY_OWNER,
@@ -165,13 +166,13 @@ from .const import (
     OPT_SHOW_LOCATION_AGE,
     OPT_SPEED_GATE_ENABLED,
     OPT_STALE_THRESHOLD,
+    OPT_ZONE_SNAP_ENABLED,
     OPTION_KEYS,
     OPTIONAL_CREDENTIAL_KEYS,
     SECRETS_EXTRA_WATCH_PATHS,
     SERVICE_FEATURE_PLATFORMS,
     SERVICE_SUBENTRY_KEY,
     SERVICE_SUBENTRY_TRANSLATION_KEY,
-    SUBENTRY_TYPE_HUB,
     SUBENTRY_TYPE_SERVICE,
     SUBENTRY_TYPE_TRACKER,
     TRACKER_FEATURE_PLATFORMS,
@@ -1367,8 +1368,6 @@ class _ConfigFlowMixin:
         reload_on_update: bool = True,
     ) -> None: ...
 
-    def _set_confirm_only(self) -> None: ...
-
     def add_suggested_values_to_schema(
         self, schema: vol.Schema, suggested_values: Mapping[str, Any]
     ) -> vol.Schema:
@@ -1377,15 +1376,6 @@ class _ConfigFlowMixin:
     def _get_entry_cache(self, entry: ConfigEntry) -> Any | None: ...
 
     async def _async_clear_cached_aas_token(self, entry: ConfigEntry) -> None: ...
-
-
-class _ConfigSubentryFlowMixin:
-    config_entry: ConfigEntry
-    subentry: ConfigSubentry | None
-
-    def async_create_entry(self, *, title: str, data: dict[str, Any]) -> FlowResult: ...
-
-    def async_update_and_abort(self, *args: Any, **kwargs: Any) -> FlowResult: ...
 
 
 class _OptionsFlowMixin:
@@ -1485,9 +1475,8 @@ class _SubentryOption:
 
 
 # Feature groups that never hold device assignments. The invariant is older
-# than this checkpoint: ``ServiceSubentryFlowHandler._visible_device_ids`` and
-# ``HubSubentryFlowHandler._visible_device_ids`` both return ``()`` unconditionally,
-# ``_async_sync_feature_subentries`` builds its ``service_payload`` without the
+# than this checkpoint: ``_async_sync_feature_subentries`` builds its
+# ``service_payload`` without the
 # key while ``tracker_payload`` keeps the stored ids, and
 # ``tests/test_config_flow_subentry_sync.py`` asserts that absence. On the
 # reading side ``coordinator/subentry.py::_refresh_subentry_index`` forces
@@ -1604,8 +1593,9 @@ def _canonical_core_key_of(subentry: Any) -> str | None:
     This is the writing side of the fold the reading side already performs:
     ``coordinator/subentry.py`` indexes every type in
     ``NON_DEVICE_SUBENTRY_TYPES`` under ``SERVICE_SUBENTRY_KEY`` whatever the
-    subentry stores, and ``HubSubentryFlowHandler._group_key`` is that same key,
-    so a ``hub`` *is* the service group under a second entry point.
+    subentry stores, and releases up to ``1.7.0-3.146`` let users add a hub
+    group stored under that same key, so a ``hub`` *is* the service group
+    under a second entry point.
 
     The two directions are **not** symmetric, and reading them as if they were
     is the mistake this docstring exists to prevent. A non-device type folds
@@ -1643,22 +1633,12 @@ def _canonical_core_key_of(subentry: Any) -> str | None:
 def _may_answer_for(candidate: Any, key: str) -> bool:
     """Return whether ``candidate`` may be resolved as the ``key`` group.
 
-    Module level rather than nested, because both *live* resolvers in this file
-    need the identical judgement and a second spelling of ``canonical is None
+    Module level rather than nested: a second spelling of ``canonical is None
     or canonical == key`` is precisely the drift ``_canonical_core_key_of`` was
-    extracted to prevent. It lived inside ``_async_sync_feature_subentries``
-    while that held the only two call sites;
-    ``_BaseSubentryFlow._resolve_existing`` is the third, and it closes over
-    nothing, so lifting it changes no behaviour at the original call sites.
-
-    "Live" is meant literally and is not a hedge: a third key-only lookup of
-    the same shape exists at ``ConfigFlow._lookup_subentry`` -- on the outer
-    flow, not on ``_BaseSubentryFlow``, which only begins below it -- and it
-    has **no caller anywhere in the tree**, so it is dead rather than exempt.
-    Guarding it would add a line no test executes; removing it is a production
-    change and belongs to its own step, tracked as ``U-29`` in
-    ``PLAN_GFMY_SUBENTRY_FLOW_CREATE_PATH`` and carried in the remainder
-    register of ``agents/config_flow/AGENTS.md``.
+    extracted to prevent. Its callers are the two call sites inside
+    ``_async_sync_feature_subentries``; the resolver of the removed subentry
+    flow handlers was a third. It closes over nothing, so its placement
+    changes no behaviour.
 
     The permissive default is deliberate and is the reason this reads as *may*
     rather than *is*: ``_canonical_core_key_of`` returns ``None`` wherever the
@@ -4326,7 +4306,7 @@ class ConfigFlow(
             # the declared minimum by years. Line 85 binds the *package
             # attribute* (`from homeassistant import config_entries`), and in an
             # ordinary test run that attribute is the installed module, because
-            # `pytest_homeassistant_custom_component` imports it before
+            # the Home Assistant pytest plugin imports it before
             # `tests/conftest.py` swaps the `sys.modules` entry for its stub and
             # the attribute survives the swap. There the constant is present and
             # the default never fires. It fires where that attribute is absent
@@ -4768,18 +4748,13 @@ class ConfigFlow(
     def _clear_discovery_confirmation_state(self) -> None:
         """Reset cached discovery confirmation state.
 
-        The base `ConfigFlow` helper `_set_confirm_only()` toggles the
-        `context["confirm_only"]` flag so the UI renders a confirmation form.
-        This reset helper must clear the same flag whenever we dismiss the
-        prompt to keep the state machine in sync with subsequent submissions.
+        Called whenever the prompt is dismissed or superseded, so a later
+        submission never answers a card the user no longer sees.
         """
 
         self._pending_discovery_payload = None
         self._pending_discovery_auth = None
         self._pending_discovery_entry_exists = False
-        context = getattr(self, "context", None)
-        if isinstance(context, dict):
-            context.pop("confirm_only", None)
 
     @staticmethod
     @_typed_callback
@@ -4799,10 +4774,8 @@ class ConfigFlow(
         programmatically by the integration coordinator, NOT manually by users.
         Returning an empty dict prevents Home Assistant from displaying
         "Add subentry" buttons (+ Add hub feature group, + Add service feature
-        group) in the config entry UI.
-
-        The async_step_hub entry point (for "Hub hinzufügen" / "Add Hub")
-        instantiates handlers directly without relying on this mapping.
+        group) in the config entry UI. The integration registers no subentry
+        flows at all.
         """
         return {}
 
@@ -5095,8 +5068,7 @@ class ConfigFlow(
 
         # A fresh payload supersedes a confirmation that is still pending: the
         # user has not answered the old card, and the new payload is the more
-        # recent truth. Clearing here also drops ``confirm_only`` from the
-        # context, which _set_confirm_only re-arms below for the new card.
+        # recent truth.
         self._clear_discovery_confirmation_state()
 
         try:
@@ -5182,7 +5154,6 @@ class ConfigFlow(
         self._pending_discovery_auth = dict(auth_data)
         self._pending_discovery_entry_exists = updates is not None
         self._discovery_card_not_before = not_before
-        self._set_confirm_only()
         return self.async_show_form(
             step_id="discovery_confirm",
             description_placeholders=placeholders,
@@ -5901,57 +5872,6 @@ class ConfigFlow(
         """Provide legacy discovery-update entry point used by the helper."""
 
         return await self.async_step_discovery_update_info(discovery_info)
-
-    async def async_step_hub(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Handle Add Hub flows by delegating to the standard user step."""
-
-        context_obj = getattr(self, "context", None)
-        entry_id: str | None = None
-        if isinstance(context_obj, Mapping):
-            raw_entry = context_obj.get("entry_id")
-            if isinstance(raw_entry, str) and raw_entry:
-                entry_id = raw_entry
-
-        hass_obj = getattr(self, "hass", None)
-        if hass_obj is None or not hasattr(hass_obj, "config_entries"):
-            _LOGGER.error(
-                "Add Hub flow invoked without Home Assistant context; aborting"
-            )
-            return self.async_abort(reason="unknown")
-        hass = cast(HomeAssistant, hass_obj)
-
-        config_entry_obj = getattr(self, "config_entry", None)
-        if (
-            config_entry_obj is None or not hasattr(config_entry_obj, "entry_id")
-        ) and entry_id:
-            config_entry_obj = hass.config_entries.async_get_entry(entry_id)
-
-        if config_entry_obj is None or not hasattr(config_entry_obj, "entry_id"):
-            _LOGGER.warning(
-                "Add Hub flow missing config entry context (entry_id=%s); aborting",
-                entry_id or "<unknown>",
-            )
-            return self.async_abort(reason="unknown")
-
-        config_entry = cast(ConfigEntry, config_entry_obj)
-
-        # Instantiate HubSubentryFlowHandler directly - we don't use
-        # async_get_supported_subentry_types here because that method
-        # intentionally returns {} to hide subentry UI buttons.
-        # The "Add Hub" flow is a special entry point that bypasses the
-        # normal HA subentry flow manager.
-        handler = HubSubentryFlowHandler(config_entry)
-        _LOGGER.info(
-            "Add Hub flow requested; provisioning hub subentry (entry_id=%s)",
-            config_entry.entry_id,
-        )
-        # Provide runtime context expected by ConfigSubentryFlow methods
-        setattr(handler, "hass", hass)
-        setattr(handler, "context", {"entry_id": config_entry.entry_id})
-        result = handler.async_step_user(user_input)
-        return await self._async_resolve_flow_result(result)
 
     # ------------------ Step: choose authentication path ------------------
     async def async_step_user(
@@ -7846,8 +7766,9 @@ class ConfigFlow(
             Both exits are ordered, and neither ordering is decoration. Two
             candidates can reach the *same* exit: two folded twins with no exact
             match, or a ``service``- and a ``hub``-typed subentry both storing
-            the service key, which is a shape the module itself produces because
-            ``HubSubentryFlowHandler._group_key`` is ``SERVICE_SUBENTRY_KEY``.
+            the service key, which is a shape older installations carry
+            because releases up to ``1.7.0-3.146`` let users add a hub group
+            stored under ``SERVICE_SUBENTRY_KEY``.
             Taking whichever came first let the iteration order of
             ``entry.subentries`` decide which one is written and which one the
             cleanup then treats as a leftover. Measured, that turned an
@@ -8253,10 +8174,10 @@ class ConfigFlow(
                 # slot -- which kept it out of this list by accident. The
                 # resolver may now leave one alone deliberately, so the axis has
                 # to be stated here too, and stated as *ownership* rather than
-                # as "the type names a different key": a ``hub`` writes
-                # ``SERVICE_SUBENTRY_KEY`` by design
-                # (``HubSubentryFlowHandler._group_key``), so beside a real
-                # service subentry it is not mis-keyed at all, yet the
+                # as "the type names a different key": a ``hub`` stores
+                # ``SERVICE_SUBENTRY_KEY`` by design (releases up to
+                # ``1.7.0-3.146`` let users add one under that key), so beside a
+                # real service subentry it is not mis-keyed at all, yet the
                 # literal-owner rank makes it the deterministic loser.
                 #
                 # ``.get`` cannot miss today: ``allowed_keys`` above is exactly
@@ -8406,338 +8327,6 @@ class ConfigFlow(
             )
         if inspect.isawaitable(result):
             await result
-
-    def _lookup_subentry(
-        self, entry: ConfigEntry, group_key: str
-    ) -> ConfigSubentry | None:
-        """Return the first subentry matching the requested group key."""
-
-        for candidate in entry.subentries.values():
-            if candidate.data.get("group_key") == group_key:
-                return candidate
-        return None
-
-
-# ---------------------------
-# Subentry Flow Handlers
-# ---------------------------
-
-
-class _BaseSubentryFlow(ConfigSubentryFlow, _ConfigSubentryFlowMixin):  # type: ignore[misc]
-    """Shared helpers for Google Find My config subentry flows."""
-
-    _group_key: str
-    _subentry_type: str
-    _features: tuple[str, ...]
-    _config_entry_cache: ConfigEntry | None
-
-    def __init__(
-        self,
-        config_entry: ConfigEntry | None = None,
-        subentry: ConfigSubentry | None = None,
-    ) -> None:
-        """Initialize the subentry flow handler.
-
-        Home Assistant 2026.x may instantiate handlers without passing config_entry
-        in the constructor. The flow manager sets up context (including access to
-        the parent config entry via _get_entry()) after instantiation.
-
-        We support both patterns:
-        1. Direct instantiation with config_entry (legacy/manual usage)
-        2. HA flow manager instantiation (config_entry accessed via _get_entry())
-        """
-        super_init = cast(Callable[..., None], super().__init__)
-        self._config_entry_cache = None
-
-        if config_entry is not None and subentry is not None:
-            try:
-                super_init(config_entry, subentry)
-            except TypeError:
-                try:
-                    super_init(config_entry)
-                except TypeError:  # pragma: no cover - legacy stub compatibility
-                    try:
-                        super_init()
-                    except TypeError:
-                        pass
-                setattr(self, "subentry", subentry)
-        elif config_entry is not None:
-            try:
-                super_init(config_entry)
-            except TypeError:  # pragma: no cover - legacy stub compatibility
-                try:
-                    super_init()
-                except TypeError:
-                    pass
-        else:
-            try:
-                super_init()
-            except TypeError:
-                pass
-
-        if subentry is not None and not hasattr(self, "subentry"):
-            setattr(self, "subentry", subentry)
-
-        # Cache config_entry if provided directly; lazy resolution via
-        # the config_entry property handles HA flow manager instantiation
-        if config_entry is not None:
-            self._config_entry_cache = config_entry
-
-    @property
-    def config_entry(self) -> ConfigEntry:
-        """Return the parent config entry, resolving lazily if needed.
-
-        Home Assistant 2026.x provides _get_entry() on ConfigSubentryFlow to
-        access the parent config entry. We try multiple resolution strategies
-        for compatibility across HA versions.
-        """
-        # Check cached value first
-        if self._config_entry_cache is not None:
-            return self._config_entry_cache
-
-        # Try the instance attribute (may be set by HA or super().__init__)
-        cached = getattr(self, "_config_entry", None)
-        if cached is not None:
-            self._config_entry_cache = cached
-            return cached
-
-        # Try HA 2026.x _get_entry() method
-        get_entry_method = getattr(self, "_get_entry", None)
-        if callable(get_entry_method):
-            try:
-                entry = get_entry_method()
-                if entry is not None:
-                    self._config_entry_cache = entry
-                    return entry
-            except Exception:  # noqa: BLE001 - defensive, HA internals may vary
-                pass
-
-        raise RuntimeError(
-            f"{type(self).__name__} cannot resolve config_entry; "
-            "ensure the handler is instantiated via Home Assistant's flow manager "
-            "or provide config_entry in the constructor"
-        )
-
-    @config_entry.setter
-    def config_entry(self, value: ConfigEntry) -> None:
-        """Set the parent config entry."""
-        self._config_entry_cache = value
-        # Also set on instance for compatibility
-        object.__setattr__(self, "_config_entry", value)
-
-    @property
-    def _entry_id(self) -> str:
-        return getattr(self.config_entry, "entry_id", "")
-
-    def _resolve_existing(self) -> ConfigSubentry | None:
-        """Return the subentry this handler owns, type axis included.
-
-        The scan asks ``_may_answer_for`` in addition to the stored key, for the
-        same reason ``_async_sync_feature_subentries._resolve_existing`` does:
-        the stored ``group_key`` alone hands a group to a twin whose *type*
-        names a different core key. Measured against the real handlers rather
-        than argued: a ``tracker``-typed subentry storing the service key was
-        resolved by ``HubSubentryFlowHandler`` and then overwritten through
-        ``async_step_user`` with the id-less service payload, the service title
-        and ``unique_id = f"{entry_id}-service"``, dropping the device
-        assignment it held; the mirror direction handed a ``hub``-typed twin
-        storing ``core_tracking`` to ``TrackerSubentryFlowHandler``.
-
-        What the axis deliberately does **not** touch is the branch above it. A
-        ``subentry`` handed over by Home Assistant's flow manager identifies the
-        subentry the user opened, so filtering it would make a mis-typed
-        subentry unreconfigurable. That hand-over is unreachable today rather
-        than merely rare, and the measurement says why: this integration's
-        ``async_get_supported_subentry_types`` returns ``{}`` unconditionally,
-        so core never registers these handlers with its subentry flow manager,
-        and the one production entry point that builds one (``async_step_hub``)
-        passes no ``subentry``. The branch is left open on purpose, so the
-        asymmetry is already right the day core does hand one over.
-
-        Two steps call this, and a refusal ends differently in each. In
-        ``async_step_reconfigure`` a ``None`` is an abort with
-        ``invalid_subentry`` and nothing is written. Only in
-        ``async_step_user`` does the rejection of the sole key-matching
-        candidate turn the update into a create. That create does not reach
-        ``async_add_subentry`` at all: ``ConfigSubentryFlow.async_create_entry``
-        raises ``ValueError("Source is None, expected user")`` first, because
-        ``async_step_hub`` sets a context without ``source``. Measured against
-        the real core, and **pre-existing**: the same call raises on a config
-        entry that holds no subentry whatsoever, so the axis widened the set of
-        inputs that reach the branch, it did not create the dead end. Both the
-        collision the ``unique_id`` would cause behind it and the raise in front
-        of it are tracked as ``U-27`` and ``U-28`` in
-        ``PLAN_GFMY_SUBENTRY_FLOW_CREATE_PATH`` rather than repaired here, and
-        are carried in the remainder register of
-        ``agents/config_flow/AGENTS.md`` with the order between them: U-28
-        first, because U-27 is unreachable while the raise stands.
-        """
-
-        candidate = getattr(self, "subentry", None)
-        if isinstance(candidate, ConfigSubentry):
-            return candidate
-        for subentry in getattr(self.config_entry, "subentries", {}).values():
-            if subentry.data.get("group_key") != self._group_key:
-                continue
-            if not _may_answer_for(subentry, self._group_key):
-                continue
-            return subentry
-        return None
-
-    def _current_options_payload(self) -> dict[str, Any]:
-        payload = dict(getattr(self.config_entry, "options", {}))
-        for key in (
-            OPT_MAP_VIEW_TOKEN_EXPIRATION,
-            OPT_MAP_VIEW_ENABLED,
-            OPT_GOOGLE_HOME_FILTER_ENABLED,
-            OPT_ENABLE_STATS_ENTITIES,
-            OPT_CONTRIBUTOR_MODE,
-        ):
-            if key is not None and key not in payload and key in self.config_entry.data:
-                payload[key] = self.config_entry.data[key]
-        return payload
-
-    def _defaults_for_entry(self) -> dict[str, Any]:
-        defaults = dict(DEFAULT_OPTIONS)
-        for key in (
-            OPT_MAP_VIEW_TOKEN_EXPIRATION,
-            OPT_MAP_VIEW_ENABLED,
-            OPT_GOOGLE_HOME_FILTER_ENABLED,
-            OPT_ENABLE_STATS_ENTITIES,
-            OPT_CONTRIBUTOR_MODE,
-        ):
-            if key is not None and key in self.config_entry.data:
-                defaults[key] = self.config_entry.data[key]
-        return defaults
-
-    def _entry_title(self) -> str:
-        return getattr(self.config_entry, "title", None) or "Google Find My Device"
-
-    def _visible_device_ids(self) -> tuple[str, ...]:
-        subentry = self._resolve_existing()
-        if subentry is None:
-            return ()
-        raw_visible = getattr(subentry, "data", {}).get("visible_device_ids")
-        if isinstance(raw_visible, (list, tuple, set)):
-            return tuple(_normalize_visible_ids(raw_visible))
-        return ()
-
-    def _build_payload(self) -> tuple[dict[str, Any], str, str]:
-        options_payload = self._current_options_payload()
-        defaults = self._defaults_for_entry()
-        has_filter, feature_flags = _derive_feature_settings(
-            options_payload=options_payload,
-            defaults=defaults,
-        )
-        title = self._entry_title()
-        visible_ids = self._visible_device_ids()
-        payload = _build_subentry_payload(
-            group_key=self._group_key,
-            features=self._features,
-            entry_title=title,
-            has_google_home_filter=has_filter,
-            feature_flags=feature_flags,
-            visible_device_ids=visible_ids,
-        )
-        unique_id = f"{self._entry_id}-{self._group_key}"
-        return payload, title, unique_id
-
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Provision or update the logical subentry without duplicating entries."""
-
-        payload, title, unique_id = self._build_payload()
-
-        existing = self._resolve_existing()
-        if existing is not None:
-            update_callable = self.async_update_and_abort
-            update_kwargs = {
-                "data": payload,
-                "title": title,
-                "unique_id": unique_id,
-            }
-            update_signature = inspect.signature(update_callable).parameters
-            if "entry" in update_signature and "subentry" in update_signature:
-                return update_callable(self.config_entry, existing, **update_kwargs)
-            return update_callable(**update_kwargs)
-
-        create_callable = self.async_create_entry
-        create_kwargs: dict[str, Any] = {
-            "title": title,
-            "data": payload,
-        }
-        create_signature = inspect.signature(create_callable).parameters
-        if "unique_id" in create_signature:
-            create_kwargs["unique_id"] = unique_id
-        if "subentry_type" in create_signature:
-            create_kwargs["subentry_type"] = self._subentry_type
-
-        return create_callable(**create_kwargs)
-
-    async def async_step_reconfigure(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        payload, title, unique_id = self._build_payload()
-        update_callable = self.async_update_and_abort
-        update_kwargs = {
-            "data": payload,
-            "title": title,
-            "unique_id": unique_id,
-        }
-        update_signature = inspect.signature(update_callable).parameters
-        if "entry" in update_signature and "subentry" in update_signature:
-            subentry = self._resolve_existing()
-            if subentry is None:
-                return self.async_abort(reason="invalid_subentry")
-            return update_callable(self.config_entry, subentry, **update_kwargs)
-        return update_callable(**update_kwargs)
-
-
-class HubSubentryFlowHandler(_BaseSubentryFlow):
-    """Config subentry flow handler invoked from the Add Hub entry point."""
-
-    _group_key = SERVICE_SUBENTRY_KEY
-    _subentry_type = SUBENTRY_TYPE_HUB
-    _features = _SERVICE_FEATURE_PLATFORMS
-
-    def _visible_device_ids(self) -> tuple[str, ...]:
-        return ()
-
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Provision or update the hub feature group when requested by the UI."""
-
-        _LOGGER.info(
-            "Hub subentry flow requested; provisioning service feature group (entry_id=%s)",
-            self._entry_id or "<unknown>",
-        )
-        result = super().async_step_user(user_input)
-        resolved = await _resolve_flow_result(result)
-        return cast(FlowResult, resolved)
-
-
-class ServiceSubentryFlowHandler(_BaseSubentryFlow):
-    """Config subentry flow for the hub/service feature group."""
-
-    _group_key = SERVICE_SUBENTRY_KEY
-    _subentry_type = SUBENTRY_TYPE_SERVICE
-    _features = _SERVICE_FEATURE_PLATFORMS
-
-    def _visible_device_ids(self) -> tuple[str, ...]:
-        return ()
-
-
-class TrackerSubentryFlowHandler(_BaseSubentryFlow):
-    """Config subentry flow for tracked device feature groups."""
-
-    _group_key = TRACKER_SUBENTRY_KEY
-    _subentry_type = SUBENTRY_TYPE_TRACKER
-    _features = _TRACKER_FEATURE_PLATFORMS
-
-    def _entry_title(self) -> str:
-        return "Google Find My devices"
 
 
 # ---------------------------
@@ -9133,11 +8722,10 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
         options = self._gather_subentry_options()
 
         # Authoritative checkpoint for the invariant described at
-        # ``_NON_DEVICE_SUBENTRY_KEYS``. Three production sites in this module
-        # already write it that way -- both ``_visible_device_ids`` overrides
-        # and the ``service_payload`` of ``_async_sync_feature_subentries`` --
-        # and ``tests/test_config_flow_subentry_sync.py`` pins their result, but
-        # none of them is a checkpoint. The guard sits here rather than in each
+        # ``_NON_DEVICE_SUBENTRY_KEYS``. The ``service_payload`` of
+        # ``_async_sync_feature_subentries`` already writes it that way and
+        # ``tests/test_config_flow_subentry_sync.py`` pins the result, but that
+        # writer is not a checkpoint. The guard sits here rather than in each
         # calling step because this is where every assignment in this module
         # passes, including any future caller.
         #
@@ -9669,6 +9257,9 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             OPT_OUTLIER_HOLD_ENABLED: _get(
                 OPT_OUTLIER_HOLD_ENABLED, DEFAULT_OUTLIER_HOLD_ENABLED
             ),
+            OPT_ZONE_SNAP_ENABLED: _get(
+                OPT_ZONE_SNAP_ENABLED, DEFAULT_ZONE_SNAP_ENABLED
+            ),
             # Advanced override (F3): additional secrets.json watch paths, one per
             # line. Empty by default; the zero-config container-data path is
             # watched automatically without this option. Rendered as a text block
@@ -9799,6 +9390,7 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
         _register(vol.Optional(OPT_ROUNDTRIP_CONFIRM), bool)
         _register(vol.Optional(OPT_ACCURACY_GATE_ENABLED), bool)
         _register(vol.Optional(OPT_OUTLIER_HOLD_ENABLED), bool)
+        _register(vol.Optional(OPT_ZONE_SNAP_ENABLED), bool)
         # Advanced override (F3): extra secrets.json watch paths (one per line).
         if selector is not None:
             _register(

@@ -8,10 +8,12 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from custom_components.googlefindmy.coordinator import GoogleFindMyCoordinator
+from custom_components.googlefindmy.coordinator import cache as cache_mod
 from custom_components.googlefindmy.coordinator.cache import (
     MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S,
 )
 from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.fusion_oracle import fuse, normalize_epoch
 
 if TYPE_CHECKING:
     from freezegun.api import FrozenDateTimeFactory
@@ -45,15 +47,29 @@ def _stat_recorder() -> tuple[dict[str, int], Callable[[str], None]]:
 def _weighted_coordinates(
     existing: dict[str, Any], incoming: dict[str, Any]
 ) -> tuple[float, float]:
-    """Return the weighted fusion result used by the coordinator."""
+    """Expected fused position from the independent oracle (aged overlap fusion).
 
-    w_old = 1 / (max(1.0, float(existing["accuracy"])) ** 2)
-    w_new = 1 / (max(1.0, float(incoming["accuracy"])) ** 2)
-    total = w_old + w_new
+    The gap comes from the two ``last_seen`` stamps, normalised to whole
+    seconds as the cache does; without a stamp on either side nothing ages.
+    ``v`` and ``D`` are read from the module at call time.
+    """
 
-    fused_lat = (existing["latitude"] * w_old + incoming["latitude"] * w_new) / total
-    fused_lon = (existing["longitude"] * w_old + incoming["longitude"] * w_new) / total
-    return fused_lat, fused_lon
+    old_seen, new_seen = existing.get("last_seen"), incoming.get("last_seen")
+    dt = (
+        float(normalize_epoch(new_seen) - normalize_epoch(old_seen))
+        if old_seen is not None and new_seen is not None
+        else 0.0
+    )
+    step = fuse(
+        (float(existing["latitude"]), float(existing["longitude"])),
+        float(existing["accuracy"]),
+        (float(incoming["latitude"]), float(incoming["longitude"])),
+        float(incoming["accuracy"]),
+        dt,
+        speed=cache_mod.FUSION_AGING_SPEED_MPS,
+        bound=cache_mod.FUSION_MAX_SHIFT_M,
+    )
+    return step.point
 
 
 def test_stale_timestamp_is_rejected_before_merge() -> None:
@@ -165,8 +181,8 @@ def test_accuracy_gain_is_significant_even_when_stationary() -> None:
     cached = coordinator._device_location_data["device-1"]
     fused_lat, fused_lon = _weighted_coordinates(existing, new_data)
 
-    assert cached["latitude"] == pytest.approx(fused_lat)
-    assert cached["longitude"] == pytest.approx(fused_lon)
+    assert cached["latitude"] == pytest.approx(fused_lat, abs=1e-9)
+    assert cached["longitude"] == pytest.approx(fused_lon, abs=1e-9)
     assert cached["accuracy"] == pytest.approx(100.0)
     assert cached["last_seen"] == pytest.approx(new_data["last_seen"])
     assert cached["status"] == "Fused (Weighted)"
@@ -208,8 +224,8 @@ def test_stationary_update_fuses_overlapping_coordinates() -> None:
     cached = coordinator._device_location_data["device-1"]
     fused_lat, fused_lon = _weighted_coordinates(existing, new_payload)
 
-    assert cached["latitude"] == pytest.approx(fused_lat)
-    assert cached["longitude"] == pytest.approx(fused_lon)
+    assert cached["latitude"] == pytest.approx(fused_lat, abs=1e-9)
+    assert cached["longitude"] == pytest.approx(fused_lon, abs=1e-9)
     assert cached["accuracy"] == pytest.approx(115.0)
     assert cached["last_seen"] == pytest.approx(new_payload["last_seen"])
     assert cached["status"] == "Fused (Weighted)"
@@ -253,8 +269,8 @@ def test_stationary_metadata_change_fuses_coordinates() -> None:
     cached = coordinator._device_location_data["device-1"]
     fused_lat, fused_lon = _weighted_coordinates(existing, new_payload)
 
-    assert cached["latitude"] == pytest.approx(fused_lat)
-    assert cached["longitude"] == pytest.approx(fused_lon)
+    assert cached["latitude"] == pytest.approx(fused_lat, abs=1e-9)
+    assert cached["longitude"] == pytest.approx(fused_lon, abs=1e-9)
     assert cached["accuracy"] == pytest.approx(115.0)
     assert cached["last_seen"] == pytest.approx(new_payload["last_seen"])
     assert cached["battery_level"] == pytest.approx(new_payload["battery_level"])
@@ -457,7 +473,9 @@ def test_same_report_three_times_is_fused_once() -> None:
     coordinator.update_device_cache("device-1", _report())
 
     assert _position(coordinator) == after_first
-    assert after_first[0] == pytest.approx(40.71295, abs=1e-9)
+    assert after_first[0] == pytest.approx(
+        _weighted_coordinates(_PRIOR_FIX, _report())[0], abs=1e-9
+    )
     assert counts.get("fused_updates") == 1
 
 
@@ -537,7 +555,12 @@ def test_repeated_report_without_last_seen_is_fused_once() -> None:
     coordinator.update_device_cache("device-1", dict(report))
     coordinator.update_device_cache("device-1", dict(report))
 
-    assert after_first[0] == pytest.approx(40.71295, abs=1e-9)
+    assert after_first[0] == pytest.approx(
+        _weighted_coordinates(
+            {"latitude": 40.7128, "longitude": -74.006, "accuracy": 50.0}, report
+        )[0],
+        abs=1e-9,
+    )
     assert _position(coordinator) == after_first
     assert counts.get("fused_updates") == 1
 
@@ -645,4 +668,7 @@ def test_report_dropped_as_future_is_fused_once_it_is_due(
     cached = coordinator._device_location_data["device-1"]
     assert cached["status"] == "Fused (Weighted)"
     assert cached["last_seen"] == int(early["last_seen"])
-    assert _position(coordinator)[0] == pytest.approx(40.71295, abs=1e-9)
+    assert _position(coordinator)[0] == pytest.approx(
+        _weighted_coordinates(_PRIOR_FIX | {"last_seen": now - 600.0}, early)[0],
+        abs=1e-9,
+    )

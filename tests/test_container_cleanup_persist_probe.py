@@ -41,17 +41,18 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.helpers import ha_plugin
+
 if (
-    importlib.util.find_spec("pytest_homeassistant_custom_component") is None
+    importlib.util.find_spec(ha_plugin.PLUGIN) is None
 ):  # pragma: no cover - optional dependency
     pytest.skip(
-        "pytest-homeassistant-custom-component is required for the durability "
+        "a Home Assistant pytest plugin is required for the durability "
         "probe contract tests",
         allow_module_level=True,
     )
 
-pytest_plugins = ("pytest_homeassistant_custom_component",)
-from pytest_homeassistant_custom_component.common import (  # noqa: E402
+from tests.helpers.ha_plugin import (  # noqa: E402
     MockConfigEntry,
     flush_store,
 )

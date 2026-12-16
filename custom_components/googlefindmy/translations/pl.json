@@ -2,6 +2,84 @@
   "device": {
     "google_find_hub_service": {
       "name": "Usługa huba Google Find"
+    },
+    "fmdn_device_beacon": {
+      "name": "Lokalizator"
+    },
+    "fmdn_device_headphones": {
+      "name": "Słuchawki"
+    },
+    "fmdn_device_keys": {
+      "name": "Klucze"
+    },
+    "fmdn_device_watch": {
+      "name": "Zegarek"
+    },
+    "fmdn_device_wallet": {
+      "name": "Portfel"
+    },
+    "fmdn_device_bag": {
+      "name": "Torba"
+    },
+    "fmdn_device_laptop": {
+      "name": "Laptop"
+    },
+    "fmdn_device_car": {
+      "name": "Samochód"
+    },
+    "fmdn_device_remote_control": {
+      "name": "Pilot"
+    },
+    "fmdn_device_badge": {
+      "name": "Identyfikator"
+    },
+    "fmdn_device_bike": {
+      "name": "Rower"
+    },
+    "fmdn_device_camera": {
+      "name": "Aparat"
+    },
+    "fmdn_device_cat": {
+      "name": "Kot"
+    },
+    "fmdn_device_charger": {
+      "name": "Ładowarka"
+    },
+    "fmdn_device_clothing": {
+      "name": "Odzież"
+    },
+    "fmdn_device_dog": {
+      "name": "Pies"
+    },
+    "fmdn_device_notebook": {
+      "name": "Notatnik"
+    },
+    "fmdn_device_passport": {
+      "name": "Paszport"
+    },
+    "fmdn_device_phone": {
+      "name": "Telefon"
+    },
+    "fmdn_device_speaker": {
+      "name": "Głośnik"
+    },
+    "fmdn_device_tablet": {
+      "name": "Tablet"
+    },
+    "fmdn_device_toy": {
+      "name": "Zabawka"
+    },
+    "fmdn_device_umbrella": {
+      "name": "Parasol"
+    },
+    "fmdn_device_stylus": {
+      "name": "Rysik"
+    },
+    "fmdn_device_earbuds": {
+      "name": "Słuchawki douszne"
+    },
+    "fmdn_device_generic": {
+      "name": "Urządzenie Find Hub"
     }
   },
   "config": {
@@ -125,61 +203,25 @@
   },
   "config_subentries": {
     "hub": {
-      "title": "Google Find My Device Hub",
       "entry_type": "Grupa funkcji huba",
       "initiate_flow": {
         "user": "Dodaj grupę funkcji huba"
       },
-      "step": {
-        "user": {
-          "title": "Dodaj grupę funkcji huba",
-          "description": "Utwórz lub zaktualizuj grupę funkcji huba, aby Home Assistant mógł udostępnić wspólne usługi tej integracji."
-        },
-        "reconfigure": {
-          "title": "Zaktualizuj grupę funkcji huba",
-          "description": "Odśwież grupę funkcji huba, aby najnowsze funkcje były dostępne."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     },
     "service": {
-      "title": "Usługa Google Find Hub",
       "entry_type": "Grupa funkcji usługi",
       "initiate_flow": {
         "user": "Dodaj grupę funkcji usługi"
       },
-      "step": {
-        "user": {
-          "title": "Dodaj grupę funkcji usługi",
-          "description": "Skonfiguruj grupę funkcji usługi, aby Home Assistant mógł udostępniać diagnostykę i usługi pomocnicze dla tego konta."
-        },
-        "reconfigure": {
-          "title": "Zaktualizuj grupę funkcji usługi",
-          "description": "Odśwież grupę funkcji usługi, aby zsynchronizować diagnostykę i usługi pomocnicze z najnowszą konfiguracją."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     },
-    "core_tracking": {
-      "title": "Urządzenia Google Find My",
+    "tracker": {
       "entry_type": "Grupa funkcji urządzeń",
       "initiate_flow": {
         "user": "Dodaj grupę funkcji urządzeń"
       },
-      "step": {
-        "user": {
-          "title": "Dodaj grupę funkcji urządzeń",
-          "description": "Utwórz grupę funkcji urządzeń, aby zarządzać wykrytymi dla tego konta lokalizatorami Google Find My."
-        },
-        "reconfigure": {
-          "title": "Zaktualizuj grupę funkcji urządzeń",
-          "description": "Zaktualizuj grupę funkcji urządzeń, aby odnowić widoczność i metadane lokalizatorów."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     }
   },
   "options": {
@@ -285,6 +327,7 @@
           "roundtrip_confirm_enabled": "Odzyskuj prawidłowe podróże powrotne",
           "accuracy_gate_enabled": "Odrzucaj niedokładną lokalizację, która wyparłaby lepszą",
           "outlier_hold_enabled": "Wstrzymuj pojedynczy niedokładny raport, który wyprowadziłby poza strefę",
+          "zone_snap_enabled": "Utrzymuj pokazywaną pozycję w strefie, w której znajduje się lokalizator",
           "google_home_filter_enabled": "Filtruj urządzenia Google Home",
           "google_home_filter_keywords": "Słowa kluczowe filtra (oddzielone przecinkami)",
           "enable_stats_entities": "Twórz encje statystyczne",
@@ -301,6 +344,7 @@
           "roundtrip_confirm_enabled": "Gdy jest włączone (domyślnie), zgłoszenie społecznościowe, które filtr prędkości odrzuciłby jako teleportację, jest mimo to akceptowane, jeśli w ciągu około 15 minut wraca w pobliże pozycji sprzed wcześniej zaakceptowanego długiego skoku. Odzyskuje to prawidłową podróż powrotną, zamiast pozostawiać lokalizator uwięziony w odległej pozycji. Działa tylko tam, gdzie filtr prędkości i tak by odrzucił. Wyłącz, jeśli widzisz, że lokalizator przeskakuje między dwoma miejscami.",
           "accuracy_gate_enabled": "Gdy opcja jest włączona (domyślnie), przychodząca lokalizacja jest odrzucana, jeśli leży wyraźnie poza okręgiem niepewności pozycji w pamięci podręcznej, jest co najmniej czterokrotnie mniej dokładna niż ona, ma dokładność gorszą niż 200 m, a ta zapisana pozycja jest jednocześnie wiarygodna i wciąż świeża. Nic nie jest odrzucane bez lepszej alternatywy: niedokładna lokalizacja jest zawsze przyjmowana przy zimnym starcie oraz wtedy, gdy zapisana pozycja jest niewiarygodna lub przestarzała. Dzięki temu szeroki raport z sieci nie przesuwa lokalizatora i nie powoduje, że Home Assistant błędnie zgłasza go jako w domu, ponieważ traktuje promień dokładności jako tolerancję strefy. Wyłącz tę opcję tylko wtedy, gdy podejrzewasz, że to ona powoduje problem. Czujnik 'Odrzucona niedokładna lokalizacja' urządzenia pokazuje odrzuconą lokalizację, dopóki nie zostanie zaakceptowana równie nowa lub nowsza lokalizacja, odrzucona lokalizacja nie przekroczy progu nieaktualności albo integracja nie zostanie ponownie załadowana (jak przy ponownym uruchomieniu Home Assistant); przez resztę czasu czujnik pokazuje stan nieznany, co jest normalne.",
           "outlier_hold_enabled": "Gdy opcja jest włączona (domyślnie), pojedynczy raport z sieci jest wstrzymywany zamiast wyświetlany, jeśli jest mniej dokładny niż 75 m, co najmniej czterokrotnie mniej dokładny niż bieżąca pozycja, leży nie dalej niż dziesięciokrotność jego własnej niedokładności i wyprowadziłby lokalizator ze strefy, w której się znajduje. Decyduje następny raport: jeśli również leży poza tą strefą, jest wyświetlany, a wstrzymany raport jest odrzucany; jeśli wrócił do strefy, wstrzymany raport jest odrzucany. Jeśli w ciągu 30 minut nie nadejdzie żaden raport, wstrzymany raport jest wyświetlany, a czujnik 'Stan wstrzymania' urządzenia oznacza go jako niepotwierdzony do czasu następnego raportu. Raporty samego urządzenia nigdy nie są wstrzymywane, a opcja 'Odrzucaj niedokładną lokalizację, która wyparłaby lepszą' pozostaje bez zmian. Gdy zmienisz dowolne ustawienie, także wyłączając tę opcję, wstrzymany raport zostanie odrzucony.",
+          "zone_snap_enabled": "Gdy opcja jest włączona (domyślnie), pokazywana pozycja pozostaje w strefie, do której Home Assistant przypisuje lokalizator. Dotyczy to tylko sytuacji, gdy zmierzony punkt leży poza okręgiem tej strefy i w żadnej innej strefie (strefy pasywne się nie liczą), oraz tylko zmierzonych pozycji ze zmierzoną dokładnością, a nie dokładności szacowanych ani miejsc ustawionych przez ciebie. Punkt jest przesuwany najwyżej o swoją dokładność, do miejsca w strefie położonego najbliżej ostatnio pokazanego punktu. Stan i dokładność pozostają bez zmian, a pomiar jest nadal dostępny w atrybutach measured_latitude i measured_longitude. Gdy lokalizator opuści strefę, pokazywana jest zmierzona pozycja.",
           "delete_caches_on_remove": "Usuwa buforowane tokeny i metadane urządzeń podczas usuwania tego wpisu.",
           "map_view_token_expiration": "Po włączeniu tokeny widoku mapy wygasają po 1 tygodniu. Po wyłączeniu (domyślnie) nie wygasają.",
           "map_view_enabled": "Domyślnie włączone. Po wyłączeniu żądania widoku mapy są odrzucane jak przy nieprawidłowym tokenie, a linki urządzeń są usuwane. Nie unieważnia istniejących linków; jeśli link mógł wyciec, użyj 'Włącz wygasanie tokenu widoku mapy' (do dwóch tygodni, jeśli było już włączone).",
@@ -634,6 +678,12 @@
           "last_longitude": {
             "name": "Ostatnia znana długość geograficzna"
           },
+          "measured_latitude": {
+            "name": "Zmierzona szerokość geograficzna"
+          },
+          "measured_longitude": {
+            "name": "Zmierzona długość geograficzna"
+          },
           "plus_code": {
             "name": "Plus Code"
           }
@@ -692,6 +742,12 @@
           },
           "last_longitude": {
             "name": "Ostatnia znana długość geograficzna"
+          },
+          "measured_latitude": {
+            "name": "Zmierzona szerokość geograficzna"
+          },
+          "measured_longitude": {
+            "name": "Zmierzona długość geograficzna"
           },
           "plus_code": {
             "name": "Plus Code"

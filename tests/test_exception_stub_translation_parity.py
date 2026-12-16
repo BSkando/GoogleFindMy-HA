@@ -42,6 +42,8 @@ from homeassistant.exceptions import ConfigEntryNotReady as StubConfigEntryNotRe
 from homeassistant.exceptions import HomeAssistantError as StubHomeAssistantError
 from homeassistant.helpers.update_coordinator import UpdateFailed as StubUpdateFailed
 
+from tests.helpers import ha_plugin
+
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
@@ -58,9 +60,7 @@ TRANSLATION_ATTRIBUTES = (
 RETRY_AFTER_SINCE = "2026.1.3"  # absent on 2025.9.1
 CLASS_DEFAULTS_SINCE = "2026.9.3"  # absent on 2026.1.3
 
-_HAS_PLUGIN = (
-    importlib.util.find_spec("pytest_homeassistant_custom_component") is not None
-)
+_HAS_PLUGIN = importlib.util.find_spec(ha_plugin.PLUGIN) is not None
 
 
 def _core_classes() -> tuple[type[Any], type[Any], type[Any]]:
@@ -282,9 +282,7 @@ def test_config_entry_not_ready_falls_back_to_its_cause(
     assert str(stub) == str(core) == "cold start"
 
 
-@pytest.mark.skipif(
-    not _HAS_PLUGIN, reason="needs pytest-homeassistant-custom-component"
-)
+@pytest.mark.skipif(not _HAS_PLUGIN, reason="needs a Home Assistant pytest plugin")
 @pytest.mark.asyncio
 async def test_key_without_text_renders_the_key_without_cached_translations(
     hass: HomeAssistant,

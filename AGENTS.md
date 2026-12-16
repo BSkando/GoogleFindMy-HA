@@ -111,7 +111,7 @@
 > fragment; and Markdown is out of its scope, because this file itself quotes a German translation
 > guideline.
 
-> **Environment reset reminder:** After a container or virtualenv reset, rerun `make install-dev` (or `poetry install --with dev,test`)
+> **Environment reset reminder:** After a container or virtualenv reset, rerun `make install-dev` (or `poetry sync --with dev,test`)
 > so Home Assistant and the pytest plugin are reinstalled before invoking linting or pytest commands.
 
 ## Start here — platinum essentials (front page)
@@ -239,32 +239,43 @@ Always keep any `from __future__` imports immediately after the module docstring
   **Raising the floor: CI consequences.** The test suite runs against the
   declared minimum in exactly one place: the `declared floor` axis of the
   `test_legacy_python` job in `.github/workflows/ci.yml`, with its step `Verify
-  the pinned floor still matches hacs.json`. The `test` job installs only what
+  the pinned floor still matches hacs.json`. That job runs on pull requests
+  only; the push run on `main` skips it. The `test` job installs only what
   `poetry.lock` resolves. The `check-declared-minimum` job in
   `.github/workflows/ha-dependency-check.yml` and
   `tests/test_pip_audit_security.py` read the minimum, but neither runs the suite
   against it. Core `2026.8.0` requires Python `>=3.14.2`, so the raise makes the
   Python 3.13 job look obsolete. Deleting it removes the only run of the suite on
-  the minimum, and the only check that notices is the job count in
-  `test_every_job_requires_its_needs_explicitly`
-  (`tests/test_ci_approval_gate.py`), which does not know which job carried the
-  floor. Do not lower that count to make the deletion pass; move the axis
-  instead. When the minimum is raised to `2026.8.0`, do all of the following in
+  the minimum. `tests/test_ci_approval_gate.py` notices
+  (`test_floor_job_tests_only_the_declared_floor` and the job named in
+  `PULL_REQUEST_ONLY_JOBS`); do not relax those tests to make the deletion pass,
+  move the axis instead. When the minimum is raised to `2026.8.0`, do all of the following in
   the same PR:
 
   * Move the `declared floor` axis, with its label unchanged, into a lock-free
     Python 3.14 job. Carry over everything the axis depends on: its matrix key
-    `floor: true`, the `hacs.json` check, `Rewrite the stub constraints for this
-    axis` (with its export of `GFMY_STUB_PINS_REWRITTEN`, which the pin checks of
-    `tests/test_stub_constraints_contract.py` need), `Install dependencies
-    without the Poetry lock` and `Report and verify the resolved Home Assistant
-    and plugin versions`. The `hacs.json` check runs
+    `floor: true`, its pull-request-only condition (and the job id in
+    `FLOOR` and `PULL_REQUEST_ONLY_JOBS` of `tests/test_ci_approval_gate.py`),
+    the `hacs.json` check, `Write the constraints for this axis`, `Install
+    dependencies without the Poetry lock` and `Report and verify the resolved
+    Home Assistant and plugin versions`. The `hacs.json` check runs
     only under `if: matrix.floor`, so dropping the key together with the
     `pycares<5` cap would skip that check without failing. Pin
     `homeassistant==2026.8.0` and `pytest-homeassistant-custom-component==0.13.354`,
     the plugin release that requires exactly `2026.8.0`; releases `0.13.349` to
     `0.13.353` require the betas `2026.8.0b0` to `2026.8.0b5` instead. Confirm
-    both pins on PyPI before committing.
+    both pins on PyPI before committing. On Python 3.14.2 and later,
+    `custom_components/googlefindmy/requirements-dev.txt` selects
+    `pytest-homeassistant`, which exists from Core `2026.11.0` on and requires
+    exactly the release of its own version, so with a minimum below `2026.11.0`
+    the install cannot resolve. The job then installs from a copy of the file
+    under `$RUNNER_TEMP` whose `pytest-homeassistant` line names
+    `pytest-homeassistant-custom-component` instead (never both: importing
+    `tests/helpers/ha_plugin.py` fails with both installed). pip resolves the
+    copy's `-r requirements.txt` relative to the copy, so that line has to name
+    `$GITHUB_WORKSPACE/custom_components/googlefindmy/requirements.txt`. From a minimum of
+    `2026.11.0` on, pin `pytest-homeassistant==<minimum>` and drop the retired
+    plugin from the axis.
   * Raise `hacs.json`, `pyproject.toml`, the `homeassistant>=` line in
     `custom_components/googlefindmy/requirements-dev.txt`, the axis pin and the
     plugin pin together. The `hacs.json` check compares only `hacs.json` with the
@@ -280,24 +291,21 @@ Always keep any `from __future__` imports immediately after the module docstring
     That test audits every other `ha_package_constraints_*.txt` as an additional
     supported release, so remove the snapshots below the new minimum or keep
     them on purpose.
-  * Drop the `last 3.13 line` axis and the `pycares<5` cap in `Rewrite the stub
-    constraints for this axis`. Core `2026.8.0` requires `aiodns==4.0.4`, which
+  * Drop the `pycares<5` cap in `Write the constraints
+    for this axis`. Core `2026.8.0` requires `aiodns==4.0.4`, which
     requires `pycares>=5`, so the cap would make the floor axis unresolvable.
   * Keep the `CI Success` job in step with the job list: its `needs`, the result
     check in `Check all jobs passed` and the row in `Write CI summary`.
-    `test_ci_success_includes_the_gate` requires every job in `needs`, but no
-    test checks the per-job result checks, so a job without one can fail without
-    failing `CI Success`.
-  * Before deleting `custom_components/googlefindmy/constraints-test-stubs.txt`,
-    list its readers with `git grep -n constraints-test-stubs` and update or
-    remove each one.
+    `test_ci_success_includes_the_gate` requires every job in `needs`, and
+    `test_ci_success_check_accepts_exactly_the_contract` executes the check for
+    every job, both events and every result, so a job without a result check
+    fails that test.
   * Update every text that describes the Python 3.13 axes. Find them with
     `git grep -n -E 'test_legacy_python|3\.13'`, which also lists mentions of
     the language level that stay; among the axis texts are the CI paragraph in
-    `README.md`, the `Pinned stub constraints` bullet, the "Two separate axes"
+    `README.md`, the `One pin for the newest release` bullet, the "Two separate axes"
     note at the start of section 11, the `test_legacy_python` pin paragraph in
-    section 11.2, the header comment of `constraints-test-stubs.txt` and the
-    matrix comment of the `test` job. The language level (`py313` for ruff and
+    section 11.2 and the matrix comment of the `test` job. The language level (`py313` for ruff and
     mypy) is a separate decision, as that section 11 note states.
 
   **Before and after.**
@@ -407,7 +415,7 @@ Always keep any `from __future__` imports immediately after the module docstring
     `list(dev_reg.devices)` at a call site is wrong even though it silences the
     deprecation. The same static guard fails the build if a `devices` access
     reappears outside the translator.
-  * When `manifest.json` sets `"integration_type": "hub"`, expose an `async_step_hub` handler and register a `"hub"` mapping in `ConfigFlow.async_get_supported_subentry_types()` that points at the service/hub subentry flow handler. This keeps Home Assistant's "Add hub" button functional without custom UI patches.
+  * Do not register subentry flows: `ConfigFlow.async_get_supported_subentry_types()` returns `{}`, and the integration creates and updates its feature groups itself (`_async_sync_feature_subentries`). Home Assistant therefore shows no "Add" or "Reconfigure" buttons for them. Hub subentries stored by releases up to `1.7.0-3.146` stay readable and labeled.
   * Iterating `entry.subentries.items()` yields `(subentry_id, subentry)` tuples. Always select the child object's global `entry_id` when calling lifecycle helpers or emitting debug logs so identifiers stay aligned across unload fallbacks and cleanup paths.
     * Lifecycle helper checklist:
       - [`async_unload` parent workflow](docs/CONFIG_SUBENTRIES_HANDBOOK.md#f-parent-unload)
@@ -457,7 +465,7 @@ Use the following patterns whenever a module only exists as a `.pyi` stub or whe
 ### Quick-reference (per-task checklist)
 
 * Connectivity probe: follow the [connectivity probe](#connectivity-probe) before each implementation cycle.
-* Dependency bootstrap: run `make install-dev` (or `poetry install --with dev,test`) before linting or tests; it installs `homeassistant`, `pytest-homeassistant-custom-component` and the rest of the dev/test toolchain from `poetry.lock`.
+* Dependency bootstrap: run `make install-dev` (or `poetry sync --with dev,test`) before linting or tests; it installs `homeassistant`, `pytest-homeassistant` and the rest of the dev/test toolchain from `poetry.lock`.
 * Dependency primer (fresh environments): `make install-dev` already installs core extras such as `httpx[http2]`, `ecdsa`, and `selenium` (runtime dependencies in `pyproject.toml`); install them by hand only in pip-based setups so coverage and flow tests do not stall on missing HTTP/crypto/browser drivers.
 * Cache accelerators: preserve the download caches (for example, mount/retain `~/.cache/pypoetry` for Poetry and `.cache/pip` for pip) so repeated `make install-dev` and `pip install -r custom_components/googlefindmy/requirements-dev.txt` runs reuse the built wheels instead of redownloading them on every validation cycle.
 * Optional driver preload: `make install-dev` installs the runtime dependencies from `pyproject.toml` together with the `dev` and `test` groups, so optional clients (for example, `gpsoauth`) are ready for `pytest --cov -q` without extra commands.
@@ -465,11 +473,11 @@ Use the following patterns whenever a module only exists as a `.pyi` stub or whe
 * Registry helpers: when adjusting device/entity relink logic, reuse the shared helper contract documented near `_async_relink_entities_for_entry` instead of adding new lookup paths so registry fallbacks stay consistent.
 
 > **`make install-dev` refresh (fresh checkout quick how-to):**
-> 1. Run `make install-dev` once after cloning to install Home Assistant, `pytest-homeassistant-custom-component` and the dev/test toolchain into the Poetry environment.
+> 1. Run `make install-dev` once after cloning to install Home Assistant, `pytest-homeassistant` and the dev/test toolchain into the Poetry environment.
 > 2. If the command reports a missing `poetry`, install it first (`pip install poetry`, see the README) and rerun it.
 > 3. Reuse the same command whenever mypy/pytest import errors resurface after environment resets; Poetry skips packages that are already installed at the locked version.
 
-> **Quickstart:** Run `make install-dev` once per fresh environment to install `homeassistant` and `pytest-homeassistant-custom-component` before `pytest -q`, `mypy --strict`, or `ruff check`; the download/build step typically finishes in about five minutes, so plan lint/test runs with that buffer in mind.
+> **Quickstart:** Run `make install-dev` once per fresh environment to install `homeassistant` and `pytest-homeassistant` before `pytest -q`, `mypy --strict`, or `ruff check`; the download/build step typically finishes in about five minutes, so plan lint/test runs with that buffer in mind.
 
 ### Connectivity probe
 
@@ -482,15 +490,15 @@ Use the following patterns whenever a module only exists as a `.pyi` stub or whe
 
 * **Cache cleanup:** Run `make clean` to prune `__pycache__` directories and stale bytecode before rerunning tests.
 * **Connectivity probe:** Follow the [connectivity probe](#connectivity-probe) and capture the output before running tests.
-* **Test dependency install:** Use `make install-dev` to install `homeassistant`, `pytest-homeassistant-custom-component` and the remaining dev/test packages before `pytest -q`. Plan for several minutes of download time in the hosted environment because the Home Assistant wheels are large.
+* **Test dependency install:** Use `make install-dev` to install `homeassistant`, `pytest-homeassistant` and the remaining dev/test packages before `pytest -q`. Plan for several minutes of download time in the hosted environment because the Home Assistant wheels are large.
 * **Lint-in-test requirement:** Every testing cycle must include `python -m ruff check --fix .` so lint autofixes run alongside the rest of the suite.
-* **Pinned stub constraints:** `make install-dev` resolves Home Assistant and the pytest plugin from `poetry.lock`. `custom_components/googlefindmy/constraints-test-stubs.txt` only applies to pip-based installs: `custom_components/googlefindmy/requirements-dev.txt` includes it via `-c`, and the `test_legacy_python` job in `.github/workflows/ci.yml` rewrites its pins for each Home Assistant axis. Its two pins follow `poetry.lock`: `tests/test_stub_constraints_contract.py` fails until they match, except in that job, whose rewrite step exports `GFMY_STUB_PINS_REWRITTEN=1`. Reuse it when installing Home Assistant with pip outside Poetry.
+* **One pin for the newest release:** `make install-dev` resolves Home Assistant and `pytest-homeassistant` from `poetry.lock`, the only place that pins the newest release; Dependabot raises the pair (group `ha-test-stack`). `pytest-homeassistant` carries the version of the Home Assistant release it requires exactly, and `tests/test_ha_test_stack_contract.py` checks that the lock holds such a pair. `custom_components/googlefindmy/requirements-dev.txt` pins nothing for pip-based installs; it selects `pytest-homeassistant` on Python 3.14.2 and later (its `Requires-Python`) and the retired `pytest-homeassistant-custom-component` below, and the `test_legacy_python` job adds its pins through a constraints file under `$RUNNER_TEMP`. `tests/helpers/ha_plugin.py` stops the run when both plugins are installed.
 * **DocToc preinstall:** Run `make bootstrap-doctoc` once per environment to install the DocToc dev dependency non-interactively (cached under `.npm-cache`); subsequent `make doctoc` calls reuse the installation to refresh the AGENTS.md table of contents.
 > **Connectivity Probes in Final Reports:** Clarify that a "connectivity probe" (manual verification of API/FCM reachability) counts as a valid required "test" step for the final report when automated integration tests cannot simulate the specific network outage scenario. This reduces ambiguity regarding documentation of probes versus traditional test runs.
 * **Strict mypy prep:** In a fresh environment, run `make install-dev` before `mypy --install-types --non-interactive --strict` so the Home Assistant stubs are already present and strict type checking doesn't trip over missing packages.
 * **Coverage reminder:** After adjusting registry helper fallbacks, rerun `pytest --cov -q` to confirm coverage stays intact before committing.
 * **Pytest coverage guard:** `pytest -q --cov` will raise the conftest bootstrap error if the Home Assistant stubs are missing. Run `make install-dev` first so coverage runs complete without runtime import failures.
-* **Pytest-homeassistant HTTP stub:** When `pytest-homeassistant-custom-component` is installed (for example via `make install-dev` or `pip install -r custom_components/googlefindmy/requirements-dev.txt`), keep the autouse `disable_http_server` fixture in `tests/conftest.py` enabled. The plugin accesses `homeassistant.helpers.http` during startup in HA 2025.12.0; the fixture patches that helper so imports succeed under the lightweight stub environment.
+* **Pytest-homeassistant HTTP stub:** When a Home Assistant pytest plugin is installed (for example via `make install-dev` or `pip install -r custom_components/googlefindmy/requirements-dev.txt`), keep the autouse `disable_http_server` fixture in `tests/conftest.py` enabled. The plugin accesses `homeassistant.helpers.http` during startup in HA 2025.12.0; the fixture patches that helper so imports succeed under the lightweight stub environment.
 * **Import normalization:** Run `python -m ruff check --select I --fix` to auto-sort import blocks (especially in `tests/`) instead of rearranging them manually. Import coroutine annotations (for example, `Coroutine`) from `collections.abc` alongside other container ABCs to avoid duplicate-definition lint errors when `typing` re-exports overlap.
 * **Pytest log capture for citations:** Pipe full coverage runs to a log file (for example, `python -m pytest --cov -q | tee pytest-full.log`) and cite the relevant tail snippet instead of rerunning the suite when only the output is needed.
 
@@ -510,7 +518,7 @@ Use the following patterns whenever a module only exists as a `.pyi` stub or whe
 ### Cleanup shortcuts
 
 * **DocToc reinstall:** Run `make clean` to delete `.bootstrap/doctoc-preinstall.stamp` when you need to force a fresh DocToc install before rerunning `make doctoc`.
-* **Home Assistant reinstall:** After a dependency change, rerun `make install-dev`; Poetry reinstalls the changed `homeassistant`/`pytest-homeassistant-custom-component` versions from `poetry.lock`. There is no sentinel file to delete.
+* **Home Assistant reinstall:** After a dependency change, rerun `make install-dev`; `poetry sync` installs the changed `homeassistant`/`pytest-homeassistant` versions from `poetry.lock` and removes packages the lock no longer lists. There is no sentinel file to delete.
 
 ### Module invocation primer
 
@@ -549,6 +557,8 @@ Prefer the executable name when it is available; fall back to the module form wh
 * **TOC upkeep.** Generate the root `AGENTS.md` overview with the in-repo hook `script/precommit_hooks/update_doctoc.py`: run `pre-commit run doctoc --files AGENTS.md`, or `make doctoc` as a shorthand for the same script. The hook derives anchors the way GitHub renders heading ids, so every link of the overview resolves on GitHub.
 * **Hassfest auto-sort workflow.** `.github/workflows/hassfest-auto-fix.yml` must remain present and operational so manifest key ordering issues are auto-corrected and pushed back to PR branches; update the workflow when hassfest or `git-auto-commit-action` inputs change upstream.
 * **Action pinning.** Every third-party `uses:` line in `.github/workflows/`, except the two branch-tracking actions named below, references a full 40-character commit SHA followed by a comment naming the most specific release tag that points at it (`uses: actions/checkout@<sha> # v7.0.1`); a tag such as `@v7` can be moved, a commit SHA cannot. Dependabot's `github-actions` ecosystem (`.github/dependabot.yml`) updates such pins and the version comment together. The only exceptions are `home-assistant/actions/hassfest` and `hacs/action`: they track their default branch on purpose because their newest release tags are far behind it, and a pin would freeze the validation rules until someone refreshes it by hand. Each exception carries a comment line above it pointing here. `tests/test_workflow_action_pins.py` enforces the form in the regular `pytest` run, including that the exception list has no stale entries and that one action resolves to one SHA everywhere. The test runs offline, so it does not check that the tag in the comment really points at the SHA: verify that when writing or changing a pin (`gh api repos/<owner>/<repo>/commits/<tag> --jq .sha` must print the pinned SHA). Extend its `BRANCH_TRACKING_ACTIONS` only together with this paragraph.
+* **Workflow expressions.** The runner replaces `${{ … }}` in a `run:` block before bash reads the script, so a value from the event payload or a `workflow_dispatch` input would become shell source. Pass `github.event.*`, the ref names (`github.head_ref`, `github.base_ref`, `github.ref`, `github.ref_name`) and `inputs.*` through `env:` and read them as quoted shell variables (`"$NAME"`, not `${{ env.NAME }}`, which pastes the value into the script again). `ha-dependency-check.yml` forwards its version input through outputs, so its `run:` blocks contain no expression at all, and both steps that read the input reject anything but a release or beta version with `[[ … =~ … ]]` first (`grep` tests each line on its own and would accept a value with a line break). `tests/test_workflow_run_expressions.py` enforces this. Change its patterns only together with this paragraph.
+* **Piped commands.** The runner starts bash without `pipefail`, so `command | tee log` reports the status of `tee` and a failing command looks like a success. A `run:` block that pipes into `tee` sets `pipefail` before the first pipeline or reads `${PIPESTATUS[0]}` directly after each one. `tests/test_workflow_run_expressions.py` checks this as text: a top-level `set … -o pipefail` line before the first pipeline, or `${PIPESTATUS[` anywhere in the block. It does not see whether the line is reached (function body, subshell, heredoc) or whether `PIPESTATUS` is read right after the pipeline; only the installation test and the minimum search of `ha-dependency-check.yml` run with failing stubs.
 * **Purpose & scope.** PR title/description state *what* changes and *why*, and which user scenarios are affected.
 * **Tests — creation & update (MUST).** Any code change ships unit/integration tests that cover the change; every bug fix includes a **regression test** (§3.2). Never reduce existing coverage without a follow-up to restore it.
 
@@ -651,7 +661,7 @@ The repository root is also a Home Assistant add-on repository (`repository.yaml
 * **Coverage-driven follow-up:** Treat the maintenance-run coverage data as the prioritization source for test improvements, and schedule exactly one follow-up task per cycle that targets the highest-risk coverage gap highlighted by the report so the next increment closes the most critical hole first.
 * **Error-to-test mandate:** When either I or the user encounters a defect, misbehavior, or regression during maintenance, treat it as a mandatory opportunity to extend an existing pytest or add a new one that captures the scenario before the cycle closes.
 * **Connectivity caveat:** The managed environment occasionally blocks TLS handshakes for PyPI-hosted metadata, which causes `pip-audit` (and other HTTPS-dependent checks) to fail with `SSLError: CERTIFICATE_VERIFY_FAILED`. When this happens, document the failure in the PR/testing summary, capture the offending package URL, and proceed with the remaining maintenance tasks instead of repeatedly retrying the audit.
-* **Configuration alignment:** Ensure configuration files (`pyproject.toml`, `.pre-commit-config.yaml`, `manifest.json`, requirement files) reflect the same dependency versions and document the synchronization. Ruff, codespell and bandit follow `poetry.lock`: when a dependency update raises one of them, the same PR bumps the matching `rev:` in `.pre-commit-config.yaml` and the pin in `script/local_verify.py`, and `tests/test_precommit_config_contract.py` fails until both match. Dependabot's `pre-commit` ecosystem stays disabled for these three hooks. In `.github/dependabot.yml` the three tools form the pip group `pre-commit-tools` above `python-minor`, because Dependabot puts a dependency into the first group that matches; their update therefore arrives as a PR of its own instead of turning the `python-minor` group PR red, and `tests/test_precommit_config_contract.py` fails when a tool from `LOCKED_HOOK_REPOS` falls into another group, when that group also matches other packages, or when that group sets `update-types`, `applies-to` or `dependency-type`. In the same way `homeassistant` and `pytest-homeassistant-custom-component` form the pip group `ha-test-stack` above `python-minor`, and the pins in `custom_components/googlefindmy/constraints-test-stubs.txt` follow `poetry.lock`; `tests/test_stub_constraints_contract.py` checks both and names the two replacement lines.
+* **Configuration alignment:** Ensure configuration files (`pyproject.toml`, `.pre-commit-config.yaml`, `manifest.json`, requirement files) reflect the same dependency versions and document the synchronization. Ruff, codespell and bandit follow `poetry.lock`: when a dependency update raises one of them, the same PR bumps the matching `rev:` in `.pre-commit-config.yaml` and the pin in `script/local_verify.py`, and `tests/test_precommit_config_contract.py` fails until both match. Dependabot's `pre-commit` ecosystem stays disabled for these three hooks. In `.github/dependabot.yml` the three tools form the pip group `pre-commit-tools` above `python-minor`, because Dependabot puts a dependency into the first group that matches; their update therefore arrives as a PR of its own instead of turning the `python-minor` group PR red, and `tests/test_precommit_config_contract.py` fails when a tool from `LOCKED_HOOK_REPOS` falls into another group, when that group also matches other packages, or when that group sets `update-types`, `applies-to` or `dependency-type`. In the same way `homeassistant` and `pytest-homeassistant` form the pip group `ha-test-stack` above `python-minor`, so the pair arrives in one PR; `tests/test_ha_test_stack_contract.py` checks the group and that `poetry.lock` holds a matching pair.
 * **Completion notice:** When finished, report whether another maintenance run is required (for example, due to pending upstream fixes) or maintenance mode can be closed. Capture any remaining TODOs or follow-up tasks.
 
 ### Config subentry maintenance helper
@@ -669,6 +679,7 @@ The repository root is also a Home Assistant add-on repository (`repository.yaml
 * Owner key derivation runs through the Spot API helper and is exposed at runtime via `async_get_owner_key(token_cache)`; the helper records the bytes and version in the entry-scoped token cache.
 * Shared-key retrieval is handled by `async_get_shared_key(cache=token_cache)`, which normalizes the value and stores it in the same entry-scoped cache under the canonical `shared_key` key (falling back to migrated per-user keys when present).
 * Per-component keys (`derive_component_key`, `docs/FMDN.md` S3.4.1) are only derived from the EIK, in memory: never persisted, never logged, never promoted to an identity key.
+* Rotated identity keys (`keyRotationInformation`, `docs/FMDN.md` S6.4) are decrypted along their chain under `SHA-256(previous EIK)` (`rotated_identity_keys`, AES-GCM on 60-byte entries only, each tried as delivered and bitwise inverted (`flip_bits`) like the paired key, in a worker thread; a registration listing more than 32 entries with an encrypted key (`_MAX_ROTATED_EIKS`) is not followed at all), never through `async_retrieve_identity_key`, whose failure path may clear cached account keys, and never raise. Their place among the candidates depends on the registration alone (`with_rotated_identity_keys`): the newest one leads unless the stored derived keys contradict it; then the first key they do not contradict leads, candidates before rotated keys. The paired key stays a candidate. Do not make the order depend on which report decrypted: the first candidate is the identity key of responses without a report, and the coordinator treats every change of it as a new identity. Once rotated keys joined the candidates, a report that opens under another candidate only moves it up in the order of tries (`_try_first`), never into `identity_key` (`_promote_identity_key` stays for registrations without rotations).
 
 ### Wrapped EIK hypothesis
 
@@ -693,7 +704,7 @@ The owner-key decrypt chain is the source of the most user-confusing error messa
 * **L4 - ownerKeyVersion mismatch == per-tracker:** a single tracker encrypted with an older owner-key version raises `StaleOwnerKeyError` and needs that one tracker re-paired, NOT an account re-authentication (`NovaApi/ExecuteAction/LocateTracker/decrypt_locations.py`, `raise StaleOwnerKeyError(`).
 * **L4b - tracker version ahead of Spot:** a tracker that needs a NEWER owner-key version than Spot serves is tried first with the vault entry of that version from the bundle field `owner_key_versions`. If the entry is missing or does not open, Spot is asked again (throttled refresh); `OwnerKeyVersionUnavailableError` is raised only when this window's refresh is confirmed and Spot still serves an older version (per tracker, never a reauth; `remedy` is `login` or `vault`), an unconfirmed refresh gives `OwnerKeyLookupTransientError`, and Spot serving the required version is no gap and a Repairs issue per entry and version is created (`NovaApi/ExecuteAction/LocateTracker/decrypt_locations.py`, `raise OwnerKeyVersionUnavailableError(`; `coordinator/polling.py`, `def _create_owner_key_version_issue`).
 * **L5 - Classifier discipline:** classify only from positive evidence. A transient or partial server response is NOT a credential defect, and the `context` labels ("initial lookup" / "forced refresh") are internal phase markers, never a first-setup indicator (`NovaApi/ExecuteAction/LocateTracker/decrypt_locations.py`, `def _classify_owner_key_failure`). Unknown/transient owner-key lookup misses map to `OwnerKeyLookupTransientError` (base `Exception`, not a `DecryptionError`), so they never reach the account-wide reauth path.
-* **L6 - Own vs. foreign reports:** an own report (`publicKeyRandom == b""`) is decrypted with `SHA256(EIK)` via AES-GCM, trying every identity key candidate in order; a later candidate that authenticates is promoted to the active key, as on the foreign path (`_promote_identity_key`). If ALL own reports of a device fail, the result is `OwnReportIdentityMismatchError` (per-device). The code does not determine the cause; at DEBUG it writes one `[OWN-REPORT-DIAG]` line per failed report (`NovaApi/ExecuteAction/LocateTracker/decrypt_locations.py`, `raise OwnReportIdentityMismatchError(`).
+* **L6 - Own vs. foreign reports:** an own report (`publicKeyRandom == b""`) is decrypted with `SHA256(EIK)` via AES-GCM, trying every identity key candidate in order; a later candidate that authenticates is promoted to the active key, as on the foreign path (`_promote_identity_key`), unless rotated keys joined the candidates: then it only moves up in the order of tries (`docs/FMDN.md` S6.4). If ALL own reports of a device fail, the result is `OwnReportIdentityMismatchError` (per-device). The code does not determine the cause; at DEBUG it writes one `[OWN-REPORT-DIAG]` line per failed report (`NovaApi/ExecuteAction/LocateTracker/decrypt_locations.py`, `raise OwnReportIdentityMismatchError(`).
 
 ---
 
@@ -905,9 +916,10 @@ repair issue and the guard.
   * [ ] Cross-check locale files for missing keys, placeholder mismatches, or obsolete entries before submitting the PR.
   * [ ] Run the documented helper command (if available) to compare locales; otherwise perform a manual diff review to confirm parity and note the method in the PR.
   * ⚠️ Hassfest rejects `config.menu` objects. When a flow shows a menu, translate the options under `config.step.<step_id>.menu_options` (or the matching `options.*`/`config_subentries.*` section) instead of adding a top-level `menu` block.
+  * Key every `config_subentries.<key>` block by the subentry **type** (`hub`, `service`, `tracker`), never by a group key such as `core_tracking`: Home Assistant looks up the `entry_type` label under the type. `tests/test_service_device_translation_alignment.py` enforces this.
 * Translate service and exception texts (`translation_key`). Every `UpdateFailed` in the package keeps its English message and passes `translation_domain=DOMAIN` and a literal `translation_key`: the integration card shows the key of the cause as setup-retry reason. Newer cores copy it there themselves; on older ones (2025.9.1 and 2026.1.3 measured) `_initial_refresh_not_ready` in `__init__.py` takes it from the cause, and only from a cause with `translation_domain=DOMAIN`. Placeholders are limited to `_ALLOWED_PLACEHOLDERS` (IDs, status, counts, the error class name) and never carry a device name. `tests/test_guard_update_failed_translation.py` enforces both; extend its allow list together with the template when a new placeholder is needed.
 * Update README only when user-visible behavior/options change.
-* Program output quoted verbatim in a guide is a claim like any other, and one message per code path is not the same as one message for several: `docker-login/README.md` once printed the closed-window line for the timeout path too, so a user diagnosing a timeout was told to look for words that path cannot emit. Guard such a quote by rendering it through the real code path and locating it in the fenced block that directly follows its own lead-in sentence; a "the text appears somewhere in the file" check passes on a guide that files two messages under one heading, and a "somewhere after the lead-in" check passes when the message sits under a later one. Extent today, stated so it is not mistaken for coverage: nine such guards exist. `tests/test_auth_flow.py::test_the_docker_login_guide_quotes_each_abort_message` covers the two `LoginAborted` messages under `## Cancelling a login`, each located in the fenced block that follows its own lead-in. `tests/test_auth_flow.py::test_the_guide_describes_the_driver_timeout_path_it_can_actually_produce` covers the driver-timeout bullet in `## Troubleshooting`, where the quotation is inline rather than fenced: it renders the failure through the flow, asserts the guide names the type that came out, and takes the denied exit status from `main._EXIT_LOGIN_ABORTED` instead of from the prose. Its reach stops at `_run_oauth_flow_or_exit`; a blanket handler further out in `main._main` could still falsify the bullet without turning it red. `tests/test_main_cli_exit_paths.py::test_the_guide_quotes_each_reauth_restore_message` covers two of the four messages `main._restore_cleared_tokens` can print (the successful and the declined restore), in the `--reauth` paragraph of the same `## Cancelling a login` section: it renders each one through the real function (both interpolate — a token count, the anchor name) and locates it in the fenced block after its own lead-in. Its other two messages -- the unreadable file and the failed write -- stay unguarded, because the guide paraphrases them rather than quoting them. `tests/test_main_reauth_sigterm_restore.py::test_the_guide_quotes_the_sign_in_one_stop_message` covers the line a SIGTERM during sign-in 1 of 2 of a `--reauth` run prints, under `## Cancelling a login`, rendered through `main._main` with the status taken from `main._EXIT_TERMINATED`. `tests/test_main_reauth_overwrite_warning.py::test_the_guide_quotes_the_warning_and_the_stop_line` covers the warning `--reauth` prints before it replaces a bundle and the line its stop at the prompt prints, under `## Forcing a fresh login`, each in the fenced block after its own lead-in, with the status taken from `main._EXIT_LOGIN_ABORTED`. `tests/test_login_window_restart.py::test_the_guide_quotes_what_the_terminal_shows` renders nine quotations from eight scenarios through the real sign-in flow and locates each line in the fenced block after its own lead-in: five under `## Browser closed by accident` (the reopened windows, the two "done" lines, the missing vault keys) and four under `## Cancelling a login` (sign-in 2 of 2 closed a third time, cancelled on the unlock page, its sign-in wait running out, and the partial-bundle notice); `test_every_quote_in_the_closed_window_section_is_guarded` beside it fails when `## Browser closed by accident` gains a fenced block without a scenario, and nothing does the same for the other sections. `tests/test_login_window_restart.py::test_the_guide_names_the_sign_in_two_notice_where_it_describes_it` covers the inline quotation of the sign-in 2 of 2 notice heading in step 6 of `## First run (Google login required)`: it renders both sign-ins in the container with a LAN address and a per-run password, locates the one paragraph that quotes the heading, and checks four of its claims against the output (the heading is a line of sign-in 2 of 2 only, both blocks carry the same viewer line, the wait it spells out is the one the notice prints, and run on its own sign-in 2 of 2 opens with that block); it does not drive `main._main`, whose `Retrieving encryption key` line comes first, and the rest of that paragraph, including its inline `Trying headless mode...`, stays unguarded. `tests/test_main_cli_single_publish.py::test_the_guide_quotes_the_sigterm_stop_message` covers the line a SIGTERM during sign-in 2 of 2 prints while it reads the account vault or waits for the push registration, under `## Cancelling a login`, taken from a real stop in the push wait, with the status taken from `main._EXIT_TERMINATED`. `tests/test_main_account_mismatch.py::test_the_guide_quotes_each_account_mismatch_message` covers the two account-check stops under `## Forcing a fresh login`, sign-in 1 of 2 rendered through `main._main` and sign-in 2 of 2 through `main._ensure_vault_keys`, both in the container form and each in the fenced block after its own lead-in, with the status taken from `main._EXIT_ACCOUNT_MISMATCH`; the `--reauth` switch line and the masked-address note are paraphrased there, not quoted, and stay unguarded. Every quotation of program output in that guide not named here, fenced or inline, is unguarded; that includes inline repetitions of a guarded line, such as the stop line of the overwrite warning in `## Troubleshooting`. `tests/test_docker_login_hardening.py` couples README prose to code as well, but by asserting phrases, not by rendering messages. Extend the guard when you quote a new message there.
+* Program output quoted verbatim in a guide is a claim like any other, and one message per code path is not the same as one message for several: `docker-login/README.md` once printed the closed-window line for the timeout path too, so a user diagnosing a timeout was told to look for words that path cannot emit. Guard such a quote by rendering it through the real code path and locating it in the fenced block that directly follows its own lead-in sentence; a "the text appears somewhere in the file" check passes on a guide that files two messages under one heading, and a "somewhere after the lead-in" check passes when the message sits under a later one. Extent today, stated so it is not mistaken for coverage: nine such guards exist in that guide. `tests/test_auth_flow.py::test_the_docker_login_guide_quotes_each_abort_message` covers the two `LoginAborted` messages under `## Cancelling a login`, each located in the fenced block that follows its own lead-in. `tests/test_auth_flow.py::test_the_guide_describes_the_driver_timeout_path_it_can_actually_produce` covers the driver-timeout bullet in `## Troubleshooting`, where the quotation is inline rather than fenced: it renders the failure through the flow, asserts the guide names the type that came out, and takes the denied exit status from `main._EXIT_LOGIN_ABORTED` instead of from the prose. Its reach stops at `_run_oauth_flow_or_exit`; a blanket handler further out in `main._main` could still falsify the bullet without turning it red. `tests/test_main_cli_exit_paths.py::test_the_guide_quotes_each_reauth_restore_message` covers two of the four messages `main._restore_cleared_tokens` can print (the successful and the declined restore), in the `--reauth` paragraph of the same `## Cancelling a login` section: it renders each one through the real function (both interpolate — a token count, the anchor name) and locates it in the fenced block after its own lead-in. Its other two messages -- the unreadable file and the failed write -- stay unguarded, because the guide paraphrases them rather than quoting them. `tests/test_main_reauth_sigterm_restore.py::test_the_guide_quotes_the_sign_in_one_stop_message` covers the line a SIGTERM during sign-in 1 of 2 of a `--reauth` run prints, under `## Cancelling a login`, rendered through `main._main` with the status taken from `main._EXIT_TERMINATED`. `tests/test_main_reauth_overwrite_warning.py::test_the_guide_quotes_the_warning_and_the_stop_line` covers the warning `--reauth` prints before it replaces a bundle and the line its stop at the prompt prints, under `## Forcing a fresh login`, each in the fenced block after its own lead-in, with the status taken from `main._EXIT_LOGIN_ABORTED`. `tests/test_login_window_restart.py::test_the_guide_quotes_what_the_terminal_shows` renders nine quotations from eight scenarios through the real sign-in flow and locates each line in the fenced block after its own lead-in: five under `## Browser closed by accident` (the reopened windows, the two "done" lines, the missing vault keys) and four under `## Cancelling a login` (sign-in 2 of 2 closed a third time, cancelled on the unlock page, its sign-in wait running out, and the partial-bundle notice); `test_every_quote_in_the_closed_window_section_is_guarded` beside it fails when `## Browser closed by accident` gains a fenced block without a scenario, and nothing does the same for the other sections. `tests/test_login_window_restart.py::test_the_guide_names_the_sign_in_two_notice_where_it_describes_it` covers the inline quotation of the sign-in 2 of 2 notice heading in step 6 of `## First run (Google login required)`: it renders both sign-ins in the container with a LAN address and a per-run password, locates the one paragraph that quotes the heading, and checks four of its claims against the output (the heading is a line of sign-in 2 of 2 only, both blocks carry the same viewer line, the wait it spells out is the one the notice prints, and run on its own sign-in 2 of 2 opens with that block); it does not drive `main._main`, whose `Retrieving encryption key` line comes first, and the rest of that paragraph, including its inline `Trying headless mode...`, stays unguarded. `tests/test_main_cli_single_publish.py::test_the_guide_quotes_the_sigterm_stop_message` covers the line a SIGTERM during sign-in 2 of 2 prints while it reads the account vault or waits for the push registration, under `## Cancelling a login`, taken from a real stop in the push wait, with the status taken from `main._EXIT_TERMINATED`. `tests/test_main_account_mismatch.py::test_the_guide_quotes_each_account_mismatch_message` covers the two account-check stops under `## Forcing a fresh login`, sign-in 1 of 2 rendered through `main._main` and sign-in 2 of 2 through `main._ensure_vault_keys`, both in the container form and each in the fenced block after its own lead-in, with the status taken from `main._EXIT_ACCOUNT_MISMATCH`; the `--reauth` switch line and the masked-address note are paraphrased there, not quoted, and stay unguarded. Every quotation of program output in that guide not named here, fenced or inline, is unguarded; that includes inline repetitions of a guarded line, such as the stop line of the overwrite warning in `## Troubleshooting`. `tests/test_docker_login_hardening.py` couples README prose to code as well, but by asserting phrases, not by rendering messages. Extend the guard when you quote a new message there.
 * A setting the user can switch off needs an off switch **every supported launcher can type**, and `cmd.exe` cannot type an empty one: `set VAR=` deletes the name there, so bash's empty-but-present state has no Windows equivalent and `if defined` is the counterpart of `${VAR+set}`, not of `${VAR:-}`. `GFMY_LOCALE` therefore takes the POSIX `C`/`POSIX` locale as a stated absence of a preference and drops it without the warning a typo earns, which gives `login.sh`, `login.cmd` and a bare `docker compose run` one spelling in common. Reading a shell locale with `:-` cannot tell "said nothing" from "said no preference" and silently overwrites the second; use `+set` wherever an empty value is a documented answer. The rule lives twice on purpose, as a `case` arm in `login.sh` (host locale) and as `_NO_LOCALE_PATTERN` in `chrome_driver.py` (explicit value); extend both together. Extent today, stated so it is not mistaken for coverage: `tests/test_docker_login_hardening.py::test_both_halves_agree_on_what_counts_as_no_preference` pins the pair over twelve values, six POSIX spellings and six real locales, and nothing outside that set. What carries the container side is the ABSENCE OF A WARNING; the `None` is asserted too but proves nothing on its own: `C` and `POSIX` are no language tags either way, so a `None` check is satisfied by the warning branch too and would not notice the rule being deleted.
 * **The login launchers are the one bilingual exception to the [language policy](#language-policy).** In `docker-login/login.sh` and `docker-login/login.cmd`, every `[login]` line and the `--help` text exist in English and German (apart from the few language-neutral lines named under *Limit* below), chosen at run time from `GFMY_LOCALE` (German when the language part of the tag is `de`, as in `de`, `de-AT` or `de_DE.UTF-8`, English otherwise), and the two languages stand next to each other in the source:
   * `login.sh`: each `[login]` line goes through `msg EN DE` or `pick EN DE`, English first; the help is two complete heredoc blocks in `usage()`.
@@ -1055,17 +1067,15 @@ artifacts remain exempt when explicitly flagged by repo configuration).
   the runtime stack (for example `bandit>=1.7`, `mypy>=1.11`, `pytest>=8.3` and
   `ruff>=0.14.1` in `custom_components/googlefindmy/requirements-dev.txt`, and the
   Poetry `dev`/`test` groups in `pyproject.toml`), so they are **not** reproducibly
-  pinned either. Only a small **explicitly constrained** subset is exact-pinned and
-  must not be relaxed under the Chrome-currency rationale:
-  `custom_components/googlefindmy/requirements-dev.txt` pins `pytest-asyncio==1.4.0`,
-  and `custom_components/googlefindmy/constraints-test-stubs.txt` pins
-  `homeassistant` and `pytest-homeassistant-custom-component` to the `poetry.lock`
-  versions (`tests/test_stub_constraints_contract.py` enforces this; bump both
-  together, since each plugin release requires one exact Home Assistant release).
-  The `test_legacy_python` job pins its two Python 3.13 axes exactly
-  (`homeassistant==2025.9.1` with plugin `0.13.278`, and
-  `homeassistant==2026.2.3` with plugin `0.13.316`) and adds the cap
-  `pycares<5` for the declared-floor axis only (an upper bound, not an exact
+  pinned either. `poetry.lock` is the one exact pin of the newest Home Assistant
+  release and its `pytest-homeassistant`, which requires exactly the release of its
+  own version (`tests/test_ha_test_stack_contract.py` checks the pair; Dependabot
+  raises both in one PR). `requirements-dev.txt` holds no exact pin for them or
+  for `pytest-asyncio`, so a pip install outside the lock and the floor job can
+  resolve their own pair.
+  The `test_legacy_python` job pins its Python 3.13 axis, the declared floor,
+  exactly (`homeassistant==2025.9.1` with plugin `0.13.278`) and adds the cap
+  `pycares<5` (an upper bound, not an exact
   pin; the runtime floor `pycares>=4.4.0` lives in `requirements-dev.txt`).
 * Actual coverage today (each claim cites the workflow proving its *effective*
   behaviour):
@@ -1078,8 +1088,11 @@ artifacts remain exempt when explicitly flagged by repo configuration).
     any job starts; where it has no protection rules (GitHub creates a missing
     environment without rules on the first run that references it), the gate
     passes without waiting for approval. Pushes to `main` skip the gate and
-    run all jobs (each job states an explicit `if:` so the skipped
-    gate does not skip them). A run that is not approved, is rejected or
+    run all jobs except the Python 3.13 floor job `test_legacy_python`, which
+    runs on pull requests only (each job states an explicit `if:` so the skipped
+    gate does not skip them). `CI Success` accepts the skipped floor job on
+    `push` and nowhere else; `test_ci_success_check_accepts_exactly_the_contract`
+    executes the check for every job, both events and every result. A run that is not approved, is rejected or
     expires never turns `CI Success` green: `CI Success` depends on the gate
     and fails a pull request run whose gate result is not `success`. Workflow
     `concurrency` keeps one live `CI` run per pull request; a push that starts
@@ -1246,7 +1259,7 @@ artifacts remain exempt when explicitly flagged by repo configuration).
 * Instance URL: use `homeassistant.helpers.network.get_url(hass, …)`.
 * Data: centralize periodic fetch in a **DataUpdateCoordinator**; push > poll when available.
 * Config flow: **test before configure**; localized errors; duplicate-account abort; reauth & reconfigure paths.
-* Config subentries: `ConfigFlow.async_get_supported_subentry_types` must keep the `ServiceSubentryFlowHandler` and `TrackerSubentryFlowHandler` buckets aligned with the service/tracker feature constant sets so UI actions remain accurate.
+* Config subentries: `ConfigFlow.async_get_supported_subentry_types` returns `{}`; tests guard the empty mapping.
 * Config subentries (stub compatibility): `custom_components/googlefindmy/config_flow.py` ships a fallback `ConfigSubentryFlow` stub whose `async_update_and_abort(*, data, ...)` signature intentionally omits the upstream `(entry, subentry, *, data=...)` parameters; revisit when the core API evolves to avoid diverging behavior.
 * Coordinator metadata probes: coordinator helpers that call `_refresh_subentry_index(...)` during early setup must pass `skip_manager_update=True` so Home Assistant stubs stay untouched while feature visibility is indexed. This avoids mutating the stubbed `ConfigEntrySubEntryManager` before the real manager is bound and keeps the visibility tests deterministic.
 * Repairs/Diagnostics: provide both; redact aggressively.
@@ -1277,7 +1290,7 @@ artifacts remain exempt when explicitly flagged by repo configuration).
 * [ ] Archive extraction is traversal-safe; paths validated with `pathlib`.
 * [ ] `secrets` used for tokens; cryptography aligns with BSI TR-02102-1 guidance.
 * [ ] Logs redact tokens, PII, coordinates and class (c) identifiers (section 5) at every level, and derived identifiers (user-provided names, `entity_id`) from records that can repeat unattended at INFO and above; diagnostics redact device, canonical and EID keys through `TO_REDACT` (the instance's own `entry_id` is class (b) and stays).
-* [ ] The **whole runtime stack** uses `>=` floors (the Chrome/ChromeDriver-currency rationale is what is scoped to the browser packages, not hard pins across the stack); **most test/tooling** deps also use `>=` floors, only a constrained subset is exact-pinned (`pytest-asyncio==1.4.0`, `constraints-test-stubs.txt`); the `test` job (behind the required `CI Success` check of the `main` ruleset) enforces a **narrow** manifest CVE gate (`test_no_fixable_integration_owned_vulnerability`), the separate `pip-audit` workflow runs report-only on PRs + weekly auto-update PRs; Semgrep SAST runs on PRs only (workflow triggers on `pull_request` alone, baseline scan against the PR base, gate fails on new `ERROR`/`HIGH`/`CRITICAL` findings); CodeQL scans the full tree (PR merge ref, push to `main`, weekly) and blocks merges into `main` via the ruleset's `code_scanning` rule; not every change is human-reviewed (release-stamp/hassfest-auto-fix auto-commit); a broad full-tree CVE scan and an SBOM scan remain hardening targets.
+* [ ] The **whole runtime stack** uses `>=` floors (the Chrome/ChromeDriver-currency rationale is what is scoped to the browser packages, not hard pins across the stack); **most test/tooling** deps also use `>=` floors, only `poetry.lock` pins exactly (the Home Assistant pair included), and the floor job pins its axis; the `test` job (behind the required `CI Success` check of the `main` ruleset) enforces a **narrow** manifest CVE gate (`test_no_fixable_integration_owned_vulnerability`), the separate `pip-audit` workflow runs report-only on PRs + weekly auto-update PRs; Semgrep SAST runs on PRs only (workflow triggers on `pull_request` alone, baseline scan against the PR base, gate fails on new `ERROR`/`HIGH`/`CRITICAL` findings); CodeQL scans the full tree (PR merge ref, push to `main`, weekly) and blocks merges into `main` via the ruleset's `code_scanning` rule; not every change is human-reviewed (release-stamp/hassfest-auto-fix auto-commit); a broad full-tree CVE scan and an SBOM scan remain hardening targets.
 * [ ] Async: no loop blockers; `to_thread`/`TaskGroup`; proper cancel handling.
 * [ ] I/O optimized (batch/atomic); caches with clear TTL/invalidations.
 * [ ] HA-specific: Coordinator, injected session, `get_url`, config-flow test, Repairs/Diagnostics, HA Store.
@@ -1416,7 +1429,7 @@ Before proposing a change Codex must:
 
 #### Home Assistant regression helper
 
-* Use `make test-ha` to provision the `.venv` environment, install `custom_components/googlefindmy/requirements-dev.txt` (including `homeassistant` and `pytest-homeassistant-custom-component`), and execute the regression suite in one step.
+* Use `make test-ha` to run the targeted Home Assistant smoke tests and then the full suite with coverage in the Poetry environment; it installs nothing, so run `make install-dev` first.
 * Append custom pytest flags with `make test-ha PYTEST_ARGS="…"` when you need markers, selection filters, or verbosity tweaks without editing the recipe.
 * The `README.md` section ["Running Home Assistant integration tests locally"](#running-home-assistant-integration-tests-locally) mirrors this workflow so external contributors can follow the same command.
 
@@ -1466,7 +1479,7 @@ After completing each task, Codex must finish with a brief, constructive note pr
 
 ## X. PROTOCOL: Runtime API Validation (Single Source of Truth - SSoT)
 
-**Core Principle:** AI training data is inherently outdated. Test stubs (e.g., in `conftest.py` or `tests/helpers/`) may be incorrect or obsolete. The only immutable "Single Source of Truth" (SSoT) for API contracts is the **runtime behavior of the packages installed in the `.venv`** (e.g., `homeassistant`, `pytest-homeassistant-custom-component`).
+**Core Principle:** AI training data is inherently outdated. Test stubs (e.g., in `conftest.py` or `tests/helpers/`) may be incorrect or obsolete. The only immutable "Single Source of Truth" (SSoT) for API contracts is the **runtime behavior of the packages installed in the `.venv`** (e.g., `homeassistant`, `pytest-homeassistant`).
 
 **Mandate:** Runtime errors encountered during validation (`TypeError`, `AttributeError`, `ImportError`, `NotImplementedError`) that contradict the AI's internal model *must* be treated as a failure of the AI's model, not a failure of the code or environment.
 

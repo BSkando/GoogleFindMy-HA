@@ -36,7 +36,13 @@ from typing import Any
 # Re-exported for the coordinator-side callers that have always imported them
 # from here; the definitions live outside this package so ``Auth`` can use them
 # without dragging the coordinator package into its import graph.
-from ...location_row_markers import strip_transient_keys, substitute_zone_accuracy
+from ...location_row_markers import (
+    POSITION_REUSED_KEY,
+    POSITION_SEEN_KEY,
+    geometry_seen,
+    strip_transient_keys,
+    substitute_zone_accuracy,
+)
 from .geo import haversine_distance, safe_accuracy
 from .subentry import format_epoch_utc, normalize_epoch_seconds
 
@@ -65,6 +71,7 @@ __all__ = [
     "row_source_label",
     "sanitize_decoder_row",
     "select_best_location_source",
+    "settle_location_type",
     "should_allow_location_update",
     "should_clear_metadata_only_flag",
     "strip_transient_keys",
@@ -114,6 +121,9 @@ LOCATION_FIELDS = frozenset(
         "is_own_report",
         "last_seen",
         "last_seen_utc",
+        # The geometry's own stamp stays with the geometry it dates: a row the
+        # merge keeps keeps it too (FUSION-INV-21).
+        POSITION_SEEN_KEY,
     }
 )
 
@@ -381,8 +391,6 @@ def normalize_location_fields(
 def carry_reused_accuracy(
     target: dict[str, Any],
     source: Mapping[str, Any],
-    *,
-    setdefault: bool = False,
 ) -> None:
     """Copy a reused ``accuracy`` together with its ``accuracy_estimated`` flag.
 
@@ -399,31 +407,26 @@ def carry_reused_accuracy(
     with the value so the reclassification cannot happen, centralizing the rule in
     one place instead of repeating it at every preserve-site.
 
-    Two modes mirror the two call shapes at the sites:
+    The same sites copy the row's coordinates, so this helper also marks the
+    target with ``POSITION_REUSED_KEY``: the copy is no measurement, and the
+    fusion keeps the reference fix for it (FUSION-INV-21). Without the marker the
+    filled-in report is indistinguishable from a fresh fix at the old place.
 
-    - Assignment (default): unconditionally set ``target["accuracy"]`` from
-      ``source`` and mirror the flag. When ``source`` has no flag the target's flag
-      is removed, so a stale ``True`` cannot linger next to an unflagged value.
-    - ``setdefault=True``: only fill ``accuracy``/``accuracy_estimated`` when the
-      target lacks ``accuracy`` (matching the ``dict.setdefault`` semantics at the
-      locate semantic-only site). A ``None`` flag is never injected.
+    The radius is assigned, never only filled in: a radius the answer carries
+    measures no position (FUSION-INV-19). When ``source`` has no flag the
+    target's flag is removed, so a stale ``True`` cannot linger.
 
     Args:
         target: Location payload being assembled (mutated in place).
         source: Previously cached location row to reuse the accuracy from.
-        setdefault: When True, preserve existing values instead of overwriting.
     """
-    if setdefault:
-        if "accuracy" in target:
-            # Target already declares an accuracy (the ``dict.setdefault`` no-op
-            # case): leave both the value and any existing flag untouched.
-            return
-        target["accuracy"] = source.get("accuracy")
-        if "accuracy_estimated" in source:
-            # Only fill the flag when the source actually carries it; never
-            # inject a None flag for an unflagged source row.
-            target.setdefault("accuracy_estimated", source["accuracy_estimated"])
-        return
+    target[POSITION_REUSED_KEY] = True
+    # The copied geometry keeps the stamp of the measurement it came from, so
+    # the committed row is judged by that age, not by the answer's stamp; the
+    # merge carries it onto the row (FUSION-INV-21).
+    source_seen = geometry_seen(source)
+    if source_seen is not None:
+        target[POSITION_SEEN_KEY] = source_seen
 
     target["accuracy"] = source.get("accuracy")
     if "accuracy_estimated" in source:
@@ -666,6 +669,22 @@ def fill_missing_coordinates(
     return result
 
 
+def settle_location_type(
+    existing: Mapping[str, Any], incoming: Mapping[str, Any], merged: dict[str, Any]
+) -> None:
+    """Take ``location_type`` from the row whose position ``merged`` carries."""
+    position = (merged.get("latitude"), merged.get("longitude"))
+    label = None
+    if None not in position:
+        for row in (incoming, existing):
+            if (row.get("latitude"), row.get("longitude")) == position:
+                label = label or row.get("location_type")
+    if label is None:
+        merged.pop("location_type", None)
+    else:
+        merged["location_type"] = label
+
+
 def merge_cache_row(
     existing: dict[str, Any] | None,
     incoming: dict[str, Any],
@@ -677,6 +696,7 @@ def merge_cache_row(
     2. If allowed, merge all fields; if not, only merge non-location fields
     3. Preserve monotonic timestamps
     4. Fill missing coordinates from existing
+    5. Take ``location_type`` from the row whose position is kept
 
     When timestamp-based ordering is inconclusive (``should_allow_location_update``
     returns ``None``), an **accuracy-adaptive significance threshold** decides
@@ -762,7 +782,47 @@ def merge_cache_row(
     # Fill missing coordinates
     merged = fill_missing_coordinates(existing, merged)
 
+    # The label belongs to the position, not to the row (FUSION-INV-23)
+    settle_location_type(existing, incoming, merged)
+
+    if allow_update:
+        _carry_position_seen(existing, incoming, merged)
     return merged
+
+
+def _carry_position_seen(
+    existing: Mapping[str, Any],
+    incoming: Mapping[str, Any],
+    merged: dict[str, Any],
+) -> None:
+    """Date the merged geometry by the measurement it comes from (FUSION-INV-21).
+
+    A report without coordinates of its own gets the existing row's position
+    filled in, so the geometry is the existing one and keeps its stamp; any
+    other report brings its own geometry and the stamp it carries (a copy made
+    on the entry path, ``carry_reused_accuracy``) or none (a measurement). A
+    kept row never gets here: ``LOCATION_FIELDS`` keeps its stamp. The field
+    is dropped where it equals ``last_seen``, so a measured row carries none.
+    """
+    if incoming.get("latitude") is None and incoming.get("longitude") is None:
+        stamp = geometry_seen(existing) if merged.get("latitude") is not None else None
+        # The radius of such an update, the fallback or a place's own, measures
+        # no position: the kept one keeps its radius and the flag that says
+        # where that came from (FUSION-INV-19).
+        if merged.get("latitude") is not None and existing.get("accuracy") is not None:
+            merged["accuracy"] = existing["accuracy"]
+            if "accuracy_estimated" in existing:
+                merged["accuracy_estimated"] = existing["accuracy_estimated"]
+            else:
+                merged.pop("accuracy_estimated", None)
+    else:
+        stamp = incoming.get(POSITION_SEEN_KEY)
+    if stamp is None or _normalize_epoch_seconds(stamp) == _normalize_epoch_seconds(
+        merged.get("last_seen")
+    ):
+        merged.pop(POSITION_SEEN_KEY, None)
+    else:
+        merged[POSITION_SEEN_KEY] = stamp
 
 
 # ---------------------------------------------------------------------------

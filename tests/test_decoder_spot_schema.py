@@ -1088,15 +1088,16 @@ def test_t_p3_fastpair_identifier_type() -> None:
     assert decoder._identifier_structure(device)[0] == "IDENTIFIER_FASTPAIR"
 
 
-def test_t_p4_fastpair_identifier_keeps_todays_canonic_id_reading() -> None:
-    """T-P4: naming type 5 changes no ID; field 5 stays unread (follow-up plan)."""
+def test_fast_pair_identifier_reads_fast_pair_canonic_ids() -> None:
+    """Type 5 reads its canonical ID from field 5; field 3 is the fallback."""
     device_list = DeviceUpdate_pb2.DevicesList()
     only_field5 = device_list.deviceMetadata.add(userDefinedDeviceName="buds")
     only_field5.identifierInformation.type = DeviceUpdate_pb2.IDENTIFIER_FASTPAIR
     only_field5.identifierInformation.fastPairInformation = _len_field(
         2, _len_field(1, _len_field(1, b"cid-in-field-5"))
     )
-    assert decoder.get_canonic_ids(device_list) == []
+    assert decoder.get_canonic_ids(device_list) == [("buds", "cid-in-field-5")]
+    del device_list.deviceMetadata[0]
 
     with_field3 = device_list.deviceMetadata.add(userDefinedDeviceName="buds-3")
     with_field3.identifierInformation.type = DeviceUpdate_pb2.IDENTIFIER_FASTPAIR

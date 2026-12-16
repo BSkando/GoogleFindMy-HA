@@ -542,10 +542,11 @@ class SubentryOperations(_MixinBase):
                 # with the options flow rather than restated, so the side that
                 # refuses such a subentry as an assignment target and the side
                 # that indexes it cannot drift apart. ``hub`` belongs in it for
-                # the same reason ``service`` does: `HubSubentryFlowHandler`
-                # sets ``_group_key = SERVICE_SUBENTRY_KEY`` and the service
-                # feature platforms, so a hub *is* the service group under a
-                # second entry point. Either one still storing a legacy or
+                # the same reason ``service`` does: releases up to
+                # ``1.7.0-3.146`` let users add a hub group, stored under
+                # ``SERVICE_SUBENTRY_KEY`` with the service feature platforms,
+                # so a hub *is* the service group under a second entry point.
+                # Either one still storing a legacy or
                 # tracker key would otherwise occupy a device-bearing key here,
                 # overwrite the twin that legitimately owns it, and have
                 # visible ids written back to it. Tracker subentries keep their
@@ -572,18 +573,10 @@ class SubentryOperations(_MixinBase):
                     # `_async_sync_feature_subentries` now resolves through
                     # `_canonical_core_key_of` on both of its branches, so it no
                     # longer hands a hub storing ``core_tracking`` the tracker
-                    # payload. The second has since been closed as well:
-                    # `_BaseSubentryFlow._resolve_existing` still prefers the
-                    # flow's own ``subentry``, which identifies the subentry the
-                    # user opened, but its fallback scan now asks
-                    # `_may_answer_for` in addition to the stored ``group_key``.
-                    # Both *scan* routes are shut, so no new residue is
-                    # produced. The qualifier is not a hedge: the flow
-                    # resolver's hand-over branch above the scan stays
-                    # deliberately unguarded, and that it produces no residue
-                    # today rests on it being unreachable
-                    # (`async_get_supported_subentry_types` returns `{}`), not
-                    # on it being closed. The ids already in storage predate
+                    # payload. The second route, the resolver of the subentry
+                    # flow handlers, was removed together with those
+                    # unreachable handlers, so no new residue is produced. The
+                    # ids already in storage predate
                     # either closure, which is what this exemption is for and
                     # why closing the routes does not make it redundant. Those
                     # ids are the residue, and that verdict rests on this
@@ -1069,8 +1062,9 @@ class SubentryOperations(_MixinBase):
                 # service key: the repair path creates a canonically keyed
                 # service subentry while a mis-keyed twin from an early
                 # migration is still on disk; and a ``hub`` stores this key *by
-                # design* (``HubSubentryFlowHandler._group_key``), a shape the
-                # config flow deliberately preserves instead of sweeping it.
+                # design* (releases up to ``1.7.0-3.146`` let users add one
+                # under it), a shape the config flow deliberately preserves
+                # instead of sweeping it.
                 #
                 # A ``tracker`` parked on the service key was a third until the
                 # fold above gained its tracker branch; it now leaves for

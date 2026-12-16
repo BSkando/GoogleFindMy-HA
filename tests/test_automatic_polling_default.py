@@ -163,6 +163,23 @@ async def test_both_lists_never_hold_one_id(
     assert repaired.options[_OPT_DISABLED] == ["dev-x"]
 
 
+@pytest.mark.asyncio
+async def test_fast_pair_device_is_polled_only_when_switched_on(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Fast Pair device follows the switch like a tracker: off until turned on."""
+    fast_pair_id = "fp-0000-test-0001"
+    entry = _core_entry(hass, {})
+    coord = _switch_coordinator(monkeypatch, hass, entry)
+    assert coord.is_automatic_polling_enabled(fast_pair_id) is False
+
+    coord.async_set_automatic_polling(fast_pair_id, True)
+    assert coord.is_automatic_polling_enabled(fast_pair_id) is True
+
+    coord.async_set_automatic_polling(fast_pair_id, False)
+    assert coord.is_automatic_polling_enabled(fast_pair_id) is False
+
+
 # ---------------------------------------------------------------------------
 # The one-time update of an entry from before this default
 # ---------------------------------------------------------------------------

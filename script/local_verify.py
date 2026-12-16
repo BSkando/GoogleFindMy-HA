@@ -5,7 +5,7 @@
 The script has two modes:
 
 * Without arguments it runs ``ruff format --check`` followed by
-  pytest-homeassistant-custom-component and the pycache cleanup, exactly as
+  ``python -m pytest`` and the pycache cleanup, exactly as
   ``README.md`` and ``AGENTS.md`` describe it. The commands are the same as
   before; one thing did change, and it changed for both modes: they now run
   with the repository root as their working directory. Called from a
@@ -21,10 +21,9 @@ The script has two modes:
 Preview without running anything expensive: ``--all --skip-pytest`` reports S5
 and S6 as ``NOT CHECKED`` and still prints the static stages.
 
-If command-line shims such as ``pytest-homeassistant-custom-component`` are
-unavailable, use the module invocation fallbacks described in ``AGENTS.md``
-(for example, ``python -m pytest_homeassistant_custom_component``) to mirror the
-expected checks.
+The pytest stage runs ``python -m pytest`` with the interpreter of this script,
+so it needs no console-script shim; the Home Assistant pytest plugin loads as a
+pytest plugin, not as a command of its own.
 """
 
 from __future__ import annotations
@@ -132,7 +131,7 @@ def _build_pytest_command(pytest_args: Sequence[str] | None) -> list[str]:
     command = [
         sys.executable,
         "-m",
-        "pytest_homeassistant_custom_component",
+        "pytest",
     ]
     if pytest_args:
         command.extend(pytest_args)
@@ -612,7 +611,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--skip-pytest",
         action="store_true",
-        help="Skip running pytest-homeassistant-custom-component.",
+        help="Skip running pytest.",
     )
     parser.add_argument(
         "--all",
@@ -641,7 +640,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--pytest-args",
         nargs=argparse.REMAINDER,
         help=(
-            "Additional arguments to pass to pytest-homeassistant-custom-component "
+            "Additional arguments to pass to pytest "
             "after the repository defaults. Place this flag last and prefix "
             "pytest options with '--'."
         ),

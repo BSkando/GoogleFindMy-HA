@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       ha_version:
-        description: "Home Assistant version to test against (leave empty for latest)"
+        description: "Home Assistant release or beta to test against, for example 2026.12.2 (leave empty for latest)"
         required: false
         default: ""
       find_minimum:
@@ -46,10 +46,20 @@ jobs:
 
       - name: Check compatibility with latest HA
         id: check
+        env:
+          HA_VERSION_INPUT: ${{ github.event.inputs.ha_version }}
         run: |
+          # Reject anything but a release or beta version before it is used. [[ =~ ]]
+          # tests the whole value; grep would test each line on its own.
+          pattern='^[0-9]{4}\.[0-9]{1,2}\.[0-9]+(b[0-9]+)?$'
+          if [ -n "$HA_VERSION_INPUT" ] && ! [[ "$HA_VERSION_INPUT" =~ $pattern ]]; then
+            echo "::error::ha_version must look like 2026.12.2 or 2026.12.0b3"
+            exit 1
+          fi
+
           set +e
-          if [ -n "${{ github.event.inputs.ha_version }}" ]; then
-            HA_VERSION="${{ github.event.inputs.ha_version }}"
+          if [ -n "$HA_VERSION_INPUT" ]; then
+            HA_VERSION="$HA_VERSION_INPUT"
             python script/check_ha_compatibility.py --ha-version "$HA_VERSION" --verbose 2>&1 | tee output.txt
           else
             HA_VERSION="latest (dev)"
@@ -62,13 +72,16 @@ jobs:
 
       - name: Write job summary
         if: always()
+        env:
+          HA_VERSION: ${{ steps.check.outputs.ha_version }}
+          COMPATIBLE: ${{ steps.check.outputs.compatible }}
         run: |
           {
             echo "## Latest HA Compatibility"
             echo ""
-            echo "**Target:** Home Assistant ${{ steps.check.outputs.ha_version }}"
+            echo "**Target:** Home Assistant $HA_VERSION"
             echo ""
-            if [ "${{ steps.check.outputs.compatible }}" = "true" ]; then
+            if [ "$COMPATIBLE" = "true" ]; then
               echo "All dependencies are compatible"
             else
               echo "Compatibility issues found"
@@ -76,7 +89,7 @@ jobs:
               echo "<details><summary>Details</summary>"
               echo ""
               echo '```'
-              cat output.txt
+              cat output.txt 2>/dev/null || echo "No log available"
               echo '```'
               echo "</details>"
             fi
@@ -105,7 +118,7 @@ jobs:
         id: check
         run: |
           set +e
-          # Custom integrations use pytest-homeassistant-custom-component for testing,
+          # Custom integrations test through a Home Assistant pytest plugin,
           # not homeassistant directly. Check if we have a declared minimum anyway.
           DECLARED=$(grep -oP 'homeassistant["\s]*>=\s*\K[0-9]+\.[0-9]+\.[0-9]+' pyproject.toml | head -1 || echo "")
           echo "declared_version=$DECLARED" >> "$GITHUB_OUTPUT"
@@ -117,7 +130,7 @@ jobs:
           # The installation test is what actually validates compatibility
           if [ -z "$DECLARED" ]; then
             echo "valid=informational" >> "$GITHUB_OUTPUT"
-            echo "::notice::Custom components typically use pytest-homeassistant-custom-component for HA compatibility"
+            echo "::notice::Custom components typically use a Home Assistant pytest plugin (pytest-homeassistant) for HA compatibility"
             exit 0
           else
             echo "valid=$( [ $EXIT_CODE -eq 0 ] && echo true || echo false )" >> "$GITHUB_OUTPUT"
@@ -126,22 +139,23 @@ jobs:
 
       - name: Write job summary
         if: always()
+        env:
+          DECLARED: ${{ steps.check.outputs.declared_version }}
+          VALID: ${{ steps.check.outputs.valid }}
         run: |
           {
             echo "## Declared Minimum Validation"
             echo ""
-            DECLARED="${{ steps.check.outputs.declared_version }}"
-            VALID="${{ steps.check.outputs.valid }}"
             if [ -n "$DECLARED" ]; then
               echo "**Declared minimum:** \`$DECLARED\` (from pyproject.toml)"
             else
-              echo "**Declared minimum:** Not specified (using pytest-homeassistant-custom-component)"
+              echo "**Declared minimum:** Not specified (using pytest-homeassistant)"
             fi
             echo ""
             if [ "$VALID" = "true" ]; then
               echo "✅ Declared minimum version satisfies all requirements"
             elif [ "$VALID" = "informational" ]; then
-              echo "ℹ️ Custom components use pytest-homeassistant-custom-component for HA compatibility testing"
+              echo "ℹ️ Custom components use a Home Assistant pytest plugin (pytest-homeassistant) for HA compatibility testing"
               echo ""
               echo "The installation test validates actual compatibility with Home Assistant."
             else
@@ -178,16 +192,21 @@ jobs:
       - name: Find minimum HA version
         id: find
         run: |
+          set +e
           python script/check_ha_compatibility.py --find-minimum --verbose 2>&1 | tee output.txt
+          EXIT_CODE=${PIPESTATUS[0]}
           MIN_VERSION=$(grep -oP 'Minimum compatible HA version: \K[0-9.]+' output.txt || echo "")
           echo "minimum_version=$MIN_VERSION" >> "$GITHUB_OUTPUT"
+          exit "$EXIT_CODE"
 
       - name: Write job summary
+        if: always()
+        env:
+          MIN: ${{ steps.find.outputs.minimum_version }}
         run: |
           {
             echo "## Minimum Version Search"
             echo ""
-            MIN="${{ steps.find.outputs.minimum_version }}"
             if [ -n "$MIN" ]; then
               echo "**Minimum compatible version:** \`$MIN\`"
             else
@@ -220,18 +239,33 @@ jobs:
 
       - name: Get HA version to test
         id: ha_version
+        env:
+          HA_VERSION_INPUT: ${{ github.event.inputs.ha_version }}
         run: |
-          if [ -n "${{ github.event.inputs.ha_version }}" ]; then
-            echo "version=${{ github.event.inputs.ha_version }}" >> "$GITHUB_OUTPUT"
+          # Reject anything but a release or beta version before it is used. [[ =~ ]]
+          # tests the whole value; grep would test each line on its own.
+          pattern='^[0-9]{4}\.[0-9]{1,2}\.[0-9]+(b[0-9]+)?$'
+          if [ -n "$HA_VERSION_INPUT" ] && ! [[ "$HA_VERSION_INPUT" =~ $pattern ]]; then
+            echo "::error::ha_version must look like 2026.12.2 or 2026.12.0b3"
+            exit 1
+          fi
+
+          if [ -n "$HA_VERSION_INPUT" ]; then
+            echo "version=$HA_VERSION_INPUT" >> "$GITHUB_OUTPUT"
           else
             pip install --upgrade pip
-            VERSION=$(pip index versions homeassistant 2>/dev/null | grep -oP 'homeassistant \(\K[^)]+' | head -1 || echo "dev")
+            VERSION=$(pip index versions homeassistant 2>/dev/null | grep -oP 'homeassistant \(\K[^)]+' | head -1)
+            if [ -z "$VERSION" ]; then
+              echo "::warning::could not read the latest Home Assistant release, installing the newest one with dev constraints"
+              VERSION=dev
+            fi
             echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Download HA constraints
+        env:
+          HA_VERSION: ${{ steps.ha_version.outputs.version }}
         run: |
-          HA_VERSION="${{ steps.ha_version.outputs.version }}"
           URL="https://raw.githubusercontent.com/home-assistant/core/${HA_VERSION}/homeassistant/package_constraints.txt"
           if ! curl -fsSL "$URL" -o ha_constraints.txt 2>/dev/null; then
             curl -fsSL "https://raw.githubusercontent.com/home-assistant/core/dev/homeassistant/package_constraints.txt" -o ha_constraints.txt
@@ -239,21 +273,30 @@ jobs:
 
       - name: Create test environment and install
         id: install
+        env:
+          HA_VERSION: ${{ steps.ha_version.outputs.version }}
         run: |
-          set +e
           python -m venv test_env
           source test_env/bin/activate
+
+          # Collect every failure instead of stopping at the first one. With
+          # pipefail a pipeline into tee reports the status of pip, not of tee.
+          set +e -o pipefail
+          FAILED=0
           pip install --upgrade pip
 
-          HA_VERSION="${{ steps.ha_version.outputs.version }}"
           if [ "$HA_VERSION" = "dev" ]; then
-            pip install homeassistant --constraint ha_constraints.txt 2>&1 | tee install.log
+            CORE="homeassistant"
           else
-            pip install "homeassistant==$HA_VERSION" --constraint ha_constraints.txt 2>&1 | tee install.log
+            CORE="homeassistant==$HA_VERSION"
+          fi
+          if ! pip install "$CORE" --constraint ha_constraints.txt 2>&1 | tee install.log; then
+            FAILED=1
           fi
 
-          REQUIREMENTS=$(python -c "import json; print(' '.join(json.load(open('custom_components/googlefindmy/manifest.json')).get('requirements', [])))")
-          FAILED=0
+          if ! REQUIREMENTS=$(python -c "import json; print(' '.join(json.load(open('custom_components/googlefindmy/manifest.json')).get('requirements', [])))"); then
+            FAILED=1
+          fi
           for req in $REQUIREMENTS; do
             if ! pip install "$req" --constraint ha_constraints.txt 2>&1 | tee -a install.log; then
               FAILED=1
@@ -272,13 +315,16 @@ jobs:
 
       - name: Write job summary
         if: always()
+        env:
+          HA_VERSION: ${{ steps.ha_version.outputs.version }}
+          SUCCESS: ${{ steps.install.outputs.success }}
         run: |
           {
             echo "## Installation Test"
             echo ""
-            echo "**Target:** Home Assistant ${{ steps.ha_version.outputs.version }}"
+            echo "**Target:** Home Assistant $HA_VERSION"
             echo ""
-            if [ "${{ steps.install.outputs.success }}" = "true" ]; then
+            if [ "$SUCCESS" = "true" ]; then
               echo "All packages installed successfully with HA constraints"
             else
               echo "Installation failed"
@@ -300,6 +346,12 @@ jobs:
 
     steps:
       - name: Generate summary
+        env:
+          COMPATIBLE: ${{ needs.check-latest-ha.outputs.compatible }}
+          HA_VERSION: ${{ needs.check-latest-ha.outputs.ha_version }}
+          VALID: ${{ needs.check-declared-minimum.outputs.valid }}
+          DECLARED: ${{ needs.check-declared-minimum.outputs.declared_version }}
+          SUCCESS: ${{ needs.installation-test.outputs.success }}
         run: |
           {
             echo "# Home Assistant Dependency Compatibility"
@@ -307,13 +359,12 @@ jobs:
             echo "| Check | Status |"
             echo "|-------|--------|"
 
-            if [ "${{ needs.check-latest-ha.outputs.compatible }}" = "true" ]; then
+            if [ "$COMPATIBLE" = "true" ]; then
               echo "| Latest HA Compatibility | Pass |"
             else
               echo "| Latest HA Compatibility | Fail |"
             fi
 
-            VALID="${{ needs.check-declared-minimum.outputs.valid }}"
             if [ "$VALID" = "true" ]; then
               echo "| Declared Minimum Valid | ✅ Pass |"
             elif [ "$VALID" = "informational" ]; then
@@ -322,7 +373,7 @@ jobs:
               echo "| Declared Minimum Valid | ❌ Fail |"
             fi
 
-            if [ "${{ needs.installation-test.outputs.success }}" = "true" ]; then
+            if [ "$SUCCESS" = "true" ]; then
               echo "| Installation Test | Pass |"
             else
               echo "| Installation Test | Fail |"
@@ -331,8 +382,7 @@ jobs:
             echo ""
             echo "---"
             echo ""
-            echo "**Tested against:** Home Assistant ${{ needs.check-latest-ha.outputs.ha_version }}"
-            DECLARED="${{ needs.check-declared-minimum.outputs.declared_version }}"
+            echo "**Tested against:** Home Assistant $HA_VERSION"
             if [ -n "$DECLARED" ]; then
               echo "**Declared minimum:** $DECLARED"
             fi

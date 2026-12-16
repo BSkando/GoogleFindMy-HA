@@ -94,7 +94,7 @@ LEGACY_SITES: dict[str, int] = {
     "tests/test_cache_accuracy_gate.py": 6,
     "tests/test_cli_sound_request_entry_selection.py": 6,
     "tests/test_config_flow_discovery.py": 10,
-    "tests/test_config_flow_initial_auth.py": 7,
+    "tests/test_config_flow_initial_auth.py": 6,
     "tests/test_coordinator_invalid_ts_split.py": 1,
     "tests/test_coordinator_owner_index.py": 3,
     "tests/test_coordinator_short_retry.py": 6,

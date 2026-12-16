@@ -26,8 +26,11 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 
 from custom_components.googlefindmy.coordinator import GoogleFindMyCoordinator
+from custom_components.googlefindmy.coordinator import cache as cache_mod
 from custom_components.googlefindmy.coordinator.helpers.geo import ACCURACY_BUCKET_STATS
+from custom_components.googlefindmy.location_row_markers import POSITION_REUSED_KEY
 from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.fusion_oracle import fuse
 
 ORIGIN = (45.0, -30.0)  # fictitious, not a place anyone lives
 ZONE_RADIUS_M = 95.0
@@ -64,6 +67,24 @@ def _distance_m(a: tuple[float, float], b: tuple[float, float]) -> float:
         + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
     )
     return 2 * _EARTH_RADIUS_M * math.asin(math.sqrt(h))
+
+
+def _oracle_fuse(
+    old: tuple[tuple[float, float], float],
+    new: tuple[tuple[float, float], float],
+    dt_s: float,
+) -> Any:
+    """Expected fusion step from the oracle, with v and D read from the module now."""
+    (old_point, old_acc), (new_point, new_acc) = old, new
+    return fuse(
+        old_point,
+        old_acc,
+        new_point,
+        new_acc,
+        dt_s,
+        speed=cache_mod.FUSION_AGING_SPEED_MPS,
+        bound=cache_mod.FUSION_MAX_SHIFT_M,
+    )
 
 
 def _foreign(
@@ -196,14 +217,41 @@ async def test_incident_26_11_follow_up_fuses_with_predecessor_only(
     use_real_homeassistant_modules: None,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """C2 fuses with A, not with the held B2."""
+    """C2 fuses with A, not with the held B2 (FUSION-INV-11)."""
     _coord, (_after_a, _after_b2, after_c2) = await _run_26_11(hass, freezer)
 
     published = (after_c2["latitude"], after_c2["longitude"])
-    assert _distance_m(published, FUSED_A_C2) <= 0.01, (
-        f"published {published} is {_distance_m(published, FUSED_A_C2):.2f} m "
+    with_a = _oracle_fuse((_place(*A_26), 13.53), (_place(*C2_26), 63.35), 2300).point
+    assert _distance_m(published, with_a) <= 0.01, (
+        f"published {published} is {_distance_m(published, with_a):.2f} m "
         f"from the A+C2 fusion ({_distance_m(published, FUSED_B2_C2):.2f} m from B2+C2)"
     )
+
+
+@pytest.mark.asyncio
+async def test_incident_26_11_follow_up_fuses_with_predecessor_only_close_in_time(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """FUSION-INV-11: seconds apart, C2 still fuses with A and not with the held B2.
+
+    Over the original gap the aged A has little weight left, so the A and B2
+    fusions lie close together; ten seconds keep them apart for any speed.
+    """
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    _push(coord, freezer, T0 + 172, _foreign(A_26, 13.53, T0))
+    after_b2 = _push(coord, freezer, T0 + 1172, _foreign(B2_26, 116.0, T0 + 5))
+    assert after_b2["last_seen"] == T0
+    assert _hold_store(coord)["dev"]["state"] == "held"  # reached the hold
+    after_c2 = _push(coord, freezer, T0 + 2685, _foreign(C2_26, 63.35, T0 + 10))
+
+    published = (after_c2["latitude"], after_c2["longitude"])
+    with_a = _oracle_fuse((_place(*A_26), 13.53), (_place(*C2_26), 63.35), 10).point
+    with_b2 = _oracle_fuse((_place(*B2_26), 116.0), (_place(*C2_26), 63.35), 5).point
+    assert _distance_m(with_a, with_b2) >= 1.0  # the two fusions are apart
+    assert _distance_m(published, with_a) <= 0.01
 
 
 @pytest.mark.asyncio
@@ -477,17 +525,46 @@ async def test_report_the_fusion_keeps_in_the_zone_is_not_held(
     departure the fusion never made.
     """
     edge = (_diag(95.0), 10.0)
-    report = _foreign(_diag(200.0), 100.0, T0 + 1149)
+    # One second after the edge fix (FUSION-INV-11): the purpose, a fused row
+    # kept in the zone, does not depend on the gap; the long gap is below.
+    report = _foreign(_diag(200.0), 100.0, T0 + 1)
     coord, _before, after = await _edge_then(hass, freezer, edge, report)
 
-    expected = _weighted_mean(
-        (_place(*edge[0]), edge[1]), (_place(*_diag(200.0)), 100.0)
-    )
-    assert after["last_seen"] == T0 + 1149
+    expected = _oracle_fuse(
+        (_place(*edge[0]), edge[1]), (_place(*_diag(200.0)), 100.0), 1
+    ).point
+    assert after["last_seen"] == T0 + 1
     assert _distance_m((after["latitude"], after["longitude"]), expected) <= 0.01
     assert _active_zone(hass, after) == ZONE_ID
     assert _hold_store(coord) == {}
     assert coord.stat_counts["outlier_holds"] == 0
+
+
+@pytest.mark.asyncio
+async def test_long_gap_coarse_report_out_of_zone_is_held(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """FUSION-INV-11: after a long gap the coarse report dominates and is held.
+
+    The edge fix has aged past the report's radius, so the fusion stays near
+    the report, out of the zone, and the hold keeps it back instead of
+    publishing an average that never left.
+    """
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    edge = (_diag(95.0), 10.0)
+    before = _push(coord, freezer, T0 + 172, _foreign(edge[0], edge[1], T0))
+    assert _active_zone(hass, before) == ZONE_ID
+    report = _foreign(_diag(200.0), 100.0, T0 + 2300)
+    assert _active_zone(hass, report) != ZONE_ID
+
+    after = _push(coord, freezer, T0 + 2323, report)
+
+    assert after["last_seen"] == T0
+    assert coord.get_outlier_hold_state("dev") == "held"
+    assert coord.stat_counts["outlier_holds"] == 1
 
 
 @pytest.mark.asyncio
@@ -509,18 +586,50 @@ async def test_report_inside_by_its_own_radius_is_not_held(
     edge = (_diag(114.0), 20.0)
     before = _push(coord, freezer, T0 + 172, _foreign(edge[0], edge[1], T0))
     assert _active_zone(hass, before) == ZONE_ID
-    report = _foreign(_diag(193.0), 100.0, T0 + 1149)
+    # One second after the edge fix (FUSION-INV-11); the long gap is below.
+    report = _foreign(_diag(193.0), 100.0, T0 + 1)
     assert _active_zone(hass, report) == ZONE_ID  # the raw radius reaches in
 
     after = _push(coord, freezer, T0 + 1172, report)
 
-    expected = _weighted_mean(
-        (_place(*edge[0]), edge[1]), (_place(*_diag(193.0)), 100.0)
+    expected = _oracle_fuse(
+        (_place(*edge[0]), edge[1]), (_place(*_diag(193.0)), 100.0), 1
+    ).point
+    assert after["last_seen"] == T0 + 1
+    assert _distance_m((after["latitude"], after["longitude"]), expected) <= 0.01
+    assert after["accuracy"] == pytest.approx(20.0 + cache_mod.FUSION_AGING_SPEED_MPS)
+    assert _active_zone(hass, after) != ZONE_ID
+    assert _hold_store(coord) == {}
+    assert coord.stat_counts["outlier_holds"] == 0
+
+
+@pytest.mark.asyncio
+async def test_long_gap_report_reaching_in_stays_published_in_zone(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """FUSION-INV-11: after a long gap the dominating report is published in the zone.
+
+    The aged edge fix weighs little, the row stays near the raw report with
+    its 100 m, and that radius still reaches the zone: nothing to hold.
+    """
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    edge = (_diag(114.0), 20.0)
+    before = _push(coord, freezer, T0 + 172, _foreign(edge[0], edge[1], T0))
+    assert _active_zone(hass, before) == ZONE_ID
+    report = _foreign(_diag(193.0), 100.0, T0 + 1149)
+
+    after = _push(coord, freezer, T0 + 1172, report)
+
+    step = _oracle_fuse(
+        (_place(*edge[0]), edge[1]), (_place(*_diag(193.0)), 100.0), 1149
     )
     assert after["last_seen"] == T0 + 1149
-    assert _distance_m((after["latitude"], after["longitude"]), expected) <= 0.01
-    assert after["accuracy"] == 20.0
-    assert _active_zone(hass, after) != ZONE_ID
+    assert _distance_m((after["latitude"], after["longitude"]), step.point) <= 0.01
+    assert after["accuracy"] == pytest.approx(step.accuracy)
+    assert _active_zone(hass, after) == ZONE_ID
     assert _hold_store(coord) == {}
     assert coord.stat_counts["outlier_holds"] == 0
 
@@ -1033,24 +1142,60 @@ async def test_report_the_fusion_brings_back_into_the_zone_discards(
         edge[0][0] + B2_26[0] - A_26[0],
         edge[0][1] + B2_26[1] - A_26[1],
     )
+    # Seconds after the edge fix (FUSION-INV-11); the long gap is below.
+    coord, _before, after_held = await _edge_then(
+        hass, freezer, edge, _foreign(held_offset, 116.0, T0 + 5)
+    )
+    assert after_held["last_seen"] == T0
+    assert _hold_store(coord)["dev"]["state"] == "held"
+    back = _foreign(_diag(200.0), 100.0, T0 + 10)
+    assert _active_zone(hass, back) != ZONE_ID
+
+    after = _push(coord, freezer, T0 + 2685, back)
+
+    expected = _oracle_fuse(
+        (_place(*edge[0]), edge[1]), (_place(*_diag(200.0)), 100.0), 10
+    ).point
+    assert after["last_seen"] == T0 + 10
+    assert _distance_m((after["latitude"], after["longitude"]), expected) <= 0.01
+    assert _active_zone(hass, after) == ZONE_ID
+    assert _hold_store(coord) == {}
+    assert _resolution_counts(coord) == (1, 0, 1)
+
+
+@pytest.mark.asyncio
+async def test_long_gap_back_report_out_of_zone_confirms(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """FUSION-INV-11: after a long gap the next report out of the zone confirms.
+
+    The aged edge fix no longer pulls the report back in, so the published
+    row stays out of the zone and the held report is confirmed.
+    """
+    edge = (_diag(95.0), 13.53)
+    held_offset = (
+        edge[0][0] + B2_26[0] - A_26[0],
+        edge[0][1] + B2_26[1] - A_26[1],
+    )
     coord, _before, after_held = await _edge_then(
         hass, freezer, edge, _foreign(held_offset, 116.0, T0 + 1149)
     )
     assert after_held["last_seen"] == T0
     assert _hold_store(coord)["dev"]["state"] == "held"
     back = _foreign(_diag(200.0), 100.0, T0 + 2300)
-    assert _active_zone(hass, back) != ZONE_ID
 
     after = _push(coord, freezer, T0 + 2685, back)
 
-    expected = _weighted_mean(
-        (_place(*edge[0]), edge[1]), (_place(*_diag(200.0)), 100.0)
-    )
+    expected = _oracle_fuse(
+        (_place(*edge[0]), edge[1]), (_place(*_diag(200.0)), 100.0), 2300
+    ).point
     assert after["last_seen"] == T0 + 2300
     assert _distance_m((after["latitude"], after["longitude"]), expected) <= 0.01
-    assert _active_zone(hass, after) == ZONE_ID
+    assert _active_zone(hass, after) != ZONE_ID
     assert _hold_store(coord) == {}
-    assert _resolution_counts(coord) == (1, 0, 1)
+    assert _resolution_counts(coord) == (1, 1, 0)
 
 
 @pytest.mark.asyncio
@@ -1068,20 +1213,56 @@ async def test_resolving_report_is_judged_with_the_published_radius(
     well, so this binds the radius, not the position, of the judged row.
     """
     edge = (_diag(114.0), 20.0)
+    # Seconds after the edge fix (FUSION-INV-11); the long gap is below.
     coord, _before, _after = await _edge_then(
-        hass, freezer, edge, _foreign(_diag(213.0), 81.0, T0 + 1149)
+        hass, freezer, edge, _foreign(_diag(213.0), 81.0, T0 + 1)
     )
     assert _hold_store(coord)["dev"]["state"] == "held"
-    again = _foreign(_diag(213.5), 81.0, T0 + 1209)
-    fused = _weighted_mean((_place(*edge[0]), edge[1]), (_place(*_diag(213.5)), 81.0))
+    again = _foreign(_diag(213.5), 81.0, T0 + 2)
+    fused = _oracle_fuse(
+        (_place(*edge[0]), edge[1]), (_place(*_diag(213.5)), 81.0), 2
+    ).point
     as_raw_radius = {"latitude": fused[0], "longitude": fused[1], "accuracy": 81.0}
     assert _active_zone(hass, as_raw_radius) == ZONE_ID
 
     after = _push(coord, freezer, T0 + 1232, again)
 
-    assert after["last_seen"] == T0 + 1209
+    assert after["last_seen"] == T0 + 2
     assert _distance_m((after["latitude"], after["longitude"]), fused) <= 0.01
-    assert after["accuracy"] == 20.0
+    assert after["accuracy"] == pytest.approx(
+        20.0 + 2 * cache_mod.FUSION_AGING_SPEED_MPS
+    )
+    assert _active_zone(hass, after) != ZONE_ID
+    assert _hold_store(coord) == {}
+    assert _resolution_counts(coord) == (1, 1, 0)
+
+
+@pytest.mark.asyncio
+async def test_long_gap_resolving_report_carries_its_own_radius(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """FUSION-INV-11: after a long gap the resolving row carries the report's radius.
+
+    The aged edge fix is wider than the report, so the fusion keeps the 81 m
+    of the report and stays near it, out of the zone: the hold is confirmed.
+    """
+    edge = (_diag(114.0), 20.0)
+    coord, _before, _after = await _edge_then(
+        hass, freezer, edge, _foreign(_diag(213.0), 81.0, T0 + 1149)
+    )
+    assert _hold_store(coord)["dev"]["state"] == "held"
+    again = _foreign(_diag(213.5), 81.0, T0 + 1209)
+
+    after = _push(coord, freezer, T0 + 1232, again)
+
+    step = _oracle_fuse(
+        (_place(*edge[0]), edge[1]), (_place(*_diag(213.5)), 81.0), 1209
+    )
+    assert after["last_seen"] == T0 + 1209
+    assert _distance_m((after["latitude"], after["longitude"]), step.point) <= 0.01
+    assert after["accuracy"] == pytest.approx(step.accuracy)
     assert _active_zone(hass, after) != ZONE_ID
     assert _hold_store(coord) == {}
     assert _resolution_counts(coord) == (1, 1, 0)
@@ -1256,13 +1437,15 @@ async def test_preserved_coordinates_resolve_nothing(
 ) -> None:
     """A poll that carries the published coordinates of A on is no further report.
 
+    It carries the marker ``carry_reused_accuracy`` sets on every copied position.
     A's position is in the zone, so a resolution would discard B2: the hold
     staying ``held`` shows the report never reached the resolution.
     """
     coord, _after = await _a_then(hass, freezer, _b2())
     held = _hold_store(coord)
 
-    _push(coord, freezer, T0 + 1300, _foreign(A_26, 13.53, T0 + 1290))
+    copied = {**_foreign(A_26, 13.53, T0 + 1290), POSITION_REUSED_KEY: True}
+    _push(coord, freezer, T0 + 1300, copied)
 
     assert _hold_store(coord) == held
     assert _resolution_counts(coord) == (1, 0, 0)
@@ -1565,7 +1748,8 @@ async def test_release_rejected_by_significance_counts_discard(
     release is decided before the update is called at all.
     """
     coord, _after = await _a_then(hass, freezer, _b2())
-    _push(coord, freezer, T0 + 1300, _foreign(A_26, 13.53, T0 + 1290))
+    copied = {**_foreign(A_26, 13.53, T0 + 1290), POSITION_REUSED_KEY: True}
+    _push(coord, freezer, T0 + 1300, copied)
     assert coord.get_outlier_hold_state("dev") == "held"
     calls: list[str] = []
     real_update = coord.update_device_cache
@@ -1692,7 +1876,8 @@ async def test_superseded_release_keeps_the_unconfirmed_note(
     _push(coord, freezer, T0 + 172, _foreign(A_26, 13.53, T0))
     coord._device_outlier_hold = {"dev": {"state": "unconfirmed", "last_seen": T0}}
     _push(coord, freezer, HELD_AT, _b2())
-    _push(coord, freezer, T0 + 1300, _foreign(A_26, 13.53, T0 + 1290))
+    copied = {**_foreign(A_26, 13.53, T0 + 1290), POSITION_REUSED_KEY: True}
+    _push(coord, freezer, T0 + 1300, copied)
     assert _hold_store(coord)["dev"]["unconfirmed_last_seen"] == T0 + 1290
 
     _tick(coord, freezer, HELD_AT + TIMEOUT_S)
@@ -1970,7 +2155,7 @@ def test_restart_starts_without_hold() -> None:
 # today every alias goes to a reading helper only.
 _HOLD_STORE_INVENTORY = {
     ("coordinator/main.py", "__init__"),
-    ("coordinator/main.py", "purge_device"),
+    ("coordinator/main.py", "_forget_device_positions"),
     ("coordinator/cache.py", "_is_unconfirmed_row"),
     ("coordinator/cache.py", "_settle_outlier_hold"),
     ("coordinator/cache.py", "_mirror_unconfirmed_note"),
@@ -2061,10 +2246,37 @@ async def test_option_off_restores_base_behaviour(
         <= 0.01
     )
     published = (after_c2["latitude"], after_c2["longitude"])
-    assert _distance_m(published, FUSED_B2_C2) <= 0.01, (
-        f"published {published} is {_distance_m(published, FUSED_B2_C2):.2f} m "
+    with_b2 = _oracle_fuse((_place(*B2_26), 116.0), (_place(*C2_26), 63.35), 1151).point
+    assert _distance_m(published, with_b2) <= 0.01, (
+        f"published {published} is {_distance_m(published, with_b2):.2f} m "
         "from the B2+C2 fusion"
     )
+    assert _hold_store(coord) == {}
+    assert coord.stat_counts["outlier_holds"] == 0
+
+
+@pytest.mark.asyncio
+async def test_option_off_restores_base_behaviour_close_in_time(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """FUSION-INV-11: switched off, C2 seconds after B2 fuses with B2, not with A."""
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    coord.config_entry = make_config_entry(
+        entry_id="hold-off", data={}, options={"outlier_hold_enabled": False}
+    )
+    _push(coord, freezer, T0 + 172, _foreign(A_26, 13.53, T0))
+    after_b2 = _push(coord, freezer, T0 + 1172, _foreign(B2_26, 116.0, T0 + 1149))
+    assert after_b2["last_seen"] == T0 + 1149, "B2 was held although the option is off"
+    after_c2 = _push(coord, freezer, T0 + 1182, _foreign(C2_26, 63.35, T0 + 1159))
+
+    published = (after_c2["latitude"], after_c2["longitude"])
+    with_b2 = _oracle_fuse((_place(*B2_26), 116.0), (_place(*C2_26), 63.35), 10).point
+    with_a = _oracle_fuse((_place(*A_26), 13.53), (_place(*C2_26), 63.35), 1159).point
+    assert _distance_m(with_a, with_b2) >= 1.0  # the two fusions are apart
+    assert _distance_m(published, with_b2) <= 0.01
     assert _hold_store(coord) == {}
     assert coord.stat_counts["outlier_holds"] == 0
 
@@ -2335,3 +2547,55 @@ async def test_nested_zones_hold_on_a_change_of_the_active_zone_only(
     active, members = _zones_of(hass, row)
     assert active == NEST_SMALL_ID
     assert NEST_HOME_ID in members  # still in the large zone, state changed anyway
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copy", [False, True], ids=["measured", "copied"])
+async def test_copied_row_does_not_keep_the_predecessor_fresh_for_a_hold(
+    hass: HomeAssistant,
+    use_real_homeassistant_modules: None,
+    freezer: FrozenDateTimeFactory,
+    copy: bool,
+) -> None:
+    """FUSION-INV-21: the hold judges the predecessor by the age of its geometry.
+
+    A (13.53 m, in the zone) at T0; ``copied``: a place-only push at T0 + 3800
+    carries A's position on under the answer's stamp (the merge fills in the
+    coordinates, ``position_seen`` keeps T0). B2 (116 m, out of the zone)
+    arrives at T0 + 4100, when A is past the default ``stale_threshold``
+    (3900 s): nothing fresh to protect, so B2 is published, not held. Judged by
+    the copy's ``last_seen`` instead, A looked 300 s old and B2 was held.
+    ``measured`` is the control: A measured again at T0 + 3800 is fresh and
+    holds B2, so the scene reaches the hold at all.
+    """
+    from custom_components.googlefindmy.location_row_markers import (
+        POSITION_SEEN_KEY,
+    )
+
+    await _setup_zone(hass)
+    coord = _coordinator(hass)
+    _push(coord, freezer, T0 + 172, _foreign(A_26, 13.53, T0))
+    if copy:
+        answer = {
+            "semantic_name": "Kitchen speaker",
+            "last_seen": T0 + 3800,
+            "accuracy": 13.53,
+            "status": "semantic",
+        }
+        after_answer = _push(coord, freezer, T0 + 3810, answer)
+        assert after_answer.get(POSITION_SEEN_KEY) == T0  # the copy was committed
+    else:
+        after_answer = _push(
+            coord, freezer, T0 + 3810, _foreign(A_26, 13.53, T0 + 3800)
+        )
+    assert after_answer["last_seen"] == T0 + 3800
+    assert after_answer["latitude"] == pytest.approx(_place(*A_26)[0])
+
+    after_b2 = _push(coord, freezer, T0 + 4110, _foreign(B2_26, 116.0, T0 + 4100))
+
+    if copy:
+        assert after_b2["last_seen"] == T0 + 4100, "B2 was held against a stale fix"
+        assert coord.stat_counts["outlier_holds"] == 0
+    else:
+        assert after_b2["last_seen"] == T0 + 3800
+        assert _hold_store(coord)["dev"]["state"] == "held"

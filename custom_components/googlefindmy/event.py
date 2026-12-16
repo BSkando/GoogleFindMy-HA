@@ -100,11 +100,14 @@ def _subentry_type(subentry: Any | None) -> str | None:
 
 
 def _derive_device_label(device: Mapping[str, Any]) -> str | None:
-    """Return a stable device label without mutating the coordinator snapshot."""
+    """Return the device's name, or ``None`` when Google lists none.
 
-    for candidate in (device.get("name"), device.get("device_id"), device.get("id")):
-        if isinstance(candidate, str) and candidate.strip():
-            return candidate.strip()
+    Never the id: ``device_info`` would send it to the registry as the name.
+    """
+
+    name = device.get("name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
     return None
 
 

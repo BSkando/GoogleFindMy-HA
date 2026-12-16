@@ -28,15 +28,13 @@ from custom_components.googlefindmy.coordinator.helpers.registry import (
 from tests.conftest import import_coordinator_consumers
 
 try:
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from tests.helpers.ha_plugin import MockConfigEntry
 except ModuleNotFoundError:  # pragma: no cover - environment guard
     pytest.fail(
-        "pytest-homeassistant-custom-component must be installed. "
+        "a Home Assistant pytest plugin must be installed. "
         "Install it alongside homeassistant before running the integration contract tests.",
         pytrace=False,
     )
-
-pytest_plugins = ("pytest_homeassistant_custom_component",)
 
 
 @pytest.fixture(autouse=True)

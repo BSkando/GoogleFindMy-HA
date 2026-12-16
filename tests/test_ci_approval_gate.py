@@ -6,7 +6,8 @@ environment ``home-assistant-tests``, before any test job starts. Where the
 environment has a required reviewer, the run waits for a manual approval, so the
 Home Assistant test load only happens when it is wanted; where it has no
 protection rules, the gate passes without waiting for approval. Pushes to ``main`` run
-without the gate.
+without the gate, and without the Python 3.13 floor job: after a merge only the
+primary axis is tested again.
 The contract is documented in the root ``AGENTS.md``
 (bullet "PR CI passes an approval gate").
 
@@ -20,6 +21,12 @@ The gate only works as a whole. Each check below guards one link:
   gate condition cannot let tests run on a pull request without approval;
 * ``CI Success`` depends on the gate and fails a pull request run whose gate was
   not approved (second lock behind the required status check);
+* the floor job ``test_legacy_python`` runs on pull requests only, and ``CI Success``
+  accepts its ``skipped`` result on ``push`` and nowhere else. The check step is
+  executed with bash for every job, both events and every result, because a
+  shape comparison cannot tell which combinations it lets through;
+* the floor job tests exactly one Home Assistant release, the floor declared in
+  ``hacs.json``;
 * one live run per pull request: a push that starts a new run cancels the
   previous one, push runs on ``main`` never share a group;
 * the workflow triggers stay ``pull_request`` and ``push`` to ``main``, and the
@@ -39,7 +46,11 @@ older or mutated copy of the file.
 
 from __future__ import annotations
 
+import json
 import os
+import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -47,9 +58,20 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CI_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+HACS_JSON = REPO_ROOT / "hacs.json"
 
 GATE = "approval_gate"
 SUMMARY = "ci-success"
+FLOOR = "test_legacy_python"
+# Jobs that run for pull requests only. Their condition carries the event clause,
+# and CI Success accepts their skipped result on push.
+PULL_REQUEST_ONLY_JOBS = {FLOOR}
+EVENT_CLAUSE = "github.event_name == 'pull_request' && "
+RESULTS = ("success", "failure", "cancelled", "skipped")
+SUMMARY_STEP = "Write CI summary"
+FLOOR_ROW = "| Tests (Python 3.13, declared floor) |"
+_NEEDS_RESULT = re.compile(r"\$\{\{\s*needs\.([\w-]+)\.result\s*\}\}")
+_CHECK_OUTPUT = re.compile(r"\$\{\{\s*steps\.check\.outputs\.passed\s*\}\}")
 HASSFEST_CONDITION = (
     "${{ !cancelled() && (needs.approval_gate.result == 'success' || "
     "(github.event_name == 'push' && needs.approval_gate.result == 'skipped')) }}"
@@ -102,6 +124,25 @@ def _needs(job: dict[str, Any]) -> list[str]:
 
 def _compact(text: str) -> str:
     return "".join(text.split())
+
+
+def _run_bash(script: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Run a step script the way the runner does for ``shell: bash``."""
+
+    assert "${{" not in script, "unresolved expression left in the step script"
+    bash = shutil.which("bash")
+    assert bash, "bash is required to execute the CI Success steps"
+    return subprocess.run(
+        [bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        env={"PATH": os.environ.get("PATH", ""), **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _substitute(script: str, results: dict[str, str]) -> str:
+    return _NEEDS_RESULT.sub(lambda match: results[match.group(1)], script)
 
 
 def _condition(name: str, job: dict[str, Any]) -> str:
@@ -182,12 +223,14 @@ def test_every_job_requires_its_needs_explicitly() -> None:
             required = " && ".join(
                 f"needs.{need}.result == 'success'" for need in needs
             )
-            expected = f"${{{{ !cancelled() && {required} }}}}"
+            event = EVENT_CLAUSE if name in PULL_REQUEST_ONLY_JOBS else ""
+            expected = f"${{{{ !cancelled() && {event}{required} }}}}"
             assert _compact(_condition(name, job)) == _compact(expected), (
                 f"job {name}: condition must be exactly {expected}"
             )
         checked += 1
     assert checked >= 7, "expected hassfest and the six jobs behind it"
+    assert PULL_REQUEST_ONLY_JOBS <= set(jobs), "a pull-request-only job is missing"
 
 
 def test_ci_success_includes_the_gate() -> None:
@@ -233,3 +276,108 @@ def test_ci_success_includes_the_gate() -> None:
     assert start < lines.index('echo "All CI jobs passed!"'), (
         "the gate check must run before the success message"
     )
+
+
+def _expected_pass(event: str, results: dict[str, str]) -> bool:
+    """The contract of CI Success, written independently of the workflow."""
+
+    if event == "pull_request" and results[GATE] != "success":
+        return False
+    for name, result in results.items():
+        if name == GATE or result == "success":
+            continue
+        if name in PULL_REQUEST_ONLY_JOBS and event == "push" and result == "skipped":
+            continue
+        return False
+    return True
+
+
+def test_ci_success_check_accepts_exactly_the_contract() -> None:
+    """Every job, both events, every result: the check passes exactly per contract.
+
+    A skipped floor job passes on push only; on a pull request it fails like a
+    failed one, so the required check cannot go green without the floor tests.
+    """
+
+    summary = _jobs()[SUMMARY]
+    check = summary["steps"][0]
+    needed = _needs(summary)
+    assert GATE in needed
+    mismatches = []
+    cases = 0
+    for event in ("push", "pull_request"):
+        baseline = dict.fromkeys(needed, "success")
+        if event == "push":
+            baseline[GATE] = "skipped"
+        variants = [baseline]
+        for name in needed:
+            for result in RESULTS:
+                if result != baseline[name]:
+                    variants.append({**baseline, name: result})
+        for results in variants:
+            cases += 1
+            script = _substitute(str(check["run"]), results)
+            proc = _run_bash(
+                script,
+                {"EVENT": event, "GATE": results[GATE], "GITHUB_OUTPUT": os.devnull},
+            )
+            if (proc.returncode == 0) != _expected_pass(event, results):
+                changed = {k: v for k, v in results.items() if v != "success"}
+                mismatches.append((event, changed, proc.returncode))
+    assert cases >= 2 * (1 + 3 * len(needed)), "not every combination was executed"
+    assert not mismatches, f"CI Success deviates from its contract: {mismatches}"
+
+
+def _floor_summary_row(event: str, floor_result: str, out: Path) -> str:
+    summary = _jobs()[SUMMARY]
+    steps = [step for step in summary["steps"] if step.get("name") == SUMMARY_STEP]
+    assert len(steps) == 1, f"CI Success needs exactly one step named {SUMMARY_STEP!r}"
+    step = steps[0]
+    assert step.get("env", {}).get("EVENT") == "${{ github.event_name }}", (
+        "the summary step reads the event from env, not from an inline expression"
+    )
+    results = dict.fromkeys(_needs(summary), "success")
+    results[FLOOR] = floor_result
+    script = _CHECK_OUTPUT.sub("false", _substitute(str(step["run"]), results))
+    out.write_text("", encoding="utf-8")
+    proc = _run_bash(script, {"EVENT": event, "GITHUB_STEP_SUMMARY": str(out)})
+    assert proc.returncode == 0, proc.stderr
+    lines = out.read_text(encoding="utf-8").splitlines()
+    rows = [line for line in lines if line.startswith(FLOOR_ROW)]
+    assert len(rows) == 1, f"expected one floor row, got {rows}"
+    return rows[0]
+
+
+def test_ci_summary_reports_the_floor_job_per_event(tmp_path: Path) -> None:
+    """The summary says why the floor job did not run and never calls a skip a pass."""
+
+    out = tmp_path / "summary.md"
+    cases = {
+        ("push", "success"): "✅ Pass",
+        ("pull_request", "success"): "✅ Pass",
+        ("push", "skipped"): "⏭️ Not run (push)",
+        ("pull_request", "skipped"): "❌ skipped",
+        ("push", "failure"): "❌ failure",
+        ("pull_request", "cancelled"): "❌ cancelled",
+    }
+    for (event, result), status in cases.items():
+        assert _floor_summary_row(event, result, out) == f"{FLOOR_ROW} {status} |", (
+            event,
+            result,
+        )
+
+
+def test_floor_job_tests_only_the_declared_floor() -> None:
+    """One matrix entry, marked as the floor and pinned to the floor in hacs.json."""
+
+    matrix = _jobs()[FLOOR]["strategy"]["matrix"]
+    assert set(matrix) == {"include"}, (
+        "the floor job has no matrix dimension besides include"
+    )
+    entries = matrix["include"]
+    assert isinstance(entries, list)
+    assert len(entries) == 1, "the floor job tests exactly one Home Assistant release"
+    entry = entries[0]
+    assert entry.get("floor") is True
+    declared = json.loads(HACS_JSON.read_text(encoding="utf-8"))["homeassistant"]
+    assert entry.get("ha_pin") == declared, "the floor entry must match hacs.json"

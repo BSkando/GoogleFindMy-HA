@@ -201,7 +201,6 @@ def test_async_step_discovery_new_entry(
             discovery_form = await discovery_form
         assert discovery_form["type"] == "form"
         assert discovery_form.get("step_id") == "discovery_confirm"
-        assert flow.context.get("confirm_only") is True
         placeholders = flow.context.get("title_placeholders", {})
         assert placeholders.get("email") == "new.user@example.com"
 
@@ -1897,9 +1896,6 @@ async def test_fresh_payload_supersedes_an_unanswered_confirmation(
         second = await second
 
     assert second.get("step_id") == "discovery_confirm"
-    assert flow.context.get("confirm_only") is True, (
-        "the new card must be armed, not left over from the superseded one"
-    )
     assert flow._pending_discovery_payload is not None  # type: ignore[attr-defined]
     assert flow._pending_discovery_payload.email == "second@example.com", (  # type: ignore[attr-defined]
         "the newer payload is the more recent truth and has to win"

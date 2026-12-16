@@ -11,7 +11,7 @@ production helper ``_initial_refresh_not_ready`` that the integration's
 ``async_setup_entry`` raises.
 
 Home Assistant is built from a fresh import of
-``pytest_homeassistant_custom_component.common`` after
+the plugin's ``common`` (``tests.helpers.ha_plugin.COMMON``) after
 ``use_real_homeassistant_modules`` swapped in the real modules (the pattern of
 ``tests/test_services_permissions.py``): the plugin's own ``hass`` fixture
 belongs to the copy imported when the plugin loaded, whose
@@ -37,15 +37,16 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from awesomeversion import AwesomeVersion
 
+from tests.helpers import ha_plugin
+
 if (
-    importlib.util.find_spec("pytest_homeassistant_custom_component") is None
+    importlib.util.find_spec(ha_plugin.PLUGIN) is None
 ):  # pragma: no cover - optional dependency
     pytest.skip(
-        "pytest-homeassistant-custom-component is required for this test",
+        "a Home Assistant pytest plugin is required for this test",
         allow_module_level=True,
     )
 
-pytest_plugins = ("pytest_homeassistant_custom_component",)
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -54,7 +55,7 @@ pytestmark = pytest.mark.asyncio
 
 DOMAIN = "googlefindmy"
 KEY = "cold_start_empty_device_list"
-COMMON_PARENT = "pytest_homeassistant_custom_component"
+COMMON_PARENT = ha_plugin.PLUGIN
 COMMON_CHILD = "common"
 COMMON = f"{COMMON_PARENT}.{COMMON_CHILD}"
 

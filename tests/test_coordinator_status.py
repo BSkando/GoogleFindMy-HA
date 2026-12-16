@@ -725,6 +725,14 @@ def _prime_push_updated(
     """
 
     captured: list[list[dict[str, Any]]] = []
+    # A push updates only devices the last device list names; here the list
+    # names every device the test set up.
+    coordinator._last_device_list = [
+        {"id": device_id}
+        for device_id in sorted(
+            {*coordinator._device_names, *coordinator._device_location_data}
+        )
+    ]
     coordinator.async_update_listeners = lambda: captured.append(coordinator.data)
     coordinator._is_on_hass_loop = lambda: True
     coordinator._async_build_device_snapshot_with_fallbacks = AsyncMock(

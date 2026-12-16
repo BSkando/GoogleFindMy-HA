@@ -64,8 +64,11 @@ The button opens your Home Assistant with this repository pre-filled. Without it
    empty) and enter the password.
    With `novnc_host` set the address starts with `https://`; your browser warns
    about the self-signed certificate once, which is expected.
-4. Sign in to Google in the viewer. The integration then reads the key vault,
-   which may ask you to sign in a second time.
+4. Wait until the Google sign-in page opens by itself in the viewer; on a slow
+   machine this can take a few minutes. Sign in on that page and do not open
+   another address, such as the Gmail website: the login waits for the result of
+   the page it opened. The integration then reads the key vault, which may ask you
+   to sign in a second time.
 5. When the log shows `Goodbye!`, the sign-in is complete. The add-on then
    stops; stop it yourself if it keeps running.
 
@@ -98,6 +101,10 @@ To let the integration pick up a renewed file by itself later, add
   Check `google_email`, or enable `reauth` to switch to the signed-in account.
   After such a switch, set `google_email` to the new account before the next
   start.
+- *The signed-in account could not be checked:* the Google page did not finish
+  loading within two minutes. The result of sign-in 1 of 2 is kept; start the
+  add-on again. If it happens every time, run the login on another computer, as
+  described in the README of the integration.
 
 The log never shows a value from `secrets.json`; account addresses appear
 masked.

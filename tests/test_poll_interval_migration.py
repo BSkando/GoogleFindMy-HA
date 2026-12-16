@@ -14,10 +14,10 @@ import math
 from typing import Any
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 import custom_components.googlefindmy as integration
 from custom_components.googlefindmy.const import DOMAIN
+from tests.helpers.ha_plugin import MockConfigEntry
 from tests.test_options_flow_poll_minutes import create_entry_options
 
 # Spelled out on purpose: the stored keys are a contract with installations.

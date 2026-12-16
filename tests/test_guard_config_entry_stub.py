@@ -87,7 +87,7 @@ _SUBENTRY_MARKERS = frozenset(
 # programmatically (subentry-excluded predicate), never hand-edited.
 LEGACY_ALLOWLIST: dict[str, list[str]] = {
     "tests/test_config_flow.py": ["b393a469b2ac84dd"],
-    "tests/test_config_flow_basic.py": ["109d00756f09ca13", "bdd7ebb3b879b2f2"],
+    "tests/test_config_flow_basic.py": ["bdd7ebb3b879b2f2"],
     "tests/test_config_flow_basics.py": [
         "21d86f4176312ada",
         "2c6fcd65ecc5bab3",

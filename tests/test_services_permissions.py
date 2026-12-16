@@ -15,7 +15,7 @@ to the real Home Assistant modules stays behind for later stub-world tests.
 
 Home Assistant itself is built here as well (``hass`` and the three user
 fixtures below override the plugin's), from a fresh import of
-``pytest_homeassistant_custom_component.common``. The plugin's own ``hass``
+the plugin's ``common`` (``tests.helpers.ha_plugin.COMMON``). The plugin's own ``hass``
 fixture builds Home Assistant from the modules imported when the plugin was
 loaded, while ``use_real_homeassistant_modules`` imports fresh copies; with two
 copies, enums such as ``HassJobType`` differ by identity, and the job of an
@@ -43,15 +43,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.helpers import ha_plugin
+
 if (
-    importlib.util.find_spec("pytest_homeassistant_custom_component") is None
+    importlib.util.find_spec(ha_plugin.PLUGIN) is None
 ):  # pragma: no cover - optional dependency
     pytest.skip(
-        "pytest-homeassistant-custom-component is required for the permission tests",
+        "a Home Assistant pytest plugin is required for the permission tests",
         allow_module_level=True,
     )
 
-pytest_plugins = ("pytest_homeassistant_custom_component",)
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -109,8 +110,8 @@ def ha_common(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
 
     return _fresh_import(
         monkeypatch,
-        "pytest_homeassistant_custom_component.common",
-        "pytest_homeassistant_custom_component.common",
+        ha_plugin.COMMON,
+        ha_plugin.COMMON,
     )
 
 
@@ -167,7 +168,7 @@ async def hass_user(hass: HomeAssistant, ha_common: ModuleType) -> Any:
 def _mock_user(hass: HomeAssistant) -> Any:
     """Return a non-admin user without groups; tests give it a policy."""
 
-    common = sys.modules["pytest_homeassistant_custom_component.common"]
+    common = sys.modules[ha_plugin.COMMON]
     return common.MockUser().add_to_hass(hass)
 
 
@@ -284,7 +285,7 @@ async def _build_world(
     second_account: bool = False,
     title: str = "Account",
 ) -> _World:
-    common = sys.modules["pytest_homeassistant_custom_component.common"]
+    common = sys.modules[ha_plugin.COMMON]
     entry = common.MockConfigEntry(domain=DOMAIN, entry_id="entry1", title=title)
     entry.add_to_hass(hass)
     canon1 = _add_device(hass, entry, "CANON1", enabled=2, disabled=1, foreign=1)
@@ -747,11 +748,29 @@ async def test_uniform_rejection(
         assert err.entity_id is None  # type: ignore[attr-defined]
         assert TRACKER_NAME not in str(err)
     assert str(reference) == str(other)
-    assert world.canon1.device_id not in caplog.text
-    assert TRACKER_NAME not in caplog.text
-    assert hass_read_only_user.id not in caplog.text
+    # Only the integration's own records are checked. Under `pytest -v` the
+    # plugin sets the root logger to DEBUG, and Home Assistant's event bus then
+    # logs the raw service data (`homeassistant.core`, "Bus:Handling ...");
+    # that line is outside the integration's control.
+    own = [
+        record
+        for record in caplog.records
+        if record.name == PACKAGE or record.name.startswith(f"{PACKAGE}.")
+    ]
+    # Positive control: both rejections are logged by the integration, so the
+    # filter cannot pass by matching nothing.
+    rejections = [
+        record
+        for record in own
+        if "caller lacks control permission" in record.getMessage()
+    ]
+    assert len(rejections) == 2
+    own_text = "\n".join(caplog.handler.format(record) for record in own)
+    assert world.canon1.device_id not in own_text
+    assert TRACKER_NAME not in own_text
+    assert hass_read_only_user.id not in own_text
     for entity_id in world.canon1.enabled_entities:
-        assert entity_id not in caplog.text
+        assert entity_id not in own_text
     assert _awaits(world.coordinator, service) == 0
 
 

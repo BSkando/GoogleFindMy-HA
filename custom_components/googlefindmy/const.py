@@ -34,7 +34,7 @@ CONFIG_ENTRY_VERSION: int = 2
 # NOTE: no ": str" annotation on purpose -- semantic-release's version_variables
 # regex only matches `NAME = "x"`, not `NAME: str = "x"`. Re-adding the annotation
 # would silently skip this file on the automated version bump.
-INTEGRATION_VERSION = "1.10.0"
+INTEGRATION_VERSION = "1.15.50"
 
 # --------------------------------------------------------------------------------------
 # Sound dispatch outcome (API -> coordinator boundary)
@@ -217,11 +217,12 @@ class StopSoundOutcome(StrEnum):
     SUPPRESSED = "suppressed"
     """Never sent, because this integration declined to send it.
 
-    Two causes: a push transport that is not ready yet, and the entry being
+    Three causes: a push transport that is not ready yet, the entry being
     unloaded or Home Assistant stopping while the stop was held back for the
-    ring start (AE-8). The command never reached the network, the condition is
-    local and transient, and the only useful advice is to retry shortly, once
-    the integration is back.
+    ring start (AE-8), and, for a phone listed without a canonical ID, no
+    current device list that reports its sound actions. The command never
+    reached the network, the condition is local and transient, and the only
+    useful advice is to retry shortly.
 
     "Never sent" alone does not qualify: ``SoundDispatchOutcome.NOT_SENT`` (the
     readiness gate let the command through, but no action token was to be had)
@@ -301,19 +302,17 @@ class PlaySoundOutcome(StrEnum):
     SUPPRESSED = "suppressed"
     """Never sent, because a local condition that clears itself said no.
 
-    Exactly one condition qualifies today, and it is narrower than "the gate
-    said no": an active push cooldown, reached only while this integration does
-    not yet know whether the device can ring at all. ``can_play_sound`` answers
-    a known capability first and never consults the cooldown for such a device,
-    and its remaining branches end optimistically -- an unknown device is waved
-    through, not suppressed. So the cooldown is the whole of it, it passes on
-    its own within ninety seconds, and "try again in a moment" is the whole of
-    the advice.
+    Two conditions qualify, and each ends without the user: a running push
+    cooldown on a device with a complete sound pair (it passes within ninety
+    seconds), and no current device list that reports the sound actions (before
+    the first list, after a failed fetch or an empty answer; the next list ends
+    it). "Try again in a moment" is the whole of the advice for both; the DEBUG
+    log names which one it was.
 
-    A device whose capability says it cannot ring does NOT qualify, however
-    local that verdict is: waiting never changes it. It is filed under
-    ``FAILED`` -- the dividing line is the remedy, not where the decision was
-    taken.
+    A device whose reported actions hold no complete sound pair does NOT
+    qualify, however local that verdict is: waiting never changes it. It is
+    filed under ``FAILED`` -- the dividing line is the remedy, not where the
+    decision was taken.
     """
 
     FAILED = "failed"
@@ -533,8 +532,11 @@ LITERAL_CORE_KEY_OWNER: Mapping[str, str] = MappingProxyType(
         TRACKER_SUBENTRY_KEY: SUBENTRY_TYPE_TRACKER,
     }
 )
-SERVICE_SUBENTRY_TRANSLATION_KEY: str = SERVICE_SUBENTRY_KEY
-TRACKER_SUBENTRY_TRANSLATION_KEY: str = TRACKER_SUBENTRY_KEY
+# Home Assistant keys subentry texts by ``subentry_type`` (not by group key),
+# so both translation keys follow the type; the tracker group's translations
+# live under ``tracker``, not under its group key ``core_tracking``.
+SERVICE_SUBENTRY_TRANSLATION_KEY: str = SUBENTRY_TYPE_SERVICE
+TRACKER_SUBENTRY_TRANSLATION_KEY: str = SUBENTRY_TYPE_TRACKER
 
 # Canonical feature lists for config subentries (kept sorted and import-safe)
 TRACKER_FEATURE_PLATFORMS: tuple[str, ...] = (
@@ -611,6 +613,7 @@ OPT_SPEED_GATE_ENABLED: str = "speed_gate_enabled"
 OPT_ROUNDTRIP_CONFIRM: str = "roundtrip_confirm_enabled"
 OPT_ACCURACY_GATE_ENABLED: str = "accuracy_gate_enabled"
 OPT_OUTLIER_HOLD_ENABLED: str = "outlier_hold_enabled"
+OPT_ZONE_SNAP_ENABLED: str = "zone_snap_enabled"
 # Canonical device ids whose automatic location requests are switched off (#242).
 # Manual locate requests stay allowed; the device list is still fetched per account.
 OPT_AUTOMATIC_POLLING_DISABLED: str = "automatic_polling_disabled"
@@ -657,6 +660,7 @@ OPTION_KEYS: tuple[str, ...] = (
     OPT_ROUNDTRIP_CONFIRM,
     OPT_ACCURACY_GATE_ENABLED,
     OPT_OUTLIER_HOLD_ENABLED,
+    OPT_ZONE_SNAP_ENABLED,
     OPT_AUTOMATIC_POLLING_DISABLED,
     OPT_AUTOMATIC_POLLING_ENABLED,
     OPT_AUTOMATIC_POLLING_CHANGED_AT,
@@ -846,6 +850,17 @@ DEFAULT_ACCURACY_GATE_ENABLED: bool = True
 # tracker out of its zone until the next report decides. Switches off
 # only this rule; the accuracy gate (#216) above stays as configured.
 DEFAULT_OUTLIER_HOLD_ENABLED: bool = True
+# Show a tracker inside the zone Home Assistant assigns it to. Moves only the
+# published point, within the accuracy of the measurement; cache, fusion and the
+# checks above keep the measured position.
+DEFAULT_ZONE_SNAP_ENABLED: bool = True
+# Margin kept from the rim when a shown point is moved into its zone, in metres
+# and relative to the zone radius; the larger one applies. A calculation
+# tolerance, not a design value: the point is computed in a plane around the
+# zone centre, and the plane differs from Home Assistant's distance by up to
+# 6.7e-4 of the radius (measured for radii up to 5 km and latitudes up to 78).
+ZONE_SNAP_EDGE_TOLERANCE_M: float = 1.0
+ZONE_SNAP_EDGE_TOLERANCE_REL: float = 1e-3
 
 CONTRIBUTOR_MODE_HIGH_TRAFFIC: str = "high_traffic"
 CONTRIBUTOR_MODE_IN_ALL_AREAS: str = "in_all_areas"
@@ -877,6 +892,7 @@ DEFAULT_OPTIONS: dict[str, object] = {
     OPT_ROUNDTRIP_CONFIRM: DEFAULT_ROUNDTRIP_CONFIRM,
     OPT_ACCURACY_GATE_ENABLED: DEFAULT_ACCURACY_GATE_ENABLED,
     OPT_OUTLIER_HOLD_ENABLED: DEFAULT_OUTLIER_HOLD_ENABLED,
+    OPT_ZONE_SNAP_ENABLED: DEFAULT_ZONE_SNAP_ENABLED,
     # Writers build a new list/mapping (copy-on-write); never mutate these.
     OPT_AUTOMATIC_POLLING_DISABLED: [],
     OPT_AUTOMATIC_POLLING_CHANGED_AT: {},
@@ -1177,6 +1193,9 @@ CONFIG_FIELDS: dict[str, dict[str, object]] = {
     OPT_OUTLIER_HOLD_ENABLED: {
         "type": "bool",
     },
+    OPT_ZONE_SNAP_ENABLED: {
+        "type": "bool",
+    },
     # OPT_IGNORED_DEVICES is intentionally omitted: it is managed by a dedicated
     # visibility flow and not edited as a raw field (list of ids).
 }
@@ -1385,6 +1404,64 @@ def automatic_polling_notice_issue_id(entry_id: str) -> str:
     return f"{ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY}_{entry_id}"
 
 
+def sound_buttons_removed_signal(entry_id: str) -> str:
+    """Return the dispatcher signal that removes sound buttons of one entry.
+
+    The coordinator sends it with the device ids whose sound buttons go; the
+    button platform of the same entry listens.
+    """
+    return f"{DOMAIN}_sound_buttons_removed_{entry_id}"
+
+
+# Device types of Google's ``SpotDeviceType`` enum (``DeviceUpdate.proto``) by
+# value, without the ``DEVICE_TYPE_`` prefix. Value 0 (unknown) has no entry.
+_SPOT_DEVICE_TYPE_NAMES: Final[dict[int, str]] = {
+    1: "beacon",
+    2: "headphones",
+    3: "keys",
+    4: "watch",
+    5: "wallet",
+    7: "bag",
+    8: "laptop",
+    9: "car",
+    10: "remote_control",
+    11: "badge",
+    12: "bike",
+    13: "camera",
+    14: "cat",
+    15: "charger",
+    16: "clothing",
+    17: "dog",
+    18: "notebook",
+    19: "passport",
+    20: "phone",
+    21: "speaker",
+    22: "tablet",
+    23: "toy",
+    24: "umbrella",
+    25: "stylus",
+    26: "earbuds",
+}
+DEVICE_TYPE_GENERIC_TRANSLATION_KEY: Final = "fmdn_device_generic"
+
+
+def device_type_translation_key(device_type: int | None) -> str:
+    """Return the device translation key that names a device of ``device_type``.
+
+    A new device without any name from Google is registered with this key, and
+    Home Assistant names it from the integration's translations in its own
+    language. An unknown, missing or unlisted type gets the generic key.
+    """
+    name = (
+        _SPOT_DEVICE_TYPE_NAMES.get(device_type)
+        if isinstance(device_type, int)
+        else None
+    )
+    if name is None:
+        return DEVICE_TYPE_GENERIC_TRANSLATION_KEY
+    return f"fmdn_device_{name}"
+
+
 def issue_id_for(entry_id: str) -> str:
     """Return a stable Repairs issue_id for a given config entry.
 
@@ -1541,6 +1618,7 @@ __all__ = [
     "OPT_ROUNDTRIP_CONFIRM",
     "OPT_ACCURACY_GATE_ENABLED",
     "OPT_OUTLIER_HOLD_ENABLED",
+    "OPT_ZONE_SNAP_ENABLED",
     "OPT_AUTOMATIC_POLLING_DISABLED",
     "OPT_AUTOMATIC_POLLING_ENABLED",
     "OPT_AUTOMATIC_POLLING_CHANGED_AT",
@@ -1554,6 +1632,9 @@ __all__ = [
     "DEFAULT_ROUNDTRIP_CONFIRM",
     "DEFAULT_ACCURACY_GATE_ENABLED",
     "DEFAULT_OUTLIER_HOLD_ENABLED",
+    "DEFAULT_ZONE_SNAP_ENABLED",
+    "ZONE_SNAP_EDGE_TOLERANCE_M",
+    "ZONE_SNAP_EDGE_TOLERANCE_REL",
     "ROUND_TRIP_TTL_S",
     "ROUND_TRIP_ANCHOR_RADIUS_M",
     "DEFAULT_LOCATION_POLL_INTERVAL",
@@ -1626,6 +1707,9 @@ __all__ = [
     "frozen_attributes_issue_id",
     "ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY",
     "automatic_polling_notice_issue_id",
+    "sound_buttons_removed_signal",
+    "device_type_translation_key",
+    "DEVICE_TYPE_GENERIC_TRANSLATION_KEY",
     "TRANSLATION_KEY_TRACKER_ATTRIBUTES_FROZEN",
     "TRANSLATION_KEY_TRACKER_ATTRIBUTES_FROZEN_NO_AUTOMATIONS",
     "TRACKER_ATTRS_BREAKS_IN_HA_VERSION",

@@ -32,15 +32,16 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.helpers import ha_plugin
+
 if (
-    importlib.util.find_spec("pytest_homeassistant_custom_component") is None
+    importlib.util.find_spec(ha_plugin.PLUGIN) is None
 ):  # pragma: no cover - optional dependency
     pytest.skip(
-        "pytest-homeassistant-custom-component is required for this test",
+        "a Home Assistant pytest plugin is required for this test",
         allow_module_level=True,
     )
 
-pytest_plugins = ("pytest_homeassistant_custom_component",)
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -88,7 +89,7 @@ def _fresh_import(
 def ha_common(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     """Import the plugin's ``common`` freshly against the real Home Assistant modules."""
 
-    name = "pytest_homeassistant_custom_component.common"
+    name = ha_plugin.COMMON
     return _fresh_import(monkeypatch, (name,), name)
 
 

@@ -87,7 +87,10 @@ case "${host_bare,,}" in
 esac
 
 # --- 2. Installed integration -------------------------------------------------
-if [ ! -f "${SOURCE}/main.py" ] || [ ! -f "${SOURCE}/docker-login/entrypoint.sh" ]; then
+# Checked as root: /homeassistant can be root-owned 0700, and a check as the
+# login user would then report a present integration as missing
+# (BSkando/GoogleFindMy-HA#260).
+if ! "${SUDO}" test -f "${SOURCE}/main.py" || ! "${SUDO}" test -f "${SOURCE}/docker-login/entrypoint.sh"; then
   fail "Google Find My Device integration not found under ${SOURCE}; install the integration first (HACS), then start the add-on again"
   exit 1
 fi
@@ -95,9 +98,14 @@ fi
 # --- 3. Flat copy without stored credentials -----------------------------------
 # main.py recognises the stand-alone run by its parent folder, and entrypoint.sh
 # changes to /app/gfmy. A symlink would resolve back into custom_components.
+# Only the reading side runs as root (see section 2); the copy belongs to the
+# login user, which runs entrypoint.sh. As root, tar also reads files the login
+# user could not; the exclusions therefore also cover a leftover temporary file
+# of an interrupted atomic write of secrets.json (mode 0600).
 mkdir -p "${APP_DIR}"
-tar -C "${SOURCE}" --anchored \
+"${SUDO}" tar -C "${SOURCE}" --anchored \
   --exclude=./Auth/secrets.json \
+  --exclude='./Auth/.secrets.json.*.tmp' \
   --exclude=./docker-login/data \
   -cf - . | tar -C "${APP_DIR}" -xf -
 
@@ -110,8 +118,10 @@ fi
 
 # --- 5. Output folder and account address -------------------------------------
 # install -d follows a symbolic link as root and would hand its target to the
-# login user; anything with write access to /share could plant one.
-if [ -L "${TARGET_DIR}" ]; then
+# login user; anything with write access to /share could plant one. The check
+# runs as root as well: as the login user it sees no link when /share is not
+# traversable for that user.
+if "${SUDO}" test -L "${TARGET_DIR}"; then
   fail "${TARGET_DIR} is a symbolic link; remove it, then start the add-on again."
   exit 1
 fi

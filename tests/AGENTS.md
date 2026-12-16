@@ -90,16 +90,21 @@ violation for a guard) live under `tests/fixtures/<name>/` with an
 `__init__.py` that says what they are for, each file carrying the
 repository-relative path header like every other test file. Keep the
 `test_*.py` and `*_test.py` naming away from them: pytest collects nothing
-there, `ruff` reads all of it. The seven instances are `tests/fixtures/registry_guard_probe/`,
+there, `ruff` reads all of it. The eight instances are `tests/fixtures/registry_guard_probe/`,
 `tests/fixtures/kill_probe/`, `tests/fixtures/map_tiles_probe/`, `tests/fixtures/stop_probe/`,
-`tests/fixtures/undefined_alias_probe/`, `tests/fixtures/socket_guard_probe/` and `tests/fixtures/semgrep_stub/`; source held in a string literal inside a
+`tests/fixtures/undefined_alias_probe/`, `tests/fixtures/socket_guard_probe/`, `tests/fixtures/semgrep_stub/` and `tests/fixtures/bootstrap_python_stub/`; source held in a string literal inside a
 test is read by no linter, and a typo there surfaces only as a broken child at
 run time.
 
-When a test module depends on optional plugins such as
-`pytest-homeassistant-custom-component`, wrap the import in
-`pytest.skip(..., allow_module_level=True)` to keep import ordering
-intact. The skip guard avoids littering files with inline import
+When a test module depends on the Home Assistant pytest plugin, import it
+through `tests/helpers/ha_plugin.py` (for example
+`from tests.helpers.ha_plugin import MockConfigEntry`), never by package name,
+and wrap the import in `pytest.skip(..., allow_module_level=True)` to keep
+import ordering intact. The helper picks `pytest-homeassistant` (Python 3.14.2
+and later) or the retired `pytest-homeassistant-custom-component` (declared
+floor) and refuses to import when both are installed, because pytest would
+then load two plugins with the same fixtures; `tests/test_ha_plugin_selection.py`
+pins that choice. The skip guard avoids littering files with inline import
 fallbacks and ensures `ruff` continues to enforce top-level grouping.
 
 When stubbing coordinators with asynchronous fixtures, reuse the shared
@@ -108,13 +113,14 @@ not conflict with pending tasks.
 
 Whenever the local environment installs the real `homeassistant`
 package (for example via `pip install -r custom_components/googlefindmy/requirements-dev.txt`), also
-install `pytest-homeassistant-custom-component` and run `pytest -q`.
+install the matching Home Assistant pytest plugin and run `pytest -q`;
+`requirements-dev.txt` selects it by Python version.
 The plugin ships the canonical Home Assistant stubs that our contract
 tests depend on; skipping this pairing risks exercising stale or
 partial interfaces.
 
 Expect the paired `pip install --upgrade homeassistant
-pytest-homeassistant-custom-component` command to run for roughly five
+pytest-homeassistant` command to run for roughly five
 minutes in the hosted environment. Plan regression runs and shell work
 around that window so long installs finish before invoking `pytest`.
 
@@ -220,7 +226,7 @@ full development environment.
 Always review and update this checklist whenever modifying tests,
 helpers, or fixtures. Every change must ensure the list stays current
 and accurate so contributors can rely on it when the genuine
-`homeassistant` package plus `pytest-homeassistant-custom-component`
+`homeassistant` package plus the matching Home Assistant pytest plugin
 are installed. **Review this checklist on every single change under
 `tests/` and update the entries immediately if expectations shift.**
 
@@ -392,7 +398,7 @@ are installed. **Review this checklist on every single change under
     `tests/helpers/config_entries_stub.py` defines `OptionsFlow` and
     `ConfigFlow` with no-op bodies (`add_suggested_values_to_schema` returns
     its argument unchanged), but those are the **fallback** for an absent core.
-    With `homeassistant` installed — 2026.2.3 in the pinned environment —
+    With `homeassistant` installed (measured on 2026.2.3),
     `config_flow.OptionsFlowHandler.__mro__` runs
     `OptionsFlowHandler → homeassistant.config_entries.OptionsFlow →
     ConfigEntryBaseFlow → homeassistant.data_entry_flow.FlowHandler`, and
@@ -469,7 +475,7 @@ methods; always re-run the relevant tests after modifying helpers to
 confirm their interfaces stay intact.
 
 Contract tests under `tests/test_entity_device_info_contract.py` expect
-`pytest-homeassistant-custom-component`'s bundled `homeassistant`
+the Home Assistant pytest plugin's bundled `homeassistant`
 stubs to be installed. Without that optional dependency, pytest will
 skip the module-level guard and report a missing `homeassistant`
 package error when the test collection runs.
@@ -512,7 +518,7 @@ When it fires, fix the cause (a missing mock, or a session patch lost because
 modules were imported again); never widen the allowed hosts.
 
 `use_real_homeassistant_modules` imports every `homeassistant.*` module again,
-which drops the session patches pytest-homeassistant-custom-component started
+which drops the session patches the Home Assistant pytest plugin started
 on the old module objects. It re-applies those that keep tests off the network
 (`_NETWORK_SESSION_PATCHES`); a new fixture that purges modules must do the
 same.
@@ -628,7 +634,17 @@ follows the rule above: `sys.modules` is only touched through `monkeypatch`, in
 a fixture, never at import time. `tests/test_services_permissions.py`
 (`_fresh_import`, `services_module`) is the reference, and
 `tests/test_services_permissions_teardown.py` sorts after it and checks from the
-stub world that `services` is bound to the stubs again.
+stub world that `services` is bound to the stubs again. The check needs both
+files in one process: under pytest-xdist, `tests/conftest.py` keeps them in one
+work unit (`_XDIST_SHARED_FILE_SCOPES`, effective with `--dist loadfile`, the
+`addopts` default), and the probe fails when the permission tests were
+collected but did not run before it in the same process. A run with `-n` and
+another distribution mode that splits the files (`load`, `loadscope`,
+`loadgroup`) therefore fails that probe on purpose, and so does a serial run
+that orders the probe before the permission tests (also when `--ff` keeps
+replaying that order); `worksteal`, `each` and `-n 1` keep both files in one
+process and pass. Add a file to `_XDIST_SHARED_FILE_SCOPES` when it checks
+state that another file leaves behind.
 
 A fixture that keeps the fresh modules for the test body and also drops keys
 that the test imports lazily registers them after `yield`. Wrap the import, the
@@ -643,7 +659,7 @@ any file under `tests/`, with the same aliases as the import-time guard above;
 its docstring names the one allowed deleter and the forms it does not see.
 
 The same file also builds Home Assistant itself from a freshly imported
-`pytest_homeassistant_custom_component.common` instead of using the plugin's
+plugin `common` module (`tests.helpers.ha_plugin.COMMON`) instead of using the plugin's
 `hass` fixture. The plugin's fixture builds Home Assistant from the modules the
 plugin imported when it was loaded; after the swap the test and the freshly
 imported module use other copies, so enums differ by identity
@@ -1113,17 +1129,11 @@ wraps the helper above and can be inherited by stubbed manager classes. Reuse
 the mixin whenever possible so flow stubs across the suite converge on the same
 lookup behavior without duplicating the glue code.
 
-### Config subentry factory contract
+### Config subentry types
 
-``ConfigFlow.async_get_supported_subentry_types`` **must** expose zero-argument
-factories. Each factory returns a fresh subentry flow instance and the
-integration injects the active ``config_entry`` into the instance. Returning
-handler classes instead of factories will raise ``TypeError: missing
-'config_entry'`` when Home Assistant calls ``factory()`` during the "Add"
-interaction. Factories must always return **new** instances (no caching); tests
-assert two consecutive calls return distinct objects. Home Assistant constructs
-update flows itself using ``(config_entry, subentry)`` and does not expect the
-integration's factories to bind existing subentries.
+``ConfigFlow.async_get_supported_subentry_types`` returns an empty mapping: the
+integration registers no subentry flows and creates its feature groups itself.
+Tests assert the empty mapping.
 
 ### Subentry platform forwarding expectations
 

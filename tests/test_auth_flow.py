@@ -37,6 +37,12 @@ from custom_components.googlefindmy.Auth.auth_flow import (
     create_driver,
     request_oauth_account_token_flow,
 )
+from custom_components.googlefindmy.chrome_driver import PAGE_STILL_LOADING_MESSAGE
+from tests.helpers.shared_key_flow_doubles import (
+    fake_page_clock,
+    fixed_load_lines,
+    load_lines,
+)
 
 
 def _attended(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -76,8 +82,8 @@ class FakeDriver:
     def quit(self) -> None:
         self.quit_calls += 1
 
-    def execute_script(self, script: str) -> Any:  # noqa: ARG002
-        return None
+    def execute_script(self, script: str) -> Any:
+        return "complete" if "document.readyState" in script else None
 
     def get_cookies(self) -> list[dict[str, str]]:
         return []
@@ -694,6 +700,144 @@ def test_module_entrypoint_invokes_flow(monkeypatch: pytest.MonkeyPatch) -> None
     }
 
 
+# ---------------------------------------------------------------------------
+# Page wait after the cookie, and the load lines (BSkando/GoogleFindMy-HA#258)
+# ---------------------------------------------------------------------------
+
+
+class _LoadingDriver(FakeDriver):
+    """The page reports ``states`` in turn; the address appears with the last one.
+
+    An exception instance in ``states`` is raised by the page question.
+    """
+
+    def __init__(self, *states: str | BaseException) -> None:
+        super().__init__(cookie_after_wait={"value": "tok"})
+        self._states = list(states)
+        self.state: str | BaseException = ""
+
+    def execute_script(self, script: str) -> Any:
+        if "document.readyState" not in script:
+            return "alice@example.com" if self.state == "complete" else None
+        self.state = self._states.pop(0) if len(self._states) > 1 else self._states[0]
+        if isinstance(self.state, BaseException):
+            raise self.state
+        return self.state
+
+
+def test_page_load_is_awaited_before_the_email_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The address that arrives with the finished page is found."""
+    fake_page_clock(monkeypatch)
+    _apply_flow_patches(monkeypatch, _LoadingDriver("loading", "complete"))
+
+    assert request_oauth_account_token_flow(headless=True) == (
+        "tok",
+        "alice@example.com",
+    )
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        pytest.param(auth_flow.NoSuchWindowException("gone"), id="window-closed"),
+        pytest.param(auth_flow.WebDriverException("boom"), id="command-failed"),
+        pytest.param("loading", id="never-finished"),
+    ],
+)
+def test_a_failing_page_after_the_cookie_keeps_the_token(
+    monkeypatch: pytest.MonkeyPatch, state: str | BaseException
+) -> None:
+    """The token is already here; nothing after the cookie may cost it."""
+    fake_page_clock(monkeypatch)
+    driver = _LoadingDriver(state)
+    _apply_flow_patches(monkeypatch, driver)
+
+    assert request_oauth_account_token_flow(headless=True) == ("tok", None)
+    assert driver.quit_calls == 1
+
+
+@pytest.mark.parametrize("headless", [True, False])
+def test_page_load_notice_and_load_report_only_on_the_attended_path(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    headless: bool,
+) -> None:
+    """Attended: three load lines and one notice. Headless prints nothing."""
+    fake_page_clock(monkeypatch)
+    fixed_load_lines(monkeypatch)
+    _apply_flow_patches(monkeypatch, _LoadingDriver("loading"))
+    _attended(monkeypatch)
+    monkeypatch.setattr("builtins.input", lambda *_a, **_k: "")
+
+    request_oauth_account_token_flow(headless=headless)
+
+    out = capsys.readouterr().out.splitlines()
+    if headless:
+        assert out == []
+        return
+    assert [line for line in out if "System load" in line] == load_lines(
+        "sign-in 1 of 2", "before the browser start", "browser started", "at the end"
+    )
+    assert out.count(PAGE_STILL_LOADING_MESSAGE) == 1
+
+
+def test_load_report_ends_a_failed_sign_in_and_keeps_its_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The last line is printed on the error path too; the error stays."""
+    fixed_load_lines(monkeypatch)
+    error = auth_flow.WebDriverException("boom")
+    _flow_raising(monkeypatch, error)
+    _attended(monkeypatch)
+    monkeypatch.setattr("builtins.input", lambda *_a, **_k: "")
+
+    with pytest.raises(auth_flow.WebDriverException) as excinfo:
+        request_oauth_account_token_flow(headless=False)
+
+    assert excinfo.value is error
+    out = capsys.readouterr().out.splitlines()
+    assert out[-1:] == load_lines("sign-in 1 of 2", "at the end")
+
+
+def test_the_sign_in_limit_includes_the_page_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loading runs inside this wait now; the user keeps the five minutes."""
+    waits = _apply_flow_patches(
+        monkeypatch, FakeDriver(cookie_after_wait={"value": "tok"})
+    )
+
+    request_oauth_account_token_flow(headless=True)
+
+    assert [wait.timeout for wait in waits.instances] == [300 + 120]
+
+
+def test_load_report_stops_at_the_first_line_without_a_browser(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No browser: only the line before the start, and the same error."""
+    fixed_load_lines(monkeypatch)
+    error = RuntimeError("no chrome")
+
+    def _boom(**_kwargs: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(auth_flow, "create_driver", _boom)
+    _attended(monkeypatch)
+    monkeypatch.setattr("builtins.input", lambda *_a, **_k: "")
+
+    with pytest.raises(RuntimeError) as excinfo:
+        request_oauth_account_token_flow(headless=False)
+
+    assert excinfo.value is error
+    out = capsys.readouterr().out.splitlines()
+    assert [line for line in out if "System load" in line] == load_lines(
+        "sign-in 1 of 2", "before the browser start"
+    )
+
+
 # Silence unused-import checks while keeping explicit references for clarity.
 del WebDriverWait, create_driver
 
@@ -1168,7 +1312,7 @@ _CANCELLATION_PATHS = {
         auth_flow.NoSuchWindowException("no such window: target window already closed"),
     ),
     "expired wait": (
-        "Walking away from sign-in 1 of 2 and letting its five-minute wait "
+        "Walking away from sign-in 1 of 2 and letting its seven-minute wait "
         "expire, with the window still open:",
         auth_flow.TimeoutException("timed out"),
     ),

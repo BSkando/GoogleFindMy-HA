@@ -33,7 +33,9 @@ import pytest
 
 from custom_components.googlefindmy.const import OPT_SEMANTIC_LOCATIONS
 from custom_components.googlefindmy.coordinator import GoogleFindMyCoordinator
+from custom_components.googlefindmy.coordinator import cache as cache_mod
 from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.fusion_oracle import fuse, haversine_m, normalize_epoch
 
 # These tests examine what an automatic location request does, so every
 # tracker in them is turned on; without a stored choice none would be polled.
@@ -151,6 +153,27 @@ def _report(now: float, **overrides: Any) -> dict[str, Any]:
     return report
 
 
+def _fused_once(now: float) -> tuple[float, float]:
+    """Expected position after one fusion of ``_report`` into ``_prior_fix`` (oracle).
+
+    The gap comes from the two stamps (about 300 s), normalised as the cache
+    does; ``v`` and ``D`` are read from the module at call time.
+    """
+    prior, report = _prior_fix(now), _report(now)
+    step = fuse(
+        (prior["latitude"], prior["longitude"]),
+        prior["accuracy"],
+        (report["latitude"], report["longitude"]),
+        report["accuracy"],
+        float(
+            normalize_epoch(report["last_seen"]) - normalize_epoch(prior["last_seen"])
+        ),
+        speed=cache_mod.FUSION_AGING_SPEED_MPS,
+        bound=cache_mod.FUSION_MAX_SHIFT_M,
+    )
+    return step.point
+
+
 def _position(coordinator: GoogleFindMyCoordinator, device_id: str) -> tuple[Any, Any]:
     cached = coordinator._device_location_data[device_id]
     return cached["latitude"], cached["longitude"]
@@ -178,7 +201,10 @@ async def _locate(coordinator: GoogleFindMyCoordinator) -> None:
 
 @pytest.mark.asyncio
 async def test_poll_path_repeat_is_fused_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A second poll returning the same report leaves the position where it was."""
+    """A second poll returning the same report leaves the position where it was.
+
+    FUSION-INV-13: a report already in the cache is fused once, aged or not.
+    """
 
     now = time.time()
     coordinator, counts = _coordinator(monkeypatch, _report(now))
@@ -189,7 +215,7 @@ async def test_poll_path_repeat_is_fused_once(monkeypatch: pytest.MonkeyPatch) -
     await _poll(coordinator)
 
     assert _position(coordinator, _DEVICE) == after_first
-    assert after_first[0] == pytest.approx(49.86615, abs=1e-9)
+    assert after_first[0] == pytest.approx(_fused_once(now)[0], abs=1e-9)
     assert counts.get("fused_updates") == 1
 
 
@@ -197,7 +223,10 @@ async def test_poll_path_repeat_is_fused_once(monkeypatch: pytest.MonkeyPatch) -
 async def test_locate_path_repeat_is_fused_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A second manual locate with the same answer leaves the position alone."""
+    """A second manual locate with the same answer leaves the position alone.
+
+    FUSION-INV-13: a report already in the cache is fused once, aged or not.
+    """
 
     now = time.time()
     coordinator, counts = _coordinator(monkeypatch, _report(now))
@@ -208,7 +237,7 @@ async def test_locate_path_repeat_is_fused_once(
     await _locate(coordinator)
 
     assert _position(coordinator, _DEVICE) == after_first
-    assert after_first[0] == pytest.approx(49.86615, abs=1e-9)
+    assert after_first[0] == pytest.approx(_fused_once(now)[0], abs=1e-9)
     assert counts.get("fused_updates") == 1
 
 
@@ -220,8 +249,10 @@ async def test_locate_path_repeat_is_fused_once(
         # only after it; the identity must not depend on which one ran.
         pytest.param({"last_seen_ms": True}, id="ms_timestamp"),
         # Poll and locate drop an error-code accuracy before the fusion, the
-        # push path carries 0.0 into it.
-        pytest.param({"accuracy": 0.0}, id="zero_accuracy"),
+        # push path carries 0.0 into it. 30 s after the prior fix the cached
+        # row still dominates the fallback radius, so the poll averages; after
+        # a long gap the report passes unaveraged (test below).
+        pytest.param({"accuracy": 0.0, "last_seen_gap": 30.0}, id="zero_accuracy"),
     ],
 )
 async def test_poll_then_push_same_report_is_a_duplicate(
@@ -233,6 +264,9 @@ async def test_poll_then_push_same_report_is_a_duplicate(
     raw = _report(now)
     if raw_overrides.pop("last_seen_ms", False):
         raw["last_seen"] = int(raw["last_seen"] * 1000)
+    gap = raw_overrides.pop("last_seen_gap", None)
+    if gap is not None:
+        raw["last_seen"] = _prior_fix(now)["last_seen"] + gap
     raw.update(raw_overrides)
     coordinator, counts = _coordinator(monkeypatch, raw)
     coordinator.update_device_cache(_DEVICE, _prior_fix(now))
@@ -245,6 +279,37 @@ async def test_poll_then_push_same_report_is_a_duplicate(
     assert _position(coordinator, _DEVICE) == after_poll
     assert fused_after_poll == 1
     assert counts.get("fused_updates") == 1
+
+
+@pytest.mark.asyncio
+async def test_accuracyless_report_after_a_gap_passes_once_on_poll_and_push(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A report without a radius that dominates the aged fix passes once, unaveraged.
+
+    FUSION-INV-13, FUSION-INV-16: 900 s after the prior fix its aged radius is
+    wider than the fallback of the error code, so the poll takes the report
+    over without averaging and marks it estimated; the push of the same report
+    afterwards is a duplicate and moves nothing.
+    """
+
+    now = time.time()
+    raw = _report(now, accuracy=0.0)
+    coordinator, counts = _coordinator(monkeypatch, raw)
+    coordinator.update_device_cache(
+        _DEVICE, _prior_fix(now) | {"last_seen": raw["last_seen"] - 900.0}
+    )
+
+    await _poll(coordinator)
+    after_poll = _position(coordinator, _DEVICE)
+    cached = coordinator._device_location_data[_DEVICE]
+
+    assert haversine_m(after_poll, (raw["latitude"], raw["longitude"])) <= 0.01
+    assert cached["accuracy_estimated"] is True
+    assert counts.get("fused_updates") is None
+    coordinator.update_device_cache(_DEVICE, dict(raw))
+    assert _position(coordinator, _DEVICE) == after_poll
+    assert counts.get("fused_updates") is None
 
 
 @pytest.mark.asyncio
@@ -443,7 +508,7 @@ async def test_shared_sibling_does_not_refuse_propagated_report(
     Two accounts track one physical tag. A report committed on the first is
     propagated to the second; when the second account then receives the very
     same report itself, it is already in its cache and must not be averaged
-    with the propagated (already averaged) position.
+    with the propagated (already averaged) position (FUSION-INV-13).
     """
 
     now = time.time()
@@ -461,7 +526,7 @@ async def test_shared_sibling_does_not_refuse_propagated_report(
         _SIBLING, _report(now) | {"identity_key": _SHARED_KEY}
     )
 
-    assert propagated[0] == pytest.approx(49.86615, abs=1e-9)
+    assert propagated[0] == pytest.approx(_fused_once(now)[0], abs=1e-9)
     assert _position(coordinator, _SIBLING) == propagated
 
 
@@ -571,7 +636,12 @@ _ROW_WRITERS = {
     ("coordinator/main.py", "__init__"): (
         "creates the empty cache, before the ring exists"
     ),
-    ("coordinator/main.py", "purge_device"): "removes the row and forgets the ring",
+    ("coordinator/main.py", "_forget_device_positions"): (
+        "removes the row and forgets the ring"
+    ),
+    ("coordinator/main.py", "push_updated"): (
+        "drops the row of an unlisted push and forgets the ring"
+    ),
     ("fmdn_finder/location_uploader.py", "_update_semantic_name"): (
         "writes the semantic name only"
     ),

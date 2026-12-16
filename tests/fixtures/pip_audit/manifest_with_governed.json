@@ -3,7 +3,6 @@
   "name": "Google Find My Device",
   "requirements": [
     "aiohttp>=3.11.8",
-    "beautifulsoup4>=4.12.3",
     "cryptography>=43.0.3",
     "ecdsa>=0.19.2",
     "gpsoauth>=2.0.0",

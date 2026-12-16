@@ -37,7 +37,6 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 import custom_components.googlefindmy as integration
 from custom_components.googlefindmy import const, diagnostics
@@ -51,6 +50,7 @@ from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker.location
 )
 from custom_components.googlefindmy.NovaApi.nova_request import NovaAuthError
 from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.ha_plugin import MockConfigEntry
 from tests.helpers.locate_mixin_stub import LocateStub
 from tests.helpers.poll_wake import install_wake_recorder
 from tests.test_diagnostics_p1_per_device import (

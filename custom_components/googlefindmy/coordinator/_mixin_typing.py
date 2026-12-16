@@ -83,6 +83,8 @@ class _MixinBase:
     _device_caps: dict[str, dict[str, Any]]
     # Outlier hold: at most one held report or unconfirmed note per device.
     _device_outlier_hold: dict[str, dict[str, Any]]
+    # Unaged reference fix the protective checks judge against (R17).
+    _device_reference_fix: dict[str, dict[str, Any]]
     _present_last_seen: dict[str, float]
     # Subentry ids already reported as holding an allow-list that selects
     # nothing. Unlike its neighbours here this one is created lazily on first
@@ -92,6 +94,9 @@ class _MixinBase:
     _allow_list_reinterpretations: set[str | None]
     _poll_lock: asyncio.Lock
     _push_cooldown_until: float
+    _sound_actions_valid: bool
+    _sound_button_misses: dict[str, int]
+    _dropped_push_ids: set[str]
     _locate_inflight: set[str]
     _locate_requested_mono: dict[str, float]
     _locate_request_counts: LocateCounts

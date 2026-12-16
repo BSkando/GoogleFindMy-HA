@@ -36,6 +36,7 @@ from ..const import (
     SoundDispatchOutcome,
     StopSoundOutcome,
 )
+from ..location_row_markers import POSITION_REUSED_KEY
 from ..NovaApi.ExecuteAction.LocateTracker.decrypt_locations import (
     DecryptionError,
     OwnerKeyLookupTransientError,
@@ -55,6 +56,7 @@ from ..NovaApi.nova_request import (
 )
 from ..NovaApi.util import generate_random_uuid
 from ..phone_identity import is_phone_id
+from ..sound_pair import PairState, pair_state
 from ..SpotApi.spot_request import SpotAuthPermanentError
 from ._mixin_typing import _MixinBase
 from .helpers.cache import (
@@ -221,88 +223,55 @@ class LocateOperations(_MixinBase):
 
         return True
 
+    def _sound_actions_known(self) -> bool:
+        """Return True while the stored device list answers for the sound actions.
+
+        False is transient for every device at once: the next device list that
+        arrives ends it.
+        """
+        return bool(getattr(self, "_sound_actions_valid", False))
+
+    def sound_pair_state(self, device_id: str) -> PairState:
+        """Return the sound pair state of ``device_id`` from the stored list.
+
+        ``"unknown"`` while no list answers the question: before the first
+        list, after a fetch that raised and after an empty answer; also for a
+        device whose entry reports no readable action. Otherwise the pair rule
+        (``sound_pair.pair_state``) over the actions the device reported.
+        **No network.**
+        """
+        if not self._sound_actions_known():
+            return "unknown"
+        return pair_state(
+            (self._device_caps.get(device_id) or {}).get("supported_actions")
+        )
+
     def can_play_sound(self, device_id: str) -> bool:
         """Return True if 'Play Sound' should be enabled for the device.
 
-        **No network in availability path.**
-        Strategy:
-        - If capability is known from the lightweight device list -> use it (fast, cached).
-        - If push readiness is explicitly False -> disable.
-        - Otherwise -> optimistic True (known devices) to keep the UI usable.
-          The actual action enforces reality and will start a cooldown on failure.
-
-        Args:
-            device_id: The canonical ID of the device.
-
-        Returns:
-            True if playing a sound is likely possible.
-
-        A phone listed without a canonical ID (``is_phone_id``) is never
-        optimistic: it can ring only when its row carried action 1 in
-        ``supportedActions`` (``can_ring`` is ``True``); an unknown phone row
-        gives ``False``.
+        **No network in availability path.** The pair rule comes first: only a
+        device whose reported actions complete the phone pair (1, 5) or the
+        tracker pair (31, 32) can play a sound. Then the push cooldown, for
+        every device with a complete pair, phones without a canonical ID
+        included: while the push transport is not ready and a cooldown after a
+        failed request runs, Play stays unavailable.
         """
-        # 1) Use cached capability when available (fast path, no network).
-        caps = self._device_caps.get(device_id)
-        if is_phone_id(device_id):
-            res = caps is not None and caps.get("can_ring") is True
-            _LOGGER.debug(
-                "can_play_sound(%s) -> %s (phone, explicit can_ring only)",
-                device_id,
-                res,
-            )
-            return res
-        if caps and isinstance(caps.get("can_ring"), bool):
-            res = bool(caps["can_ring"])
-            _LOGGER.debug(
-                "can_play_sound(%s) -> %s (from capability can_ring)", device_id, res
-            )
-            return res
-
-        # 2) Short-circuit if push transport is not ready.
-        ready = self._api_push_ready()
-        if ready is False:
-            # Respect explicit cooldowns triggered after recent failures, but do not
-            # hide the action solely because push transport appears disconnected.
-            if time.monotonic() < self._push_cooldown_until:
-                _LOGGER.debug(
-                    "can_play_sound(%s) -> False (push cooldown active)", device_id
-                )
-                return False
-            _LOGGER.debug(
-                "can_play_sound(%s): push not ready, keeping entity available",
-                device_id,
-            )
-
-        # 3) Optimistic final decision based on whether we know the device.
-        name_cache = self._ensure_device_name_cache()
-        is_known = device_id in name_cache or device_id in self._device_location_data
-        if is_known:
-            _LOGGER.debug(
-                "can_play_sound(%s) -> True (optimistic; known device, push_ready=%s)",
-                device_id,
-                ready,
-            )
-            return True
-
-        _LOGGER.debug(
-            "can_play_sound(%s) -> True (optimistic final fallback)", device_id
-        )
+        if self.sound_pair_state(device_id) != "complete":
+            return False
+        push_blocked = self._api_push_ready() is False
+        if push_blocked and time.monotonic() < self._push_cooldown_until:
+            _LOGGER.debug("Play sound unavailable: push cooldown active")
+            return False
         return True
 
     def can_stop_sound(self, device_id: str) -> bool:
         """Return True if 'Stop Sound' should be enabled for the device.
 
-        **No network in availability path.** Trackers and phones with a
-        canonical ID keep the Stop button whenever the device is present (the
-        button's own rule), so this returns ``True`` for them. A phone listed
-        without a canonical ID can stop its ring only when its row carried
-        action 5 in ``supportedActions`` (``can_stop_ring`` is ``True``).
+        **No network in availability path.** Stop follows the pair rule alone:
+        a complete pair offers Stop, also during a push cooldown, so a sound
+        that is already playing can still be stopped.
         """
-        if not is_phone_id(device_id):
-            return True
-        caps = self._device_caps.get(device_id)
-        return caps is not None and caps.get("can_stop_ring") is True
+        return self.sound_pair_state(device_id) == "complete"
 
     # ---------------------------- Public control / Locate gating ------------
     def _get_device_lock(self, device_id: str) -> asyncio.Lock:
@@ -704,12 +673,12 @@ class LocateOperations(_MixinBase):
                     ) and location_data.get("semantic_name"):
                         prev = self._device_location_data.get(device_id, {})
                         if prev:
-                            location_data.setdefault("latitude", prev.get("latitude"))
-                            location_data.setdefault("longitude", prev.get("longitude"))
-                            # Carry the producer flag with the reused accuracy under
-                            # setdefault semantics so a preserved estimated fallback
-                            # keeps its flag without clobbering a value already present.
-                            carry_reused_accuracy(location_data, prev, setdefault=True)
+                            # Assigned as a whole, like the poll path: the decoder
+                            # sends both keys as None, and a single coordinate or
+                            # a place's radius must not mix with the cached fix.
+                            location_data["latitude"] = prev.get("latitude")
+                            location_data["longitude"] = prev.get("longitude")
+                            carry_reused_accuracy(location_data, prev)
                             location_data["status"] = (
                                 "Semantic location; preserving previous coordinates"
                             )
@@ -759,7 +728,12 @@ class LocateOperations(_MixinBase):
                     self._present_last_seen[device_id] = time.monotonic()
 
                     self.push_updated([device_id], reset_baseline=False)
-                    return location_data or {}
+                    # The caller gets the report without the mark of a copied
+                    # position, which only the fusion reads. The mark of a
+                    # substituted zone radius stays: it qualifies the number.
+                    result = dict(location_data or {})
+                    result.pop(POSITION_REUSED_KEY, None)
+                    return result
                 except SpotAuthPermanentError as auth_err:
                     self._set_auth_state(
                         failed=True,
@@ -1144,14 +1118,13 @@ class LocateOperations(_MixinBase):
         interleaving below could get past that.
 
         What the restart would cost: the stop button has no availability guard
-        that a running window closes (``can_stop_sound`` returns ``True`` for
-        every tracker and narrows only phones listed without a canonical ID to
-        their ``can_stop_ring``), so a user pressing Stop during an outage would push the
+        that a running window closes (``can_stop_sound`` follows the sound pair
+        rule alone), so a user pressing Stop during an outage would push the
         end of the window forward with every press. The window would still be
         bounded -- it never outlives ``last press + cooldown_s`` -- but it also
-        gates manual locate unconditionally (and Play Sound for every device
-        whose ``can_ring`` capability is not cached, see ``can_play_sound()``),
-        and those stay disabled for as long as the pressing goes on.
+        gates manual locate and Play Sound for every device (see
+        ``can_play_sound()``), and those stay disabled for as long as the
+        pressing goes on.
 
         The stop itself is still sent; only the window is left alone. The same
         rule covers a rare interleaving that predates this package: if a
@@ -1336,6 +1309,16 @@ class LocateOperations(_MixinBase):
         cast("asyncio.Task[StopSoundOutcome]", asyncio.current_task()).uncancel()
         return True
 
+    def _stop_takes_phone_route(self, device_id: str) -> bool:
+        """Return whether the API sends the stop of ``device_id`` as phone action 5.
+
+        Asked of the API, which picks the route from the reported actions; the
+        kind of id does not tell, because a phone with a canonical ID can take
+        either route. Test doubles of the API may lack the method.
+        """
+        check = getattr(self.api, "sound_takes_phone_route", None)
+        return callable(check) and check(device_id) is True
+
     async def _async_hold_stop_until_ring_started(self, device_id: str) -> WaitResult:
         """Hold a stop for our own play back until its ring has started.
 
@@ -1407,7 +1390,7 @@ class LocateOperations(_MixinBase):
     async def async_play_sound(self, device_id: str) -> PlaySoundOutcome:
         """Play sound on a device using the native async API (no executor).
 
-        Guard with can_play_sound(); on failure, start a short cooldown to avoid repeated errors.
+        Guard with can_play_sound(). Only a failed transport starts the push cooldown.
 
         **IMPORTANT**: This method tracks the request UUID so that Stop Sound can properly
         cancel the specific Play Sound request. Without UUID tracking, sounds may continue
@@ -1426,32 +1409,35 @@ class LocateOperations(_MixinBase):
             and IRR-CA-PLAY-REMEDY-SPLIT. The bool this method used to return
             merged all three, so one message had to advise on all of them.
         """
-        # The capability verdict is read BEFORE the readiness gate, because the
-        # gate answers "may we send" with a single bool for two conditions whose
-        # remedies are opposites. ``can_ring is False`` is permanent -- waiting
-        # never makes a device ring that reports it cannot -- while the gate's
-        # only other refusal, an active push cooldown, passes on its own within
-        # ninety seconds. Those are its two ``False`` paths and there is no
-        # third: an unknown device is waved through optimistically rather than
-        # refused. Reading both as SUPPRESSED would tell the owner of a
-        # non-ringing tracker to try again in a moment, forever. The stop path
-        # has no equivalent branch: its gate checks push readiness only and
-        # never asks about capability.
+        # ``can_play_sound`` answers "may we send" with a single bool for
+        # conditions whose remedies are opposites, so the cause is told
+        # apart here. Permanent, hence FAILED: the device reports no
+        # complete sound pair; waiting never makes it ring. Transient, hence
+        # SUPPRESSED: no device list answers for the sound actions right now
+        # (the next list ends that), or a push cooldown is running (it passes
+        # within ninety seconds). Reading all of them as SUPPRESSED would tell
+        # the owner of a non-ringing tracker to try again in a moment, forever;
+        # reading a missing list as a push cooldown would name a cause that
+        # does not exist.
         # getattr, like the timestamp store below: some tests build the
         # coordinator via __new__ and never run __init__, and a gate that
         # raises AttributeError before the api call would fail them for a
         # reason that has nothing to do with what they pin.
         caps_by_device = getattr(self, "_device_caps", None) or {}
         caps = caps_by_device.get(device_id)
-        if is_phone_id(device_id) and not (caps and caps.get("can_ring") is True):
-            # A phone row without action 1 cannot ring, and an unknown phone row
-            # is not guessed at; waiting changes neither.
+        can_ring = caps.get("can_ring") if caps else None
+        if is_phone_id(device_id) and (
+            can_ring is False or (can_ring is not True and self._sound_actions_known())
+        ):
+            # A phone row without the pair of actions 1 and 5 gets no ring, and a
+            # phone the current list does not describe is not guessed at; waiting
+            # changes neither.
             _LOGGER.warning(
-                "Play Sound was refused: the phone does not report the ring "
-                "action. Waiting will not change this."
+                "Play Sound was refused: the phone does not report both the ring "
+                "and the stop-ring action. Waiting will not change this."
             )
             return PlaySoundOutcome.FAILED
-        if caps and caps.get("can_ring") is False:
+        if can_ring is False:
             # Warning, not debug: the user-facing message for FAILED points at
             # the log as the carrier of the specific cause, and a message that
             # points at a log which says nothing is worse than no message. This
@@ -1471,6 +1457,21 @@ class LocateOperations(_MixinBase):
             )
             return PlaySoundOutcome.FAILED
         if not self.can_play_sound(device_id):
+            if not self._sound_actions_known():
+                _LOGGER.debug(
+                    "Suppressing play_sound call: no current device list reports "
+                    "the sound actions; the next device list decides"
+                )
+                return PlaySoundOutcome.SUPPRESSED
+            if self.sound_pair_state(device_id) != "complete":
+                # The list is there and names no complete pair for this device,
+                # but no ``can_ring`` verdict came with it. As above: the cause,
+                # no id.
+                _LOGGER.warning(
+                    "Play Sound was refused: the device does not report a complete "
+                    "pair of sound actions. Waiting will not change this."
+                )
+                return PlaySoundOutcome.FAILED
             _LOGGER.debug(
                 "Suppressing play_sound call for %s: push cooldown active",
                 device_id,
@@ -1614,9 +1615,16 @@ class LocateOperations(_MixinBase):
         can correlate: a running push cooldown does not block it (a play that
         lost its answer arms that window exactly when the phone may be ringing,
         IRR-CA-STOP-BREAKS-SELF-INFLICTED-COOLDOWN), any other "not ready"
-        gives ``SUPPRESSED``. Then in the API per entry, where a channel
+        gives ``SUPPRESSED``, and so does a missing device list, which says
+        nothing about the stop action. Then in the API per entry, where a channel
         that is not listening gives ``NOT_SENT`` and thus ``FAILED``.
         """
+        if not self._sound_actions_known():
+            _LOGGER.debug(
+                "Suppressing stop_sound call: no current device list reports "
+                "the sound actions; the next device list decides"
+            )
+            return StopSoundOutcome.SUPPRESSED
         if not self.can_stop_sound(device_id):
             _LOGGER.warning(
                 "Stop Sound was refused: the phone does not report the stop-ring "
@@ -1822,7 +1830,10 @@ class LocateOperations(_MixinBase):
         Runs as the shared stop task of ``async_stop_sound`` after its
         readiness gate. ``used_own_fresh_key`` is the answer of
         ``_stop_would_be_correlated``: an own fresh play exists, so the stop
-        is held until its ring has started.
+        is held until its ring has started. A stop on the phone route is not
+        held (the route is asked once, before the hold): the hold protects a tracker from a stop during its ring start,
+        and nothing shows that a phone confirms a ring start, so the phone
+        would ring on for the whole upper bound of the wait.
 
         The stop UUID is generated right before the send and registered with
         ``RingSessions`` first (AE-6), so a push 3 for it that arrives before
@@ -1830,7 +1841,7 @@ class LocateOperations(_MixinBase):
         a stop; it stays cached (IRR-CA-STOP-KEEPS-CANCEL-KEY) to pair the
         pushes of the play.
         """
-        if used_own_fresh_key:
+        if used_own_fresh_key and not self._stop_takes_phone_route(device_id):
             try:
                 hold = await self._async_hold_stop_until_ring_started(device_id)
             except asyncio.CancelledError:

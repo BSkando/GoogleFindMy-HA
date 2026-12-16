@@ -971,6 +971,25 @@ def test_classify_gpsoauth_error_matches_documented_codes_case_insensitively() -
     assert classify_gpsoauth_error("") == ""
 
 
+def test_gpsoauth_proxy_exposes_the_module_namespace() -> None:
+    """``monkeypatch`` restores a patched proxy attribute on every pytest.
+
+    pytest 9.2 decides from ``target.__dict__`` whether to restore or delete an
+    attribute on undo. The proxy has no instance ``__dict__``, so the lookup
+    reaches the module; an empty one would delete ``exchange_token`` from it.
+    Runs on every Core, unlike the monkeypatch tests above, which only fail
+    with pytest 9.2.
+    """
+    from custom_components.googlefindmy.Auth.gpsoauth_loader import (
+        gpsoauth,
+        require_gpsoauth,
+    )
+
+    module = require_gpsoauth()
+    assert vars(gpsoauth) is vars(module)
+    assert "exchange_token" in vars(gpsoauth)
+
+
 @pytest.mark.asyncio
 async def test_async_get_aas_token_retry_records_withhold_producer_text(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture

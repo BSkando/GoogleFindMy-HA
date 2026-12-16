@@ -153,3 +153,29 @@ def test_a_stopped_run_names_the_partial_bundle_too(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "reached-end"
     assert "Home Assistant does not offer" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("content", "noticed"),
+    [
+        pytest.param('{"username": "u"}', False, id="address-only"),
+        pytest.param('{"username": "u", "aas_token": "x"}', True, id="aas"),
+        pytest.param('{"username": "u", "oauth_token": "x"}', True, id="oauth"),
+        pytest.param('{"oauth_token": "x", "aas_token": "x"}', True, id="both"),
+    ],
+)
+def test_only_a_token_makes_a_partial_bundle(
+    tmp_path: Path, content: str, noticed: bool
+) -> None:
+    """The add-on stores the address before the login; that is no leftover.
+
+    Without a token sign-in 1 of 2 left nothing, so "It left an incomplete
+    credential file" would send the user after a file that needs no attention
+    (BSkando/GoogleFindMy-HA#258).
+    """
+    result = _notice(tmp_path, status=1, content=content)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "reached-end"
+    assert ("data/secrets.json" in result.stderr) is noticed
+    assert bool(result.stderr) is noticed

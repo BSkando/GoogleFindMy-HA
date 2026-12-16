@@ -260,6 +260,12 @@ async def test_blank_device_name_populates_buttons(
             self._listeners.append(listener)
             return lambda: None
 
+        def sound_pair_state(self, device_id: str) -> str:
+            # Every device of this test reports a complete sound pair, so it
+            # gets Play, Stop and Locate.
+            del device_id
+            return "complete"
+
         def stable_subentry_identifier(
             self, *, key: str | None = None, feature: str | None = None
         ) -> str:
@@ -314,7 +320,7 @@ async def test_blank_device_name_populates_buttons(
     assert len(added[0]) == 3
     for entity in added[0]:
         assert entity._device["name"] == ""
-        assert entity.device_label() == "device-1"
+        assert entity.device_label() == "Google Find My Device"
         assert entity.subentry_key == button_module.TRACKER_SUBENTRY_KEY
         assert f"{button_module.TRACKER_SUBENTRY_KEY}-identifier" in entity.unique_id
 
@@ -326,7 +332,7 @@ async def test_blank_device_name_populates_buttons(
     assert len(added[1]) == 3
     for entity in added[1]:
         assert entity._device["name"] is None
-        assert entity.device_label() == "device-2"
+        assert entity.device_label() == "Google Find My Device"
         assert entity.subentry_key == button_module.TRACKER_SUBENTRY_KEY
         assert f"{button_module.TRACKER_SUBENTRY_KEY}-identifier" in entity.unique_id
 

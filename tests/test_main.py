@@ -555,7 +555,7 @@ class TestRunCliBootstrapSessionLifecycle:
         async def _fcm(_cache: object) -> _Fcm:
             return _Fcm()
 
-        async def _cli(*, entry_id: str | None, session: object) -> None:
+        async def _cli(*, entry_id: str | None, session: object, menu: bool) -> None:
             return None
 
         monkeypatch.setattr(cli_main, "_ensure_aas_token", _ok)
@@ -1324,16 +1324,21 @@ class TestBuildCliParser:
 
 
 class TestConfigureCliLogging:
-    """_configure_cli_logging() maps flag/env onto the basicConfig level."""
+    """_configure_cli_logging() maps flag/env onto the basicConfig level.
+
+    The level is the root's, so it applies to the libraries; what --debug shows
+    of this package is measured in ``test_login_helper_output.py``.
+    """
 
     @pytest.fixture(autouse=True)
-    def _restore_urllib3_level(self) -> Iterator[None]:
-        # A quiet run lowers this logger for the whole process; put it back so
+    def _restore_logger_levels(self) -> Iterator[None]:
+        # The call sets these loggers for the whole process; put them back so
         # no other test inherits the setting.
-        logger = logging.getLogger("urllib3.connectionpool")
-        level = logger.level
+        names = ("urllib3.connectionpool", "custom_components.googlefindmy", "__main__")
+        levels = {name: logging.getLogger(name).level for name in names}
         yield
-        logger.setLevel(level)
+        for name, level in levels.items():
+            logging.getLogger(name).setLevel(level)
 
     def test_quiet_run_hides_urllib3_retry_warnings(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1400,7 +1405,7 @@ class TestConfigureCliLogging:
 
     def test_flag_enables_debug(self, monkeypatch: pytest.MonkeyPatch) -> None:
         assert (
-            self._captured_level(monkeypatch, debug_flag=True, env={}) == logging.DEBUG
+            self._captured_level(monkeypatch, debug_flag=True, env={}) == logging.INFO
         )
 
     def test_env_truthy_enables_debug(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1408,7 +1413,7 @@ class TestConfigureCliLogging:
             self._captured_level(
                 monkeypatch, debug_flag=False, env={"GOOGLEFINDMY_DEBUG": "1"}
             )
-            == logging.DEBUG
+            == logging.INFO
         )
 
     def test_env_falsy_stays_at_default(self, monkeypatch: pytest.MonkeyPatch) -> None:

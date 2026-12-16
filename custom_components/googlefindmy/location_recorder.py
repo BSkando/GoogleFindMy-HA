@@ -12,6 +12,8 @@ from homeassistant.const import ATTR_LATITUDE, ATTR_LONGITUDE
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from .coordinator.helpers.geo import recorded_position
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -51,7 +53,14 @@ class LocationRecorder:
                     if state.state not in ("unknown", "unavailable", None):
                         # Extract location from attributes
                         attrs = state.attributes or {}
-                        if ATTR_LATITUDE in attrs and ATTR_LONGITUDE in attrs:
+                        # The measured pair; the published point may have been
+                        # moved into its zone.
+                        latitude, longitude = recorded_position(attrs)
+                        if (
+                            ATTR_LATITUDE in attrs
+                            and ATTR_LONGITUDE in attrs
+                            and latitude is not None
+                        ):
                             last_seen_ts, last_seen_utc = _extract_last_seen(attrs)
                             fallback_ts = state.last_changed.timestamp()
                             timestamp = (
@@ -62,8 +71,8 @@ class LocationRecorder:
                             locations.append(
                                 {
                                     "timestamp": timestamp,
-                                    "latitude": attrs.get(ATTR_LATITUDE),
-                                    "longitude": attrs.get(ATTR_LONGITUDE),
+                                    "latitude": latitude,
+                                    "longitude": longitude,
                                     "accuracy": attrs.get(
                                         "gps_accuracy", attrs.get("accuracy")
                                     ),

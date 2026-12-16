@@ -49,7 +49,8 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from tests.helpers.ha_plugin import MockConfigEntry
 
 _DOMAIN = "googlefindmy"
 _PKG = "custom_components.googlefindmy"
@@ -212,7 +213,11 @@ class _World:
     async def fresh(self, devices: list[Any]) -> Any:
         """Run one update cycle that fetches the device list."""
         self.api.async_get_basic_device_list = AsyncMock(return_value=devices)
-        self.coord._last_list_poll_mono = 0.0
+        # Flag rather than a backdated baseline: `_last_list_poll_mono = 0.0`
+        # only reads as "long ago" while `time.monotonic()` already exceeds
+        # DEVICE_LIST_POLL_INTERVAL, which is false on a CI runner booted less
+        # than five minutes before this file runs (seen under pytest-xdist).
+        self.coord._force_device_list_refresh = True
         result = await self.coord._async_update_data()
         await self.hass.async_block_till_done()
         return result
@@ -724,6 +729,11 @@ async def test_removal_does_not_ignore_the_device(
     assert _belongs_to(back, w.eid)
     # Recorded, not asserted: core restores the old device id from its trash.
     logging.getLogger(__name__).info("restored same device id: %s", back.id == old_id)
+    # Core 2026.12 sets the component up here, which arms two
+    # domain timers; the entry never loads, so no unload cancels them.
+    root = sys.modules["custom_components.googlefindmy"]
+    root._teardown_restart_required_check(hass, root._domain_data(hass))
+    root._teardown_url_refresh_timer(hass, root._domain_data(hass))
 
 
 _FOREIGN_ERRORS = ("RuntimeError", "ValueError", "KeyError", "HomeAssistantError")

@@ -42,15 +42,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.helpers import ha_plugin
+
 if (
-    importlib.util.find_spec("pytest_homeassistant_custom_component") is None
+    importlib.util.find_spec(ha_plugin.PLUGIN) is None
 ):  # pragma: no cover - optional dependency
     pytest.skip(
-        "pytest-homeassistant-custom-component is required for the flow manager tests",
+        "a Home Assistant pytest plugin is required for the flow manager tests",
         allow_module_level=True,
     )
 
-pytest_plugins = ("pytest_homeassistant_custom_component",)
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -387,13 +388,12 @@ async def _submitted_card(hass: HomeAssistant, email: str, shared_key: str) -> A
 
 
 def _add_configured_entry(hass: HomeAssistant, email: str) -> Any:
-    from pytest_homeassistant_custom_component.common import (  # noqa: PLC0415
-        MockConfigEntry,
-    )
-
     from custom_components.googlefindmy import config_flow  # noqa: PLC0415
     from custom_components.googlefindmy.const import (  # noqa: PLC0415
         CONF_GOOGLE_EMAIL,
+    )
+    from tests.helpers.ha_plugin import (  # noqa: PLC0415
+        MockConfigEntry,
     )
 
     entry = MockConfigEntry(

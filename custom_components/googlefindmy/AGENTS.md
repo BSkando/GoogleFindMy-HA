@@ -328,8 +328,10 @@ raise rather than a shape one could not. Pinned by
 and, for the ring itself, by `::test_the_ring_limit_is_the_same_number_on_both_sides` and
 `::test_a_full_stored_ring_does_not_evict_the_claim_made_during_the_load`.
 
-*Coarse fixes* are decided by the accuracy gate, `coordinator/cache.py::_accuracy_gate_rejects` (#216). It fires only where the
-two accuracy circles do NOT overlap (`dist > radius_sum`) and only when all of these hold: the option is on, the incoming accuracy
+*Coarse fixes* are decided by the accuracy gate, `coordinator/cache.py::_accuracy_gate_rejects` (#216). It fires only on a
+report that would replace the row rather than be averaged with it: in the clear-jump branch a report that misses the reference
+fix as well (`guard_dist > radius_sum`), and one that overlaps only the reference fix but is not averaged by the fusion (see
+below); where the fusion averages, it decides. It rejects only when all of these hold: the option is on, the incoming accuracy
 is a real measurement, it is at least `ACCURACY_GATE_MIN_M` (an absolute floor, so a merely relative degradation is never enough),
 it is at least `ACCURACY_GATE_RATIO` times worse than the cached one, and the cached fix is reliable and younger than
 `stale_threshold`. There are **two** call sites and they must stay in step: the ordinary clear-jump branch, and the
@@ -373,6 +375,9 @@ decided to hold, so a fix an order of magnitude coarser must not displace it. Th
 upstream in September 2025) froze trackers for the opposite reason - it discarded on the incoming radius alone, with no cached
 reference at all. Both refresh paths stop as soon as the device really leaves, because neither fires without an overlap; the
 anchor then ages out and the coarse fix wins.
+That sentence describes a row without a reference fix. After an overlap fusion the gate reads the reference fix instead (FUSION-INV-15): its radius is unaged, and it stops applying
+once the measurement itself is older than `stale_threshold` or the row lies more than `FUSION_REFERENCE_RELEASE_K` of its radii plus `FUSION_MAX_SHIFT_M` away (FUSION-INV-17);
+it applies again once the row returns within that distance, and a chain of fusions no longer keeps an old fix alive past `stale_threshold`.
 
 The drop path taken when `_normalize_coords` fails (no usable coordinate pair and nothing cached to preserve) strips
 `_report_hint` before returning; mirror that hint-stripping step in any new helpers that short-circuit low-quality updates so
@@ -411,6 +416,82 @@ after a restart the first repeat of a report is fused once per device, then the 
 a trusted takeover, markers, purge, priming, shared devices) and `tests/test_device_tracker_tick_writes.py::test_redelivered_report_is_reported_not_changed`
 (the repeat is a `state_reported`, not a `state_changed`, through the real state machine).
 
+**Overlap fusion ages the cached radius.** Inverse-square weighting assumes that both fixes describe the same moment; the
+cached one does not. `coordinator/cache.py::_aged_fusion` therefore grows the cached radius by `FUSION_AGING_SPEED_MPS` per second
+of the gap between the two `last_seen` stamps (normalised to whole seconds by `_normalize_epoch_seconds`; a negative gap counts as
+0, a missing stamp on either side means no aging): `sigma_aged = sigma_cached + FUSION_AGING_SPEED_MPS * max(0, dt)`. The weights
+are `1/sigma_aged**2` and `1/sigma_new**2`; the input with the smaller radius after aging dominates, the incoming report on a tie.
+The fused point lies on the segment from the dominant input towards the weighted mean, at most `FUSION_MAX_SHIFT_M` from the
+dominant input (the caller rescales once along the haversine distance, so the bound holds beyond first order). The published
+radius is `max(fused, min(sigma_aged, sigma_new), MIN_FUSED_ACCURACY_M)`, so after a long silence the tracker shows the new
+report with its own radius instead of the old, precise place. `FUSION_AGING_SPEED_MPS`, `FUSION_MAX_SHIFT_M` and
+`FUSION_REFERENCE_RELEASE_K` are module constants read at call time, not options: a tracker can carry anything, one value has to
+fit all of them, and an aging speed of 0 would bring back the stale-average bug. Guardrails, each pinned by a test:
+`FUSION_AGING_SPEED_MPS` above about 0.32 m/s (school run: 15 minutes after a precise fix at home the shown point lies more than
+the 32 m of `zone.home` away) and at most 2.30 m/s (an 11 m fix a minute old still carries at least 1 % of the weight against a 15 m report, so close
+reports of a resting tracker are still smoothed; the margin is that geometry, not every pair of radii); `FUSION_MAX_SHIFT_M` in (0, 15]. The honesty bound: the published radius is never
+smaller than `min_i(sigma_i + FUSION_AGING_SPEED_MPS * (t_new - t_i))` over the reports of a sequence, in whole seconds. A side
+without a real radius never takes the place of a measurement: a report without one (missing, or the error code 0.0) that
+dominates the aged fix passes unaveraged and is marked estimated downstream, and a measured report against a row marked
+`accuracy_estimated` passes unaveraged with `accuracy_estimated` set to `False`. Where the aged fix still dominates, a report
+without a radius is averaged with the fallback radius and so moves the point at most `FUSION_MAX_SHIFT_M`; a cached row with an
+invalid radius but without the flag is averaged as before this rule.
+
+The protective checks do not judge against the aged row. The outlier hold and the accuracy gate (#216) compare a new report
+against the measurement behind the row (`_reference_view`): position, raw radius and `last_seen` of the best raw fix; the
+entry into the clear-jump branch takes only its raw radius (`radius_sum`), while the distance there (`dist`), the speed gate's
+time base and the reliability of the predecessor stay those of the row. The accuracy gate then measures in the frame of the fix
+alone: radius `radius_sum` against `guard_dist`, the distance to the fix position, and its log line shows that distance. A report
+that misses the row frame but overlaps the fix (a fusion moved the row away from it) is no displacement of the fix. Once the speed
+gate has passed or skipped it, it is fused only where the fusion really averages it: it reaches the aged row circle,
+`dist <= _aged_radius(row radius, gap) + new radius`, because the fusion weighs against exactly that circle, and none of the
+fusion's unaveraged exits applies (`_fusion_case`, the one statement of them that the fusion shares: unconfirmed row, no weight,
+estimated row against a measured report, a dominating report without a radius). Both marks of an accepted jump are then dropped,
+because no jump was accepted: the return anchor the speed gate marked and the supersede mark of an own clear jump, which would
+otherwise clear the anchor of the earlier jump (F-2 on #1531). Any other such report displaces the row: like an accepted jump it
+first meets the accuracy gate against the reference fix (row distance in the log line) and, if it passes, is taken unaveraged,
+both marks included, so a fusion that moved the row cannot hold it far from the tracker (F-1 on #1531) and a coarse report cannot
+replace the reference fix unchecked, not past an unconfirmed row either. Past an estimated row it can: there the row judges
+(FUSION-INV-22). Such a report without a radius of its own
+leaves the reference fix alone, as the fusion would (FUSION-INV-16); a radiusless jump that misses the reference fix as well clears
+it, as before. The other direction (the row moved towards the report, the fix lies
+further away) stays an overlap of the row and is fused, because the row frame decides the entry. The fix is kept per device in `_device_reference_fix` (RAM only, set after the commit by
+`_advance_reference_fix`; a reliable unaveraged row replaces it and any other clears it, an averaged row keeps the better raw
+fix, a repeat, a pass-through without a radius that overlaps the fix, or a report whose geometry the merge discards (FUSION-INV-20) leaves it alone, and so does a row that carries older geometry under a new stamp (FUSION-INV-21); the FIX #155 shortcut and a radiusless
+jump beyond the fix follow the general rule). Without one the row judges, as before, by the age of its geometry (`position_seen`, FUSION-INV-21): after a restart, on the first fix, once the fix is older than
+`stale_threshold`, for a trusted row (which clears it), behind an estimated row (FUSION-INV-22), after `prime_device_location_cache`, after `purge_device` and after a dropped push for an id the account does not know (`_forget_device_positions`). Shared
+devices that adopt a row adopt its reference fix (`_copy_reference_fix`). Release (`_reference_released`): while the published
+row lies more than `FUSION_REFERENCE_RELEASE_K` times the raw radius of the fix plus `FUSION_MAX_SHIFT_M` away from it, the row
+judges, because the aged fusion has followed the tracker away and judging against the old fix would hold back the very reports it
+followed. 8 sits in the window measured for it (about 5 to 23.4): a teleport after a coarse fusion is
+still judged against the precise fix below it, the school run lets go above it. Released is not
+discarded: the fix rests and judges again once the row returns within that distance, while it is younger than `stale_threshold`.
+The oracle `tests/helpers/fusion_oracle.py` carries its own floor of 5.0 m next to `MIN_FUSED_ACCURACY_M`. Invariants, each named
+in the docstring of its tests (`tests/test_fusion_invariant_contract.py` compares both sets):
+- `FUSION-INV-1`: after a long silence the shown position is the new report, at most `FUSION_MAX_SHIFT_M` from it (`tests/test_cache_fusion_aging.py`).
+- `FUSION-INV-2`: a chain of coarse reports within `stale_threshold` never shows the error signature of a precise old place (`tests/test_cache_fusion_aging.py`).
+- `FUSION-INV-3`: the honesty bound holds over report sequences (`tests/test_cache_fusion_aging.py`).
+- `FUSION-INV-4`: every fusion step lies at most `FUSION_MAX_SHIFT_M` from the dominant input (`tests/test_cache_fusion_aging.py`).
+- `FUSION-INV-5`: close reports of a resting tracker are still smoothed (`tests/test_cache_fusion_aging.py`).
+- `FUSION-INV-6`: a longer gap never moves the point back towards the old one (`tests/test_cache_fusion_aging.py`).
+- `FUSION-INV-7`: a day-old fix has practically no weight (`tests/test_cache_fusion_aging.py`).
+- `FUSION-INV-8`: `FUSION_AGING_SPEED_MPS` and `FUSION_MAX_SHIFT_M` are single module constants, no option (`tests/test_cache_fusion_aging.py`).
+- `FUSION-INV-9`: guardrail of `FUSION_AGING_SPEED_MPS` (school run below, smoothing above) (`tests/test_cache_fusion_aging.py`).
+- `FUSION-INV-10`: guardrail of `FUSION_MAX_SHIFT_M`, in (0, 15] (`tests/test_cache_fusion_aging.py`).
+- `FUSION-INV-11`: a row published unconfirmed is never averaged with, and the outlier hold judges the fused row (`tests/test_cache_fusion_aging.py`, `tests/test_cache_fusion_reference.py`, `tests/test_cache_outlier_hold.py`).
+- `FUSION-INV-12`: a coarse fix overlapping the row frame is never refused by #216, and one overlapping only the reference fix is not refused where the fusion averages it (`tests/test_cache_fusion_aging.py`, `tests/test_cache_accuracy_gate.py`, `tests/test_cache_fusion_reference.py`).
+- `FUSION-INV-13`: a report already in the cache is fused once, aged or not (`tests/test_cache_fusion_duplicate_paths.py`).
+- `FUSION-INV-14`: edge cases: older report, missing stamp, error-code radius, overflowing radius, trusted anchor (`tests/test_cache_fusion_aging.py`, `tests/test_cache_update_branches.py`).
+- `FUSION-INV-15`: hold, #216 and the speed gate's overlap test judge against the unaged reference fix; apart from the deliberately mixed entry into the clear-jump branch, each check measures in one frame; a report that misses the row frame and overlaps the reference fix is fused only where the fusion averages it, and is otherwise a displacement (accuracy gate, both jump marks) (`tests/test_cache_fusion_reference.py`).
+- `FUSION-INV-16`: a dominating report without a real radius, and a measured report against an estimated row, pass unaveraged; a report without a radius of its own leaves the reference fix alone, in the fusion and where it overlaps the reference fix but takes the clear-jump path, as long as that fix is fresh; an expired one gives way (FUSION-INV-15) (`tests/test_cache_fusion_aging.py`, `tests/test_cache_fusion_duplicate_paths.py`, `tests/test_cache_fusion_reference.py`).
+- `FUSION-INV-17`: the reference fix does not judge while the row lies more than `FUSION_REFERENCE_RELEASE_K` raw radii plus `FUSION_MAX_SHIFT_M` from it, and judges again once the row returns (`tests/test_cache_fusion_reference.py`).
+- `FUSION-INV-18`: the FIX #155 shortcut, which takes a report over unaveraged before the speed gate, fires only for two radii nobody measured: a side counts as fallback when its raw radius is missing, not finite or the error code, or its producer flagged it `accuracy_estimated`, never by the value `DEFAULT_ACCURACY_FALLBACK_M`; a measured 200 m radius, also one an aged fusion publishes, keeps the speed gate (`tests/test_cache_accuracy_estimated.py`, `tests/test_cache_fusion_reference.py`).
+- `FUSION-INV-19`: an update without a complete finite position of its own (semantic or metadata only, with or without a radius) is no measurement: the reference fix is neither replaced by the merged row nor cleared, so the accuracy gate still judges the next report against it (unless the row shows an estimate, FUSION-INV-22). A single coordinate, `NaN`, infinity or a value out of range is no position: `update_device_cache` drops the pair together with its radius, height and type (`_drop_incomplete_position`, counted as `invalid_coords`), and the semantic-only preserve of the poll and of the manual locate assigns both cached coordinates, so half a position does not mix with the cached other half. The kept position keeps its own radius and `accuracy_estimated`, also where the update names a radius (`merge_cache_row`, `carry_reused_accuracy`): neither the fallback nor the radius of a place measures it. A row without any radius takes the one of the update (`tests/test_cache_fusion_reference.py`, `tests/test_cache_reference_reused_position.py`, `tests/test_cache_incomplete_position.py`).
+- `FUSION-INV-20`: the reference fix moves only on a report whose position the merge adopts; a report the merge discards (same stamp and a higher-ranked row, or, for a report without a stamp of its own, a shift below the significance threshold), fused or taken over unaveraged, leaves the reference fix as it was (`tests/test_cache_fusion_reference.py`).
+- `FUSION-INV-21`: a committed row that carries older geometry under a new stamp is no measurement: a place-only poll or locate answer into which the entry path copied the cached position (`carry_reused_accuracy` marks it with `POSITION_REUSED_KEY`, the fusion consumes the marker), and an update without a position of its own (FUSION-INV-19). The row keeps the stamp of the measurement behind its geometry in `position_seen` (`POSITION_SEEN_KEY`, read through `geometry_seen`): set by `carry_reused_accuracy` and by `merge_cache_row` where it fills in the existing coordinates, kept with a kept row (`LOCATION_FIELDS`), dropped where it equals `last_seen`, and published and restored with the row (`_as_ha_attributes`, the tracker restore), so a restart keeps it; `prime_device_location_cache` drops it for a position of its own. Every check that judges the geometry reads that age, not `last_seen`: the accuracy gate, the outlier hold, `_reference_view`, the freshness of the reference fix and of a stand-in (`_fix_of` dates a fix by it), and the aged radius (`_seen_gap_s`). Deliberate exceptions keep `last_seen`: the speed gate, which divides the distance by the time between the row's `last_seen` and the report's (after a place-only answer that span is short, so a real far report can be refused; a known limit, not a guarantee), and the staleness of the published state (the tracker's stale check and the status sensor), which ask when the tracker last answered at all. A copied or missing position is never held by the outlier hold and resolves no pending hold; a pending hold knows a copy by the marker, not by its coordinates: a report at the very point of the predecessor still resolves it when its stamp is later than that measurement, and is the predecessor delivered again when it is not; at any other point a report whose stamp is not later than the measurement the row shows resolves nothing either, because behind an averaged row a repeat after a restart is recognised only by it. The reference fix keeps its position, radius and stamp; with none held, a previous row that is a non-trusted reference candidate is stored as it is, and it judges only while its measurement is fresh. Every statement block that copies a cached coordinate calls the helper (`tests/test_cache_reference_reused_position.py`, `tests/test_cache_outlier_hold.py`, `tests/test_reused_position_sites_guard.py`).
+- `FUSION-INV-22`: while the row shows an estimated position (a report without a radius of its own that replaced the measured one), the reference fix does not judge: `_reference_view` returns the row, so neither the accuracy gate nor the outlier hold refuses a measured report in favour of a position nobody measured. The measured report is published and becomes the reference fix. Accepted consequence: a coarse report that the replaced fix would have refused is published there, and a later, coarser one is judged only against it (`tests/test_cache_fusion_reference.py`, `tests/test_cache_incomplete_position.py`).
+- `FUSION-INV-23`: `location_type` belongs to a position. Where a report is merged into an existing row, the merged row takes the label from the row whose position it carries, from either one when both carry it, and has none when neither matches or the merged row has no position (`settle_location_type`, called by `merge_cache_row` and `prime_device_location_cache`; a first row is stored as it arrives). A measurement that moves the row off a trusted anchor is therefore no anchor, and a place report whose position is discarded does not label a kept fix at another point (`tests/test_cache_location_type_provenance.py`).
+
 **Outlier hold.** A single crowd-sourced report that every gate of the fusion has accepted can still be held instead of published:
 `coordinator/cache.py::_outlier_hold_intercepts` holds it when `coordinator/helpers/geo.py::outlier_hold_criteria_met` is met
 (coarser than `OUTLIER_HOLD_MIN_ACCURACY_M`, much less accurate than the reliable, fresh predecessor, at most
@@ -419,9 +500,12 @@ predecessor is in. That row, not the raw report, is judged: where the circles ov
 inside the zone, and holding it then would publish an exit at the timeout that the fusion never made. The raw report must
 also be out of the zone by its own radius, because the timeout publishes it: a narrower fused radius alone would hold a report
 that, released, still lies inside and is marked unconfirmed without any exit. The device's own reports, trusted rows and
-substituted radii are never held. The next report of the device resolves the hold after it
-has committed (`_settle_outlier_hold`): outside the zone as well confirms the departure, back inside discards the held report,
+substituted radii are never held. The next report of the device with a position of its own (not a copied one, and not one stamped no later than the
+measurement the row shows, FUSION-INV-21) resolves the hold after it has committed (`_settle_outlier_hold`): outside the zone as well confirms the departure, back inside discards the held report,
 again judged by the row that report publishes.
+The predecessor it is judged against is the reference fix, not the aged row (FUSION-INV-15), while the row lies near it
+(FUSION-INV-17: the fix rests while the row is more than `FUSION_REFERENCE_RELEASE_K` of its radii plus `FUSION_MAX_SHIFT_M` away and judges again once it returns);
+after a long gap the published row itself lies close to the raw report, because the fusion ages the cached radius (FUSION-INV-11).
 Without a further report, `_release_due_outlier_holds` (first step of every tick in `polling.py`) publishes the held report as it arrived after
 `OUTLIER_HOLD_TIMEOUT_S`, unfused and marked unconfirmed, so the next overlapping report is not averaged with it. Shared devices
 that adopt such a row in `_propagate_location_to_shared_devices` take over the source's note through `_mirror_unconfirmed_note`
@@ -438,6 +522,31 @@ reload it scheduled; Home Assistant's `async_unload` can raise `OperationNotAllo
 pending hold is resolved or released as usual. The
 functions allowed to name the store are pinned in `_HOLD_STORE_INVENTORY` of `tests/test_cache_outlier_hold.py`; a new one is
 added there with its reason.
+
+**Zone snapping.** `zone_snap.py` moves the *published* point of a tracker into its active zone when Home Assistant assigns it to a
+zone by tolerance while the point lies in no circle of a zone that is not passive. It is display only: `_zone_snapped_position` in
+`device_tracker.py` is the one caller, and the cache, the fusion and every gate keep the measured position
+(`test_cache_rows_are_identical_with_snapping_on_and_off`, `test_restart_differential_matches_with_option_on_and_off`).
+A moved point keeps the active zone **and** the whole set of touched zones, passive ones included, lies within the accuracy of the
+measurement, and is published with the measured accuracy; otherwise the measured point is published
+(`test_moved_point_keeps_the_active_zone_and_every_membership`, `test_shift_never_exceeds_the_accuracy`). An anchor that points
+to a refused place is set aside once, then the zone point nearest to the measurement is tried (`test_anchor_that_pulls_into_another_zone_is_set_aside`). `zone_membership` asks
+Home Assistant and holds no rule of its own, in parity with `_zone_verdict` in `coordinator/cache.py`
+(`test_membership_matches_the_cache_zone_verdict`). Three rules guard the anchor, the point shown last:
+
+- Origin before value: an estimated radius, a user-assigned place and the Google Home filter's row are never moved and end the anchor.
+  They are recognised by their source (`is_reliable_fix`, `is_assigned_position`), never by the number 200 or by `location_type`,
+  which does not survive a restart. A row without a whole position leaves the anchor alone.
+- The anchor is as old as its measurement: it carries `geometry_seen(row)`, never `last_seen`, and stops pulling past the stale
+  threshold (`test_a_copied_position_does_not_renew_the_anchor`).
+- Only what was shown moves the anchor: an unavailable entity computes but remembers nothing. The anchor lives in memory only.
+
+Whoever reads a published position back as a location uses `recorded_position` (`coordinator/helpers/geo.py`), which returns one
+whole pair from one source and the measured one first. Its readers are the tracker's restore, the history and the current-state
+fallback in `coordinator/main.py`, and `location_recorder.py`. The map view shows published points on purpose. Reading `latitude`
+from a tracker state anywhere else would let a moved point into the cache. The `plus_code` attribute stays the code of the
+measurement, equal to the Plus Code sensor, so it can name another place than the moved point next to it. Where the fusion
+invariants above say "shown position", they mean the cached row, before snapping.
 
 ### Authentication failure propagation
 
@@ -833,8 +942,13 @@ these rules:
   action 4 showed a notification on the phone in every measured request: from the owner's account and from an account
   the phone is shared into (one phone, n = 3, 2026-11-18). A manual "Locate now" follows the same 300 s floor and writes the same stamp. The
   schedule of the phone is kept across a restart or reload like that of every tracker.
-- Capabilities come from the row, never from optimism: `can_ring` (action 1) and `can_stop_ring` (action 5) from
-  `supportedActions`. `can_play_sound` and `can_stop_sound` return `False` for a phone row without them.
+- Capabilities come from the row, never from optimism: the sound actions are read from `supportedActions` of the
+  latest list (`sound_pair.py`, `api._sound_path`). Sound buttons exist only as a pair: actions 1 and 5 (phone path) or 31 and 32 (tracker path); when both pairs are reported, the phone path wins.
+  A phone without a target in the phone list falls back to the tracker path when 31 and 32 are reported.
+  `can_play_sound` and `can_stop_sound` return `False` for a row without a complete pair.
+  The actions are known as soon as a fetched list is not empty, and they stay known while the next fetch runs; a
+  failed fetch or an empty answer makes them unknown. An entry without a usable ID never makes the actions of the
+  other devices unknown; such a list only does not count towards the removal of sound buttons.
 - The stop is device-scoped: action 5 carries a fresh request UUID and no cancel key, and an accepted stop is
   `CANCELLED`. The tracker stop (`stopSound`, action 32) now works the same way: every stop carries a fresh request
   UUID generated by the coordinator, never the play UUID, and every accepted tracker stop is `CANCELLED`, because
@@ -871,7 +985,10 @@ these rules:
   carries no `locate_route` mark, so the phone floor does not apply to it and it follows the account interval.
   A new send site may stamp `"manual"` only when a person or an automation built by the user triggers it. The table
   carries the targets of the phone action for the button, the services and the sensors.
-  Ring and stop of such a phone stay on the tracker path. The switch, the open-request lock and the rule that an
+  Ring and stop of such a phone take the tracker path when the list reports 31 and 32 without 1 and 5.
+  The ring-start hold asks the route (`api.sound_takes_phone_route`), not the kind of ID: a stop that takes the phone route when it is requested is not held.
+  It carries the request UUID the coordinator registered, so an acknowledgement would be recognised.
+  The switch, the open-request lock and the rule that an
   older fix never replaces a newer one apply unchanged. A list without action 4 puts the phone back on the tracker path for every request. Its battery
   and Wi-Fi sensors are created through `coordinator.is_on_phone_route`, so they follow the table, not a stored fix;
   they get values only from a manual request, and after a restart they come back only once the list offers action 4

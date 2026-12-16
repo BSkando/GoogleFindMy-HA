@@ -372,7 +372,7 @@ jobs:
       # cached artefact is a complete virtualenv, so an interpreter-agnostic
       # prefix can restore a 3.13 `.venv` built before the lock moved to
       # `^3.14.2`; Poetry then adopts that interpreter as the project
-      # environment and `poetry install` refuses it, taking all five lint jobs
+      # environment and `poetry sync` refuses it, taking all five lint jobs
       # down before they run. The `test` job already keys this way.
       - name: Cache Poetry dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -391,8 +391,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pre-commit-
 
+      # `sync`, not `install`: a cache restored through the prefix above can
+      # hold packages the lock no longer lists, such as the retired
+      # pytest-homeassistant-custom-component next to pytest-homeassistant.
       - name: Install dependencies
-        run: poetry install --with dev,test
+        run: poetry sync --with dev,test
 
       # Runs every hook of .pre-commit-config.yaml except mypy and pytest, which
       # have jobs of their own, so a broken hook entry turns this check red.
@@ -555,8 +558,9 @@ jobs:
       matrix:
         # Home Assistant requires Python >=3.14.2 from Core 2026.3.0 onwards, so
         # the Poetry lock resolves the dev/test tree only for 3.14+. Python 3.13
-        # is still what users on Core <=2026.2.x run; that axis is covered by the
-        # lock-free `test_legacy_python` job below, not by this matrix.
+        # is still what users on Core <=2026.2.x run; the lock-free
+        # `test_legacy_python` job below tests it on the declared floor only, and
+        # on pull requests only, not this matrix.
         python-version: ["3.14"]
     steps:
       - name: Check out repository
@@ -589,15 +593,24 @@ jobs:
         timeout-minutes: 5
         run: sudo apt-get update && sudo apt-get install -y libc-ares-dev
 
+      # `sync` removes packages the lock no longer lists from a cache restored
+      # through the prefix above (see the lint job).
       - name: Install dependencies
-        run: poetry install --with dev,test
+        run: poetry sync --with dev,test
 
       - name: Run pytest with coverage
         env:
           PYTHONPATH: .
         run: |
           set -o pipefail
-          poetry run pytest -q --cov --cov-report=xml --cov-report=term --cov-fail-under=80 2>&1 | tee pytest_output.log
+          # -n auto: one worker per physical core (pytest-xdist counts them with
+          # psutil; -n logical would count logical CPUs); --dist loadfile comes from
+          # addopts in pyproject.toml. pytest-cov combines the workers' data
+          # before --cov-fail-under is checked.
+          # No -q: at the default verbosity pytest-xdist prints
+          # "created: N/N workers", so the log shows how many workers -n auto
+          # started. --durations=25 lists the slowest tests at the end.
+          poetry run pytest -n auto --durations=25 --cov --cov-report=xml --cov-report=term --cov-fail-under=80 2>&1 | tee pytest_output.log
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -616,6 +629,7 @@ jobs:
             echo "## Pytest summary (Python ${{ matrix.python-version }})"
             echo
             echo '```'
+            grep -m1 -E 'created: [0-9]+/[0-9]+ workers?' pytest_output.log || echo 'xdist worker line not found'
             tail -n 200 pytest_output.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -627,35 +641,31 @@ jobs:
     needs:
       - hassfest
       - hacs
-    if: ${{ !cancelled() && needs.hassfest.result == 'success' && needs.hacs.result == 'success' }}
+    # Pull requests only: after a merge, the push run on main tests the primary
+    # axis alone. A break on the floor that only the combination of two merged
+    # pull requests causes therefore shows up in the next pull request.
+    # CI Success accepts the skipped result of this job on push and nowhere else.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.hassfest.result == 'success' && needs.hacs.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The floor hacs.json actually declares. The stub constraints in the
-          # repository follow poetry.lock (enforced by
-          # tests/test_stub_constraints_contract.py; those releases need
-          # Python 3.14), which is a speed-up for local runs and not a
-          # compatibility claim;
-          # testing there would leave the pre-2025.11
-          # paths -- such as the `EntityCategory` import fallback in button.py --
-          # unexercised by every axis. 0.13.278 is the plugin release that
-          # carries Home Assistant 2025.9.1. `floor` marks the axis that is
-          # checked against hacs.json and that needs the `pycares<5` cap.
+          # The floor hacs.json actually declares. poetry.lock carries the
+          # newest release Dependabot raised it to (Python 3.14 only); testing
+          # there alone would leave the pre-2025.11 paths -- such as the
+          # `EntityCategory` import fallback in button.py -- unexercised.
+          # 0.13.278 is the release of the retired
+          # pytest-homeassistant-custom-component that carries Home Assistant
+          # 2025.9.1; requirements-dev.txt selects that package below Python
+          # 3.14. `floor` marks the axis that is checked against hacs.json and
+          # that needs the `pycares<5` cap.
           - label: "declared floor"
             ha_pin: "2025.9.1"
             plugin_pin: "0.13.278"
             floor: true
-          # The last Home Assistant release that still supports Python 3.13:
-          # 2026.3.0 requires Python 3.14.2, so this pin is final. 0.13.316 is
-          # the last plugin release for Python 3.13 and requires exactly
-          # 2026.2.3. Left unpinned, pip's backtracking resolver settled on an
-          # older set instead (Home Assistant 2026.1.3, and 2025.10.4 once the
-          # pytest-asyncio pin was dropped), and the run still passed.
-          - label: "last 3.13 line"
-            ha_pin: "2026.2.3"
-            plugin_pin: "0.13.316"
-            floor: false
+          # A second axis on the last Python 3.13 release was dropped to cut the
+          # CI load: the floor and the primary axis bound the supported range, and
+          # a defect that only releases in between show is no longer caught here.
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -674,9 +684,10 @@ jobs:
 
       # Deliberately lock-free: poetry.lock resolves the dev/test tree for
       # Python >=3.14.2 only, because Home Assistant Core requires 3.14.2 from
-      # 2026.3.0 onwards. Installing from the plain requirement files keeps the
-      # Python 3.13 axis under test, which is what users on Core 2025.9.1
-      # through 2026.2.x run and where the backwards-compatibility shims fire.
+      # 2026.3.0 onwards. Installing from the plain requirement files keeps
+      # Python 3.13 under test on the declared floor, which is where the
+      # backwards-compatibility shims fire; users on Core 2025.9.1 through
+      # 2026.2.x run 3.13, but the releases after the floor are not tested here.
       # Guards against silent drift: if someone raises the floor in hacs.json,
       # this axis would keep testing the old one and the label would lie.
       - name: Verify the pinned floor still matches hacs.json
@@ -690,43 +701,37 @@ jobs:
           fi
           echo "hacs.json floor: $declared"
 
-      - name: Rewrite the stub constraints for this axis
+      # The pins live in a file outside the checkout, so no repository file
+      # changes and the tests read the same files as everywhere else.
+      - name: Write the constraints for this axis
         run: |
           set -euo pipefail
           if [ -z "${{ matrix.ha_pin }}" ] || [ -z "${{ matrix.plugin_pin }}" ]; then
             echo "::error::Every axis must pin both homeassistant and pytest-homeassistant-custom-component; an unpinned axis tests whatever pip happens to resolve."
             exit 1
           fi
-          constraints=custom_components/googlefindmy/constraints-test-stubs.txt
-          sed -i -E '/^(homeassistant|pytest-homeassistant-custom-component)==/d' "$constraints"
-          # The plugin release that carries an older Home Assistant also
-          # carries the pytest stack of its own era and pins it exactly:
-          # 0.13.278 requires pytest-asyncio==1.1.0 and 0.13.316 requires
-          # 1.3.0, while requirements-dev.txt pins the poetry.lock version
-          # (1.4.0). Keeping both makes the resolution impossible, so the local
-          # pin steps aside on every axis and the plugin pin decides.
-          sed -i -E '/^pytest-asyncio==/d' \
-            custom_components/googlefindmy/requirements-dev.txt
+          constraints="$RUNNER_TEMP/axis-constraints.txt"
+          : > "$constraints"
           # Home Assistant 2025.9.1 pulls aiodns 3.5.0, which annotates with
           # pycares 4 result types but sets no upper bound on pycares, so the
-          # floor axis caps it. The other axis must not: 2026.2.3 requires
-          # aiodns==4.0.0, which requires pycares>=5, as does the poetry.lock
-          # release in the repository file.
+          # floor axis caps it. Only the floor: later releases require
+          # aiodns>=4.0.0, which requires pycares>=5.
           if [ "${{ matrix.floor }}" = "true" ]; then
             printf 'pycares<5\n' >> "$constraints"
           fi
+          # The plugin release also pins the pytest stack of its era exactly
+          # (0.13.278 requires pytest-asyncio==1.1.0); requirements-dev.txt only
+          # sets lower bounds, so the plugin pin decides.
           printf 'homeassistant==%s\n' "${{ matrix.ha_pin }}" >> "$constraints"
           printf 'pytest-homeassistant-custom-component==%s\n' "${{ matrix.plugin_pin }}" >> "$constraints"
           echo "Constraints for this axis:"
           cat "$constraints"
-          # The pins now differ from poetry.lock on purpose; the pin checks of
-          # tests/test_stub_constraints_contract.py skip for the rest of the job.
-          echo "GFMY_STUB_PINS_REWRITTEN=1" >> "$GITHUB_ENV"
 
       - name: Install dependencies without the Poetry lock
         run: |
           python -m pip install --upgrade pip
-          pip install -r custom_components/googlefindmy/requirements-dev.txt
+          pip install -r custom_components/googlefindmy/requirements-dev.txt \
+            -c "$RUNNER_TEMP/axis-constraints.txt"
 
       # Printed, and asserted, so this job's claim about which Home Assistant
       # release it exercised is measured rather than inferred from the matrix
@@ -750,14 +755,16 @@ jobs:
 
       # No coverage gate here: coverage is measured once, by the `test` job on
       # the primary axis. This job answers a single question, namely whether
-      # the suite still passes on Python 3.13 against the last Home Assistant
-      # line that supports it.
+      # the suite still passes on Python 3.13 against the declared floor
+      # (2025.9.1).
       - name: Run pytest
         env:
           PYTHONPATH: .
         run: |
           set -o pipefail
-          pytest -q --no-cov 2>&1 | tee pytest_legacy_output.log
+          # -n auto, --dist loadfile (from addopts), no -q and --durations=25
+          # as in the `test` job.
+          pytest -n auto --durations=25 --no-cov 2>&1 | tee pytest_legacy_output.log
 
       - name: Write short summary to GitHub Step Summary
         if: always()
@@ -766,6 +773,7 @@ jobs:
             echo "## Pytest summary (Python 3.13, ${{ matrix.label }})"
             echo
             echo '```'
+            grep -m1 -E 'created: [0-9]+/[0-9]+ workers?' pytest_legacy_output.log || echo 'xdist worker line not found'
             tail -n 200 pytest_legacy_output.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -796,10 +804,17 @@ jobs:
              [[ "${{ needs.hacs.result }}" != "success" ]] || \
              [[ "${{ needs.lint.result }}" != "success" ]] || \
              [[ "${{ needs.test.result }}" != "success" ]] || \
-             [[ "${{ needs.test_legacy_python.result }}" != "success" ]] || \
              [[ "${{ needs.translations.result }}" != "success" ]] || \
              [[ "${{ needs.vendored_assets.result }}" != "success" ]]; then
             echo "One or more jobs failed"
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          # The floor job runs on pull requests only; its skip is accepted on
+          # push and fails everywhere else, like any other result but success.
+          if [[ "${{ needs.test_legacy_python.result }}" != "success" ]] && \
+             ! [[ "$EVENT" == "push" && "${{ needs.test_legacy_python.result }}" == "skipped" ]]; then
+            echo "Floor tests did not pass (result: ${{ needs.test_legacy_python.result }})"
             echo "passed=false" >> "$GITHUB_OUTPUT"
             exit 1
           fi
@@ -808,6 +823,8 @@ jobs:
 
       - name: Write CI summary
         if: always()
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
           {
             echo "# CI Summary"
@@ -854,9 +871,11 @@ jobs:
             fi
 
             if [ "${{ needs.test_legacy_python.result }}" = "success" ]; then
-              echo "| Tests (Python 3.13, legacy HA) | ✅ Pass |"
+              echo "| Tests (Python 3.13, declared floor) | ✅ Pass |"
+            elif [ "${{ needs.test_legacy_python.result }}" = "skipped" ] && [ "$EVENT" = "push" ]; then
+              echo "| Tests (Python 3.13, declared floor) | ⏭️ Not run (push) |"
             else
-              echo "| Tests (Python 3.13, legacy HA) | ❌ Fail |"
+              echo "| Tests (Python 3.13, declared floor) | ❌ ${{ needs.test_legacy_python.result }} |"
             fi
 
             if [ "${{ needs.translations.result }}" = "success" ]; then

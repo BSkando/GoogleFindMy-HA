@@ -1265,10 +1265,10 @@ async def test_dedup_keeps_both_a_hub_and_a_service_sharing_one_identifier(
     """Class A1. The production collision shape, and the one this PR exists for.
 
     The parametrised case above uses ``core_tracking`` for both candidates,
-    which is a *constructed* collision. This is the shape production actually
-    builds: ``HubSubentryFlowHandler`` and ``ServiceSubentryFlowHandler`` both
-    derive ``unique_id`` as ``f"{entry_id}-{self._group_key}"`` from the same
-    ``_group_key = SERVICE_SUBENTRY_KEY``, so two subentries differing *only* in
+    which is a *constructed* collision. This is the shape older releases
+    actually built: up to ``1.7.0-3.146`` the hub and service subentry flows
+    both derived ``unique_id`` as ``f"{entry_id}-{group_key}"`` from the same
+    ``SERVICE_SUBENTRY_KEY``, so two subentries differing *only* in
     ``subentry_type`` land in one ``grouped_by_unique`` bucket.
 
     Measured at ``c835d6b6``, with no type field in the sort key at all:
@@ -1380,8 +1380,8 @@ async def test_dedup_the_group_axis_still_collapses_a_same_typed_copy() -> None:
     stopping it from crossing a type boundary.
 
     Reachability, stated rather than assumed: no writer in ``custom_components``
-    produces ``id-decoy``'s shape, because both flow handlers derive
-    ``unique_id`` from the very key they store. It is a legacy or hand-edited
+    produces ``id-decoy``'s shape; the removed subentry flow handlers derived
+    ``unique_id`` from the very key they stored. It is a legacy or hand-edited
     shape, which is also the only way two subentries share a ``unique_id`` at
     all. Killing mutation: neutralise the identity comparison in
     ``_deduplicate_subentries`` and this test goes back to two removals.

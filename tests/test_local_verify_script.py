@@ -50,7 +50,7 @@ def test_default_commands_include_ruff_and_pytest(
     assert pytest_command[:3] == [
         local_verify.sys.executable,
         "-m",
-        "pytest_homeassistant_custom_component",
+        "pytest",
     ]
 
 
@@ -76,7 +76,7 @@ def test_pytest_still_runs_when_ruff_fails(
     assert list(recorded[1])[:3] == [
         local_verify.sys.executable,
         "-m",
-        "pytest_homeassistant_custom_component",
+        "pytest",
     ]
 
 

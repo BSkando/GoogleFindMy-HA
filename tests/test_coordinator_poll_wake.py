@@ -697,12 +697,14 @@ async def test_wake_runs_on_the_core_timer_and_is_removed_on_unload(
     of the real ``hass``; the test moves both by the same amount.
 
     The timer helper is the one bound by the test helpers of
-    ``pytest-homeassistant-custom-component``, from the same core as ``hass``.
+    the Home Assistant pytest plugin, from the same core as ``hass``.
     ``use_real_homeassistant_modules`` would import a second core: its
     ``HassJobType`` is not the one ``hass.async_run_hass_job`` compares
     against, and every timer action would land in the executor.
     """
-    from pytest_homeassistant_custom_component import common
+    from tests.helpers.ha_plugin import common as _load_common
+
+    common = _load_common()
 
     async_call_later = common.event.async_call_later
     dt_util = common.dt_util

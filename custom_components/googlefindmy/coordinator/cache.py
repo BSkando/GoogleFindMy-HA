@@ -43,6 +43,11 @@ from ..const import (
     ROUND_TRIP_ANCHOR_RADIUS_M,
     ROUND_TRIP_TTL_S,
 )
+from ..location_row_markers import (
+    POSITION_REUSED_KEY,
+    POSITION_SEEN_KEY,
+    geometry_seen,
+)
 from ..proto3_defaults import drop_proto3_defaults, is_proto3_default
 from ._mixin_typing import _MixinBase
 from .helpers.cache import (
@@ -55,6 +60,9 @@ from .helpers.cache import (
     sanitize_decoder_row as _sanitize_decoder_row,
 )
 from .helpers.cache import (
+    settle_location_type as _settle_location_type_impl,
+)
+from .helpers.cache import (
     should_clear_metadata_only_flag as _should_clear_metadata_only_flag_impl,
 )
 from .helpers.geo import (
@@ -65,6 +73,7 @@ from .helpers.geo import (
     MIN_PHYSICAL_ACCURACY_M,
     OUTLIER_HOLD_STATES,
     OUTLIER_HOLD_TIMEOUT_S,
+    has_complete_position,
     is_reliable_fix,
     location_age_seconds,
     outlier_hold_criteria_met,
@@ -97,6 +106,22 @@ _OWN_REQUEST_SOURCES: frozenset[str] = frozenset({"poll", "locate"})
 # method runs, so without a shared constant there would be two answers to the
 # question "is this timestamp plausible".
 MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S = 7200
+
+# Overlap fusion over a time gap (``_aged_fusion``). Module constants read at
+# call time through this module, never copied, so a test sets them with
+# monkeypatch on this module. Not options: a tracker can carry anything, one
+# value has to fit all of them, and 0 would bring back the stale-average bug.
+# Speed at which a cached position loses accuracy while no report arrives.
+FUSION_AGING_SPEED_MPS = 1.0
+# Furthest a fused position may lie from the dominant input, in metres.
+FUSION_MAX_SHIFT_M = 10.0
+# How far the published row may lie from the reference fix, in raw radii of
+# that fix plus ``FUSION_MAX_SHIFT_M``, before the fix no longer describes the
+# row (``_reference_released``). 8 keeps a teleport after a coarse fusion (row
+# up to ~45 m from a 10 m fix) judged against the precise fix, and lets go
+# once the row has followed the tracker away (school run: row ~284 m from an
+# 11.5 m fix). Read at call time, not an option.
+FUSION_REFERENCE_RELEASE_K = 8.0
 
 # Metadata keys to preserve across cache updates
 _METADATA_KEYS = (
@@ -177,6 +202,224 @@ def _inverse_square_weight(radius: float) -> float:
         return 1 / (max(MIN_PHYSICAL_ACCURACY_M, radius) ** 2)
     except OverflowError:
         return 0.0
+
+
+class _AgedFusion(NamedTuple):
+    """One overlap fusion step with the cached radius aged."""
+
+    fraction: float  # 0.0 = cached position, 1.0 = incoming report
+    old_dominant: bool
+    aged_existing_acc: float
+    weight_sum: float
+
+
+def _aged_radius(existing_acc: float, dt_s: float) -> float:
+    """Return the cached radius grown by ``FUSION_AGING_SPEED_MPS`` over ``dt_s``.
+
+    A negative ``dt_s`` counts as 0: an older report does not make the row
+    younger. Shared by the fusion and by the clear-jump branch, which decides
+    with it whether a report still reaches the aged row (F-1 on #1531).
+    """
+    return existing_acc + FUSION_AGING_SPEED_MPS * max(0.0, dt_s)
+
+
+def _seen_gap_s(existing: Mapping[str, Any], new_data: Mapping[str, Any]) -> float:
+    """Seconds from the row's geometry to the report; 0.0 when either is missing.
+
+    The row's side is the stamp of the measurement behind its geometry
+    (``geometry_seen``): a copy carried forward under a newer ``last_seen`` has
+    not become more precise since it was measured (FUSION-INV-21).
+    """
+    existing_seen = _normalize_epoch_seconds(geometry_seen(existing))
+    new_seen = _normalize_epoch_seconds(new_data.get("last_seen"))
+    if existing_seen is None or new_seen is None:
+        return 0.0
+    return float(new_seen - existing_seen)
+
+
+def _drop_incomplete_position(slot: dict[str, Any]) -> bool:
+    """Take a broken position off ``slot``; return whether there was one.
+
+    A position is a pair: merged field by field, a single coordinate would mix
+    with the cached other one into a place nobody measured, and ``NaN`` would be
+    published as it is. Radius, height and type describe that position and go with it;
+    the rest of the report counts as an update without a position (FUSION-INV-19).
+    """
+    if slot.get("latitude") is None and slot.get("longitude") is None:
+        return False
+    if has_complete_position(slot):
+        return False
+    for key in (
+        "latitude",
+        "longitude",
+        "accuracy",
+        "accuracy_estimated",
+        "altitude",
+        "location_type",
+    ):
+        slot.pop(key, None)
+    return True
+
+
+def _geometry_age(row: Mapping[str, Any], now: float) -> float | None:
+    """Age of the measurement behind ``row``'s geometry, as ``location_age_seconds``.
+
+    The protective checks judge the geometry, so they read its own stamp
+    (``geometry_seen``), not ``last_seen``: a place-only answer renews the
+    latter and leaves the geometry as old as it was (FUSION-INV-21).
+    """
+    return location_age_seconds({"last_seen": geometry_seen(row)}, now)
+
+
+def _fusion_accuracy_valid(acc: float | None) -> bool:
+    """Return True for a radius the overlap fusion weighs as a measurement.
+
+    NOTE: This predicate intentionally differs from the canonical
+    ``coordinator.helpers.geo.is_valid_accuracy`` (imported here as
+    ``_is_valid_accuracy``) and must NOT be consolidated with it. geo uses
+    ``>= MIN_VALID_ACCURACY`` (0.001m), whereas fusion accepts any strictly
+    positive accuracy (``> 0``). For a sub-millimeter input in the open interval
+    (0, 0.001) the two disagree: this predicate keeps it as a valid measurement
+    (driving the both-valid inverse-variance branch), while geo would reject it
+    and collapse fusion to the single valid side. That changes the fused
+    accuracy (characterization: tests/test_cache_fusion_validity.py pins
+    ~11.978m here versus 12.0m under geo). The divergence is deliberate: fusion
+    treats a sub-mm fix as a real, high-weight measurement rather than the 0.0
+    error code geo guards against.
+    """
+    return (
+        acc is not None
+        and isinstance(acc, (int, float))
+        and math.isfinite(acc)
+        and acc > 0
+    )
+
+
+def _carries_only_the_fallback(row: Mapping[str, Any], raw: float | None) -> bool:
+    """Return True when ``row`` has no measured radius, only the fallback.
+
+    That is the case when its raw radius is missing, not finite or the error
+    code (below ``MIN_PHYSICAL_ACCURACY_M``, the same test ``_safe_accuracy``
+    replaces with the fallback), or when its producer flagged the radius
+    ``accuracy_estimated``. The value alone says nothing: a measured radius can
+    equal ``DEFAULT_ACCURACY_FALLBACK_M``, and an aged fusion bounded by a
+    measured 200 m report publishes exactly that value (Codex P2 on #1531).
+    """
+    if row.get("accuracy_estimated") is True:
+        return True
+    return raw is None or not math.isfinite(raw) or raw < MIN_PHYSICAL_ACCURACY_M
+
+
+_UNAVERAGED_UNCONFIRMED = "unconfirmed_row"
+_UNAVERAGED_NO_WEIGHT = "no_weight"
+_UNAVERAGED_ESTIMATED_ROW = "estimated_row"
+_UNAVERAGED_RADIUSLESS = "radiusless_dominant"
+
+
+class _FusionCase(NamedTuple):
+    """How the overlap fusion treats a report: ``unaveraged`` is None when it averages."""
+
+    unaveraged: str | None
+    aged: _AgedFusion | None
+
+
+def _keep_reference_without_radius(
+    new_data: dict[str, Any], new_acc_raw: float | None
+) -> None:
+    """A report without a radius of its own leaves the reference fix alone.
+
+    FUSION-INV-16 where a report that overlaps the reference fix takes the
+    clear-jump path instead of the fusion: the fusion would keep the fix for a
+    pass-through without a radius, and so does that path. A radiusless jump
+    that misses the reference fix as well clears it, as before #1531.
+    """
+    if not _fusion_accuracy_valid(new_acc_raw):
+        new_data["_reference_step"] = {"mode": "keep"}
+
+
+def _fusion_case(
+    unconfirmed: bool,
+    existing: Mapping[str, Any],
+    new_data: Mapping[str, Any],
+    radii: tuple[float, float],
+    dist: float,
+) -> _FusionCase:
+    """Return whether the overlap fusion averages the report, and if not, why.
+
+    The single statement of the fusion's exits that pass a report unaveraged,
+    in the order the fusion takes them. Shared by the fusion and by the
+    clear-jump branch, which fuses a report that overlaps only the reference
+    fix just where the fusion really averages it; anything else is a
+    displacement there and takes the jump path (#1531).
+
+    ``unconfirmed`` is ``_is_unconfirmed_row`` for the cached row; ``radii``
+    are the cached and the incoming radius after the fallback
+    (``_safe_accuracy``), the raw radii are read from the two rows. A module
+    function for the reason given at ``_accuracy_gate_rejects``.
+    """
+    # Never average a new fix with a position nobody confirmed: the row was
+    # published only because its hold timed out.
+    if unconfirmed:
+        return _FusionCase(_UNAVERAGED_UNCONFIRMED, None)
+    existing_acc, new_acc = radii
+    aged = _aged_fusion(existing_acc, new_acc, dist, _seen_gap_s(existing, new_data))
+    # Both weights vanish (radii beyond float squares): nothing to weigh.
+    if aged is None:
+        return _FusionCase(_UNAVERAGED_NO_WEIGHT, None)
+    valid_new = _fusion_accuracy_valid(_coerce_float_impl(new_data.get("accuracy")))
+    # A cached row that only carries the fallback radius (``accuracy_estimated``)
+    # yields to a measured report unaveraged: an average would pull the measured
+    # position towards a point nobody measured.
+    if (
+        existing.get("accuracy_estimated") is True
+        and valid_new
+        and new_data.get("accuracy_estimated") is not True
+    ):
+        return _FusionCase(_UNAVERAGED_ESTIMATED_ROW, aged)
+    # A report without a radius of its own (missing, or the error code 0.0
+    # weighed with the fallback) that dominates the aged cached fix replaces it
+    # unaveraged: an average would carry the cached radius onto a position
+    # nobody measured.
+    if (
+        _fusion_accuracy_valid(_coerce_float_impl(existing.get("accuracy")))
+        and not valid_new
+        and not aged.old_dominant
+    ):
+        return _FusionCase(_UNAVERAGED_RADIUSLESS, aged)
+    return _FusionCase(None, aged)
+
+
+def _aged_fusion(
+    existing_acc: float, new_acc: float, dist_m: float, dt_s: float
+) -> _AgedFusion | None:
+    """Weigh an overlapping report against a cached position that has aged.
+
+    Inverse-square weighting assumes both fixes describe the same moment. The
+    cached one does not: since its ``last_seen`` the tracker may have moved,
+    so its radius grows by ``FUSION_AGING_SPEED_MPS`` per second; a negative
+    ``dt_s`` counts as 0, an older report does not make the row younger. The
+    input with the smaller radius after aging dominates, the incoming one on a
+    tie. The point lies on the segment from the dominant input towards the
+    weighted mean, at most ``FUSION_MAX_SHIFT_M`` from the dominant input, so
+    no in-between point lands in a neighbouring house or street.
+
+    ``fraction`` is measured along ``dist_m``; the caller maps it onto
+    latitude and longitude. Returns None when both weights vanish (radii
+    beyond float squares): the caller then passes the report unfused.
+    """
+    aged = _aged_radius(existing_acc, dt_s)
+    w_old = _inverse_square_weight(aged)
+    w_new = _inverse_square_weight(new_acc)
+    total = w_old + w_new
+    if total == 0:
+        return None
+    mean = w_new / total
+    old_dominant = aged < new_acc
+    if dist_m <= 0 or not math.isfinite(dist_m):
+        return _AgedFusion(mean, old_dominant, aged, total)
+    reach = FUSION_MAX_SHIFT_M / dist_m
+    fraction = min(mean, reach) if old_dominant else max(mean, 1.0 - reach)
+    return _AgedFusion(fraction, old_dominant, aged, total)
 
 
 class _GateMetrics(NamedTuple):
@@ -335,7 +578,7 @@ def _accuracy_gate_rejects(
         and is_reliable_fix(existing)
     ):
         return False
-    existing_age = location_age_seconds(existing, time.time())
+    existing_age = _geometry_age(existing, time.time())
     threshold = resolve_stale_threshold(coord)
     # A NEGATIVE age means the cached row is stamped in the future - clock skew
     # on the reporting device, tolerated up to
@@ -394,6 +637,222 @@ def _accuracy_gate_rejects(
         threshold,
     )
     return True
+
+
+def _fresh_fix(coord: Any, fix: Mapping[str, Any], now: float) -> bool:
+    """Whether ``fix`` counts as fresh, judged as the accuracy gate judges a row."""
+    age = _geometry_age(fix, now)
+    return age is not None and 0 <= age <= resolve_stale_threshold(coord)
+
+
+def _reference_released(ref: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
+    """Whether ``row`` has moved too far from ``ref`` to be judged by it.
+
+    The reference fix describes the row only while the row lies within
+    ``FUSION_REFERENCE_RELEASE_K`` raw radii of the fix plus
+    ``FUSION_MAX_SHIFT_M``. Beyond that the aged fusion has followed the
+    tracker away, and judging new reports against the old fix would hold back
+    the very reports the row followed. Released is not discarded: the fix
+    rests, and once the row lies within the bound again it judges new
+    reports again. Unreadable coordinates keep the fix.
+    """
+    try:
+        dist = _haversine_distance_impl(
+            float(ref["latitude"]),
+            float(ref["longitude"]),
+            float(row["latitude"]),
+            float(row["longitude"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+    limit = FUSION_REFERENCE_RELEASE_K * float(ref["accuracy"]) + FUSION_MAX_SHIFT_M
+    return dist > limit
+
+
+def _reference_view(
+    coord: Any, device_id: str, row: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """Return what the protective checks compare a new report against.
+
+    The overlap fusion ages the cached radius, so after a gap the row carries
+    nearly the radius of the last foreign report. The outlier hold (#1499)
+    and the accuracy gate (#216) judge a new report against the measurement
+    behind the row instead: its position, raw radius and ``last_seen``; the
+    entry into the clear-jump branch and the speed gate take only its raw
+    radius and measure from the row (FUSION-INV-15). It is kept in
+    ``_device_reference_fix`` for as
+    long as it is fresh and the row has not moved away from it
+    (``_reference_released``). Without one (restart, first fix, expired,
+    released, trusted row) the row itself is returned, as before. So it is
+    when the row carries an estimated radius (FUSION-INV-22): the map then
+    shows a position nobody measured, and the fix it replaced must not refuse
+    a measured report in favour of that estimate. A module
+    function for the reason ``_accuracy_gate_rejects`` gives; fail-open to
+    the row.
+    """
+    try:
+        if (
+            row.get("location_type") == "trusted"
+            or row.get("accuracy_estimated") is True
+        ):
+            return row
+        store = getattr(coord, "_device_reference_fix", None)
+        ref = store.get(device_id) if isinstance(store, dict) else None
+        if not ref:
+            return row
+        now = time.time()
+        row_age = _geometry_age(row, now)
+        if row_age is None or row_age < 0 or not _fresh_fix(coord, ref, now):
+            return row
+        if _reference_released(ref, row):
+            return row
+        view = dict(row)
+        view["latitude"] = ref["latitude"]
+        view["longitude"] = ref["longitude"]
+        view["accuracy"] = ref["accuracy"]
+        view["last_seen"] = ref["last_seen"]
+        view["accuracy_estimated"] = False
+        # The view carries the reference fix's geometry under its own stamp;
+        # the row's ``position_seen`` belongs to the row (FUSION-INV-21).
+        view.pop(POSITION_SEEN_KEY, None)
+        return view
+    except Exception:  # noqa: BLE001 - fail-open: judge against the row
+        return row
+
+
+def _is_reference_candidate(row: Mapping[str, Any]) -> bool:
+    """A reliable radius on a readable, finite position.
+
+    ``is_reliable_fix`` judges the radius only; a row without usable
+    coordinates must not become the measurement the checks judge against.
+    """
+    if not is_reliable_fix(row):
+        return False
+    try:
+        return math.isfinite(float(row["latitude"])) and math.isfinite(
+            float(row["longitude"])
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _fix_of(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The measurement part of ``row``: position, raw radius and stamp."""
+    return {
+        "latitude": row["latitude"],
+        "longitude": row["longitude"],
+        "accuracy": float(row["accuracy"]),
+        # The stamp of the measurement, not of the latest answer (FUSION-INV-21).
+        "last_seen": geometry_seen(row),
+    }
+
+
+_COPIED_STEP: dict[str, str] = {"mode": "copied"}
+
+
+def _is_copied_step(step: Mapping[str, Any] | None) -> bool:
+    return step is not None and step.get("mode") == "copied"
+
+
+def _note_copied_row(
+    store: dict[str, dict[str, Any]],
+    device_id: str,
+    previous: Mapping[str, Any] | None,
+) -> None:
+    """The committed row is older geometry under a new stamp: no measurement.
+
+    A place-only answer whose entry path copied the cached position in, or an
+    update without a position of its own, leaves the row's geometry and renews
+    its ``last_seen``. The reference fix stays; without one (restart, primed
+    row) the previous row, the geometry actually measured, takes its place,
+    dated by its own geometry stamp. The copied row needs no note: it carries
+    that stamp itself (``POSITION_SEEN_KEY``), so it is judged, and stands in
+    later, by the age of the measurement, in RAM and after a restart alike.
+    """
+    if previous is None or device_id in store:
+        return
+    if previous.get("location_type") == "trusted" or not _is_reference_candidate(
+        previous
+    ):
+        return
+    store[device_id] = _fix_of(previous)
+
+
+def _advance_reference_fix(
+    coord: Any,
+    device_id: str,
+    committed: Mapping[str, Any],
+    previous: Mapping[str, Any] | None,
+    step: Mapping[str, Any] | None,
+) -> None:
+    """Carry the reference fix past a committed report (post-commit only).
+
+    Unaveraged: the committed row is the measurement (or none, if it is not
+    reliable). Averaged: the better raw fix of the current reference and the
+    report, the newer one on a tie. A reference the row has moved away from
+    rests and stays a candidate while it is fresh (FUSION-INV-17); only
+    without a fresh reference does the previous row stand in.
+    A repeat, an accuracy-less pass-through, or a report whose geometry the
+    merge discarded (``update_device_cache`` passes ``keep``, FUSION-INV-20)
+    changes nothing; a trusted row clears it. A row that carries older
+    geometry under a new stamp (``copied``, FUSION-INV-21) changes nothing
+    either; the row keeps the stamp of its geometry (``geometry_seen``), so it
+    stands in later only while that measurement is fresh.
+    """
+    store = getattr(coord, "_device_reference_fix", None)
+    if store is None:
+        store = {}
+        coord._device_reference_fix = store
+    if committed.get("location_type") == "trusted":
+        store.pop(device_id, None)
+        return
+    if step is None:
+        if _is_reference_candidate(committed):
+            store[device_id] = _fix_of(committed)
+        else:
+            store.pop(device_id, None)
+        return
+    if step.get("mode") == "keep":
+        return
+    if _is_copied_step(step):
+        _note_copied_row(store, device_id, previous)
+        return
+    now = time.time()
+    candidates: list[dict[str, Any]] = []
+    current = store.get(device_id)
+    if current is not None and _fresh_fix(coord, current, now):
+        candidates.append(_fix_of(current))
+    elif (
+        previous is not None
+        and previous.get("location_type") != "trusted"
+        and _is_reference_candidate(previous)
+        and _fresh_fix(coord, previous, now)
+    ):
+        candidates.append(_fix_of(previous))
+    if step.get("reliable") and _is_reference_candidate(step):
+        candidates.append(_fix_of(step))
+    if not candidates:
+        store.pop(device_id, None)
+        return
+    store[device_id] = min(
+        candidates,
+        key=lambda fix: (
+            fix["accuracy"],
+            -(_normalize_epoch_seconds(fix.get("last_seen")) or 0),
+        ),
+    )
+
+
+def _copy_reference_fix(coord: Any, source_id: str, target_id: str) -> None:
+    """A sibling that adopts the source's row adopts its reference fix too."""
+    store = getattr(coord, "_device_reference_fix", None)
+    if not store:
+        return
+    ref = store.get(source_id)
+    if ref is None:
+        store.pop(target_id, None)
+    else:
+        store[target_id] = dict(ref)
 
 
 _HOLD_HELD = "held"
@@ -678,9 +1137,9 @@ def _outlier_hold_intercepts(
     if hass is None:
         return False
     # Coordinates of the raw report first: a report without its own
-    # coordinates, or one that only carries the predecessor's coordinates on
-    # (semantic poll, should_preserve_previous_coordinates), neither resolves
-    # nor ends a hold and is never held.
+    # coordinates neither resolves nor ends a hold and is never held. Nor does
+    # a position copied from the cached row, but that one never gets here: the
+    # caller returns on its marker.
     n_lat = _coerce_float_impl(raw.get("latitude"))
     n_lon = _coerce_float_impl(raw.get("longitude"))
     e_lat = _coerce_float_impl(existing.get("latitude"))
@@ -698,8 +1157,15 @@ def _outlier_hold_intercepts(
         or p_lon is None
     ):
         return False
+    # At the predecessor's very point only a later measurement is a further
+    # report. One without a later stamp is the predecessor delivered again; its
+    # identity is kept in RAM only, so ``_is_fused_report`` misses it after a
+    # restart.
+    seen = _normalize_epoch_seconds(raw.get("last_seen"))
     if (n_lat, n_lon) == (e_lat, e_lon):
-        return False
+        existing_seen = _normalize_epoch_seconds(geometry_seen(existing))
+        if seen is None or existing_seen is None or seen <= existing_seen:
+            return False
     published = (p_lat, p_lon)
     # Reports that are never held: a substituted radius, a trusted row (a
     # configured radius, not a measurement) and the device's own report. They
@@ -712,17 +1178,24 @@ def _outlier_hold_intercepts(
     )
     store = getattr(coord, "_device_outlier_hold", None)
     entry = store.get(device_id) if store else None
-    seen = _normalize_epoch_seconds(raw.get("last_seen"))
     # The held report delivered again (next poll, manual locate, push) stays
     # held: it is swallowed without a counter and resolves nothing.
     if not exempt and _is_repeat_of_held_report(entry, report_id, seen):
         _LOGGER.debug("Outlier hold: repeat of the held report for %s", device_id)
         return True
-    # Any further report of this device resolves its hold, own or foreign, of
-    # any accuracy, and is never held itself. The marker is applied only after
+    # A further report of this device (later than the measurement the row shows,
+    # see below; one without a stamp counts too) resolves its hold, own or
+    # foreign, of any accuracy, and is never held itself. The marker is applied only after
     # the commit in ``update_device_cache``: a report the significance gate
     # drops resolves nothing.
     if entry is not None and entry.get("state") == _HOLD_HELD:
+        # Further means later than the measurement the row shows. After a restart
+        # the report behind an averaged row arrives again unrecognised, and its
+        # raw point is not the row's, so only the stamp tells.
+        row = coord._device_location_data.get(device_id) or {}
+        row_seen = _normalize_epoch_seconds(geometry_seen(row))
+        if seen is not None and row_seen is not None and seen <= row_seen:
+            return False
         new_data["_outlier_hold_resolution"] = _resolution_of(
             hass, device_id, entry, published, new_data.get("accuracy")
         )
@@ -748,7 +1221,7 @@ def _outlier_hold_intercepts(
         or not is_reliable_fix(existing)
     ):
         return False
-    existing_age = location_age_seconds(existing, time.time())
+    existing_age = _geometry_age(existing, time.time())
     if (
         existing_age is None
         or existing_age < 0
@@ -964,6 +1437,15 @@ def _is_fused_report(coord: Any, device_id: str, identity: str | None) -> bool:
     """
     fused = getattr(coord, "_fused_report_ids", None) or {}
     return identity in (fused.get(device_id) or ())
+
+
+def _listed_name(coord: Any, device_id: str) -> str | None:
+    """Return the name the last device list gives *device_id*, or ``None``."""
+    for row in getattr(coord, "_last_device_list", None) or ():
+        if row.get("id") == device_id:
+            name = row.get("name")
+            return name if isinstance(name, str) and name.strip() else None
+    return None
 
 
 def _book_fused_report(coord: Any, device_id: str, identity: str | None) -> None:
@@ -1392,9 +1874,16 @@ class CacheOperations(_MixinBase):
         if existing:
             merged = dict(existing)
             merged.update(data)
+            _settle_location_type_impl(existing, data, merged)
             self._device_location_data[device_id] = merged
         else:
             self._device_location_data[device_id] = dict(data)
+        # A primed position brings its own geometry; a geometry stamp left from
+        # the row it replaces would date it wrongly (FUSION-INV-21).
+        if (
+            "latitude" in data or "longitude" in data
+        ) and POSITION_SEEN_KEY not in data:
+            self._device_location_data[device_id].pop(POSITION_SEEN_KEY, None)
         # A primed position replaces the geometry the remembered reports were
         # fused into (on a restart the first refresh can commit before the
         # tracker restores an older state over it). Unlike a clear jump, which
@@ -1416,6 +1905,9 @@ class CacheOperations(_MixinBase):
         hold_store = getattr(self, "_device_outlier_hold", None)
         if hold_store is not None:
             hold_store.pop(device_id, None)
+        ref_store = getattr(self, "_device_reference_fix", None)
+        if ref_store is not None:
+            ref_store.pop(device_id, None)
         self._record_last_good_location(device_id, data)
 
     def seed_device_last_seen(self, device_id: str, timestamp: float) -> None:
@@ -1629,6 +2121,9 @@ class CacheOperations(_MixinBase):
 
         # Normalize fields
         slot = _normalize_location_fields_impl(slot)
+        if _drop_incomplete_position(slot):
+            self.increment_stat("invalid_coords")
+            _LOGGER.debug("Ignored an incomplete or invalid position: %s", device_id)
         # An unset proto3 field reads as 0 or b"" and is no value: drop it before
         # the keys are normalized (a default must not shadow a set camelCase twin)
         # and before the preservation loop, so that loop restores the cached value
@@ -1778,6 +2273,7 @@ class CacheOperations(_MixinBase):
         # intents): a payload the significance gate drops resolves nothing.
         hold_resolution = slot.pop("_outlier_hold_resolution", None)
         hold_release = bool(slot.pop("_outlier_hold_release", False))
+        reference_step = slot.pop("_reference_step", None)
 
         status = slot.get("status")
 
@@ -1867,10 +2363,37 @@ class CacheOperations(_MixinBase):
         # Ensure last_updated is present
         slot.setdefault("last_updated", time.time())
 
+        # The geometry this report carries into the merge (fused or not); the
+        # radius only where the report brings one, since the merge keeps the
+        # row's radius when the key is absent.
+        stepped_point = _point_of(slot)
+        stepped_has_accuracy = "accuracy" in slot
+        stepped_accuracy = slot.get("accuracy")
+
         # Merge with existing cache
         slot = self._merge_with_existing_cache_row(device_id, slot)
 
-        # Keep name cache up-to-date
+        # FUSION-INV-20: the merge can keep the cached geometry (same stamp and a
+        # higher-ranked row, or, for a report without a stamp, a shift below its
+        # significance threshold). The report then never reached the row: fused
+        # or unaveraged, it moves no reference fix (the unaveraged path would
+        # otherwise store the kept row). The radius tells a kept row apart from a
+        # report at the very same point.
+        # A ``copied`` step names no geometry of its own (FUSION-INV-21): it
+        # needs no point to match, ``_note_copied_row`` stores nothing new.
+        if not _is_copied_step(reference_step) and (
+            _point_of(slot) != stepped_point
+            or (stepped_has_accuracy and slot.get("accuracy") != stepped_accuracy)
+        ):
+            reference_step = {"mode": "keep"}
+
+        # Keep name cache up-to-date. The name of a locate answer counts only for
+        # a device the last list gives no name; otherwise the row is stored with
+        # the name of the list, because an answer may still carry the old one
+        # after a rename.
+        listed_name = _listed_name(self, device_id)
+        if listed_name is not None:
+            slot["name"] = listed_name
         name_cache_fn = getattr(self, "_ensure_device_name_cache", None)
         if callable(name_cache_fn):
             name_cache = name_cache_fn()
@@ -1895,6 +2418,10 @@ class CacheOperations(_MixinBase):
         # so a sanitized accuracy-less update never overwrites the last reliable
         # position the Plus Code display accessors fall back to (non-poison).
         self._record_last_good_location(device_id, slot)
+        # Post-commit like the anchor intents: a report the significance gate
+        # dropped, or the hold kept back, never reaches this line, so it moves
+        # no reference fix (``_advance_reference_fix``).
+        _advance_reference_fix(self, device_id, slot, previous_cached, reference_step)
 
         # F-FABLE-2 (post-commit): now that the trusted own-report clear-jump has
         # been committed, invalidate any stale round-trip anchor so a later crowd
@@ -2045,12 +2572,18 @@ class CacheOperations(_MixinBase):
             # Create propagated location
             propagated = dict(location)
             propagated["_propagated_from"] = source_device_id
+            # The position is shared, the name is not.
+            propagated.pop("name", None)
 
             # Merge with target's metadata
             merged = _merge_cache_row_impl(target_cache, propagated)
             merged["last_updated"] = time.time()
+            target_name = _listed_name(self, target_id)
+            if target_name is not None:
+                merged["name"] = target_name
 
             self._device_location_data[target_id] = merged
+            _copy_reference_fix(self, source_device_id, target_id)
             # Same rule as after a direct commit: this target just received a
             # newer position, so any coarse fix it retained is obsolete. The
             # propagation writes the row itself instead of going through
@@ -2322,12 +2855,19 @@ class CacheOperations(_MixinBase):
         3. When the cached location is trusted, overlapping sensor fixes snap
            back to the anchor instead of drifting.
         4. Standard sensor fixes are fused with inverse-square weighting when
-           their accuracy circles overlap; clear jumps simply pass through.
+           their accuracy circles overlap, the cached radius aged by the gap
+           between the two reports and the result kept within
+           ``FUSION_MAX_SHIFT_M`` of the dominant input; a report without a
+           radius that dominates, or a measured report against an estimated
+           row, passes unaveraged, and clear jumps simply pass through.
         5. Last of all, the outlier hold may hold a report every gate
            accepted; see ``_outlier_hold_intercepts``.
 
         Returns True when the caller should continue processing the payload.
         """
+        # Taken off first: the marker is no part of the report (its identity, the
+        # raw copy) and must never reach the cached row.
+        position_reused = bool(new_data.pop(POSITION_REUSED_KEY, False))
         raw = dict(new_data)
         existing = self._device_location_data.get(device_id)
         # Called through the class, not ``self``: the fusion suites pass a
@@ -2335,8 +2875,25 @@ class CacheOperations(_MixinBase):
         # would be a truthy Mock instead of the fusion.
         if not CacheOperations._fuse_and_gate(self, device_id, new_data):
             return False
+        if position_reused:
+            # The entry path copied the cached row's position into an answer that
+            # named only a place; the copy measures nothing, so the reference fix
+            # stays (FUSION-INV-21). Set after the fusion, whose last step would
+            # otherwise record the copy as a fused measurement.
+            new_data["_reference_step"] = dict(_COPIED_STEP)
+            # Nor is it a report the outlier hold may judge: it is neither held
+            # nor does it resolve a pending hold. The hold compares with the
+            # reference fix (FUSION-INV-15), so a copy of a row that has moved
+            # off that fix would look like a position of its own there.
+            return True
         try:
-            held = _outlier_hold_intercepts(self, device_id, new_data, raw, existing)
+            held = _outlier_hold_intercepts(
+                self,
+                device_id,
+                new_data,
+                raw,
+                _reference_view(self, device_id, existing) if existing else existing,
+            )
         except Exception as err:  # fail-open of the whole step
             _LOGGER.debug(
                 "Outlier hold skipped for %s: %s", device_id, type(err).__name__
@@ -2363,6 +2920,11 @@ class CacheOperations(_MixinBase):
         new_lat = _coerce_float_impl(new_data.get("latitude"))
         new_lon = _coerce_float_impl(new_data.get("longitude"))
         if new_lat is None or new_lon is None:
+            # No complete finite position of its own (semantic or metadata only):
+            # the committed row is no new measurement and must not replace or
+            # clear the reference fix (FUSION-INV-19); the merge carries the
+            # row's geometry forward under the new stamp (FUSION-INV-21).
+            new_data["_reference_step"] = dict(_COPIED_STEP)
             return True
 
         existing_lat = _coerce_float_impl(existing.get("latitude"))
@@ -2388,6 +2950,7 @@ class CacheOperations(_MixinBase):
                 existing.get("altitude") is not None
             ):
                 new_data["altitude"] = existing["altitude"]
+            new_data["_reference_step"] = {"mode": "keep"}
             _LOGGER.debug("Skipping re-fusion for %s: report already fused", device_id)
             return True
 
@@ -2429,7 +2992,11 @@ class CacheOperations(_MixinBase):
         except Exception:
             return True
 
-        radius_sum = existing_acc + new_acc
+        # Overlap is judged against the unaged reference fix (``_reference_view``);
+        # the aged row radius would turn a teleport into an overlap.
+        guard = _reference_view(self, device_id, existing)
+        guard_acc = _safe_accuracy(_coerce_float_impl(guard.get("accuracy")))
+        radius_sum = guard_acc + new_acc
 
         # Incoming trusted update always wins
         if new_data.get("location_type") == "trusted":
@@ -2466,14 +3033,15 @@ class CacheOperations(_MixinBase):
                 return False
             return True
 
-        # FIX #155: When BOTH sides carry the fallback accuracy, fusion
+        # FIX #155: When BOTH sides carry only the fallback accuracy, fusion
         # degenerates to a meaningless 50/50 average that injects jitter.
         # Accept the newer data as-is instead of blending.
         # Placed after trusted-anchor checks so anchored devices stay pinned.
-        if (
-            existing_acc == DEFAULT_ACCURACY_FALLBACK_M
-            and new_acc == DEFAULT_ACCURACY_FALLBACK_M
-        ):
+        # Provenance decides, not the value: a measured radius of exactly
+        # 200 m is no fallback and keeps the speed gate (FUSION-INV-18).
+        if _carries_only_the_fallback(
+            existing, existing_acc_raw
+        ) and _carries_only_the_fallback(new_data, new_acc_raw):
             return True
 
         # Clear jump - no overlap. Before accepting, apply the kinematic
@@ -2486,7 +3054,7 @@ class CacheOperations(_MixinBase):
         # so gating them would only risk false-blocking genuine fast travel.
         # Placement rationale (F3): the gate sits AFTER the trusted-anchor and
         # #155 double-fallback branches on purpose - those return earlier because
-        # a semantic anchor has no kinematics and two 200m fallback circles give
+        # a semantic anchor has no kinematics and two fallback circles give
         # radii too unreliable to gate on (would risk false-blocks, F4-a).
         # dt limit (F5): after a long offline gap dt is huge, implied_speed tiny,
         # so the gate never fires - intended (slow travel over long time is
@@ -2515,10 +3083,12 @@ class CacheOperations(_MixinBase):
             # update_device_cache): an own-report bypasses the gate below
             # (not incoming_is_own) and never seeds/consumes, so a surviving
             # anchor is strictly pre-existing. DF-A4: keyed on the clear-jump
-            # own-report only - an own-report near B never reaches this branch,
-            # so the legitimate B->A return stays protected.
+            # own-report only - an own-report near B overlaps the row frame and
+            # never reaches this branch; one that misses the row frame but
+            # overlaps the reference fix and is fused below drops the mark again
+            # (F-2 on #1531), so the legitimate B->A return stays protected.
             # Known gap (F-3, TTL/radius-bounded): the trusted-return accept
-            # paths above (trusted new_data, trusted existing, #155 dual 200m
+            # paths above (trusted new_data, trusted existing, #155 dual
             # fallback) return before this branch and never set the marker, so
             # a stale anchor can survive on those paths too. Deferred, not fixed
             # here (scope discipline at this iterated locus); a later crowd echo
@@ -2732,43 +3302,159 @@ class CacheOperations(_MixinBase):
             # Comparative accuracy gate (#216, and the core of #211). The speed
             # gate above asks whether the jump is physically possible; this one
             # asks whether the incoming fix is good enough to displace what we
-            # already have. It runs only where the circles do NOT overlap -
-            # here and, since the trusted-anchor branch above, there as well -
-            # because only an overlap-free pair is a real displacement: where
-            # they overlap the inverse-square weighting already pulls a coarse
-            # fix down to near-zero influence (200**2/20**2 = 100x less weight).
+            # already have. It runs on every report this branch passes on
+            # unaveraged - here and, since the trusted-anchor branch above,
+            # there as well - except the round-trip recovery above (its
+            # DECLARED LIMIT), because only a report that replaces the row is a
+            # real displacement: where the fusion averages, it decides. That is
+            # a report missing the reference fix, and one that overlaps the
+            # reference fix but would not be averaged (see below). Against a
+            # recent cached fix the
+            # inverse-square weighting pulls a coarse fix down to near-zero
+            # influence (200**2/20**2 = 100x less weight); against an old one the
+            # cached radius has aged (``_aged_fusion``) and the coarse fix may
+            # dominate, which replaces an outdated position rather than
+            # displacing a current one.
             #
             # Rule, rationale and the deliberate absence of an own-report
             # bypass live in ``_accuracy_gate_rejects``; not restated here, so
             # the two call sites cannot document it differently.
-            if _accuracy_gate_rejects(
-                self,
-                device_id,
-                new_data,
-                existing,
-                _GateMetrics(new_acc, new_acc_raw, existing_acc, dist),
+            #
+            # One frame per check: the entry above and the speed gate measure
+            # from the row (its position, ``last_seen`` and reliability), this
+            # gate measures from the reference fix whose radius it compares. A
+            # fusion may have moved the row away from a still-judging fix, so a
+            # report can miss the row frame and still overlap the fix; it is
+            # then no displacement of the fix. Once the speed gate has passed
+            # or skipped it, the aged row circle decides below whether it is
+            # fused or taken unaveraged.
+            guard_dist = dist
+            if guard is not existing:
+                try:
+                    guard_dist = _haversine_distance_impl(
+                        float(guard["latitude"]),
+                        float(guard["longitude"]),
+                        new_lat,
+                        new_lon,
+                    )
+                except Exception:  # noqa: BLE001 - fail-open: the row distance
+                    guard_dist = dist
+            if guard_dist > radius_sum:
+                if _accuracy_gate_rejects(
+                    self,
+                    device_id,
+                    new_data,
+                    guard,
+                    _GateMetrics(new_acc, new_acc_raw, guard_acc, guard_dist),
+                ):
+                    return False
+                return True
+            # Overlaps the reference fix. It is fused only where the fusion
+            # below really averages it: the report reaches the aged row circle
+            # the fusion weighs against (beyond it an average would hold the
+            # row far from the tracker, F-1 on #1531), and none of the fusion's
+            # unaveraged exits applies (``_fusion_case``: here an unconfirmed row
+            # or a dominating report without a radius; behind an estimated row
+            # there is no reference fix to overlap, FUSION-INV-22). Any other
+            # report displaces the row and is taken unaveraged like any
+            # accepted jump, return anchor and supersede mark included, and like
+            # one it must first pass the accuracy gate against the reference
+            # fix: unchecked it would replace that fix, and a later coarse
+            # outlier would no longer be judged against it. The distance passed
+            # is the row distance, the displacement it logs.
+            if (
+                dist
+                > _aged_radius(existing_acc, _seen_gap_s(existing, new_data)) + new_acc
+                or _fusion_case(
+                    _is_unconfirmed_row(self, device_id, existing),
+                    existing,
+                    new_data,
+                    (existing_acc, new_acc),
+                    dist,
+                ).unaveraged
+                is not None
             ):
-                return False
-            return True
+                if _accuracy_gate_rejects(
+                    self,
+                    device_id,
+                    new_data,
+                    guard,
+                    _GateMetrics(new_acc, new_acc_raw, guard_acc, dist),
+                ):
+                    return False
+                _keep_reference_without_radius(new_data, new_acc_raw)
+                return True
+            # Fused: no jump is accepted, so neither mark of an accepted jump
+            # stays. The return anchor the speed gate marked (F-CODEX-6) would
+            # overwrite the anchor of a real jump; the supersede mark of an own
+            # clear jump (F-FABLE-2) would clear it, and the return to it would
+            # then meet the speed gate (F-2 on #1531).
+            new_data.pop("_round_trip_anchor_seed", None)
+            new_data.pop("_supersede_round_trip_anchor", None)
 
-        # Never average a new fix with a position nobody confirmed: the row
-        # was published only because its hold timed out.
-        if _is_unconfirmed_row(self, device_id, existing):
+        # Overlapping accuracy circles: fuse with inverse-square weighting, the
+        # cached radius aged by the gap between the two ``last_seen`` first
+        # (``_aged_fusion``). Without aging a precise but old position held a
+        # coarse current report in place for hours and passed on its small
+        # radius. A missing stamp on either side means no aging.
+        # MIN_PHYSICAL_ACCURACY_M (0.001m) stays the floor of the weights, so a
+        # valid sub-meter accuracy keeps its weight; a radius beyond float
+        # squares weighs 0 (``_inverse_square_weight``). The exits that pass a
+        # report unaveraged, with their reasons, are stated once in
+        # ``_fusion_case``, which the clear-jump branch above shares.
+        case = _fusion_case(
+            _is_unconfirmed_row(self, device_id, existing),
+            existing,
+            new_data,
+            (existing_acc, new_acc),
+            dist,
+        )
+        if case.unaveraged == _UNAVERAGED_ESTIMATED_ROW:
+            # Set here because a caller that reads the fusion result directly
+            # sees no significance gate.
+            new_data["accuracy_estimated"] = False
+        elif case.unaveraged == _UNAVERAGED_RADIUSLESS:
+            # The reference fix stays: a pass-through without a radius
+            # measures nothing. The significance gate sets the fallback and
+            # ``accuracy_estimated`` downstream, so the row is not last-good.
+            new_data["_reference_step"] = {"mode": "keep"}
+        if case.unaveraged is not None or case.aged is None:
             return True
+        aged = case.aged
 
-        # Overlapping accuracy circles: fuse with inverse-square weighting
-        # Use MIN_PHYSICAL_ACCURACY_M (0.001m) as floor to preserve sub-meter weight
-        # and prevent division by zero. Valid sub-meter accuracy gets proper weight.
-        # A radius beyond float squares weighs 0 (``_inverse_square_weight``);
-        # when both do, there is nothing to weigh and the report passes unfused.
-        w_old = _inverse_square_weight(existing_acc)
-        w_new = _inverse_square_weight(new_acc)
-        total_w = w_old + w_new
-        if total_w == 0:
-            return True
+        MIN_FUSED_ACCURACY_M = 5.0  # Consumer GPS floor
 
-        lat_fused = (existing_lat * w_old + new_lat * w_new) / total_w
-        lon_fused = (existing_lon * w_old + new_lon * w_new) / total_w
+        # Sub-millimetre radii count as measurements here, unlike geo's
+        # ``is_valid_accuracy``: see ``_fusion_accuracy_valid``.
+        valid_existing = _fusion_accuracy_valid(existing_acc_raw)
+        valid_new = _fusion_accuracy_valid(new_acc_raw)
+        total_w = aged.weight_sum
+        aging_m = aged.aged_existing_acc - existing_acc
+
+        # Raw facts of this report for the reference fix (``_advance_reference_fix``),
+        # applied only after the commit; rewritten coordinates must not leak in.
+        new_data["_reference_step"] = {
+            "mode": "fused",
+            "latitude": new_lat,
+            "longitude": new_lon,
+            "accuracy": new_acc_raw,
+            "last_seen": new_data.get("last_seen"),
+            "reliable": is_reliable_fix(new_data)
+            and not new_data.get("_accuracy_substituted"),
+        }
+        lat_fused = existing_lat + aged.fraction * (new_lat - existing_lat)
+        lon_fused = existing_lon + aged.fraction * (new_lon - existing_lon)
+        # ``fraction`` bounds the shift along the haversine distance only to
+        # first order in latitude and longitude; one rescaling towards the
+        # dominant input closes the rest (second order, far below a millimetre).
+        dom_lat, dom_lon = (
+            (existing_lat, existing_lon) if aged.old_dominant else (new_lat, new_lon)
+        )
+        shift = _haversine_distance_impl(dom_lat, dom_lon, lat_fused, lon_fused)
+        if shift > FUSION_MAX_SHIFT_M:
+            scale = FUSION_MAX_SHIFT_M / shift
+            lat_fused = dom_lat + scale * (lat_fused - dom_lat)
+            lon_fused = dom_lon + scale * (lon_fused - dom_lon)
 
         new_data["latitude"] = lat_fused
         new_data["longitude"] = lon_fused
@@ -2788,31 +3474,6 @@ class CacheOperations(_MixinBase):
         # - MIN_FUSED_ACCURACY_M: Physical limit (consumer GPS can't do better)
         # - limit_best: Never claim worse than the best input (conservative)
 
-        MIN_FUSED_ACCURACY_M = 5.0  # Consumer GPS floor
-
-        # NOTE: This predicate intentionally differs from the canonical
-        # ``coordinator.helpers.geo.is_valid_accuracy`` and must NOT be
-        # consolidated with it. geo uses ``>= MIN_VALID_ACCURACY`` (0.001m),
-        # whereas fusion accepts any strictly positive accuracy (``> 0``).
-        # For a sub-millimeter input in the open interval (0, 0.001) the two
-        # disagree: this predicate keeps it as a valid measurement (driving the
-        # both-valid inverse-variance branch), while geo would reject it and
-        # collapse fusion to the single valid side. That changes the fused
-        # accuracy (characterization: tests/test_cache_fusion_validity.py pins
-        # ~11.978m here versus 12.0m under geo). The divergence is deliberate:
-        # fusion treats a sub-mm fix as a real, high-weight measurement rather
-        # than the 0.0 error code geo guards against.
-        def _is_valid_accuracy(acc: float | None) -> bool:
-            return (
-                acc is not None
-                and isinstance(acc, (int, float))
-                and math.isfinite(acc)
-                and acc > 0
-            )
-
-        valid_existing = _is_valid_accuracy(existing_acc_raw)
-        valid_new = _is_valid_accuracy(new_acc_raw)
-
         best_accuracy: float | None
         if valid_existing and valid_new:
             # Both valid: use inverse variance formula
@@ -2824,12 +3485,17 @@ class CacheOperations(_MixinBase):
             # - Never claim worse than the best individual measurement
             # Note: assert helps mypy understand values are not None after validation
             assert existing_acc_raw is not None and new_acc_raw is not None
-            limit_best = min(existing_acc_raw, new_acc_raw)
+            # Aged like the weight: the cached radius no longer describes
+            # where the tracker is now (``_aged_fusion``).
+            limit_best = min(existing_acc_raw + aging_m, new_acc_raw)
             best_accuracy = max(fused_accuracy, limit_best, MIN_FUSED_ACCURACY_M)
         elif valid_new:
             best_accuracy = new_acc_raw
         elif valid_existing:
-            best_accuracy = existing_acc_raw
+            # Aged as well: the cached fix dominates, and the new report carries
+            # no radius that could replace it.
+            assert existing_acc_raw is not None  # narrowed by valid_existing
+            best_accuracy = existing_acc_raw + aging_m
         else:  # pragma: no cover - unreachable, see below
             # Neither is valid - use conservative fallback
             # This ensures Home Assistant always gets a valid gps_accuracy attribute

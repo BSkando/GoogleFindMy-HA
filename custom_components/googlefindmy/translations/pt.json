@@ -2,6 +2,84 @@
   "device": {
     "google_find_hub_service": {
       "name": "Serviço Google Find Hub"
+    },
+    "fmdn_device_beacon": {
+      "name": "Localizador"
+    },
+    "fmdn_device_headphones": {
+      "name": "Auscultadores"
+    },
+    "fmdn_device_keys": {
+      "name": "Chaves"
+    },
+    "fmdn_device_watch": {
+      "name": "Relógio"
+    },
+    "fmdn_device_wallet": {
+      "name": "Carteira"
+    },
+    "fmdn_device_bag": {
+      "name": "Mala"
+    },
+    "fmdn_device_laptop": {
+      "name": "Computador portátil"
+    },
+    "fmdn_device_car": {
+      "name": "Carro"
+    },
+    "fmdn_device_remote_control": {
+      "name": "Comando"
+    },
+    "fmdn_device_badge": {
+      "name": "Crachá"
+    },
+    "fmdn_device_bike": {
+      "name": "Bicicleta"
+    },
+    "fmdn_device_camera": {
+      "name": "Câmara"
+    },
+    "fmdn_device_cat": {
+      "name": "Gato"
+    },
+    "fmdn_device_charger": {
+      "name": "Carregador"
+    },
+    "fmdn_device_clothing": {
+      "name": "Roupa"
+    },
+    "fmdn_device_dog": {
+      "name": "Cão"
+    },
+    "fmdn_device_notebook": {
+      "name": "Caderno"
+    },
+    "fmdn_device_passport": {
+      "name": "Passaporte"
+    },
+    "fmdn_device_phone": {
+      "name": "Telemóvel"
+    },
+    "fmdn_device_speaker": {
+      "name": "Coluna"
+    },
+    "fmdn_device_tablet": {
+      "name": "Tablet"
+    },
+    "fmdn_device_toy": {
+      "name": "Brinquedo"
+    },
+    "fmdn_device_umbrella": {
+      "name": "Guarda-chuva"
+    },
+    "fmdn_device_stylus": {
+      "name": "Caneta stylus"
+    },
+    "fmdn_device_earbuds": {
+      "name": "Auriculares intra-auriculares"
+    },
+    "fmdn_device_generic": {
+      "name": "Dispositivo do Find Hub"
     }
   },
   "config": {
@@ -125,61 +203,25 @@
   },
   "config_subentries": {
     "hub": {
-      "title": "Hub Encontre Meu Dispositivo do Google",
       "entry_type": "Grupo de recursos do Hub",
       "initiate_flow": {
         "user": "Adicionar grupo de recursos de hub"
       },
-      "step": {
-        "user": {
-          "title": "Adicionar grupo de recursos de hub",
-          "description": "Crie ou atualize o grupo de recursos do hub para que o Home Assistant possa expor serviços compartilhados para esta integração."
-        },
-        "reconfigure": {
-          "title": "Atualizar grupo de recursos do hub",
-          "description": "Atualize o grupo de recursos do hub para garantir que o conjunto de recursos mais recente esteja disponível."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     },
     "service": {
-      "title": "Serviço Google Find Hub",
       "entry_type": "Grupo de recursos de serviço",
       "initiate_flow": {
         "user": "Adicionar grupo de recursos de serviço"
       },
-      "step": {
-        "user": {
-          "title": "Adicionar grupo de recursos de serviço",
-          "description": "Provisione o grupo de recursos de serviço para que o Home Assistant possa expor diagnósticos e serviços auxiliares para esta conta."
-        },
-        "reconfigure": {
-          "title": "Atualizar grupo de recursos de serviço",
-          "description": "Atualize o grupo de recursos de serviço para sincronizar diagnósticos e serviços auxiliares com a configuração mais recente."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     },
-    "core_tracking": {
-      "title": "Google Encontre meus dispositivos",
+    "tracker": {
       "entry_type": "Grupo de recursos do dispositivo",
       "initiate_flow": {
         "user": "Adicionar grupo de recursos do dispositivo"
       },
-      "step": {
-        "user": {
-          "title": "Adicionar grupo de recursos do dispositivo",
-          "description": "Crie o grupo de recursos do dispositivo para gerenciar os rastreadores Find My do Google descobertos para esta conta."
-        },
-        "reconfigure": {
-          "title": "Atualizar grupo de recursos do dispositivo",
-          "description": "Atualize o grupo de recursos do dispositivo para atualizar a visibilidade e os metadados do rastreador."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     }
   },
   "options": {
@@ -285,6 +327,7 @@
           "roundtrip_confirm_enabled": "Recuperar viagens de regresso legítimas",
           "accuracy_gate_enabled": "Descartar uma posição imprecisa que substituiria uma melhor",
           "outlier_hold_enabled": "Reter um relatório impreciso isolado que sairia de uma zona",
+          "zone_snap_enabled": "Manter a posição apresentada dentro da zona em que o localizador se encontra",
           "google_home_filter_enabled": "Filtrar dispositivos Google Home",
           "google_home_filter_keywords": "Filtrar palavras-chave (separadas por vírgula)",
           "enable_stats_entities": "Criar entidades estatísticas",
@@ -301,6 +344,7 @@
           "roundtrip_confirm_enabled": "Quando ativado (predefinição), uma leitura coletiva que o controlo de velocidade rejeitaria como um teletransporte é, em vez disso, aceite se aterrar perto da posição imediatamente anterior a um salto longo aceite anteriormente, dentro de cerca de 15 minutos. Isto recupera uma viagem de regresso legítima em vez de deixar o localizador preso na posição distante. Só se aplica onde o controlo de velocidade rejeitaria de outra forma. Desative se vir o localizador a oscilar entre dois locais.",
           "accuracy_gate_enabled": "Quando ativado (predefinição), uma posição recebida é descartada se estiver claramente fora do círculo de incerteza da posição em cache, se for pelo menos quatro vezes menos precisa do que ela, tiver pelo menos 200 m de imprecisão e essa posição em cache for simultaneamente fiável e recente. Nada é descartado sem uma alternativa melhor: uma posição imprecisa é sempre aceite num arranque a frio, ou quando a posição em cache não é fiável ou está desatualizada. Isto impede que um relatório amplo da rede desloque o localizador e que, uma vez que o Home Assistant usa o raio de precisão como tolerância de zona, o assinale erradamente como em casa. Desative apenas se suspeitar que é esta verificação que está a causar um problema. O sensor 'Posição imprecisa descartada' do dispositivo mostra a posição descartada até que uma posição igualmente recente ou mais recente seja aceite, a posição descartada ultrapasse o limite de obsolescência ou a integração seja recarregada (como ao reiniciar o Home Assistant); no resto do tempo, esse sensor mostra desconhecido, o que é normal.",
           "outlier_hold_enabled": "Quando ativado (predefinição), um relatório isolado da rede é retido em vez de apresentado se for mais impreciso do que 75 m, pelo menos quatro vezes menos preciso do que a posição atual, não estiver mais afastado do que dez vezes a sua própria imprecisão e fizer o localizador sair da zona em que se encontra. O relatório seguinte decide: se também estiver fora dessa zona, é apresentado e o relatório retido é descartado; se estiver novamente na zona, o relatório retido é descartado. Se não chegar nenhum relatório em 30 minutos, o relatório retido é apresentado, e o sensor 'Estado de retenção' do dispositivo assinala-o como não confirmado até ao relatório seguinte. Os relatórios do próprio dispositivo nunca são retidos, e a opção 'Descartar uma posição imprecisa que substituiria uma melhor' não é afetada. Alterar qualquer definição, incluindo desativar esta opção, descarta um relatório retido.",
+          "zone_snap_enabled": "Quando ativado (predefinição), a posição apresentada permanece dentro da zona a que o Home Assistant atribui o localizador. Aplica-se apenas quando o ponto medido está fora do círculo dessa zona e em nenhuma outra zona (as zonas passivas não contam), e apenas a posições medidas com uma precisão medida, não a precisões estimadas nem a locais definidos pelo utilizador. O ponto é deslocado no máximo pela sua precisão, para o local da zona mais próximo do último ponto apresentado. O estado e a precisão mantêm-se inalterados, e a medição continua disponível nos atributos measured_latitude e measured_longitude. Quando o localizador sai da zona, é apresentada a posição medida.",
           "delete_caches_on_remove": "Remova os tokens armazenados em cache e os metadados do dispositivo quando esta entrada for excluída.",
           "map_view_token_expiration": "Quando ativado, os tokens de visualização do mapa expiram após 1 semana. ",
           "map_view_enabled": "Ativado por predefinição. Quando desativado, os pedidos à vista de mapa são recusados como com um token inválido e as hiperligações dos dispositivos são apagadas. Não renova hiperligações existentes; se uma puder ter sido exposta, use 'Ativar a expiração do token de visualização do mapa' (até duas semanas se já estava ativada).",
@@ -634,6 +678,12 @@
           "last_longitude": {
             "name": "Última longitude conhecida"
           },
+          "measured_latitude": {
+            "name": "Latitude medida"
+          },
+          "measured_longitude": {
+            "name": "Longitude medida"
+          },
           "plus_code": {
             "name": "Plus Code"
           }
@@ -692,6 +742,12 @@
           },
           "last_longitude": {
             "name": "Última longitude conhecida"
+          },
+          "measured_latitude": {
+            "name": "Latitude medida"
+          },
+          "measured_longitude": {
+            "name": "Longitude medida"
           },
           "plus_code": {
             "name": "Plus Code"

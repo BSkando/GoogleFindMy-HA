@@ -209,3 +209,23 @@ def test_module_entrypoint_invokes_main(monkeypatch: pytest.MonkeyPatch) -> None
     # driver via the patched factory and walks the success branch.
     assert captured == {"chrome_path": None, "chrome_version": 150}
     assert driver.visited_urls == ["https://accounts.google.com/EmbeddedSetup"]
+
+
+def test_the_wait_includes_the_page_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Navigation returns at once, so loading runs inside this wait."""
+    import selenium.webdriver.support.ui as ui_module
+
+    limits: list[int] = []
+
+    class _RecordingWait(_ImmediateWait):
+        def __init__(self, driver: _FakeDriver, timeout: int) -> None:
+            limits.append(timeout)
+            super().__init__(driver, timeout)
+
+    monkeypatch.setattr(ui_module, "WebDriverWait", _RecordingWait)
+    driver = _FakeDriver(cookie={"value": "token-abc"})
+    monkeypatch.setattr(chrome_driver, "create_driver", lambda **_kwargs: driver)
+
+    get_oauth_token.main()
+
+    assert limits == [300 + 120]

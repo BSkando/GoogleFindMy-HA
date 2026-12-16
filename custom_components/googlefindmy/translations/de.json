@@ -2,6 +2,84 @@
   "device": {
     "google_find_hub_service": {
       "name": "Google Find Hub Dienst"
+    },
+    "fmdn_device_beacon": {
+      "name": "Tracker"
+    },
+    "fmdn_device_headphones": {
+      "name": "Kopfhörer"
+    },
+    "fmdn_device_keys": {
+      "name": "Schlüssel"
+    },
+    "fmdn_device_watch": {
+      "name": "Uhr"
+    },
+    "fmdn_device_wallet": {
+      "name": "Geldbörse"
+    },
+    "fmdn_device_bag": {
+      "name": "Tasche"
+    },
+    "fmdn_device_laptop": {
+      "name": "Laptop"
+    },
+    "fmdn_device_car": {
+      "name": "Auto"
+    },
+    "fmdn_device_remote_control": {
+      "name": "Fernbedienung"
+    },
+    "fmdn_device_badge": {
+      "name": "Ausweis"
+    },
+    "fmdn_device_bike": {
+      "name": "Fahrrad"
+    },
+    "fmdn_device_camera": {
+      "name": "Kamera"
+    },
+    "fmdn_device_cat": {
+      "name": "Katze"
+    },
+    "fmdn_device_charger": {
+      "name": "Ladegerät"
+    },
+    "fmdn_device_clothing": {
+      "name": "Kleidung"
+    },
+    "fmdn_device_dog": {
+      "name": "Hund"
+    },
+    "fmdn_device_notebook": {
+      "name": "Notizbuch"
+    },
+    "fmdn_device_passport": {
+      "name": "Reisepass"
+    },
+    "fmdn_device_phone": {
+      "name": "Telefon"
+    },
+    "fmdn_device_speaker": {
+      "name": "Lautsprecher"
+    },
+    "fmdn_device_tablet": {
+      "name": "Tablet"
+    },
+    "fmdn_device_toy": {
+      "name": "Spielzeug"
+    },
+    "fmdn_device_umbrella": {
+      "name": "Regenschirm"
+    },
+    "fmdn_device_stylus": {
+      "name": "Eingabestift"
+    },
+    "fmdn_device_earbuds": {
+      "name": "Ohrhörer"
+    },
+    "fmdn_device_generic": {
+      "name": "Find-Hub-Gerät"
     }
   },
   "config": {
@@ -125,61 +203,25 @@
   },
   "config_subentries": {
     "hub": {
-      "title": "Google Find My Device Hub",
-      "entry_type": "Hub-Featuregruppe",
+      "entry_type": "Hub-Funktionsgruppe",
       "initiate_flow": {
-        "user": "Hub-Featuregruppe hinzufügen"
+        "user": "Hub-Funktionsgruppe hinzufügen"
       },
-      "step": {
-        "user": {
-          "title": "Hub-Featuregruppe hinzufügen",
-          "description": "Erstelle oder aktualisiere die Hub-Featuregruppe, damit Home Assistant gemeinsame Dienste für diese Integration bereitstellen kann."
-        },
-        "reconfigure": {
-          "title": "Hub-Featuregruppe aktualisieren",
-          "description": "Aktualisiere die Hub-Featuregruppe, um den neuesten Funktionsumfang bereitzustellen."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     },
     "service": {
-      "title": "Google Find Hub Dienst",
       "entry_type": "Dienst-Funktionsgruppe",
       "initiate_flow": {
         "user": "Dienst-Funktionsgruppe hinzufügen"
       },
-      "step": {
-        "user": {
-          "title": "Dienst-Funktionsgruppe hinzufügen",
-          "description": "Richte die Dienst-Funktionsgruppe ein, damit Home Assistant Diagnosen und Hilfsdienste für dieses Konto bereitstellen kann."
-        },
-        "reconfigure": {
-          "title": "Dienst-Funktionsgruppe aktualisieren",
-          "description": "Aktualisiere die Dienst-Funktionsgruppe, um Diagnosen und Hilfsdienste an die aktuelle Konfiguration anzupassen."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     },
-    "core_tracking": {
-      "title": "Google Find My Geräte",
+    "tracker": {
       "entry_type": "Geräte-Funktionsgruppe",
       "initiate_flow": {
         "user": "Geräte-Funktionsgruppe hinzufügen"
       },
-      "step": {
-        "user": {
-          "title": "Geräte-Funktionsgruppe hinzufügen",
-          "description": "Erstelle die Geräte-Funktionsgruppe, um die für dieses Konto erkannten Tracker zu verwalten."
-        },
-        "reconfigure": {
-          "title": "Geräte-Funktionsgruppe aktualisieren",
-          "description": "Aktualisiere die Geräte-Funktionsgruppe, um Sichtbarkeit und Metadaten der Tracker zu erneuern."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     }
   },
   "options": {
@@ -285,6 +327,7 @@
           "roundtrip_confirm_enabled": "Legitime Rückkehrbewegungen wiederherstellen",
           "accuracy_gate_enabled": "Groben Fix verwerfen, der einen besseren verdrängen würde",
           "outlier_hold_enabled": "Einzelnen ungenauen Bericht beim Verlassen einer Zone zurückhalten",
+          "zone_snap_enabled": "Angezeigte Position in der Zone halten, in der sich der Tracker befindet",
           "google_home_filter_enabled": "Google-Home-Geräte filtern",
           "google_home_filter_keywords": "Filter-Schlüsselwörter (kommagetrennt)",
           "enable_stats_entities": "Statistik-Entitäten erstellen",
@@ -301,6 +344,7 @@
           "roundtrip_confirm_enabled": "Wenn aktiviert (Standard), wird eine Crowd-Meldung, die das Geschwindigkeits-Gate als Teleport verwerfen würde, stattdessen akzeptiert, sofern sie innerhalb von etwa 15 Minuten wieder nahe der Position landet, die kurz vor einem zuvor akzeptierten weiten Sprung galt. So wird eine legitime Rückkehrbewegung wiederhergestellt, statt den Tracker an der entfernten Position stranden zu lassen. Greift ausschließlich dort, wo das Geschwindigkeits-Gate sonst verwerfen würde. Deaktivieren, wenn der Tracker zwischen zwei Orten hin- und herspringt.",
           "accuracy_gate_enabled": "Wenn aktiviert (Standard), wird ein eingehender Standort-Fix verworfen, sofern er deutlich außerhalb des Unsicherheitskreises der zwischengespeicherten Position liegt, mindestens viermal ungenauer ist als sie, mindestens 200 m grob ist und diese zwischengespeicherte Position zugleich zuverlässig und noch frisch ist. Ohne bessere Alternative wird nie etwas verworfen: bei einem Kaltstart oder wenn die zwischengespeicherte Position unzuverlässig oder veraltet ist, wird ein grober Fix immer akzeptiert. Das verhindert, dass eine weiträumige Crowd-Meldung den Tracker verschiebt und ihn - weil Home Assistant den Genauigkeitsradius als Zonentoleranz verwendet - fälschlich als zu Hause meldet. Nur deaktivieren, wenn der Verdacht besteht, dass dieses Gate selbst ein Problem verursacht. Ein verworfener Fix wird vom Sensor 'Verworfene Grobortung' des Geräts angezeigt, bis ein gleich alter oder neuerer Fix übernommen wird, der verworfene Fix älter als der Standort-Timeout ist oder die Integration neu geladen wird (wie bei einem Neustart von Home Assistant); die übrige Zeit zeigt dieser Sensor unbekannt, und das ist normal.",
           "outlier_hold_enabled": "Wenn aktiviert (Standard), wird ein einzelner Bericht aus dem Netzwerk zurückgehalten statt angezeigt, wenn er ungenauer als 75 m ist, mindestens viermal ungenauer als die aktuelle Position, höchstens zehnmal so weit entfernt wie seine eigene Genauigkeit und den Tracker aus seiner Zone führen würde. Der nächste Bericht entscheidet: Liegt er ebenfalls außerhalb der Zone, wird er angezeigt und der zurückgehaltene verworfen; liegt er wieder in der Zone, wird der zurückgehaltene verworfen. Kommt binnen 30 Minuten kein Bericht, wird der zurückgehaltene angezeigt, und der Sensor 'Haltezustand' des Geräts zeigt ihn bis zum nächsten Bericht als unbestätigt. Eigene Berichte des Geräts werden nie zurückgehalten, und die Option 'Groben Fix verwerfen, der einen besseren verdrängen würde' bleibt davon unberührt. Änderst du eine Einstellung, auch beim Ausschalten dieser Option, wird ein zurückgehaltener Bericht verworfen.",
+          "zone_snap_enabled": "Wenn aktiviert (Standard), bleibt die angezeigte Position innerhalb der Zone, der Home Assistant den Tracker zuordnet. Das gilt nur, wenn der gemessene Punkt außerhalb des Kreises dieser Zone und auch in keiner anderen Zone liegt (passive Zonen zählen nicht), und nur für gemessene Positionen mit gemessener Genauigkeit, nicht für geschätzte Genauigkeiten oder von dir hinterlegte Orte. Der Punkt wird höchstens um seine Genauigkeit verschoben, und zwar an die Stelle in der Zone, die dem zuletzt angezeigten Punkt am nächsten liegt. Zustand und Genauigkeit bleiben unverändert, und die Messung steht weiterhin in den Attributen measured_latitude und measured_longitude. Verlässt der Tracker die Zone, wird die gemessene Position angezeigt.",
           "delete_caches_on_remove": "Löscht zwischengespeicherte Tokens und Gerätemetadaten, wenn dieser Eintrag entfernt wird.",
           "map_view_token_expiration": "Wenn aktiviert, laufen die Token für die Kartenansicht nach 1 Woche ab. Wenn deaktiviert (Standard), laufen die Token nicht ab.",
           "map_view_enabled": "Standardmäßig aktiviert. Wenn deaktiviert, werden Kartenansicht-Anfragen wie mit einem ungültigen Token abgelehnt und Geräte-Links gelöscht. Bestehende Freigabelinks werden nicht erneuert; könnte ein Link geleakt sein, nutze 'Ablauf von Kartenansicht-Tokens aktivieren' (bis zu zwei Wochen, falls bereits aktiviert).",
@@ -634,6 +678,12 @@
           "last_longitude": {
             "name": "Letzter bekannter Längengrad"
           },
+          "measured_latitude": {
+            "name": "Gemessener Breitengrad"
+          },
+          "measured_longitude": {
+            "name": "Gemessener Längengrad"
+          },
           "plus_code": {
             "name": "Plus Code"
           }
@@ -692,6 +742,12 @@
           },
           "last_longitude": {
             "name": "Letzter bekannter Längengrad"
+          },
+          "measured_latitude": {
+            "name": "Gemessener Breitengrad"
+          },
+          "measured_longitude": {
+            "name": "Gemessener Längengrad"
           },
           "plus_code": {
             "name": "Plus Code"

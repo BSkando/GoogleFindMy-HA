@@ -45,17 +45,16 @@ updates:
           - "ruff"
           - "codespell"
           - "bandit"
-      # homeassistant and the pytest plugin are also pinned in
-      # custom_components/googlefindmy/constraints-test-stubs.txt, which
-      # tests/test_stub_constraints_contract.py keeps equal to poetry.lock, so
-      # their update needs a manual follow-up and gets a PR of its own. The
-      # group deliberately sets no update-types: Dependabot counts the yearly
-      # step of the calendar version (2026.x to 2027.1) as a major update, and
-      # that step must arrive here too. Keep it above python-minor.
+      # pytest-homeassistant pins exactly the homeassistant release of its own
+      # version, so the two only move together and get a PR of their own;
+      # tests/test_ha_test_stack_contract.py checks the group. The group
+      # deliberately sets no update-types: Dependabot counts the yearly step
+      # of the calendar version (2026.x to 2027.1) as a major update, and that
+      # step must arrive here too. Keep it above python-minor.
       ha-test-stack:
         patterns:
           - "homeassistant"
-          - "pytest-homeassistant-custom-component"
+          - "pytest-homeassistant"
       # Group minor/patch updates together
       python-minor:
         patterns:

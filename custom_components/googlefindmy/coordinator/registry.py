@@ -56,6 +56,7 @@ from ..const import (
     SUBENTRY_TYPE_SERVICE,
     SUBENTRY_TYPE_TRACKER,
     TRACKER_SUBENTRY_KEY,
+    device_type_translation_key,
     service_device_identifier,
 )
 from ._mixin_typing import _MixinBase
@@ -143,6 +144,31 @@ from .helpers.subentry import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _device_name_source(
+    row: Mapping[str, Any], name_cache: Mapping[Any, str], *, include_model: bool
+) -> str | None:
+    """Return the name Google gives a device row, or ``None``.
+
+    The order: the name of the device list, then the cached name (it holds the
+    name of a locate answer), then, only for a new device, the registered model.
+    The device id and the old placeholder are never a name. Without a source a
+    new device is registered with a translation key for its type instead.
+    """
+    device_id = row.get("id")
+    for candidate in (row.get("name"), name_cache.get(row.get("id"))):
+        raw_name = candidate.strip() if isinstance(candidate, str) else ""
+        if raw_name == device_id:
+            continue
+        if raw_name and raw_name != "Google Find My Device":
+            return raw_name
+    if include_model:
+        model = row.get("name_from_model")
+        if isinstance(model, str) and model.strip():
+            return model.strip()
+    return None
+
 
 # Two-stage emergency brake for ownership keywords that were not migrated to
 # ``_apply_device_ownership``. It now stands on "drop": such a keyword is
@@ -2310,6 +2336,7 @@ class RegistryOperations(_MixinBase):
 
             return device, changed
 
+        name_cache = self._ensure_device_name_cache()
         for d in devices:
             dev_id = d.get("id")
             if not isinstance(dev_id, str) or dev_id in ignored:
@@ -2317,6 +2344,9 @@ class RegistryOperations(_MixinBase):
 
             raw_label = (d.get("name") or "").strip()
             device_label = raw_label or dev_id or "<unknown>"
+            # An existing device is renamed only from Google's name, never from
+            # its model; a new device may take the model (``_device_name_source``).
+            known_name = _device_name_source(d, name_cache, include_model=False)
             raw_manufacturer = d.get("manufacturer")
             manufacturer = (
                 raw_manufacturer.strip()
@@ -2360,14 +2390,8 @@ class RegistryOperations(_MixinBase):
                             getattr(legacy_dev, "manufacturer", None) != manufacturer
                         )
                         needs_model = getattr(legacy_dev, "model", None) != model
-                        raw_name = (d.get("name") or "").strip()
-                        use_name = (
-                            raw_name
-                            if raw_name and raw_name != "Google Find My Device"
-                            else None
-                        )
                         use_name, _ = _resolve_hub_name(
-                            use_name,
+                            known_name,
                             device_label=device_label,
                             device_id=getattr(legacy_dev, "id", None),
                         )
@@ -2422,12 +2446,9 @@ class RegistryOperations(_MixinBase):
 
             # Create if still missing
             if dev is None:
-                # Only set a real label; never write placeholders on cold boot
-                use_name = (
-                    raw_label
-                    if raw_label and raw_label != "Google Find My Device"
-                    else None
-                )
+                # Only set a real name; never the id, a placeholder or the
+                # entry title (Home Assistant's default for a nameless device).
+                use_name = _device_name_source(d, name_cache, include_model=True)
 
                 use_name, reuse_device = _resolve_hub_name(
                     use_name,
@@ -2473,8 +2494,17 @@ class RegistryOperations(_MixinBase):
                     "identifiers": {ns_ident},
                     "manufacturer": manufacturer,
                     "model": model,
-                    "name": use_name,
                 }
+                if use_name:
+                    create_kwargs["name"] = use_name
+                else:
+                    # Home Assistant names the device from the translation of
+                    # its type, in its own language. A registry without the
+                    # keyword raises; it is never retried without the key,
+                    # which would name the device after the entry title.
+                    create_kwargs["translation_key"] = device_type_translation_key(
+                        d.get("device_type")
+                    )
 
                 if tracker_config_subentry_id is not None:
                     create_kwargs["config_subentry_id"] = tracker_config_subentry_id
@@ -2510,14 +2540,8 @@ class RegistryOperations(_MixinBase):
                 # user has named the device: core does the same, and the user
                 # name stays in ``name_by_user`` and wins in the UI. The removal
                 # of stale devices matches canonicless drops against this name.
-                use_name = (
-                    raw_label
-                    if raw_label and raw_label != "Google Find My Device"
-                    else None
-                )
-
                 use_name, _ = _resolve_hub_name(
-                    use_name,
+                    known_name,
                     device_label=device_label,
                     device_id=getattr(dev, "id", None),
                 )

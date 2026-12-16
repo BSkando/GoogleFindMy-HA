@@ -102,6 +102,7 @@ def _expected_settings_keys() -> set[str]:
         config_flow.OPT_ROUNDTRIP_CONFIRM,
         config_flow.OPT_ACCURACY_GATE_ENABLED,
         config_flow.OPT_OUTLIER_HOLD_ENABLED,
+        config_flow.OPT_ZONE_SNAP_ENABLED,
         config_flow.SECRETS_EXTRA_WATCH_PATHS,
     }
     for optional in (
@@ -425,6 +426,7 @@ _SETTINGS_DESCRIPTIONS = {
     "show_location_age",
     "speed_gate_enabled",
     "stale_threshold",
+    "zone_snap_enabled",
 }
 
 

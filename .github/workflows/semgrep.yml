@@ -27,8 +27,10 @@ jobs:
           fetch-depth: 0
 
       - name: Fetch pull request base branch
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          git fetch origin "${{ github.event.pull_request.base.ref }}":refs/remotes/origin/"${{ github.event.pull_request.base.ref }}"
+          git fetch origin "$BASE_REF":refs/remotes/origin/"$BASE_REF"
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

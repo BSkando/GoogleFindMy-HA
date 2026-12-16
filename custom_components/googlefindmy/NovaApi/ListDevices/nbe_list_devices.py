@@ -268,6 +268,7 @@ async def _async_cli_main(
     entry_id: str | None = None,
     *,
     session: ClientSession | None = None,
+    menu: bool = True,
 ) -> None:
     """Asynchronous main function for the CLI experience (single event loop).
 
@@ -278,6 +279,7 @@ async def _async_cli_main(
     Args:
         entry_id: Optional config entry ID to scope the CLI session.
         session: Optional shared aiohttp session to avoid ephemeral per-request sessions.
+        menu: False returns after the tracker list instead of asking for a choice.
     """
     # ``entry_id`` is the single source of truth when the caller supplied one.
     # Use ``is not None`` (not ``or``) so an explicit empty string -- the
@@ -313,6 +315,9 @@ async def _async_cli_main(
 
     for idx, (device_name, canonic_id) in enumerate(canonic_ids, start=1):
         print(f"{idx}. {device_name}: {canonic_id}")
+
+    if not menu:
+        return
 
     while True:
         selected_value = input(

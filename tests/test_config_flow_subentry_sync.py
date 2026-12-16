@@ -378,7 +378,7 @@ async def test_device_selection_creates_feature_groups_with_flags() -> None:
     assert service_record["subentry_type"] == SUBENTRY_TYPE_SERVICE
     assert tracker_record["subentry_type"] == SUBENTRY_TYPE_TRACKER
     assert service_record["unique_id"] == f"{entry.entry_id}-{SERVICE_SUBENTRY_KEY}"
-    assert service_record["translation_key"] == SERVICE_SUBENTRY_KEY
+    assert service_record["translation_key"] == SUBENTRY_TYPE_SERVICE
 
     assert service_payload["features"] == sorted(SERVICE_FEATURE_PLATFORMS)
     assert "visible_device_ids" not in service_payload
@@ -393,7 +393,7 @@ async def test_device_selection_creates_feature_groups_with_flags() -> None:
     assert flags[OPT_MAP_VIEW_TOKEN_EXPIRATION] is False
     assert flags[OPT_GOOGLE_HOME_FILTER_ENABLED] is False
     assert flags[OPT_ENABLE_STATS_ENTITIES] is True
-    assert tracker_record["translation_key"] == TRACKER_SUBENTRY_KEY
+    assert tracker_record["translation_key"] == SUBENTRY_TYPE_TRACKER
 
 
 @pytest.mark.asyncio
@@ -490,7 +490,7 @@ def test_subentry_manager_normalizes_group_keys_by_type() -> None:
         title="Service",
         unique_id="service-uid",
         subentry_id=_stable_subentry_id(entry.entry_id, "service-stale"),
-        translation_key=SERVICE_SUBENTRY_KEY,
+        translation_key=SUBENTRY_TYPE_SERVICE,
     )
     tracker_subentry = ConfigSubentry(
         data=MappingProxyType(
@@ -503,7 +503,7 @@ def test_subentry_manager_normalizes_group_keys_by_type() -> None:
         title="Trackers",
         unique_id="tracker-uid",
         subentry_id=_stable_subentry_id(entry.entry_id, "tracker-stale"),
-        translation_key=TRACKER_SUBENTRY_KEY,
+        translation_key=SUBENTRY_TYPE_TRACKER,
     )
     entry.subentries = {
         service_subentry.subentry_id: service_subentry,
@@ -542,7 +542,7 @@ def test_reconfigure_context_prefers_canonical_subentry_keys() -> None:
         title="Service",
         unique_id="service-uid",
         subentry_id=_stable_subentry_id(entry.entry_id, "service-stale"),
-        translation_key=SERVICE_SUBENTRY_KEY,
+        translation_key=SUBENTRY_TYPE_SERVICE,
     )
     tracker_subentry = ConfigSubentry(
         data=MappingProxyType(
@@ -555,7 +555,7 @@ def test_reconfigure_context_prefers_canonical_subentry_keys() -> None:
         title="Trackers",
         unique_id="tracker-uid",
         subentry_id=_stable_subentry_id(entry.entry_id, "tracker-stale"),
-        translation_key=TRACKER_SUBENTRY_KEY,
+        translation_key=SUBENTRY_TYPE_TRACKER,
     )
     entry.subentries = {
         service_subentry.subentry_id: service_subentry,
@@ -620,7 +620,7 @@ async def test_device_selection_updates_existing_feature_group() -> None:
     )
     assert created_service["data"]["group_key"] == SERVICE_SUBENTRY_KEY
     assert created_service["unique_id"] == f"{entry.entry_id}-{SERVICE_SUBENTRY_KEY}"
-    assert created_service["translation_key"] == SERVICE_SUBENTRY_KEY
+    assert created_service["translation_key"] == SUBENTRY_TYPE_SERVICE
 
     assert manager.updated, "tracker subentry should be updated"
     payload = manager.updated[-1]["data"]
@@ -630,7 +630,7 @@ async def test_device_selection_updates_existing_feature_group() -> None:
     assert flags[OPT_MAP_VIEW_TOKEN_EXPIRATION] is True
     assert flags[OPT_GOOGLE_HOME_FILTER_ENABLED] is True
     assert flags[OPT_ENABLE_STATS_ENTITIES] is False
-    assert manager.updated[-1]["translation_key"] == TRACKER_SUBENTRY_KEY
+    assert manager.updated[-1]["translation_key"] == SUBENTRY_TYPE_TRACKER
 
 
 _OMITTED = object()
@@ -1692,9 +1692,9 @@ async def test_a_left_alone_twin_is_not_swept_up_as_a_stale_core_group() -> None
 async def test_a_hub_losing_the_service_slot_is_not_swept_up_either() -> None:
     """The twin above is mis-keyed; this one stores the very key it loses.
 
-    A ``hub`` writes ``SERVICE_SUBENTRY_KEY`` by design
-    (``HubSubentryFlowHandler._group_key``), so beside a real service subentry
-    it is not mis-keyed at all -- and the literal-owner rank makes it the
+    A ``hub`` stores ``SERVICE_SUBENTRY_KEY`` by design (releases up to
+    ``1.7.0-3.146`` let users add one under that key), so beside a real service
+    subentry it is not mis-keyed at all -- and the literal-owner rank makes it the
     *deterministic* loser of the resolver, where taking whichever came first
     used to leave the outcome open. Classifying by stored key alone therefore
     hands it to ``async_remove_subentry``, which clears its device and entity
@@ -1981,8 +1981,9 @@ async def test_the_canonical_service_group_survives_a_hub_claiming_its_key(
 ) -> None:
     """A literal ``service`` type beats a ``hub`` that merely folds onto the key.
 
-    ``HubSubentryFlowHandler._group_key`` is ``SERVICE_SUBENTRY_KEY``, so this
-    module itself produces a ``hub`` storing the service key. With a real
+    Releases up to ``1.7.0-3.146`` let users add a hub group stored under
+    ``SERVICE_SUBENTRY_KEY``, so a ``hub`` storing the service key is a real
+    shape on older installations. With a real
     ``service`` subentry beside it, both reach the exact-match exit. Taking
     whichever came first made the outcome depend on ``entry.subentries``
     iteration order, and in one of the two orders it turned the ``AbortFlow`` of

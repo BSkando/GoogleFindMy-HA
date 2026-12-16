@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import importlib
+import json
+import sys
 from collections.abc import Callable, Iterable
-from types import SimpleNamespace
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -14,10 +17,10 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 try:
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from tests.helpers.ha_plugin import MockConfigEntry
 except ModuleNotFoundError:  # pragma: no cover - environment guard
     pytest.fail(
-        "pytest-homeassistant-custom-component must be installed. "
+        "a Home Assistant pytest plugin must be installed. "
         "Install it alongside homeassistant before running the integration contract tests.",
         pytrace=False,
     )
@@ -37,8 +40,6 @@ from custom_components.googlefindmy.coordinator.helpers.registry import (
 from custom_components.googlefindmy.entity import GoogleFindMyDeviceEntity
 from tests.conftest import import_coordinator_consumers
 from tests.helpers.config_entries_stub import make_config_entry
-
-pytest_plugins = ("pytest_homeassistant_custom_component",)
 
 
 @pytest.fixture(autouse=True)
@@ -590,3 +591,142 @@ async def test_integration_device_info_uses_service_device(
     )
     assert auth_entry is not None, f"entities={all_unique_ids}"
     assert auth_entry.device_id == service_device.id
+
+
+_PKG = "custom_components.googlefindmy"
+_TRANSLATIONS = (
+    Path(__file__).resolve().parents[1] / _PKG.replace(".", "/") / ("translations")
+)
+_NAMELESS_ID = "fp-0000-test-0001"
+_DEVICE_TYPE_EARBUDS = 26
+
+
+@pytest.fixture
+def fresh_registry_sync(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Import the coordinator fresh, so its registry sync uses the real registry.
+
+    A module imported earlier in the session may still hold the collection stubs;
+    the originals return to ``sys.modules`` after the test. Every key the fresh
+    import creates goes to ``monkeypatch`` in a ``finally`` block, before the
+    binding check, so teardown removes it even when an import or that check
+    fails during setup.
+    """
+    import custom_components
+
+    def _ours() -> set[str]:
+        return {n for n in sys.modules if n == _PKG or n.startswith(f"{_PKG}.")}
+
+    before = _ours()
+    for name in before:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(
+        custom_components,
+        "googlefindmy",
+        getattr(custom_components, "googlefindmy", None),
+    )
+    try:
+        coordinator: ModuleType = importlib.import_module(f"{_PKG}.coordinator")
+        registry: ModuleType = importlib.import_module(f"{_PKG}.coordinator.registry")
+        helpers: ModuleType = importlib.import_module(
+            f"{_PKG}.coordinator.helpers.registry"
+        )
+    finally:
+        for name in sorted(_ours() - before):
+            monkeypatch.setitem(sys.modules, name, sys.modules.pop(name))
+    real_dr = importlib.import_module("homeassistant.helpers.device_registry")
+    assert registry.dr is real_dr, "registry sync still bound to a stub registry"
+    return SimpleNamespace(
+        coordinator_cls=coordinator.GoogleFindMyCoordinator,
+        metadata_cls=coordinator.SubentryMetadata,
+        resolve=helpers.resolve_device_by_identifiers,
+        dr=real_dr,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["de", "en"])
+async def test_nameless_new_device_gets_translated_type_name(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    fresh_registry_sync: SimpleNamespace,
+    language: str,
+) -> None:
+    """A device without any name source is named by its type, in HA's language."""
+    from homeassistant.config_entries import ConfigSubentryData
+    from homeassistant.helpers import translation
+
+    hass.config.language = language
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Google Find My",
+        data={},
+        subentries_data=[
+            ConfigSubentryData(
+                data={"group_key": TRACKER_SUBENTRY_KEY, "subentry_type": "tracker"},
+                subentry_type="tracker",
+                title="Trackers",
+                unique_id="trk",
+            ),
+        ],
+    )
+    entry.add_to_hass(hass)
+    tracker_subentry_id = next(
+        key for key, value in entry.subentries.items() if value.unique_id == "trk"
+    )
+    # The translation cache of a fresh ``hass`` is empty; Home Assistant loads
+    # the ``device`` category before an integration sets up.
+    await translation.async_get_translations(
+        hass, language, "device", integrations={DOMAIN}
+    )
+
+    fresh = fresh_registry_sync
+    coordinator = fresh.coordinator_cls.__new__(fresh.coordinator_cls)
+    coordinator.hass = hass
+    coordinator.config_entry = entry
+    row = {
+        "id": _NAMELESS_ID,
+        "device_id": _NAMELESS_ID,
+        "name": "",
+        "device_type": _DEVICE_TYPE_EARBUDS,
+    }
+    coordinator.data = [row]
+    coordinator._enabled_poll_device_ids = set()
+    coordinator._subentry_metadata = {
+        TRACKER_SUBENTRY_KEY: fresh.metadata_cls(
+            key=TRACKER_SUBENTRY_KEY,
+            config_subentry_id=tracker_subentry_id,
+            features=(),
+            title="Trackers",
+            poll_intervals={},
+            filters={},
+            feature_flags={},
+            visible_device_ids=(),
+            enabled_device_ids=(),
+        )
+    }
+    coordinator._subentry_snapshots = {}
+    coordinator._feature_to_subentry = {}
+    coordinator._default_subentry_key_value = TRACKER_SUBENTRY_KEY
+    coordinator._subentry_manager = None
+    coordinator._warned_bad_identifier_devices = set()
+    coordinator._service_device_id = None
+    coordinator._diag = SimpleNamespace(
+        add_warning=lambda **kwargs: None,
+        remove_warning=lambda *args, **kwargs: None,
+    )
+
+    assert coordinator._ensure_registry_for_devices(devices=[row], ignored=set()) == 1
+
+    device = fresh.resolve(
+        fresh.dr.async_get(hass),
+        ((DOMAIN, f"{entry.entry_id}:{_NAMELESS_ID}"),),
+        entry_id=entry.entry_id,
+    )
+    assert device is not None
+    assert device.name not in {entry.title, _NAMELESS_ID, "Google Find My Device"}
+    texts = json.loads(
+        (_TRANSLATIONS / f"{language}.json").read_text(encoding="utf-8")
+    )["device"]
+    assert "fmdn_device_earbuds" in texts
+    expected = texts["fmdn_device_earbuds"]["name"]
+    assert device.name == expected

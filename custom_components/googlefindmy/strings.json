@@ -2,6 +2,84 @@
   "device": {
     "google_find_hub_service": {
       "name": "Google Find Hub Service"
+    },
+    "fmdn_device_beacon": {
+      "name": "Tracker"
+    },
+    "fmdn_device_headphones": {
+      "name": "Headphones"
+    },
+    "fmdn_device_keys": {
+      "name": "Keys"
+    },
+    "fmdn_device_watch": {
+      "name": "Watch"
+    },
+    "fmdn_device_wallet": {
+      "name": "Wallet"
+    },
+    "fmdn_device_bag": {
+      "name": "Bag"
+    },
+    "fmdn_device_laptop": {
+      "name": "Laptop"
+    },
+    "fmdn_device_car": {
+      "name": "Car"
+    },
+    "fmdn_device_remote_control": {
+      "name": "Remote control"
+    },
+    "fmdn_device_badge": {
+      "name": "Badge"
+    },
+    "fmdn_device_bike": {
+      "name": "Bike"
+    },
+    "fmdn_device_camera": {
+      "name": "Camera"
+    },
+    "fmdn_device_cat": {
+      "name": "Cat"
+    },
+    "fmdn_device_charger": {
+      "name": "Charger"
+    },
+    "fmdn_device_clothing": {
+      "name": "Clothing"
+    },
+    "fmdn_device_dog": {
+      "name": "Dog"
+    },
+    "fmdn_device_notebook": {
+      "name": "Notebook"
+    },
+    "fmdn_device_passport": {
+      "name": "Passport"
+    },
+    "fmdn_device_phone": {
+      "name": "Phone"
+    },
+    "fmdn_device_speaker": {
+      "name": "Speaker"
+    },
+    "fmdn_device_tablet": {
+      "name": "Tablet"
+    },
+    "fmdn_device_toy": {
+      "name": "Toy"
+    },
+    "fmdn_device_umbrella": {
+      "name": "Umbrella"
+    },
+    "fmdn_device_stylus": {
+      "name": "Stylus"
+    },
+    "fmdn_device_earbuds": {
+      "name": "Earbuds"
+    },
+    "fmdn_device_generic": {
+      "name": "Find Hub device"
     }
   },
   "config": {
@@ -125,61 +203,25 @@
   },
   "config_subentries": {
     "hub": {
-      "title": "Google Find My Device Hub",
       "entry_type": "Hub feature group",
       "initiate_flow": {
         "user": "Add hub feature group"
       },
-      "step": {
-        "user": {
-          "title": "Add hub feature group",
-          "description": "Create or refresh the hub feature group so Home Assistant can expose shared services for this integration."
-        },
-        "reconfigure": {
-          "title": "Update hub feature group",
-          "description": "Refresh the hub feature group to ensure the latest feature set is available."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     },
     "service": {
-      "title": "Google Find Hub Service",
       "entry_type": "Service feature group",
       "initiate_flow": {
         "user": "Add service feature group"
       },
-      "step": {
-        "user": {
-          "title": "Add service feature group",
-          "description": "Provision the service feature group so Home Assistant can expose diagnostics and helper services for this account."
-        },
-        "reconfigure": {
-          "title": "Update service feature group",
-          "description": "Refresh the service feature group to sync diagnostics and helper services with the latest configuration."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     },
-    "core_tracking": {
-      "title": "Google Find My devices",
+    "tracker": {
       "entry_type": "Device feature group",
       "initiate_flow": {
         "user": "Add device feature group"
       },
-      "step": {
-        "user": {
-          "title": "Add device feature group",
-          "description": "Create the device feature group to manage Google Find My trackers discovered for this account."
-        },
-        "reconfigure": {
-          "title": "Update device feature group",
-          "description": "Update the device feature group to refresh tracker visibility and metadata."
-        }
-      },
-      "abort": {},
-      "error": {}
+      "step": {}
     }
   },
   "options": {
@@ -285,6 +327,7 @@
           "roundtrip_confirm_enabled": "Recover legitimate return trips",
           "accuracy_gate_enabled": "Discard a coarse fix that would displace a better one",
           "outlier_hold_enabled": "Hold back a single coarse report that leaves a zone",
+          "zone_snap_enabled": "Keep the shown position inside the zone the tracker is in",
           "google_home_filter_enabled": "Filter Google Home devices",
           "google_home_filter_keywords": "Filter keywords (comma-separated)",
           "enable_stats_entities": "Create statistics entities",
@@ -301,6 +344,7 @@
           "roundtrip_confirm_enabled": "When enabled (default), a crowd fix that the speed gate would reject as a teleport is accepted instead if it lands back near the position from just before an earlier accepted long jump, within about 15 minutes. This recovers a legitimate return trip rather than leaving the tracker stranded at the far position. It only ever applies where the speed gate would otherwise reject. Disable if you see the tracker flapping between two places.",
           "accuracy_gate_enabled": "When enabled (default), an incoming location fix is discarded if it lies clearly outside the uncertainty circle of the cached position, is at least four times less accurate than it, at least 200 m coarse, and that cached position is both reliable and still fresh. Nothing is ever discarded without a better alternative: a coarse fix is always accepted on a cold start, or when the cached position is unreliable or stale. This stops a wide crowd-sourced report from moving the tracker and - because Home Assistant uses the accuracy radius as the zone tolerance - from falsely reporting it as home. Disable only if you suspect this gate itself is causing a problem. A discarded fix is shown by the device's 'Discarded coarse fix' sensor until a fix that is as new or newer is accepted, the discarded fix is older than the stale threshold, or the integration is reloaded (as on a Home Assistant restart); the rest of the time that sensor shows unknown, which is normal.",
           "outlier_hold_enabled": "When enabled (default), a single crowd-sourced report is held back instead of shown when it is coarser than 75 m, at least four times less accurate than the current position, no farther away than ten times its own accuracy, and would take the tracker out of the zone it is in. The next report decides: if it is outside that zone as well, it is shown and the held report is dropped; if it is back in the zone, the held report is dropped. If no report arrives within 30 minutes, the held report is shown, and the device's 'Hold state' sensor marks it as unconfirmed until the next report. The device's own reports are never held, and the 'Discard a coarse fix that would displace a better one' option is not affected. Changing any setting, including turning this off, drops a held report.",
+          "zone_snap_enabled": "When enabled (default), the shown position stays inside the zone Home Assistant assigns the tracker to. This applies only when the measured point lies outside that zone's circle and in no other zone (passive zones do not count), and only to measured positions with a measured accuracy, not to estimated accuracies or to places you have set yourself. The point moves by no more than its accuracy, to the spot in the zone closest to the point shown last. State and accuracy stay unchanged, and the measurement remains available in the attributes measured_latitude and measured_longitude. When the tracker leaves the zone, the measured position is shown.",
           "delete_caches_on_remove": "Remove cached tokens and device metadata when this entry is deleted.",
           "map_view_token_expiration": "When enabled, map view tokens expire after 1 week. When disabled (default), tokens do not expire.",
           "map_view_enabled": "Enabled by default. When disabled, Map View requests are refused like an invalid token and device links are cleared. Does not rotate existing share links; if one may have leaked, use \"Enable map view token expiration\" (allow up to two weeks if it was already on).",
@@ -634,6 +678,12 @@
           "last_longitude": {
             "name": "Last known longitude"
           },
+          "measured_latitude": {
+            "name": "Measured latitude"
+          },
+          "measured_longitude": {
+            "name": "Measured longitude"
+          },
           "plus_code": {
             "name": "Plus Code"
           }
@@ -692,6 +742,12 @@
           },
           "last_longitude": {
             "name": "Last known longitude"
+          },
+          "measured_latitude": {
+            "name": "Measured latitude"
+          },
+          "measured_longitude": {
+            "name": "Measured longitude"
           },
           "plus_code": {
             "name": "Plus Code"
