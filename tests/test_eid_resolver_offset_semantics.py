@@ -114,6 +114,7 @@ async def test_pair_date_offset_beats_drifted_unix(
         *,
         time_counter: int,
         variant: EidVariant,
+        **_kwargs: object,
     ) -> bytes:
         if (variant, time_counter) in collision_pairs:
             return collision_eid

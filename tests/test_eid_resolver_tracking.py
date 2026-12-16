@@ -77,6 +77,7 @@ async def test_tracking_mode_predicts_next_rotation(
         *,
         time_counter: int,
         variant: EidVariant,
+        **_kwargs: object,
     ) -> bytes:
         generated_counters.append(time_counter)
         return f"eid-{variant.value}-{time_counter}".encode()

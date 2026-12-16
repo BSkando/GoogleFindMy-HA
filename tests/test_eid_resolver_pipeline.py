@@ -199,7 +199,7 @@ async def test_refresh_pipeline_is_deterministic_and_invariant(
     monkeypatch.setattr(
         resolver.__class__,
         "_generate_variant",
-        lambda self, key_bytes, *, time_counter, variant: (
+        lambda self, key_bytes, *, time_counter, variant, **_kwargs: (
             f"{variant.value}-{time_counter}".encode()
         ),
     )
