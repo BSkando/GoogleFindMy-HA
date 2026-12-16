@@ -1567,6 +1567,23 @@ async def test_a_vault_key_is_unwrapped_once_and_memoized_apart(
 
 
 @pytest.mark.asyncio
+async def test_the_vault_field_is_read_once_for_several_versions() -> None:
+    """A second version needed from the vault reuses the entries read before."""
+    owner_key_v5 = bytes(range(96, 128))
+    cache = _gap_cache(
+        owner_key_versions=_vault_field(
+            (4, _seal(OWNER_KEY_V4, SHARED_KEY)),
+            (5, _seal(owner_key_v5, SHARED_KEY)),
+        )
+    )
+    decryptor = key_check.ReadOnlyKeyDecryptor(cache)
+    assert await decryptor.decrypt(_seal(EIK_NOW, OWNER_KEY_V4), 4) == [EIK_NOW]
+    assert await decryptor.decrypt(_seal(EIK_NOW, owner_key_v5), 5) == [EIK_NOW]
+    assert cache.reads.count("owner_key_versions") == 1
+    assert cache.writes == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("variant", "extra"),
     [
@@ -1722,6 +1739,22 @@ async def test_a_later_owner_key_entry_still_counts_after_a_failing_read() -> No
     with pytest.raises(key_check.IdentityKeyNotDecryptedError) as raised:
         await decryptor.decrypt(_seal(EIK_NOW, b"\x42" * 32))
     assert type(raised.value) is key_check.IdentityKeyNotDecryptedError
+
+
+@pytest.mark.asyncio
+async def test_the_first_failing_owner_key_read_is_the_one_reported() -> None:
+    """Two unreadable owner key entries: the error of the first one counts."""
+    from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices import (
+        get_owner_key,
+    )
+
+    cache = _wrapping_cache(owner=False)
+    cache.values[get_owner_key._user_cache_key(ACCOUNT)] = OSError("first")
+    cache.values["owner_key"] = ValueError("second")
+    decryptor = key_check.ReadOnlyKeyDecryptor(cache)
+    with pytest.raises(OSError):
+        await decryptor.decrypt(_seal(EIK_NOW, OWNER_KEY))
+    assert cache.reads.count("owner_key") == 1
 
 
 @pytest.mark.asyncio
