@@ -202,8 +202,73 @@ async def test_wait_stopped_logs_only_the_type_of_a_task_error(
     await resolver.async_wait_stopped()
 
     assert task.done() and not task.cancelled()
-    assert "RuntimeError" in caplog.text
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert [r.getMessage() for r in warnings] == [
+        "EID resolver task ended with RuntimeError while stopping"
+    ]
     assert "secret-detail" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_wait_stopped_logs_nothing_for_a_task_that_returned(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A task that ignored the cancel and returned normally is not logged."""
+    resolver = _build_resolver()
+    started = asyncio.Event()
+
+    async def ignores_cancel() -> None:
+        try:
+            started.set()
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return
+
+    task = asyncio.create_task(ignores_cancel())
+    await started.wait()
+    task.cancel()
+    resolver._stop_cancelled_tasks = [task]
+    caplog.set_level("DEBUG")
+
+    await resolver.async_wait_stopped()
+
+    assert task.done() and not task.cancelled()
+    assert "while stopping" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_wait_stopped_passes_on_a_cancellation_of_the_caller() -> None:
+    """Cancelling the waiter raises CancelledError in it, not swallowed."""
+    resolver = _build_resolver()
+    started = asyncio.Event()
+    stopping = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def slow_to_stop() -> None:
+        try:
+            started.set()
+            await asyncio.Event().wait()
+        finally:
+            stopping.set()
+            await finish.wait()
+
+    task = asyncio.create_task(slow_to_stop())
+    await started.wait()
+    task.cancel()
+    resolver._stop_cancelled_tasks = [task]
+    waiter = asyncio.create_task(resolver.async_wait_stopped())
+    # The task reaches its finally first, then the waiter enters asyncio.wait
+    # (ready callbacks run in FIFO order) before this test resumes.
+    await stopping.wait()
+    assert not waiter.done()
+
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    assert waiter.cancelled()
+
+    finish.set()
+    await asyncio.wait([task])
 
 
 @pytest.mark.asyncio

@@ -2738,9 +2738,9 @@ class GoogleFindMyEIDResolver:
     ) -> BuildPlan:
         """Return the variant specs of a build and their signature.
 
-        Runs in the executor (``_refresh_build_sync``): the window and variant
-        derivation costs CPU in proportion to trackers and windows and must
-        not block the event loop. The build reuses the returned specs instead
+        The refresh calls it in the executor (``_refresh_build_sync``): the
+        window and variant derivation costs CPU in proportion to trackers and
+        windows and must not block the event loop. The build reuses the returned specs instead
         of deriving them a second time.
 
         The signature is a deterministic digest of the active-device build inputs.
@@ -2874,8 +2874,9 @@ class GoogleFindMyEIDResolver:
         # Offload the pure synchronous plan and build to a worker thread (AP-C). The
         # build block touches ``self`` only through the two thread-safe AP-A
         # memo caches (``_eid_memo``/``_flags_mask_memo``), whose locks guard
-        # the dict access only, and reads the immutable learned ``_known_offsets``
-        # snapshot via ``_compute_time_windows``. Every genuine ``self.*``
+        # the dict access only, and reads the learned ``_known_offsets`` via
+        # ``_compute_time_windows`` (the live dict, one ``.get`` per item and
+        # basis; a sighting during the build may already be visible). Every genuine ``self.*``
         # mutation stays on the loop: the invalid-hint ``_known_timebases.pop``
         # below (driven by the registry ids returned from the build) and the
         # ``_lookup``/``_lookup_metadata`` assignment after the executor returns.
@@ -5379,7 +5380,8 @@ class GoogleFindMyEIDResolver:
 
         ``asyncio.wait`` neither raises the tasks' ``CancelledError`` nor
         swallows a cancellation of the caller. A task that ended with an
-        error is logged by type only.
+        error is logged like the drain task: its type on WARNING, a safe
+        summary on DEBUG.
         """
         tasks = getattr(self, "_stop_cancelled_tasks", None) or []
         self._stop_cancelled_tasks = []
@@ -5393,9 +5395,13 @@ class GoogleFindMyEIDResolver:
                 continue
             err = task.exception()
             if err is not None:
-                _LOGGER.debug(
+                _LOGGER.warning(
                     "EID resolver task ended with %s while stopping",
                     type(err).__name__,
+                )
+                _LOGGER.debug(
+                    "EID resolver task failed while stopping: %s",
+                    describe_exception(err),
                 )
 
     def stop(self) -> None:
