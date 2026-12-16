@@ -25,7 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Final
+from typing import Any, Final
 
 __all__ = [
     "COMPONENT_KEY_LABEL",
@@ -182,23 +182,30 @@ class DerivationMemo:
     all EID variants and flags masks of that window, and one x-coordinate per
     curve and scalar derivation. ``prf`` maps ``(key, prf_input)`` to ``r'``;
     ``x_coord`` maps ``(key, prf_input, curve, derivation)`` to the full
-    x-coordinate of ``r * G``.
+    x-coordinate of ``r * G``. ``prf_input`` maps ``(counter, k)`` to the
+    Table 10 input, which depends on the counter only, and ``encryptor`` maps
+    a key to one AES-256-ECB context, so a build sets up each key once
+    instead of once per window.
 
-    Lifetime: one lookup build, cleared by the owner. The values derive from
-    key material, so the owner creates the memo for one build and calls
-    ``clear()`` when the build ends, also when it raises. ``clear()`` drops
-    the references; it does not overwrite the bytes.
+    Lifetime: one lookup build, cleared by the owner. The values and the
+    contexts derive from key material, so the owner creates the memo for one
+    build and calls ``clear()`` when the build ends, also when it raises.
+    ``clear()`` drops the references; it does not overwrite the bytes.
     """
 
     prf: dict[tuple[bytes, bytes], bytes] = field(default_factory=dict)
     x_coord: dict[tuple[bytes, bytes, FmdnCurve, ScalarDerivation], bytes] = field(
         default_factory=dict
     )
+    prf_input: dict[tuple[int, int], bytes] = field(default_factory=dict)
+    encryptor: dict[bytes, Any] = field(default_factory=dict)
 
     def clear(self) -> None:
         """Drop every entry (references only, see the class docstring)."""
         self.prf.clear()
         self.x_coord.clear()
+        self.prf_input.clear()
+        self.encryptor.clear()
 
 
 class HeuristicBasis(StrEnum):
@@ -344,12 +351,36 @@ def _prf_table10(
     With ``memo`` the output is looked up under ``(identity_key, prf_input)``
     and computed only on a miss.
     """
-    prf_input = build_table10_prf_input(
-        time_counter_u32, k=k, strict=strict, _normalized=_normalized
-    )
     if memo is None:
+        prf_input = build_table10_prf_input(
+            time_counter_u32, k=k, strict=strict, _normalized=_normalized
+        )
         return prf_aes_256_ecb(identity_key, prf_input)
+    counter_u32 = (
+        time_counter_u32
+        if _normalized
+        else _normalize_time_counter(time_counter_u32, strict=strict)
+    )
+    prf_input = _memo_prf_input(memo, counter_u32, k=k, strict=strict)
     return _memo_prf(memo, identity_key, prf_input)
+
+
+def _memo_prf_input(
+    memo: DerivationMemo, counter_u32: int, *, k: int, strict: bool
+) -> bytes:
+    """Return the Table 10 input for a normalized counter, built on a miss.
+
+    The input depends on the counter and ``k`` only, so the keys and variants
+    of one build share it.
+    """
+    memo_key = (counter_u32, k)
+    prf_input = memo.prf_input.get(memo_key)
+    if prf_input is None:
+        prf_input = build_table10_prf_input(
+            counter_u32, k=k, strict=strict, _normalized=True
+        )
+        memo.prf_input[memo_key] = prf_input
+    return prf_input
 
 
 def _memo_prf(memo: DerivationMemo, identity_key: bytes, prf_input: bytes) -> bytes:
@@ -357,9 +388,33 @@ def _memo_prf(memo: DerivationMemo, identity_key: bytes, prf_input: bytes) -> by
     memo_key = (identity_key, prf_input)
     r_dash = memo.prf.get(memo_key)
     if r_dash is None:
-        r_dash = prf_aes_256_ecb(identity_key, prf_input)
+        r_dash = _memo_aes_encrypt(memo, identity_key, prf_input)
         memo.prf[memo_key] = r_dash
     return r_dash
+
+
+def _memo_aes_encrypt(
+    memo: DerivationMemo, identity_key: bytes, prf_input: bytes
+) -> bytes:
+    """Encrypt ``prf_input`` with the AES-256-ECB context of ``identity_key``.
+
+    Same bytes as ``prf_aes_256_ecb``: ECB encrypts each block on its own, so
+    one context serves every window of the key. The context is created on the
+    first call for a key and lives in ``memo`` until ``clear()``.
+    """
+    if len(prf_input) != FHNA_PRF_INPUT_LENGTH:
+        raise ValueError(f"PRF input must be {FHNA_PRF_INPUT_LENGTH} bytes")
+    encryptor = memo.encryptor.get(identity_key)
+    if encryptor is None:
+        if len(identity_key) != EIK_LENGTH:
+            raise ValueError(f"Ephemeral Identity Key must be {EIK_LENGTH} bytes")
+        Cipher = get_cipher_class()
+        algorithms = get_algorithms_module()
+        modes = get_modes_module()
+        encryptor = Cipher(algorithms.AES(identity_key), modes.ECB()).encryptor()
+        memo.encryptor[identity_key] = encryptor
+    ciphertext: bytes = encryptor.update(prf_input)
+    return ciphertext
 
 
 def derive_component_key(eik: bytes, component: int) -> bytes:
@@ -479,9 +534,7 @@ def generate_eid_variant(  # noqa: PLR0913
             eik, counter_u32, k, strict=strict, _normalized=True
         )
         return _serialize_variant(r_dash, variant)
-    prf_input = build_table10_prf_input(
-        counter_u32, k=k, strict=strict, _normalized=True
-    )
+    prf_input = _memo_prf_input(memo, counter_u32, k=k, strict=strict)
     return _serialize_variant_memo(eik, prf_input, variant, memo)
 
 

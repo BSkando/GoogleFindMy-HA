@@ -820,6 +820,21 @@ class VariantSpec:
 
 
 @dataclass(slots=True, frozen=True)
+class BuildPlan:
+    """Variant specs of one lookup build and the signature folded from them.
+
+    ``items`` pairs each work item with its specs and its number of window
+    groups; ``invalid_hint_ids`` lists the registry ids whose basis hint was
+    invalid. The skip-guard compares ``signature``; the build generates from
+    ``items``, so the window and variant derivation runs once per refresh.
+    """
+
+    items: list[tuple[WorkItem, list[VariantSpec], int]]
+    invalid_hint_ids: list[str]
+    signature: str
+
+
+@dataclass(slots=True, frozen=True)
 class GeneratedEid:
     """Result of generating a single EID variant."""
 
@@ -2704,7 +2719,28 @@ class GoogleFindMyEIDResolver:
         now_unix: int,
         params: RotationParams,
     ) -> str:
-        """Return a deterministic signature of the active-device build inputs.
+        """Return the skip-guard signature of the build inputs.
+
+        Same value as ``_plan_build(...).signature``; see ``_plan_build`` for
+        the correctness model.
+        """
+        return self._plan_build(work_items, now_unix=now_unix, params=params).signature
+
+    def _plan_build(
+        self,
+        work_items: list[WorkItem],
+        *,
+        now_unix: int,
+        params: RotationParams,
+    ) -> BuildPlan:
+        """Return the variant specs of a build and their signature.
+
+        Runs in the executor (``_refresh_build_sync``): the window and variant
+        derivation costs CPU in proportion to trackers and windows and must
+        not block the event loop. The build reuses the returned specs instead
+        of deriving them a second time.
+
+        The signature is a deterministic digest of the active-device build inputs.
 
         The signature is the skip-guard key for the expensive build phase: if it
         is unchanged, re-running the build would reproduce a byte-identical
@@ -2738,9 +2774,10 @@ class GoogleFindMyEIDResolver:
         ``EIDMatch``. Sorting makes the digest independent of iteration order.
         """
 
-        hasher = hashlib.blake2b(digest_size=32)
-
-        def _item_key(item: WorkItem) -> tuple[str, ...]:
+        items: list[tuple[WorkItem, list[VariantSpec], int]] = []
+        invalid_hint_ids: list[str] = []
+        item_keys: list[tuple[str, ...]] = []
+        for item in work_items:
             # Identity fields that flow straight into ``EIDMatch`` output but are
             # invisible to the window/variant derivation below.
             fields: list[str] = [
@@ -2750,7 +2787,7 @@ class GoogleFindMyEIDResolver:
                 item.key_bytes.hex(),
                 "" if item.locked_variant is None else item.locked_variant.value,
             ]
-            # Replay the pure window/variant derivation and fold the realized
+            # Run the pure window/variant derivation and fold the realized
             # specs. ``_compute_time_windows`` is read-only with respect to
             # ``self`` (it only reads the ``_known_offsets`` snapshot); see the
             # AP-C offload contract. The realized spec set fully determines the
@@ -2758,9 +2795,13 @@ class GoogleFindMyEIDResolver:
             windows, invalid_hint = self._compute_time_windows(
                 item, now_unix=now_unix, params=params
             )
+            if invalid_hint:
+                invalid_hint_ids.append(item.registry_id)
             fields.append("1" if invalid_hint else "0")
+            specs: list[VariantSpec] = []
             for window in windows:
                 for variant_spec in self._compute_variants(item, window):
+                    specs.append(variant_spec)
                     fields.append(
                         "|".join(
                             (
@@ -2777,15 +2818,21 @@ class GoogleFindMyEIDResolver:
                             )
                         )
                     )
-            return tuple(fields)
+            items.append((item, specs, len(windows)))
+            item_keys.append(tuple(fields))
 
-        for key in sorted(_item_key(item) for item in work_items):
+        hasher = hashlib.blake2b(digest_size=32)
+        for key in sorted(item_keys):
             hasher.update(b"W")
             for field_value in key:
                 hasher.update(field_value.encode())
                 hasher.update(b"\x00")
 
-        return hasher.hexdigest()
+        return BuildPlan(
+            items=items,
+            invalid_hint_ids=invalid_hint_ids,
+            signature=hasher.hexdigest(),
+        )
 
     async def _refresh_cache(self) -> None:
         """Rebuild the EID lookup table for all active devices."""
@@ -2820,19 +2867,8 @@ class GoogleFindMyEIDResolver:
         # signature means the hint state is unchanged; any newly invalid hint
         # changes ``basis_hint`` (read back from _known_timebases), which changes
         # the signature and forces a rebuild that runs the pop.
-        build_signature = self._build_signature(
-            work_items, now_unix=now_unix, params=rotation_params
-        )
-        if self._last_build_signature == build_signature:
-            _LOGGER.debug(
-                "Refresh stage: build signature unchanged, skipping rebuild "
-                "(%d work items, %d cached EIDs)",
-                len(work_items),
-                len(self._lookup),
-            )
-            return
-
-        # Offload the pure synchronous build to a worker thread (AP-C). The
+        #
+        # Offload the pure synchronous plan and build to a worker thread (AP-C). The
         # build block touches ``self`` only through the two thread-safe AP-A
         # memo caches (``_eid_memo``/``_flags_mask_memo``), whose locks guard
         # the dict access only, and reads the immutable learned ``_known_offsets``
@@ -2842,17 +2878,24 @@ class GoogleFindMyEIDResolver:
         # ``_lookup``/``_lookup_metadata`` assignment after the executor returns.
         # The cooperative ``asyncio.sleep(0)`` yield is gone because no event
         # loop exists inside the worker thread; running the whole build off-loop
-        # keeps the loop reactive without per-item yields.
-        (
-            lookup,
-            lookup_metadata,
-            invalid_hint_ids,
-        ) = await self.hass.async_add_executor_job(
-            self._build_lookup_sync,
+        # keeps the loop reactive without per-item yields. The signature is
+        # computed in the same call from the same specs as the build.
+        build_signature, built = await self.hass.async_add_executor_job(
+            self._refresh_build_sync,
             work_items,
             now_unix,
             rotation_params,
+            self._last_build_signature,
         )
+        if built is None:
+            _LOGGER.debug(
+                "Refresh stage: build signature unchanged, skipping rebuild "
+                "(%d work items, %d cached EIDs)",
+                len(work_items),
+                len(self._lookup),
+            )
+            return
+        lookup, lookup_metadata, invalid_hint_ids = built
 
         if getattr(self, "_stopped", False):
             # stop() ran while the build was in the executor; a stopped
@@ -2876,11 +2919,40 @@ class GoogleFindMyEIDResolver:
             len(self._lookup),
         )
 
+    def _refresh_build_sync(
+        self,
+        work_items: list[WorkItem],
+        now_unix: int,
+        rotation_params: RotationParams,
+        last_signature: str | None,
+    ) -> tuple[
+        str,
+        tuple[
+            dict[bytes, list[EIDMatch]],
+            dict[bytes, dict[str, Any]],
+            list[str],
+        ]
+        | None,
+    ]:
+        """Plan the build, and build unless the signature is ``last_signature``.
+
+        Runs in the executor. Returns the signature and the build result, or
+        ``None`` instead of the result when the signature is unchanged.
+        """
+        plan = self._plan_build(work_items, now_unix=now_unix, params=rotation_params)
+        if plan.signature == last_signature:
+            return plan.signature, None
+        return plan.signature, self._build_lookup_sync(
+            work_items, now_unix, rotation_params, plan=plan
+        )
+
     def _build_lookup_sync(
         self,
         work_items: list[WorkItem],
         now_unix: int,
         rotation_params: RotationParams,
+        *,
+        plan: BuildPlan | None = None,
     ) -> tuple[
         dict[bytes, list[EIDMatch]],
         dict[bytes, dict[str, Any]],
@@ -2900,33 +2972,29 @@ class GoogleFindMyEIDResolver:
         Returns the finalized ``(lookup, metadata)`` tables plus the list of
         registry ids whose basis hint was invalid; the caller pops their
         ``_known_timebases`` entries on the loop, where it is safe to mutate.
+        ``plan`` is the result of ``_plan_build`` for the same inputs; without
+        it the build plans itself.
         """
 
         builder = CacheBuilder()
-        invalid_hint_ids: list[str] = []
+        if plan is None:
+            plan = self._plan_build(
+                work_items, now_unix=now_unix, params=rotation_params
+            )
+        invalid_hint_ids = list(plan.invalid_hint_ids)
 
-        # Pass one: the variant specs of the whole build, and the exact memo
-        # keys they will use (same tuples as _generate_variant and
-        # _compute_flags_xor_mask build), so both memos can be sized first.
+        # Pass one: the exact memo keys the planned specs will use (same
+        # tuples as _generate_variant and _compute_flags_xor_mask build), so
+        # both memos can be sized first.
         planned: list[tuple[WorkItem, list[VariantSpec]]] = []
         eid_keys: set[tuple[bytes, int, EidVariant]] = set()
         mask_keys: set[tuple[bytes, int, int, int, ScalarDerivation]] = set()
-        for work_item in work_items:
-            windows, invalid_hint = self._compute_time_windows(
-                work_item, now_unix=now_unix, params=rotation_params
-            )
-            if invalid_hint:
-                invalid_hint_ids.append(work_item.registry_id)
+        for work_item, specs, window_groups in plan.items:
             _LOGGER.debug(
                 "Refresh stage: %s produced %d window groups",
                 work_item.registry_id,
-                len(windows),
+                window_groups,
             )
-            specs = [
-                spec
-                for window in windows
-                for spec in self._compute_variants(work_item, window)
-            ]
             for spec in specs:
                 timestamp = spec.window.timestamp
                 eid_keys.add((spec.key_bytes, timestamp, spec.variant))

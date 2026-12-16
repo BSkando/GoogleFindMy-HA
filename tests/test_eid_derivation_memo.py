@@ -83,7 +83,11 @@ def test_one_memo_derives_seven_variants_from_one_prf(
         for params in _MASK_PARAMS
     }
     counter = _Counter(
-        monkeypatch, "prf_aes_256_ecb", "_serialize_p256_x", "_serialize_legacy_x"
+        monkeypatch,
+        "prf_aes_256_ecb",
+        "_memo_aes_encrypt",
+        "_serialize_p256_x",
+        "_serialize_legacy_x",
     )
     memo = DerivationMemo()
 
@@ -92,7 +96,8 @@ def test_one_memo_derives_seven_variants_from_one_prf(
 
     pairs = len(_EIKS) * len(_COUNTERS)
     assert counter.calls == {
-        "prf_aes_256_ecb": pairs,
+        "prf_aes_256_ecb": 0,
+        "_memo_aes_encrypt": pairs,
         "_serialize_p256_x": 3 * pairs,
         "_serialize_legacy_x": pairs,
     }
@@ -109,7 +114,10 @@ def test_one_memo_derives_seven_variants_from_one_prf(
             )
             == mask
         )
-    assert counter.calls["prf_aes_256_ecb"] == pairs
+    assert counter.calls["_memo_aes_encrypt"] == pairs
+    assert counter.calls["prf_aes_256_ecb"] == 0
+    assert len(memo.encryptor) == len(_EIKS)
+    assert len(memo.prf_input) == len(_COUNTERS)
 
 
 def test_truncated_variants_share_the_derivation_of_their_full_variant() -> None:
@@ -126,17 +134,21 @@ def test_truncated_variants_share_the_derivation_of_their_full_variant() -> None
 
 
 def test_memo_clear_drops_every_entry() -> None:
-    """clear() empties both tables; the owner calls it when a build ends."""
+    """clear() empties every table; the owner calls it when a build ends."""
     memo = DerivationMemo()
     for variant in EidVariant:
         generate_eid_variant(_EIKS[0], _COUNTERS[0], variant, memo=memo)
     assert memo.prf
     assert memo.x_coord
+    assert memo.prf_input
+    assert memo.encryptor
 
     memo.clear()
 
     assert memo.prf == {}
     assert memo.x_coord == {}
+    assert memo.prf_input == {}
+    assert memo.encryptor == {}
 
 
 def test_public_generate_eid_variant_is_unchanged_without_memo(
@@ -271,3 +283,25 @@ def test_build_with_memo_equals_build_without_memo(
     assert lookup == ref_lookup
     assert metadata == ref_metadata
     assert any(meta.get("flags_xor_mask") is not None for meta in metadata.values())
+
+
+def test_memo_path_rejects_a_key_of_the_wrong_length() -> None:
+    """The memo path checks the key length like ``prf_aes_256_ecb``.
+
+    AES would accept a 16-byte key; the flags mask does not check it itself.
+    """
+    memo = DerivationMemo()
+    with pytest.raises(ValueError, match="Ephemeral Identity Key"):
+        compute_flags_xor_mask(b"\x01" * 16, _COUNTERS[0], memo=memo)
+    with pytest.raises(ValueError, match="Ephemeral Identity Key"):
+        prf_aes_256_ecb(b"\x01" * 16, build_table10_prf_input(_COUNTERS[0]))
+    assert memo.encryptor == {}
+
+
+def test_memo_path_rejects_an_input_of_the_wrong_length() -> None:
+    """An input that is not one Table 10 block pair is refused, not padded."""
+    memo = DerivationMemo()
+    with pytest.raises(ValueError, match="PRF input"):
+        eid_generator._memo_aes_encrypt(memo, _EIKS[0], b"\x00" * 16)
+    with pytest.raises(ValueError, match="PRF input"):
+        prf_aes_256_ecb(_EIKS[0], b"\x00" * 16)
