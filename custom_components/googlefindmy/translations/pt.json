@@ -544,7 +544,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recuperar relógio do localizador",
-      "description": "Encontra o relógio de um localizador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de emparelhamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste localizador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao localizador, só corre quando chamada e carrega a CPU até 15 minutos se não definir outro orçamento de tempo; só corre uma pesquisa de cada vez e recarregar a integração termina-a; apenas para administradores.",
+      "description": "Encontra o relógio de um localizador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de emparelhamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste localizador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao localizador, só corre quando chamada e carrega a CPU até 15 minutos se não definir outro orçamento de tempo; só corre uma pesquisa de cada vez, e termina quando a última entrada da integração é recarregada ou removida ou quando o Home Assistant para; apenas para administradores.",
       "fields": {
         "device_id": {
           "name": "Dispositivo",
@@ -1137,6 +1137,12 @@
     },
     "beacon_clock_recovery_busy": {
       "message": "Está a decorrer outra pesquisa do relógio de um localizador. Tente novamente quando terminar."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "Este dispositivo não tem uma data de emparelhamento a partir da qual pesquisar."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "A pesquisa do relógio do localizador foi cancelada antes de começar: o Home Assistant ou a integração está a parar."
     },
     "poll_interval_not_whole_minutes": {
       "message": "O intervalo de pesquisa de localização deve ser um número inteiro de minutos; {value} não é."

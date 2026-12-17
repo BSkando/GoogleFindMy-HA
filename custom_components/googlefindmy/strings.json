@@ -544,7 +544,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recover Beacon Clock",
-      "description": "Finds the clock of a tracker that is heard over Bluetooth but never matched, because its clock fell behind (a battery change) or runs ahead of its pairing date. Compares the advertisements that matched no device with this tracker's keys and remembers the clock on a match, so that local Bluetooth attribution works again. It sends nothing to the tracker, runs only when called and loads the CPU for up to 15 minutes unless you set another time budget; one search runs at a time, and reloading the integration ends it; administrators only.",
+      "description": "Finds the clock of a tracker that is heard over Bluetooth but never matched, because its clock fell behind (a battery change) or runs ahead of its pairing date. Compares the advertisements that matched no device with this tracker's keys and remembers the clock on a match, so that local Bluetooth attribution works again. It sends nothing to the tracker, runs only when called and loads the CPU for up to 15 minutes unless you set another time budget; one search runs at a time, and it ends when the last entry of the integration is reloaded or removed or Home Assistant stops; administrators only.",
       "fields": {
         "device_id": {
           "name": "Device",
@@ -1137,6 +1137,12 @@
     },
     "beacon_clock_recovery_busy": {
       "message": "Another beacon clock search is running. Try again when it has finished."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "This device has no pairing date to search from."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "The beacon clock search was cancelled before it started: Home Assistant or the integration is stopping."
     },
     "poll_interval_not_whole_minutes": {
       "message": "The location poll interval must be a whole number of minutes; {value} is not."

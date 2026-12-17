@@ -12,10 +12,11 @@ from typing import Any, cast
 import pytest
 import voluptuous as vol
 from homeassistant.core import ServiceCall, SupportsResponse
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.googlefindmy import const, services
 from custom_components.googlefindmy.eid_clock_recovery import (
+    RESULT_CANCELLED,
     SEARCH_AHEAD_MAX_DAYS,
     SEARCH_COUNTER_MAX,
     SEARCH_TIME_BUDGET_MAX_S,
@@ -25,6 +26,7 @@ from custom_components.googlefindmy.eid_resolver import (
     CLOCK_RECOVERY_BUSY,
     CLOCK_RECOVERY_MAX_LISTEN_S,
     CLOCK_RECOVERY_NO_EIK,
+    CLOCK_RECOVERY_NO_PAIR_DATE,
 )
 from tests.helpers.config_entries_stub import make_config_entry
 from tests.helpers.service_doubles import FakeServiceRegistry
@@ -297,7 +299,7 @@ async def test_needs_no_bluetooth_integration(harness: _Harness) -> None:
     assert await harness.handler(harness.call()) == REPORT
 
 
-@pytest.mark.parametrize("result", ["no_targets", "no_match", "no_pair_date"])
+@pytest.mark.parametrize("result", ["no_targets", "no_match"])
 @pytest.mark.asyncio
 async def test_outcomes_without_a_match_are_a_report_not_an_error(
     harness: _Harness, result: str
@@ -349,6 +351,51 @@ async def test_busy_resolver_is_a_translated_error(harness: _Harness) -> None:
 
     assert info.value.translation_key == "beacon_clock_recovery_busy"
     assert info.value.translation_domain == const.DOMAIN
+
+
+@pytest.mark.asyncio
+async def test_a_device_without_a_pairing_date_is_a_translated_error(
+    harness: _Harness,
+) -> None:
+    """No search ran, as with a missing key; an automation has to see a failure."""
+    await harness.register()
+    harness.resolver.report = {"result": CLOCK_RECOVERY_NO_PAIR_DATE}
+
+    with pytest.raises(ServiceValidationError) as info:
+        await harness.handler(harness.call())
+
+    assert info.value.translation_key == "beacon_clock_no_pair_date"
+    assert info.value.translation_domain == const.DOMAIN
+
+
+@pytest.mark.asyncio
+async def test_a_call_cancelled_before_the_search_is_an_error(
+    harness: _Harness,
+) -> None:
+    """Home Assistant or the resolver stopped before anything was searched."""
+    await harness.register()
+    harness.resolver.report = {"result": RESULT_CANCELLED}
+
+    with pytest.raises(HomeAssistantError) as info:
+        await harness.handler(harness.call())
+
+    assert not isinstance(info.value, ServiceValidationError)
+    assert info.value.translation_key == "beacon_clock_recovery_cancelled"
+    assert info.value.translation_domain == const.DOMAIN
+
+
+@pytest.mark.asyncio
+async def test_a_search_cancelled_while_running_is_still_a_report(
+    harness: _Harness,
+) -> None:
+    """A search that ran tells how far it got; that stays a report."""
+    await harness.register()
+    harness.resolver.report = {"result": RESULT_CANCELLED, "targets": 2}
+
+    assert await harness.handler(harness.call()) == {
+        "result": RESULT_CANCELLED,
+        "targets": 2,
+    }
 
 
 @pytest.mark.asyncio
@@ -460,7 +507,11 @@ def test_the_action_is_translated(language: str) -> None:
     for field, texts in action["fields"].items():
         assert texts["name"] != source["fields"][field]["name"], field
         assert texts["description"] != source["fields"][field]["description"], field
-    busy = "beacon_clock_recovery_busy"
-    assert (
-        local["exceptions"][busy]["message"] != english["exceptions"][busy]["message"]
-    )
+    for key in (
+        "beacon_clock_recovery_busy",
+        "beacon_clock_no_pair_date",
+        "beacon_clock_recovery_cancelled",
+    ):
+        assert (
+            local["exceptions"][key]["message"] != english["exceptions"][key]["message"]
+        ), key

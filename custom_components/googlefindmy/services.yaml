@@ -287,8 +287,8 @@ recover_beacon_clock:
     clock on a match, so that local Bluetooth attribution works again. It sends nothing
     to the tracker, and it runs only when you call it.
     Administrators only. The search loads the CPU for up to 15 minutes unless you set
-    another time budget; one search runs at a time, and reloading the integration ends
-    it.
+    another time budget; one search runs at a time, and it ends when the last entry of
+    the integration is reloaded or removed or Home Assistant stops.
   fields:
     device_id:
       name: Device

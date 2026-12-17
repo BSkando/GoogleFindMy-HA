@@ -544,7 +544,7 @@
     },
     "recover_beacon_clock": {
       "name": "Beacon-Uhr wiederfinden",
-      "description": "Findet die Uhr eines Trackers, der per Bluetooth gehört, aber nie zugeordnet wird, weil seine Uhr zurückgefallen ist (Batteriewechsel) oder seinem Kopplungsdatum vorausläuft. Vergleicht die Anzeigen, die zu keinem Gerät gepasst haben, mit den Schlüsseln dieses Trackers und merkt sich bei einem Treffer die Uhr, damit die lokale Bluetooth-Zuordnung wieder funktioniert. Sendet nichts an den Tracker, läuft nur bei Aufruf und belastet die CPU bis zu 15 Minuten, wenn du kein anderes Zeitbudget setzt; es läuft immer nur eine Suche, und Neuladen der Integration beendet sie; nur für Administratoren.",
+      "description": "Findet die Uhr eines Trackers, der per Bluetooth gehört, aber nie zugeordnet wird, weil seine Uhr zurückgefallen ist (Batteriewechsel) oder seinem Kopplungsdatum vorausläuft. Vergleicht die Anzeigen, die zu keinem Gerät gepasst haben, mit den Schlüsseln dieses Trackers und merkt sich bei einem Treffer die Uhr, damit die lokale Bluetooth-Zuordnung wieder funktioniert. Sendet nichts an den Tracker, läuft nur bei Aufruf und belastet die CPU bis zu 15 Minuten, wenn du kein anderes Zeitbudget setzt; es läuft immer nur eine Suche, und sie endet, wenn der letzte Eintrag der Integration neu geladen oder entfernt wird oder Home Assistant stoppt; nur für Administratoren.",
       "fields": {
         "device_id": {
           "name": "Gerät",
@@ -1137,6 +1137,12 @@
     },
     "beacon_clock_recovery_busy": {
       "message": "Eine andere Suche nach einer Beacon-Uhr läuft bereits. Bitte nach ihrem Ende erneut versuchen."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "Für dieses Gerät gibt es kein Kopplungsdatum, von dem aus gesucht werden kann."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "Die Suche nach der Beacon-Uhr wurde vor ihrem Start abgebrochen: Home Assistant oder die Integration wird beendet."
     },
     "poll_interval_not_whole_minutes": {
       "message": "Das Standort-Abfrageintervall muss eine ganze Zahl von Minuten sein; {value} ist es nicht."

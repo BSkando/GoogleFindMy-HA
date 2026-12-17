@@ -361,6 +361,9 @@ CLOCK_RECOVERY_BUSY = "busy"
 CLOCK_RECOVERY_NO_EIK = "no_eik"
 CLOCK_RECOVERY_NO_PAIR_DATE = "no_pair_date"
 
+# Longest single sleep of the ``listen_seconds`` wait; a stop is seen after
+# at most this long (``_async_listen``).
+CLOCK_RECOVERY_LISTEN_STEP_S = 1.0
 # Largest ``listen_seconds`` a recovery accepts; the service schema uses it.
 CLOCK_RECOVERY_MAX_LISTEN_S = 600
 
@@ -1927,10 +1930,18 @@ class GoogleFindMyEIDResolver:
 
         The anchors are loaded whether or not a lock was stored: an anchor
         outlives the lock of its device, and a tracker out of range for a
-        while is found again through its anchor alone.
+        while is found again through its anchor alone. They are loaded as
+        well when the lock file fails to load, which still fails the load
+        task as before: the anchors have a file of their own, and without
+        them in memory the next match would replace that file with itself
+        alone.
         """
 
-        payload = await self._store.async_load()
+        try:
+            payload = await self._store.async_load()
+        except Exception:
+            await self._async_load_clock_anchors()
+            raise
 
         for entry in payload or ():
             try:
@@ -2856,6 +2867,15 @@ class GoogleFindMyEIDResolver:
             candidate_value: int | None = None
             reference_ts = now_unix
             total_window: int = 0
+            # The tracker's counter is 32 bits wide and wraps; around a learned
+            # clock every counter, the offset added included, is taken modulo
+            # 2^32 (``FHNA_COUNTER_MASK + 1``). The checks for reported dates
+            # (``_normalize_counter_candidate``) would read a sum just past the
+            # end as milliseconds and drop one at or below zero. Windows stay
+            # aligned across the wrap, because the rotation period divides 2^32.
+            anchor_basis = basis == CLOCK_ANCHOR_TIME_BASIS and isinstance(
+                clock_anchor_epoch, int
+            )
 
             if basis == "unix":
                 if not ENABLE_ABSOLUTE_UNIX_BASIS:
@@ -2879,16 +2899,11 @@ class GoogleFindMyEIDResolver:
                     params.min_unix_window, 3 + drift_windows + tz_windows
                 )
             else:
-                if basis == CLOCK_ANCHOR_TIME_BASIS and isinstance(
-                    clock_anchor_epoch, int
-                ):
+                if anchor_basis and isinstance(clock_anchor_epoch, int):
                     # A learned epoch is computed, not reported by a device,
                     # so the checks for reported dates do not apply: for a
-                    # counter above the Unix time it lies before 1970. The
-                    # counter is 32 bits wide and wraps like the tracker's.
-                    candidate_value = (
-                        now_unix - clock_anchor_epoch
-                    ) & FHNA_COUNTER_MASK
+                    # counter above the Unix time it lies before 1970.
+                    candidate_value = now_unix - clock_anchor_epoch
                 else:
                     raw_anchor = getattr(work_item.identity, basis, None)
                     anchor_value = _normalize_counter_candidate(raw_anchor, basis=basis)
@@ -2925,7 +2940,11 @@ class GoogleFindMyEIDResolver:
                         params.max_window,
                     )
 
-            normalized = _normalize_counter_candidate(candidate_value, basis=basis)
+            normalized = (
+                candidate_value & FHNA_COUNTER_MASK
+                if anchor_basis and isinstance(candidate_value, int)
+                else _normalize_counter_candidate(candidate_value, basis=basis)
+            )
             if normalized is None:
                 _LOGGER.debug(
                     "Skipping basis %s for %s: candidate_value=%s (counter normalized=None)",
@@ -2943,12 +2962,16 @@ class GoogleFindMyEIDResolver:
                 window_range=range(-total_window, total_window + 1),
                 include_neighbors=False,
             ):
-                if ts < 0:
+                if anchor_basis:
+                    window_ts = ts & FHNA_COUNTER_MASK
+                elif ts < 0:
                     continue
+                else:
+                    window_ts = ts
                 semantic_offset = ts - reference_ts
                 window_candidates.append(
                     WindowCandidate(
-                        timestamp=ts,
+                        timestamp=window_ts,
                         semantic_offset=semantic_offset,
                         time_basis=label,
                         candidate_value=normalized,
@@ -5873,8 +5896,9 @@ class GoogleFindMyEIDResolver:
         The search itself runs in an executor and stops when the caller is
         cancelled, the resolver is stopped or Home Assistant stops; a match
         the thread returns after that is reported as ``cancelled`` and not
-        applied. A stop during ``listen_seconds``, or a call while Home
-        Assistant is stopping already, starts no search. The call returns
+        applied. A stop during ``listen_seconds`` ends the wait within
+        ``CLOCK_RECOVERY_LISTEN_STEP_S`` and starts no search, nor does a call
+        while Home Assistant is stopping already. Otherwise the call returns
         when the search ends: after up to ``listen_seconds`` plus
         ``time_budget_seconds`` (and the refresh a match triggers).
 
@@ -5986,6 +6010,23 @@ class GoogleFindMyEIDResolver:
                 if unsub_stop is not None and not stopping:
                     unsub_stop()
 
+    async def _async_listen(self, stop: threading.Event, seconds: float) -> None:
+        """Wait ``seconds``, or less once the resolver or Home Assistant stops.
+
+        Sleeps in steps of at most ``CLOCK_RECOVERY_LISTEN_STEP_S`` and reads
+        the same flags as the check after the wait. Every way of stopping sets
+        one of them already (``stop()``, the stop listener, a cancelled
+        caller), so no further signal has to be kept in step with them; the
+        price is up to one step of delay. A cancelled caller ends the sleep
+        itself. Counted in steps rather than against a clock, so a sleep that
+        returns at once (a test double) ends the wait as well.
+        """
+        remaining = seconds
+        while remaining > 0 and not (self._stopped or stop.is_set()):
+            step = min(CLOCK_RECOVERY_LISTEN_STEP_S, remaining)
+            await asyncio.sleep(step)
+            remaining -= step
+
     def _anchor_search_centres(self, now_wall: float, reach: int) -> list[SearchCentre]:
         """Return the clocks of the stored anchors, carried forward to now.
 
@@ -6042,10 +6083,18 @@ class GoogleFindMyEIDResolver:
         if provisioned_at is None:
             return {"result": CLOCK_RECOVERY_NO_PAIR_DATE}
 
+        # The stored anchors first: a match saved before they are loaded
+        # would replace their file with itself alone, since a save writes
+        # what is in memory. ``asyncio.wait`` neither raises what the load
+        # task raised or its cancellation nor swallows a cancellation of the
+        # caller.
+        load_task = getattr(self, "_load_task", None)
+        if load_task is not None and not load_task.done():
+            await asyncio.wait([load_task])
         # The wait holds the search lock, so a second call meanwhile gets
         # ``busy``; the targets and ``now`` are read after it.
         if listen_seconds > 0:
-            await asyncio.sleep(listen_seconds)
+            await self._async_listen(stop, listen_seconds)
         # Stopped meanwhile, or before the call: no search starts. Nothing
         # below awaits until the search is submitted.
         if self._stopped or stop.is_set():

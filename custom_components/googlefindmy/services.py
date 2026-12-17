@@ -79,6 +79,7 @@ from .coordinator.helpers.registry import (
     resolve_device_by_identifiers,
 )
 from .eid_clock_recovery import (
+    RESULT_CANCELLED,
     SEARCH_AHEAD_DEFAULT_DAYS,
     SEARCH_AHEAD_MAX_DAYS,
     SEARCH_COUNTER_MAX,
@@ -89,6 +90,7 @@ from .eid_resolver import (
     CLOCK_RECOVERY_BUSY,
     CLOCK_RECOVERY_MAX_LISTEN_S,
     CLOCK_RECOVERY_NO_EIK,
+    CLOCK_RECOVERY_NO_PAIR_DATE,
     _normalize_encrypted_blob,
 )
 from .key_check import (
@@ -2043,8 +2045,11 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         (``GoogleFindMyEIDResolver.async_recover_beacon_clock``); this handler
         resolves the device, obtains its identity keys through the resolver's
         own key path (every candidate key the device carries, as the resolver
-        builds its lookup from all of them) and turns the two outcomes that
-        carry no report into translated errors. Nothing is sent to the
+        builds its lookup from all of them) and turns the four outcomes that
+        carry no report into translated errors: no key, no pairing date,
+        another search running, and a stop before the search started. In
+        each of them nothing was searched; an outcome of a search that ran,
+        a ``cancelled`` one included, is the report. Nothing is sent to the
         tracker or to Google.
         """
         await _async_authorize_device_call(hass, call, call.data.get("device_id"), ctx)
@@ -2095,6 +2100,18 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
                 "Another beacon clock search is running. "
                 "Try again when it has finished.",
                 translation_key="beacon_clock_recovery_busy",
+            )
+        if outcome == CLOCK_RECOVERY_NO_PAIR_DATE:
+            raise _service_validation_error(
+                "This device has no pairing date to search from.",
+                translation_key="beacon_clock_no_pair_date",
+            )
+        if outcome == RESULT_CANCELLED and len(report) == 1:
+            # Home Assistant or the resolver stopped before the search began.
+            raise HomeAssistantError(
+                "The beacon clock search was cancelled before it started.",
+                translation_domain=DOMAIN,
+                translation_key="beacon_clock_recovery_cancelled",
             )
         return report
 

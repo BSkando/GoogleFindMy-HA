@@ -544,7 +544,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recuperar reloj del localizador",
-      "description": "Encuentra el reloj de un rastreador que se oye por Bluetooth pero nunca se asocia, porque su reloj se ha atrasado (cambio de batería) o va por delante de su fecha de emparejamiento. Compara los anuncios que no coincidieron con ningún dispositivo con las claves de este rastreador y, si hay una coincidencia, recuerda el reloj para que la atribución local por Bluetooth vuelva a funcionar. No envía nada al rastreador, solo se ejecuta cuando se invoca y carga la CPU hasta 15 minutos si no fijas otro presupuesto de tiempo; solo se ejecuta una búsqueda a la vez y recargar la integración la termina; solo para administradores.",
+      "description": "Encuentra el reloj de un rastreador que se oye por Bluetooth pero nunca se asocia, porque su reloj se ha atrasado (cambio de batería) o va por delante de su fecha de emparejamiento. Compara los anuncios que no coincidieron con ningún dispositivo con las claves de este rastreador y, si hay una coincidencia, recuerda el reloj para que la atribución local por Bluetooth vuelva a funcionar. No envía nada al rastreador, solo se ejecuta cuando se invoca y carga la CPU hasta 15 minutos si no fijas otro presupuesto de tiempo; solo se ejecuta una búsqueda a la vez y termina cuando se recarga o se elimina la última entrada de la integración o cuando Home Assistant se detiene; solo para administradores.",
       "fields": {
         "device_id": {
           "name": "Dispositivo",
@@ -1137,6 +1137,12 @@
     },
     "beacon_clock_recovery_busy": {
       "message": "Se está ejecutando otra búsqueda de reloj de localizador. Inténtalo de nuevo cuando haya terminado."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "Este dispositivo no tiene una fecha de emparejamiento desde la que buscar."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "La búsqueda del reloj del localizador se canceló antes de empezar: Home Assistant o la integración se están deteniendo."
     },
     "poll_interval_not_whole_minutes": {
       "message": "El intervalo de sondeo de ubicación debe ser un número entero de minutos; {value} no lo es."
