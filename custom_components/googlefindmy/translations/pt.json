@@ -542,6 +542,40 @@
         }
       }
     },
+    "recover_beacon_clock": {
+      "name": "Recuperar relógio do localizador",
+      "description": "Encontra o relógio de um localizador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de emparelhamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste localizador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao localizador, só corre quando chamada e carrega a CPU até 15 minutos se não definir outro orçamento de tempo; só corre uma pesquisa de cada vez, e termina quando a última entrada da integração é recarregada ou removida ou quando o Home Assistant para; apenas para administradores.",
+      "fields": {
+        "device_id": {
+          "name": "Dispositivo",
+          "description": "Selecione um dispositivo Encontre Meu Google (ou passe um ID canônico por meio das Ferramentas do Desenvolvedor)."
+        },
+        "listen_seconds": {
+          "name": "Ouvir primeiro (opcional)",
+          "description": "Segundos de espera antes da pesquisa, de 0 a 600, para que os anúncios ouvidos entretanto contem como alvos. Útil logo após um arranque, quando ainda se ouviu pouco."
+        },
+        "ahead_days": {
+          "name": "Pesquisar em frente (opcional)",
+          "description": "Quantos dias além do relógio esperado a pesquisa alcança, de 0 a 49711. Para trás, a pesquisa chega sempre até zero. Em torno de uma dica de contador e de cada relógio guardado para outro localizador, alcança esse número de dias para os dois lados. O valor predefinido de 1095 dias (três anos) cobre um localizador que manteve o relógio ao ser emparelhado de novo; 49711 cobre todos os relógios possíveis e demora mais."
+        },
+        "counter_hint": {
+          "name": "Dica de contador (opcional)",
+          "description": "Um contador em que a pesquisa também começa, de 0 a 4294967295: o `counter` de uma correspondência anterior, por exemplo de outro localizador do mesmo modelo. Sem dica, a pesquisa já começa no relógio esperado e nos relógios guardados para outros localizadores; uma dica acrescenta mais um ponto e é experimentada primeiro. Deixe vazio para pesquisar sem dica."
+        },
+        "time_budget_seconds": {
+          "name": "Orçamento de tempo (opcional)",
+          "description": "Segundos que a pesquisa pode durar, de 10 a 86400. Experimenta primeiro os relógios mais próximos de cada ponto de partida, pelo que uma pesquisa que fique sem tempo já cobriu a parte provável."
+        },
+        "min_rssi": {
+          "name": "Intensidade mínima do sinal (opcional)",
+          "description": "Só são pesquisados os anúncios ouvidos com esta intensidade de sinal ou mais forte, de -127 a 0 dBm. Segure o localizador junto de um scanner Bluetooth e defina cerca de -50 para deixar de fora outros localizadores. Deixe vazio para pesquisar tudo o que foi ouvido."
+        },
+        "include_matched": {
+          "name": "Incluir anúncios associados (opcional)",
+          "description": "Pesquisa também entre os anúncios que foram associados a um dispositivo. Uma verificação da própria pesquisa: para um localizador associado normalmente, o resultado é uma correspondência com um desvio próximo de zero, e nada é guardado."
+        }
+      }
+    },
     "trigger_device_refresh": {
       "name": "Acionar atualização de dispositivos",
       "description": "Solicita uma atualização imediata dos dados da conta Google do botão do Google Find My selecionado.",
@@ -1100,6 +1134,15 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "beacon_clock_recovery_busy": {
+      "message": "Está a decorrer outra pesquisa do relógio de um localizador. Tente novamente quando terminar."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "Este dispositivo não tem uma data de emparelhamento no passado a partir da qual pesquisar."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "A pesquisa do relógio do localizador foi cancelada antes de começar: o Home Assistant ou a integração está a parar."
     },
     "poll_interval_not_whole_minutes": {
       "message": "O intervalo de pesquisa de localização deve ser um número inteiro de minutos; {value} não é."

@@ -542,6 +542,40 @@
         }
       }
     },
+    "recover_beacon_clock": {
+      "name": "Recupera orologio del tracker",
+      "description": "Trova l'orologio di un tracker che viene sentito via Bluetooth ma mai associato, perché il suo orologio è rimasto indietro (cambio della batteria) o è in anticipo rispetto alla data di abbinamento. Confronta gli annunci che non corrispondevano a nessun dispositivo con le chiavi di questo tracker e, se trova una corrispondenza, memorizza l'orologio in modo che l'attribuzione Bluetooth locale funzioni di nuovo. Non invia nulla al tracker, viene eseguita solo quando richiamata e carica la CPU fino a 15 minuti se non imposti un altro budget di tempo; è in esecuzione una sola ricerca alla volta e termina quando l'ultima voce dell'integrazione viene ricaricata o rimossa oppure quando Home Assistant si arresta; solo per amministratori.",
+      "fields": {
+        "device_id": {
+          "name": "Dispositivo",
+          "description": "Seleziona un dispositivo Google Find My (oppure passa un ID canonico tramite Strumenti per sviluppatori)."
+        },
+        "listen_seconds": {
+          "name": "Ascolta prima (facoltativo)",
+          "description": "Secondi di attesa prima della ricerca, da 0 a 600, in modo che gli annunci sentiti nel frattempo contino come obiettivi. Utile poco dopo un avvio, quando è stato sentito ancora poco."
+        },
+        "ahead_days": {
+          "name": "Cerca in avanti (facoltativo)",
+          "description": "Quanti giorni oltre l'orologio previsto arriva la ricerca, da 0 a 49711. All'indietro la ricerca arriva sempre fino a zero. Attorno a un suggerimento del contatore e a ogni orologio memorizzato per un altro tracker arriva a questo numero di giorni su entrambi i lati. Il valore predefinito di 1095 giorni (tre anni) copre un tracker che ha mantenuto il suo orologio quando è stato abbinato di nuovo; 49711 copre ogni orologio possibile e richiede più tempo."
+        },
+        "counter_hint": {
+          "name": "Suggerimento contatore (facoltativo)",
+          "description": "Un contatore da cui la ricerca parte anch'essa, da 0 a 4294967295: il `counter` di una corrispondenza precedente, ad esempio di un altro tracker dello stesso modello. Senza suggerimento la ricerca parte già dall'orologio previsto e dagli orologi memorizzati per altri tracker; un suggerimento aggiunge un punto in più e viene provato per primo. Lascia vuoto per cercare senza suggerimento."
+        },
+        "time_budget_seconds": {
+          "name": "Budget di tempo (facoltativo)",
+          "description": "Secondi per cui la ricerca può durare, da 10 a 86400. Prova per primi gli orologi più vicini a ogni punto di partenza, quindi una ricerca che esaurisce il tempo ha già coperto la parte probabile."
+        },
+        "min_rssi": {
+          "name": "Intensità del segnale minima (facoltativo)",
+          "description": "Vengono cercati solo gli annunci sentiti con questa intensità del segnale o superiore, da -127 a 0 dBm. Tieni il tracker accanto a uno scanner Bluetooth e imposta circa -50 per escludere gli altri tracker. Lascia vuoto per cercare tutto ciò che è stato sentito."
+        },
+        "include_matched": {
+          "name": "Includi annunci associati (facoltativo)",
+          "description": "Cerca anche tra gli annunci che sono stati associati a un dispositivo. Un controllo della ricerca stessa: per un tracker normalmente associato il risultato è una corrispondenza con uno scarto vicino a zero e non viene memorizzato nulla."
+        }
+      }
+    },
     "trigger_device_refresh": {
       "name": "Avvia aggiornamento dispositivi",
       "description": "Richiede un aggiornamento immediato dei dati per l'account Google del pulsante Google Find My selezionato.",
@@ -1100,6 +1134,15 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "beacon_clock_recovery_busy": {
+      "message": "È in corso un'altra ricerca dell'orologio di un tracker. Riprova al termine."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "Questo dispositivo non ha una data di abbinamento nel passato da cui cercare."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "La ricerca dell'orologio del tracker è stata annullata prima di iniziare: Home Assistant o l'integrazione si stanno arrestando."
     },
     "poll_interval_not_whole_minutes": {
       "message": "L’intervallo di polling della posizione deve essere un numero intero di minuti; {value} non lo è."

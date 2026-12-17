@@ -88,12 +88,13 @@ if resolver:
 
 ### Return value
 
-`resolve_eid(eid_bytes: bytes, *, ble_address: str | None = None, observed_at: float | None = None) -> EIDMatch | None`
+`resolve_eid(eid_bytes: bytes, *, ble_address: str | None = None, observed_at: float | None = None, rssi: int | None = None) -> EIDMatch | None`
 
-Both keyword arguments are optional and backward-compatible:
+The keyword arguments are optional and backward-compatible:
 
 * `ble_address` — BLE MAC address of the advertising device; when given, it is stored for a future direct GATT connection (`get_ble_scan_info`).
 * `observed_at` — advertisement time on the `time.monotonic()` clock (what Home Assistant hands over as `BluetoothServiceInfoBleak.time`). When given, every observation timestamp the resolver records for the match (battery state, scan info, lock confirmation) is the advertisement time; when omitted, the observation is dated at the moment of the call; a value ahead of `time.monotonic()` is clamped to the moment of the call on both clocks. This matters because Home Assistant replays the last advertisement of every known address when a callback is registered (up to 15 minutes old for non-connectable sources) and restores that history across restarts: without `observed_at`, a replayed sighting would count as seen *now*. Observations need not arrive in order (Home Assistant before 2026.8 replays the history in dict order, and a rotating tracker can have several addresses in it): a sighting older than the one already on record for the device is ignored by all three writers, so the recorded state does not move backwards. Battery state, scan info and the lock's drift/`last_seen_at` guard order sightings on the monotonic clock, so a wall-clock correction backwards while Home Assistant runs does not make live sightings look older (the lock confirmation that feeds the lock TTL stays on wall seconds, as does the TTL). One limit remains on the lock: its persisted stamps are whole seconds on the wall clock and the monotonic clock does not survive a restart, so after a restart every sighting up to the first accepted one is compared on the persisted second, and a sighting in the same second as the persisted one is applied in delivery order.
+* `rssi` — signal strength of the advertisement in dBm. Resolution does not depend on it. The resolver keeps it in memory with the heard EID, for at most 45 minutes (an older entry is swept out on the next read of the buffer or, while advertisements keep arriving, within a minute), and shows it without the EID in the response of `googlefindmy.recover_beacon_clock`, where it tells whether a tracker held next to a scanner was heard (`docs/FMDN.md` S3.3.1). A caller that omits it is unaffected; its advertisements then count as heard without a strength.
 
 The returned `EIDMatch` carries:
 
@@ -365,6 +366,7 @@ Callers of `resolve_eid` do **not** need to distinguish between wrapped and raw 
 To tolerate real-world behavior (rotation jitter, clock drift, DST shifts, and timebase differences between devices that track Unix time vs. “seconds since provisioning”), the resolver:
 
 * Precomputes **previous, current, and future** rotation windows around each anchor (Unix, `pair_date`, `secrets_creation_date`).
+* Adds the same windows around a learned beacon clock (`clock_anchor`) for a tracker whose clock was recovered after it left the range of its pairing date, behind it (a battery change) or ahead of it (`docs/FMDN.md` S3.3.1).
 * Adds one fixed counter-0 window (`mcu_static`) for DIY microcontroller trackers, whose firmware advertises a constant EID; it is not an anchor and does not move with the clock.
 * Expands the window count based on device age (drift), timezone offsets, and configurable safety nets.
 * Caches both forward and reversed advertisements for each variant.

@@ -278,6 +278,107 @@ check_device_keys:
       selector:
         boolean:
 
+recover_beacon_clock:
+  name: Recover Beacon Clock
+  description: >-
+    Finds the clock of a tracker that is heard over Bluetooth but never matched, because
+    its clock fell behind (a battery change) or runs ahead of its pairing date. Compares
+    the advertisements that matched no device with this tracker's keys and remembers the
+    clock on a match, so that local Bluetooth attribution works again. It sends nothing
+    to the tracker, and it runs only when you call it.
+    Administrators only. The search loads the CPU for up to 15 minutes unless you set
+    another time budget; one search runs at a time, and it ends when the last entry of
+    the integration is reloaded or removed or Home Assistant stops.
+  fields:
+    device_id:
+      name: Device
+      description: "Select a Google Find My device (or pass a canonical ID via Developer Tools)."
+      required: true
+      selector:
+        device:
+          integration: googlefindmy
+    listen_seconds:
+      name: Listen first (optional)
+      description: >-
+        Seconds to wait before the search, 0 to 600, so that advertisements heard
+        meanwhile count as targets. Use it shortly after a start, when little has been
+        heard yet.
+      required: false
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 600
+          mode: box
+          unit_of_measurement: s
+    ahead_days:
+      name: Search ahead (optional)
+      description: >-
+        How many days past the expected clock the search reaches, 0 to 49711. The search
+        always reaches back to zero. Around a counter hint and around each clock stored
+        for another tracker it reaches this many days to either side. The default of
+        1095 days (three years) covers a tracker that kept its clock when it was paired
+        anew; 49711 covers every possible clock and takes the longest.
+      required: false
+      default: 1095
+      selector:
+        number:
+          min: 0
+          max: 49711
+          mode: box
+          unit_of_measurement: d
+    counter_hint:
+      name: Counter hint (optional)
+      description: >-
+        A counter the search starts at as well, 0 to 4294967295: the `counter` of an
+        earlier match, for example of another tracker of the same model. Without a hint
+        the search already starts at the expected clock and at the clocks stored for
+        other trackers; a hint adds one more place and is tried first. Leave empty to
+        search without one.
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 4294967295
+          mode: box
+    time_budget_seconds:
+      name: Time budget (optional)
+      description: >-
+        Seconds the search may run, 10 to 86400. It tries the clocks nearest to each
+        place it starts at first, so a search that runs out of time has covered the
+        likely part.
+      required: false
+      default: 900
+      selector:
+        number:
+          min: 10
+          max: 86400
+          mode: box
+          unit_of_measurement: s
+    min_rssi:
+      name: Minimum signal strength (optional)
+      description: >-
+        Only advertisements heard at this signal strength or stronger are searched for,
+        -127 to 0 dBm. Hold the tracker next to a Bluetooth scanner and set about -50 to
+        leave other trackers out. Leave empty to search for everything that was heard.
+      required: false
+      selector:
+        number:
+          min: -127
+          max: 0
+          mode: box
+          unit_of_measurement: dBm
+    include_matched:
+      name: Include matched advertisements (optional)
+      description: >-
+        Also search among the advertisements that were matched to a device. A check of
+        the search itself: for a tracker that is matched normally the result is a match
+        with an offset near zero, and nothing is stored.
+      required: false
+      default: false
+      selector:
+        boolean:
+
 trigger_device_refresh:
   name: Trigger device refresh
   description: >-

@@ -336,7 +336,10 @@ def get_proto_decoders() -> Mapping[ProtoDecoderModuleName, ModuleType]:
     return _PROTO_DECODER_CACHE_PROXY
 
 
-from .eid_resolver import GoogleFindMyEIDResolver  # noqa: E402
+from .eid_resolver import (  # noqa: E402
+    GoogleFindMyEIDResolver,
+    async_remove_clock_anchors,
+)
 from .SpotApi.GetEidInfoForE2eeDevices.get_owner_key import (  # noqa: E402
     forget_owner_key_refresh_state,
 )
@@ -658,6 +661,11 @@ CONFIG_SCHEMA: vol.Schema = getattr(
 )(DOMAIN)
 
 _LOGGER = logging.getLogger(__name__)
+
+# ``homeassistant.config_entries.SOURCE_IGNORE``: the source of an entry the
+# user ignored in the discovery list. Restated because the test doubles of
+# ``homeassistant.config_entries`` do not all carry it.
+_CONFIG_ENTRY_SOURCE_IGNORE: Final = "ignore"
 
 # Options the legacy migration in ``async_setup_entry`` carries over: the
 # user's settings and the schema version, nothing else.
@@ -11330,6 +11338,20 @@ async def async_remove_entry(hass: HomeAssistant, entry: MyConfigEntry) -> None:
     ir.async_delete_issue(
         hass, DOMAIN, automatic_polling_notice_issue_id(entry.entry_id)
     )
+
+    # The beacon clock anchors are kept per domain, not per entry: they go
+    # with the last entry. The entry being removed may still be listed here,
+    # so it is left out by id. An ignored entry is listed too but holds no
+    # devices, so it keeps nothing. It is filtered here by its source
+    # (``homeassistant.config_entries.SOURCE_IGNORE``), the test
+    # ``include_ignore=False`` applies, so that callers and test doubles of
+    # ``async_entries`` without that keyword keep working.
+    if not any(
+        other.entry_id != entry.entry_id
+        and getattr(other, "source", None) != _CONFIG_ENTRY_SOURCE_IGNORE
+        for other in hass.config_entries.async_entries(DOMAIN)
+    ):
+        await async_remove_clock_anchors(hass)
 
     # Owner-key version issues (issue #246) carry entry and version in their id;
     # no poll or push will run again to retire them.

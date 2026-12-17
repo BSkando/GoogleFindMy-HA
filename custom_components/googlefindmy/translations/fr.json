@@ -542,6 +542,40 @@
         }
       }
     },
+    "recover_beacon_clock": {
+      "name": "Retrouver l'horloge du traceur",
+      "description": "Retrouve l'horloge d'un traceur qui est entendu en Bluetooth mais jamais associé, parce que son horloge a pris du retard (changement de pile) ou avance sur sa date d'appairage. Compare les annonces qui ne correspondaient à aucun appareil avec les clés de ce traceur et, en cas de correspondance, mémorise l'horloge afin que l'attribution Bluetooth locale fonctionne de nouveau. N'envoie rien au traceur, ne s'exécute que sur appel et sollicite le processeur jusqu'à 15 minutes si vous ne définissez pas un autre budget de temps ; une seule recherche s'exécute à la fois et elle s'arrête lorsque la dernière entrée de l'intégration est rechargée ou supprimée, ou lorsque Home Assistant s'arrête ; réservée aux administrateurs.",
+      "fields": {
+        "device_id": {
+          "name": "Appareil",
+          "description": "Sélectionnez un appareil Google Find My (ou transmettez un ID canonique via les Outils de développement)."
+        },
+        "listen_seconds": {
+          "name": "Écouter d'abord (facultatif)",
+          "description": "Secondes d'attente avant la recherche, de 0 à 600, pour que les annonces entendues entre-temps comptent comme cibles. Utile peu après un démarrage, quand peu de choses ont encore été entendues."
+        },
+        "ahead_days": {
+          "name": "Chercher en avant (facultatif)",
+          "description": "Nombre de jours au-delà de l'horloge attendue que couvre la recherche, de 0 à 49711. Vers l'arrière, la recherche remonte toujours jusqu'à zéro. Autour d'un indice de compteur et de chaque horloge enregistrée pour un autre traceur, elle couvre ce nombre de jours de chaque côté. La valeur par défaut de 1095 jours (trois ans) couvre un traceur qui a conservé son horloge lors d'un nouvel appairage ; 49711 couvre toutes les horloges possibles et prend le plus de temps."
+        },
+        "counter_hint": {
+          "name": "Indice de compteur (facultatif)",
+          "description": "Un compteur à partir duquel la recherche démarre aussi, de 0 à 4294967295 : le `counter` d'une correspondance précédente, par exemple d'un autre traceur du même modèle. Sans indice, la recherche démarre déjà à l'horloge attendue et aux horloges enregistrées pour d'autres traceurs ; un indice ajoute un point de départ et est essayé en premier. Laissez vide pour chercher sans indice."
+        },
+        "time_budget_seconds": {
+          "name": "Budget de temps (facultatif)",
+          "description": "Secondes pendant lesquelles la recherche peut s'exécuter, de 10 à 86400. Elle essaie d'abord les horloges les plus proches de chaque point de départ, de sorte qu'une recherche qui manque de temps a déjà couvert la partie probable."
+        },
+        "min_rssi": {
+          "name": "Puissance de signal minimale (facultatif)",
+          "description": "Seules les annonces entendues avec cette puissance de signal ou plus sont recherchées, de -127 à 0 dBm. Placez le traceur près d'un scanner Bluetooth et réglez environ -50 pour exclure les autres traceurs. Laissez vide pour rechercher tout ce qui a été entendu."
+        },
+        "include_matched": {
+          "name": "Inclure les annonces associées (facultatif)",
+          "description": "Recherche aussi parmi les annonces qui ont été associées à un appareil. Une vérification de la recherche elle-même : pour un traceur normalement associé, le résultat est une correspondance avec un décalage proche de zéro, et rien n'est enregistré."
+        }
+      }
+    },
     "trigger_device_refresh": {
       "name": "Déclencher l’actualisation des appareils",
       "description": "Demande une actualisation immédiate des données pour le compte Google du bouton Google Find My sélectionné.",
@@ -1100,6 +1134,15 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "beacon_clock_recovery_busy": {
+      "message": "Une autre recherche d'horloge de traceur est en cours. Réessayez lorsqu'elle sera terminée."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "Cet appareil n'a pas de date d'appairage passée à partir de laquelle chercher."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "La recherche d'horloge du traceur a été annulée avant de commencer : Home Assistant ou l'intégration est en cours d'arrêt."
     },
     "poll_interval_not_whole_minutes": {
       "message": "L’intervalle d’interrogation de position doit être un nombre entier de minutes ; {value} ne l’est pas."

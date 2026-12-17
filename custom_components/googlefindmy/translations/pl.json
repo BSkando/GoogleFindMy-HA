@@ -542,6 +542,40 @@
         }
       }
     },
+    "recover_beacon_clock": {
+      "name": "Odzyskaj zegar trackera",
+      "description": "Znajduje zegar trackera, który jest słyszany przez Bluetooth, ale nigdy nie zostaje dopasowany, ponieważ jego zegar się cofnął (wymiana baterii) albo wyprzedza datę parowania. Porównuje reklamy, które nie pasowały do żadnego urządzenia, z kluczami tego trackera, a po trafieniu zapamiętuje zegar, aby lokalne przypisywanie przez Bluetooth znów działało. Nie wysyła niczego do trackera, działa tylko po wywołaniu i obciąża procesor do 15 minut, jeśli nie ustawisz innego budżetu czasu; naraz działa tylko jedno wyszukiwanie, a kończy się ono, gdy ostatni wpis integracji zostanie przeładowany lub usunięty albo gdy Home Assistant się zatrzyma; tylko dla administratorów.",
+      "fields": {
+        "device_id": {
+          "name": "Urządzenie",
+          "description": "Wybierz urządzenie Google Find My (lub przekaż kanoniczny identyfikator przez Narzędzia deweloperskie)."
+        },
+        "listen_seconds": {
+          "name": "Najpierw nasłuchuj (opcjonalnie)",
+          "description": "Sekundy oczekiwania przed wyszukiwaniem, od 0 do 600, aby reklamy usłyszane w międzyczasie liczyły się jako cele. Przydatne krótko po uruchomieniu, gdy usłyszano jeszcze niewiele."
+        },
+        "ahead_days": {
+          "name": "Szukaj do przodu (opcjonalnie)",
+          "description": "O ile dni poza oczekiwany zegar sięga wyszukiwanie, od 0 do 49711. Wstecz wyszukiwanie zawsze sięga do zera. Wokół wskazówki licznika i wokół każdego zegara zapisanego dla innego trackera sięga tylu dni na obie strony. Domyślne 1095 dni (trzy lata) obejmuje tracker, który zachował zegar po ponownym sparowaniu; 49711 obejmuje każdy możliwy zegar i trwa najdłużej."
+        },
+        "counter_hint": {
+          "name": "Wskazówka licznika (opcjonalnie)",
+          "description": "Licznik, od którego wyszukiwanie również zaczyna, od 0 do 4294967295: wartość `counter` z wcześniejszego trafienia, na przykład innego trackera tego samego modelu. Bez wskazówki wyszukiwanie zaczyna już od oczekiwanego zegara i od zegarów zapisanych dla innych trackerów; wskazówka dodaje jedno miejsce i jest sprawdzana jako pierwsza. Pozostaw puste, aby szukać bez wskazówki."
+        },
+        "time_budget_seconds": {
+          "name": "Budżet czasu (opcjonalnie)",
+          "description": "Sekundy, przez które może trwać wyszukiwanie, od 10 do 86400. Najpierw sprawdza zegary najbliższe każdemu miejscu początkowemu, więc wyszukiwanie, któremu skończy się czas, objęło już prawdopodobną część."
+        },
+        "min_rssi": {
+          "name": "Minimalna siła sygnału (opcjonalnie)",
+          "description": "Wyszukiwane są tylko reklamy usłyszane z tą siłą sygnału lub większą, od -127 do 0 dBm. Przyłóż tracker do skanera Bluetooth i ustaw około -50, aby pominąć inne trackery. Pozostaw puste, aby szukać wszystkiego, co usłyszano."
+        },
+        "include_matched": {
+          "name": "Uwzględnij dopasowane reklamy (opcjonalnie)",
+          "description": "Szuka także wśród reklam, które zostały dopasowane do urządzenia. Sprawdzenie samego wyszukiwania: dla trackera dopasowywanego normalnie wynikiem jest trafienie z przesunięciem bliskim zera i nic nie jest zapisywane."
+        }
+      }
+    },
     "trigger_device_refresh": {
       "name": "Wymuś odświeżenie urządzeń",
       "description": "Żąda natychmiastowego odświeżenia danych dla konta Google wybranego przycisku Google Find My.",
@@ -1100,6 +1134,15 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "beacon_clock_recovery_busy": {
+      "message": "Trwa już inne wyszukiwanie zegara trackera. Spróbuj ponownie po jego zakończeniu."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "To urządzenie nie ma daty parowania z przeszłości, od której można zacząć wyszukiwanie."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "Wyszukiwanie zegara trackera zostało anulowane przed rozpoczęciem: Home Assistant lub integracja jest zatrzymywana."
     },
     "poll_interval_not_whole_minutes": {
       "message": "Interwał odpytywania lokalizacji musi być całkowitą liczbą minut; {value} nią nie jest."

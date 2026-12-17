@@ -432,7 +432,12 @@ async def test_moved_point_keeps_the_active_zone_and_every_membership(
         assert metres(_point(result), at(zone_east, zone_north)) < radius
 
     check()
-    assert moved >= 50
+    # Only guards that the property is exercised at all. The count moves with
+    # Hypothesis' pool of local constants, which it collects from every loaded
+    # module of this repository, so it changes with the code base and with how
+    # much of the suite is collected (49 to 60 of 300 observed); a floor near
+    # that range fails for reasons unrelated to zone snapping.
+    assert moved >= 25
 
 
 @pytest.mark.asyncio

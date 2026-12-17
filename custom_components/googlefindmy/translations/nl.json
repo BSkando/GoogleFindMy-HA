@@ -542,6 +542,40 @@
         }
       }
     },
+    "recover_beacon_clock": {
+      "name": "Klok van tracker herstellen",
+      "description": "Zoekt de klok van een tracker die via Bluetooth wordt gehoord maar nooit wordt gekoppeld aan een apparaat, omdat zijn klok achterloopt (batterijwissel) of voorloopt op zijn koppelingsdatum. Vergelijkt de advertenties die bij geen enkel apparaat pasten met de sleutels van deze tracker en onthoudt bij een treffer de klok, zodat de lokale Bluetooth-toewijzing weer werkt. Stuurt niets naar de tracker, draait alleen wanneer aangeroepen en belast de CPU tot 15 minuten als je geen ander tijdbudget instelt; er draait telkens maar één zoekopdracht, en die stopt wanneer de laatste vermelding van de integratie opnieuw wordt geladen of verwijderd, of wanneer Home Assistant stopt; alleen voor beheerders.",
+      "fields": {
+        "device_id": {
+          "name": "Apparaat",
+          "description": "Selecteer een Google Find My-apparaat (of geef een canoniek ID door via Ontwikkelaarstools)."
+        },
+        "listen_seconds": {
+          "name": "Eerst luisteren (optioneel)",
+          "description": "Seconden wachten voor het zoeken, 0 tot 600, zodat advertenties die intussen zijn gehoord als doelen meetellen. Handig kort na een start, wanneer nog weinig is gehoord."
+        },
+        "ahead_days": {
+          "name": "Vooruit zoeken (optioneel)",
+          "description": "Hoeveel dagen voorbij de verwachte klok het zoeken reikt, 0 tot 49711. Achteruit reikt het zoeken altijd tot nul. Rond een tellerhint en rond elke klok die voor een andere tracker is opgeslagen reikt het zoveel dagen naar beide kanten. De standaardwaarde van 1095 dagen (drie jaar) dekt een tracker die zijn klok behield toen hij opnieuw werd gekoppeld; 49711 dekt elke mogelijke klok en duurt het langst."
+        },
+        "counter_hint": {
+          "name": "Tellerhint (optioneel)",
+          "description": "Een teller waar het zoeken ook begint, 0 tot 4294967295: de `counter` van een eerdere treffer, bijvoorbeeld van een andere tracker van hetzelfde model. Zonder hint begint het zoeken al bij de verwachte klok en bij de klokken die voor andere trackers zijn opgeslagen; een hint voegt een extra plek toe en wordt als eerste geprobeerd. Laat leeg om zonder hint te zoeken."
+        },
+        "time_budget_seconds": {
+          "name": "Tijdbudget (optioneel)",
+          "description": "Seconden dat het zoeken mag duren, 10 tot 86400. Het probeert eerst de klokken die het dichtst bij elke startplek liggen, dus een zoekopdracht die zonder tijd komt te zitten heeft het waarschijnlijke deel al gedekt."
+        },
+        "min_rssi": {
+          "name": "Minimale signaalsterkte (optioneel)",
+          "description": "Alleen advertenties die met deze signaalsterkte of sterker zijn gehoord, worden doorzocht, -127 tot 0 dBm. Houd de tracker vlak bij een Bluetooth-scanner en stel ongeveer -50 in om andere trackers buiten te sluiten. Laat leeg om alles te doorzoeken wat is gehoord."
+        },
+        "include_matched": {
+          "name": "Gekoppelde advertenties meenemen (optioneel)",
+          "description": "Zoekt ook tussen de advertenties die aan een apparaat zijn gekoppeld. Een controle van het zoeken zelf: voor een tracker die normaal wordt gekoppeld is het resultaat een treffer met een afwijking dicht bij nul, en er wordt niets opgeslagen."
+        }
+      }
+    },
     "trigger_device_refresh": {
       "name": "Apparaatvernieuwing starten",
       "description": "Vraagt direct een gegevensvernieuwing aan voor het Google-account van de geselecteerde Google Find My-knop.",
@@ -1100,6 +1134,15 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "beacon_clock_recovery_busy": {
+      "message": "Er loopt al een andere zoekopdracht naar de klok van een tracker. Probeer het opnieuw als die klaar is."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "Dit apparaat heeft geen koppelingsdatum in het verleden om vanaf te zoeken."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "De zoekopdracht naar de klok van de tracker is geannuleerd voordat die begon: Home Assistant of de integratie wordt gestopt."
     },
     "poll_interval_not_whole_minutes": {
       "message": "Het locatie-pollinginterval moet een geheel aantal minuten zijn; {value} is dat niet."
