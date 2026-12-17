@@ -1047,7 +1047,8 @@ def test_first_pass_skips_the_mask_key_of_a_variant_without_a_curve_row(
 
 # --- Heuristic slow path: characterization and memo sizing -----------------
 
-# Inside one rotation window of every heuristic period, far from any boundary.
+# Fixed clock for the sizing tests: 17 s past a 900 s and a 3600 s window
+# boundary, 529 s past a 1024 s one; every test passes it explicitly.
 _SIZING_NOW = 900 * 3600 * 600 + 17
 _SIZING_ANCHOR = 1_700_000_000
 # Twenty bytes no identity derives: a foreign FMDN advertisement.
