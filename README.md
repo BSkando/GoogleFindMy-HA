@@ -359,9 +359,67 @@ integration shows this notice:
 > Only poll as often as you really need to, and only locate your own items.
 > You can turn automatic location polling off again at any time.
 
-It is an open hypothesis that location requests contribute to the ringing;
-the [controlled comparison](#controlled-comparison-automatic-location-polling-off-for-one-tracker-242)
+##### Why does a tracker ring by itself?
+
+The integration rings a tracker only when asked to: a request to start a
+sound is built only when someone presses **Play sound** or calls the
+`googlefindmy.play_sound` action, and a locate request carries no sound
+command. A ring that nobody
+started here can come from the Find Hub app or website, used with your Google
+account, or from the tracker's *unwanted tracking protection mode*.
+
+Google does not publish when its server switches that mode on. Published
+research describes it like this (Boettger et al., PoPETs 2025(4), measured in
+early 2025):
+
+- The server switches the mode on once the tracker has been separated from its
+  owner for at least 30 minutes and another person's phone has reported its
+  location. How long the tracker has been separated is taken from the owner's
+  last location report: if the owner reports the tracker at least every 30
+  minutes, the mode is never switched on (section 7.1.2). Switching it on needs
+  an Android phone with an internet connection near the tracker
+  (section 4.2.3).
+- Switching the mode off needs an Android device of the owner near the tracker
+  (section 4.2.3).
+
+The Find Hub specification maps this mode onto the separated state of the
+DULT standard for detecting unwanted location trackers (see the glossary in
+[`docs/PLAY_SOUND_ARCHITECTURE.md`](docs/PLAY_SOUND_ARCHITECTURE.md#glossary)).
+Home Assistant shows the mode as each tracker's *Unwanted Tracking Mode*
+binary sensor while it receives the tracker's Bluetooth advertisements, and
+logs its changes as `FMDN_UWT_TRANSITION` lines (see
+[Reporting unwanted tracking protection mode changes](#reporting-unwanted-tracking-protection-mode-changes-210-211-222)).
+While a tracker is in this mode, it can ring in three ways:
+
+- Another person's phone can play a sound on it without any key (the DULT
+  non-owner sound, row 2 of the
+  [ring sources](docs/PLAY_SOUND_ARCHITECTURE.md#three-ring-sources-confirmed-by-nordic-sdk)).
+- The tracker itself can play a sound when it is moved, once the mode has
+  lasted a random 8 to 24 hours (a DULT requirement, not a measurement; see
+  [`docs/TRIGGER_MECHANISMS.md`](docs/TRIGGER_MECHANISMS.md), section 4).
+- Google's server can send the tracker's ring key to another person's Android
+  phone that has reported the tracker; that phone then tries to connect to the
+  tracker over Bluetooth and play a sound. The research describes this as
+  Google's server-side way of meeting the DULT requirement that a tracker
+  which has been in this mode for several hours plays a sound, and calls it
+  server-dependent (sections 4.2.3 and 7.2.1).
+
+Because the length of the separation is taken from the owner's last report,
+our reading of section 7.1.2 is that the mode can also switch on while the
+tracker is still with you, whenever no device of yours reports it for 30
+minutes or more and another person's phone does, for example while your phone
+is switched off or in airplane mode. This is an inference, not a measurement;
+whether a phone without an internet connection switches the mode off again
+over Bluetooth is not known.
+
+It is an open hypothesis that location requests contribute to the ringing as
+well. *Automatic location polling* is off by default for every tracker, and
+the notice above names the open question: whether frequent automatic polls
+trigger an unknown tracker alert is not known, and it cannot be ruled out.
+The [controlled comparison](#controlled-comparison-automatic-location-polling-off-for-one-tracker-242)
 below describes how to test it with two of your own trackers.
+
+##### What you can do
 
 - **If a tracker rings without anyone pressing Play Sound,** turn its
   *Automatic location polling* switch off, or leave it off. It is off by
@@ -577,6 +635,7 @@ The integration provides a couple of Home Assistant Actions for use with automat
 | googlefindmy.refresh_device_urls | - | Refreshes all device Map View URLs.  Useful if you are having problems with accessing Map View pages. Administrators only when called by a user. |
 | googlefindmy.rebuild_device_registry | - | Maintenance: rebuilds device registry links for Google Find My hubs and removes tracker devices incorrectly tied to the parent entry. Administrators only when called by a user. |
 | googlefindmy.read_beacon_state | Device ID (required), Bluetooth address (optional), Timeout (optional), Include raw response (optional), EID search window (optional), EID to search for (optional), Identity to connect to (optional), Derivation search window (optional) | Diagnostic for administrators, returns a response: connects to the tracker over Bluetooth and reports whether it holds the integration's EIK, whether the account key is the owner key, and whether its EID matches. Read-only and silent unless called; see `docs/FMDN.md` section S13. |
+| googlefindmy.check_device_keys | Device ID (required), Fetch the device list (optional) | For administrators, returns a response: compares the key material held for one tracker, in memory, in the last device list and, with *Fetch the device list*, in a device list fetched from Google for this call. For a tracker that is heard over Bluetooth but never matched it shows whether the identity key used for the matching is the one Google stores, whether the keys Google stores beside it belong to that key, and whether Google lists newer, rotated identity keys for it. Encrypted keys are decrypted with the account keys already stored for the entry; the check fetches or renews none of them; it sends a request only with *Fetch the device list*: the device-list request a regular update sends, which like any update can obtain or renew the access token and send the request again. The response holds truth values, counts, dates and four-character fingerprints, never a key. Reads only: nothing is sent to the tracker and no device data or key is stored. See `docs/FMDN.md` section S14. |
 | googlefindmy.recover_beacon_clock | Device ID (required), Listen first (optional), Search ahead (optional), Counter hint (optional), Time budget (optional), Minimum signal strength (optional), Include matched advertisements (optional) | For administrators, returns a response: finds the clock of a tracker that is heard over Bluetooth but never matched, because its clock fell behind (a battery change) or runs ahead of its pairing date. Compares the advertisements that matched no device with the tracker's keys, nearest to the expected clock and to each further starting point first, and remembers the clock on a match, so that local Bluetooth attribution works again. Sends nothing to the tracker and runs only when called; the search loads the CPU for up to 15 minutes unless *Time budget* says otherwise. *Listen first* waits up to 600 seconds for advertisements before it searches. The call returns when the search ends, after up to *Listen first* plus *Time budget* (about 24 h 10 min at the maximum of both). *Search ahead* sets how far past the expected clock the search reaches, by default three years. The search also starts at the clocks already recovered for other trackers and, with *Counter hint*, at a counter you give (the `counter` of an earlier match), each time that far to either side. *Minimum signal strength* limits the search to what was heard that strongly, for a tracker held next to a scanner. *Include matched advertisements* is a check of the search itself: a tracker that is matched normally must be found with an offset near zero, and such a match stores nothing. The response lists what was heard by signal strength, age and length, never by identifier. See `docs/FMDN.md` section S3.3.1. |
 | googlefindmy.rebuild_registry | Mode (optional), Config Entry ID(s) (optional) | Maintenance. Mode *Rebuild* (the default) unloads each target entry, removes the entities and devices registered to its subentries and sets the entry up again, which creates them anew; the entry is set up again even when that removal fails. Mode *Migrate* reapplies the data→options, unique ID and button relinking migrations and reloads. Without a payload the first configured entry is targeted; pass one or many `entry_id` values to target specific entries. A disabled entry is cleared but stays disabled. Administrators only when called by a user. |
 | googlefindmy.trigger_device_refresh | Target: a Google Find My button entity | Entity action: requests an immediate data refresh for the Google account the selected button belongs to. Every button of the integration is a valid target. |

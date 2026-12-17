@@ -8,7 +8,10 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 
+import custom_components.googlefindmy as gfm
+from custom_components.googlefindmy.const import DATA_EID_RESOLVER, DOMAIN
 from custom_components.googlefindmy.eid_resolver import (
     ConfirmedSighting,
     EIDGenerationLock,
@@ -17,6 +20,7 @@ from custom_components.googlefindmy.eid_resolver import (
     UwtSource,
     identity_key_fingerprint,
 )
+from tests.helpers.config_entries_stub import make_config_entry
 
 
 def _fake_hass() -> SimpleNamespace:
@@ -143,6 +147,174 @@ async def test_stop_cancels_running_load_task() -> None:
 
     # Give the event loop a chance to process the cancellation
     await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_wait_stopped_awaits_cancelled_drain_and_load_tasks() -> None:
+    """stop() cancels both tasks; async_wait_stopped() returns once they ended."""
+    resolver = _build_resolver()
+    started = asyncio.Event()
+
+    async def blocked() -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    async def slow_cleanup() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            # Ends several loop turns after the cancel, unlike the drain task.
+            for _ in range(5):
+                await asyncio.sleep(0)
+
+    load_task = asyncio.create_task(slow_cleanup())
+    drain_task = asyncio.create_task(blocked())
+    resolver._load_task = load_task
+    resolver._refresh_drain_task = drain_task
+    await started.wait()
+
+    resolver.stop()
+    await resolver.async_wait_stopped()
+
+    assert load_task.cancelled()
+    assert drain_task.cancelled()
+    # Nothing is left to await a second time.
+    await resolver.async_wait_stopped()
+
+
+@pytest.mark.asyncio
+async def test_wait_stopped_logs_only_the_type_of_a_task_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A task that failed before it was cancelled is logged by type only."""
+    resolver = _build_resolver()
+    gate = asyncio.Event()
+
+    async def fails() -> None:
+        await gate.wait()
+        raise RuntimeError("secret-detail")
+
+    task = asyncio.create_task(fails())
+    resolver._stop_cancelled_tasks = [task]
+    gate.set()
+    caplog.set_level("DEBUG")
+
+    await resolver.async_wait_stopped()
+
+    assert task.done() and not task.cancelled()
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert [r.getMessage() for r in warnings] == [
+        "EID resolver task ended with RuntimeError while stopping"
+    ]
+    assert "secret-detail" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_wait_stopped_logs_nothing_for_a_task_that_returned(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A task that ignored the cancel and returned normally is not logged."""
+    resolver = _build_resolver()
+    started = asyncio.Event()
+
+    async def ignores_cancel() -> None:
+        try:
+            started.set()
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return
+
+    task = asyncio.create_task(ignores_cancel())
+    await started.wait()
+    task.cancel()
+    resolver._stop_cancelled_tasks = [task]
+    caplog.set_level("DEBUG")
+
+    await resolver.async_wait_stopped()
+
+    assert task.done() and not task.cancelled()
+    assert "while stopping" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_wait_stopped_passes_on_a_cancellation_of_the_caller() -> None:
+    """Cancelling the waiter raises CancelledError in it, not swallowed."""
+    resolver = _build_resolver()
+    started = asyncio.Event()
+    stopping = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def slow_to_stop() -> None:
+        try:
+            started.set()
+            await asyncio.Event().wait()
+        finally:
+            stopping.set()
+            await finish.wait()
+
+    task = asyncio.create_task(slow_to_stop())
+    await started.wait()
+    task.cancel()
+    resolver._stop_cancelled_tasks = [task]
+    waiter = asyncio.create_task(resolver.async_wait_stopped())
+    # The task reaches its finally first, then the waiter enters asyncio.wait
+    # (ready callbacks run in FIFO order) before this test resumes.
+    await stopping.wait()
+    assert not waiter.done()
+
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    assert waiter.cancelled()
+
+    finish.set()
+    await asyncio.wait([task])
+
+
+@pytest.mark.asyncio
+async def test_wait_stopped_skips_the_calling_task() -> None:
+    """A stop() from inside the drain task must not wait for itself."""
+    resolver = _build_resolver()
+
+    async def drain() -> None:
+        resolver._stop_cancelled_tasks = [asyncio.current_task()]
+        await resolver.async_wait_stopped()
+
+    await asyncio.wait_for(asyncio.create_task(drain()), timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_release_of_last_entry_awaits_the_cancelled_drain_task() -> None:
+    """When the last entry unloads, the drain task has ended on return."""
+    resolver = _build_resolver()
+    started = asyncio.Event()
+
+    async def blocked() -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    drain_task = asyncio.create_task(blocked())
+    resolver._refresh_drain_task = drain_task
+    await started.wait()
+    bucket: dict[str, object] = {DATA_EID_RESOLVER: resolver}
+    entry = make_config_entry(entry_id="entry_a")
+    entry.state = ConfigEntryState.UNLOAD_IN_PROGRESS
+    hass = SimpleNamespace(
+        data={DOMAIN: bucket},
+        config=SimpleNamespace(components=set()),
+        config_entries=SimpleNamespace(
+            async_entries=lambda domain=None: [entry],
+        ),
+        async_create_task=asyncio.ensure_future,
+    )
+
+    released = await gfm._async_release_shared_singletons_if_last(
+        hass, bucket, "entry_a"
+    )
+
+    assert released is True
+    assert drain_task.done()
+    assert DATA_EID_RESOLVER not in bucket
 
 
 @pytest.mark.asyncio

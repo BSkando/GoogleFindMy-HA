@@ -874,3 +874,37 @@ async def test_no_active_entry_message_uses_only_the_counts_in_every_locale() ->
         rendered = message.format(active_count="0", total_count="2")
         assert "()" not in rendered and "(\u2014)" not in rendered, path.name
         assert "  " not in rendered, path.name
+
+
+@pytest.mark.parametrize("who", ["read_only", "user"])
+async def test_check_device_keys_is_admin_only_and_response_only(
+    hass: HomeAssistant,
+    services_module: ModuleType,
+    hass_read_only_user: Any,
+    hass_user: Any,
+    who: str,
+) -> None:
+    """The key check is registered response-only and rejects non-admin users.
+
+    The shared registry double does not keep ``supports_response``, so both
+    properties of the registration are asserted here, under real Home
+    Assistant modules.
+    """
+
+    from homeassistant.core import Context, SupportsResponse
+
+    await _build_world(hass, services_module)
+    assert (
+        hass.services.supports_response(DOMAIN, "check_device_keys")
+        is SupportsResponse.ONLY
+    )
+    user = hass_read_only_user if who == "read_only" else hass_user
+    with pytest.raises(_unauthorized()):
+        await hass.services.async_call(
+            DOMAIN,
+            "check_device_keys",
+            {"device_id": "CANON1"},
+            blocking=True,
+            return_response=True,
+            context=Context(user_id=user.id),
+        )

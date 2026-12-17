@@ -1143,6 +1143,58 @@ async def test_parent_unload_releases_global_timers_and_spot_unless_other_loaded
 
 
 @pytest.mark.asyncio
+async def test_parent_unload_keeps_spot_when_other_entry_loads_during_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The SPOT channel stays open for an entry that finished setup meanwhile.
+
+    The release awaits the cancelled resolver tasks after its last release.
+    Another entry can finish its setup during that wait and turn LOADED; it
+    then uses the shared SPOT channel, so the unload must not close it.
+    """
+
+    parent_entry = FakeConfigEntry(entry_id="parent-entry")
+    other_entry = FakeConfigEntry(entry_id="other-entry")
+    other_entry.state = ConfigEntryState.SETUP_IN_PROGRESS
+    runtime_data = _attach_runtime(parent_entry)
+    _attach_runtime(other_entry)
+    config_entries = FakeConfigEntriesManager([parent_entry, other_entry])
+    config_entries.async_unload_platforms = lambda entry, platforms: True  # type: ignore[attr-defined]
+    hass = FakeHass(config_entries=config_entries)
+    hass.async_create_task = (
+        lambda coro, name=None: asyncio.create_task(coro)  # noqa: ARG005
+    )
+    spot_close = AsyncMock()
+    monkeypatch.setattr(gfm.SPOT_GRPC_TRANSPORT, "async_close", spot_close)
+
+    class _LoadsOtherWhileWaiting(GoogleFindMyEIDResolver):
+        __slots__ = ("waited",)
+
+        def stop(self) -> None:  # type: ignore[override]
+            return None
+
+        async def async_wait_stopped(self) -> None:  # type: ignore[override]
+            self.waited = True
+            await asyncio.sleep(0)
+            other_entry.state = ConfigEntryState.LOADED
+
+    resolver = _LoadsOtherWhileWaiting.__new__(_LoadsOtherWhileWaiting)
+    resolver.waited = False
+
+    bucket = hass.data.setdefault(DOMAIN, {})
+    entries_bucket = bucket.setdefault("entries", {})
+    entries_bucket[parent_entry.entry_id] = runtime_data
+    entries_bucket[other_entry.entry_id] = other_entry.runtime_data  # type: ignore[index]
+    bucket[DATA_EID_RESOLVER] = resolver
+
+    assert await _async_unload_parent_entry(hass, parent_entry) is True
+
+    assert resolver.waited is True
+    assert DATA_EID_RESOLVER not in bucket
+    assert spot_close.await_count == 0
+
+
+@pytest.mark.asyncio
 async def test_parent_unload_surfaces_unexpected_ble_unsub_error() -> None:
     """The scanner release absorbs only the documented ValueError."""
 

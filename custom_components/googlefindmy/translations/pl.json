@@ -528,6 +528,20 @@
         }
       }
     },
+    "check_device_keys": {
+      "name": "Check Device Keys",
+      "description": "Compares the key material held for one tracker: what the integration has in memory, what the last device list carried and, on request, what Google lists right now. For a tracker that is heard over Bluetooth but never matched it shows whether the identity key used for the matching is the one Google stores, and whether Google lists newer, rotated keys for it. Encrypted keys are decrypted with the account keys already stored for this entry; none is fetched or renewed. The response holds truth values, counts, dates and four-character fingerprints, never a key. It reads only: nothing is sent to the tracker and no device data or key is stored. Administrators only.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Select a Google Find My device (or pass a canonical ID via Developer Tools)."
+        },
+        "refresh": {
+          "name": "Fetch the device list (optional)",
+          "description": "Also fetch the device list from Google for this check and compare the registration it carries, including rotated identity keys. The request is the one a regular update sends and is handled the same way: like any update, it can obtain or renew the access token and send the request again. Without this option the check sends no request. The answer is used for the response only."
+        }
+      }
+    },
     "recover_beacon_clock": {
       "name": "Odzyskaj zegar trackera",
       "description": "Znajduje zegar trackera, który jest słyszany przez Bluetooth, ale nigdy nie zostaje dopasowany, ponieważ jego zegar się cofnął (wymiana baterii) albo wyprzedza datę parowania. Porównuje reklamy, które nie pasowały do żadnego urządzenia, z kluczami tego trackera, a po trafieniu zapamiętuje zegar, aby lokalne przypisywanie przez Bluetooth znów działało. Nie wysyła niczego do trackera, działa tylko po wywołaniu i obciąża procesor do 15 minut, jeśli nie ustawisz innego budżetu czasu; naraz działa tylko jedno wyszukiwanie, a przeładowanie integracji je kończy; tylko dla administratorów.",

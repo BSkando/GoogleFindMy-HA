@@ -935,7 +935,10 @@ def _try_webdriver_manager_fallback(
         options.add_argument("--disable-dev-shm-usage")
         _apply_login_locale(options, os.environ)
 
-        driver = _selenium_webdriver.Chrome(service=service, options=options)
+        driver = cast(
+            WebDriver,
+            _selenium_webdriver.Chrome(service=service, options=options),
+        )
         LOGGER.warning(
             "Started using webdriver-manager (standard Selenium). "
             "This uses standard Selenium without bot detection bypass!"

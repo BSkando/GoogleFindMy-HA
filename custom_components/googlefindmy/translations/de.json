@@ -528,6 +528,20 @@
         }
       }
     },
+    "check_device_keys": {
+      "name": "Geräteschlüssel prüfen",
+      "description": "Vergleicht das Schlüsselmaterial zu einem Tracker: was die Integration im Speicher hält, was die letzte Geräteliste enthielt und, auf Wunsch, was Google gerade jetzt führt. Bei einem Tracker, der per Bluetooth gehört, aber nie zugeordnet wird, zeigt das, ob der für die Zuordnung verwendete Identitätsschlüssel der ist, den Google gespeichert hat, und ob Google neuere, rotierte Schlüssel für ihn führt. Verschlüsselte Schlüssel werden mit den Kontoschlüsseln entschlüsselt, die für diesen Eintrag bereits gespeichert sind; keiner wird abgerufen oder erneuert. Die Antwort enthält Wahrheitswerte, Anzahlen, Datumsangaben und vierstellige Fingerabdrücke, nie einen Schlüssel. Es wird nur gelesen: Nichts geht an den Tracker, und weder Gerätedaten noch Schlüssel werden gespeichert; nur für Administratoren.",
+      "fields": {
+        "device_id": {
+          "name": "Gerät",
+          "description": "Wähle ein Gerät aus (oder übergib eine kanonische ID über die Entwicklerwerkzeuge)."
+        },
+        "refresh": {
+          "name": "Geräteliste abrufen (optional)",
+          "description": "Ruft für diese Prüfung zusätzlich die Geräteliste bei Google ab und vergleicht die darin enthaltene Registrierung, einschließlich rotierter Identitätsschlüssel. Die Anfrage ist dieselbe, die eine normale Aktualisierung sendet, und wird genauso behandelt: Wie jede Aktualisierung kann sie das Zugriffstoken holen oder erneuern und die Anfrage erneut senden. Ohne diese Option sendet die Prüfung keine Anfrage. Die Antwort wird nur für das Ergebnis verwendet."
+        }
+      }
+    },
     "recover_beacon_clock": {
       "name": "Beacon-Uhr wiederfinden",
       "description": "Findet die Uhr eines Trackers, der per Bluetooth gehört, aber nie zugeordnet wird, weil seine Uhr zurückgefallen ist (Batteriewechsel) oder seinem Kopplungsdatum vorausläuft. Vergleicht die Anzeigen, die zu keinem Gerät gepasst haben, mit den Schlüsseln dieses Trackers und merkt sich bei einem Treffer die Uhr, damit die lokale Bluetooth-Zuordnung wieder funktioniert. Sendet nichts an den Tracker, läuft nur bei Aufruf und belastet die CPU bis zu 15 Minuten, wenn du kein anderes Zeitbudget setzt; es läuft immer nur eine Suche, und Neuladen der Integration beendet sie; nur für Administratoren.",
