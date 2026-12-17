@@ -6,10 +6,12 @@ offloaded to a worker thread via ``hass.async_add_executor_job`` so the event
 loop stays reactive under Home Assistant's watchdog budget. The extracted pure
 worker is ``GoogleFindMyEIDResolver._build_lookup_sync``.
 
-This module pins four contracts:
+This module pins these contracts:
 
 * **Off-loop execution** -- the build runs on a worker thread whose identity
   differs from the loop thread (asserted via a real executor, not a mock).
+* **Off-loop planning, once** -- the window derivation behind the skip-guard
+  signature runs on the worker thread too, once per work item and refresh.
 * **Bit-identical output** -- the offloaded build produces a lookup/metadata
   table byte-for-byte equal to a direct reference build over the same inputs.
 * **Deterministic memo-cache race safety** -- a bounded rendezvous instruments
@@ -29,6 +31,7 @@ relative (offloaded == reference) so it tracks the live build inputs.
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -440,3 +443,86 @@ def test_memo_cache_race_is_red_without_lock() -> None:
         f"expected concurrent occupancy without the lock, saw peak "
         f"{witness.peak_occupancy}"
     )
+
+
+@pytest.mark.asyncio
+async def test_window_derivation_runs_once_and_off_the_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The signature and the build share one window derivation in the worker.
+
+    A rebuild and a skipped refresh each derive the windows of the one work
+    item exactly once, and never on the event-loop thread.
+    """
+
+    loop_thread_ident = threading.get_ident()
+    seen_idents: list[int] = []
+    real_windows = GoogleFindMyEIDResolver._compute_time_windows
+
+    def _recording_windows(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        seen_idents.append(threading.get_ident())
+        return real_windows(self, *args, **kwargs)
+
+    monkeypatch.setattr(
+        GoogleFindMyEIDResolver, "_compute_time_windows", _recording_windows
+    )
+
+    loop = asyncio.get_running_loop()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        async def _add_executor_job(func, *args):  # type: ignore[no-untyped-def]
+            return await loop.run_in_executor(pool, func, *args)
+
+        hass = SimpleNamespace(
+            async_create_task=_close_coro,
+            async_create_background_task=_close_coro,
+            async_add_executor_job=_add_executor_job,
+            data={},
+        )
+        resolver = _build_refreshable_resolver(hass)
+        _patch_collection(monkeypatch, [_identity()])
+
+        await resolver._refresh_cache()
+        assert resolver._lookup, "the offloaded build produced no EIDs"
+        built = len(seen_idents)
+        await resolver._refresh_cache()  # unchanged inputs: skipped
+
+    assert built == 1
+    assert len(seen_idents) == 2
+    assert all(ident != loop_thread_ident for ident in seen_idents)
+
+
+def test_skipped_variant_logs_a_log_safe_summary(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A variant that fails to generate is skipped; its record hides the text."""
+
+    def _boom(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(GoogleFindMyEIDResolver, "_generate_variant", _boom)
+    monkeypatch.setattr(
+        "custom_components.googlefindmy.eid_resolver.ENABLE_ABSOLUTE_UNIX_BASIS",
+        True,
+    )
+    resolver = GoogleFindMyEIDResolver.__new__(GoogleFindMyEIDResolver)
+    resolver._ensure_cache_defaults()
+    items = resolver._collect_work_items([_identity()], now_unix=1_780_000_000)
+    params = resolver._build_rotation_params()
+
+    with caplog.at_level(logging.DEBUG, logger=resolver_mod.__name__):
+        lookup, _metadata, _ids = resolver._build_lookup_sync(
+            items, 1_780_000_000, params
+        )
+
+    skipped = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("Skipping EID generation")
+    ]
+    assert lookup == {}
+    assert skipped
+    assert all(
+        message.endswith("RuntimeError (13 chars withheld)") for message in skipped
+    )
+    assert not any("secret detail" in message for message in skipped)

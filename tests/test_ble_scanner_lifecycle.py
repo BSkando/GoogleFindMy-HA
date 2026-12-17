@@ -11,9 +11,9 @@ Several config entries share one FMDN BLE callback and one
   is ``LOADED``; an entry in ``SETUP_RETRY`` (still listed in
   ``hass.data[DOMAIN]["entries"]``) does not keep them alive, and a setup that
   lost them to such a release restores them at its end;
-* two concurrent entry setups create one resolver, and neither returns before
-  the running refresh, including the pass the second one requested, is done;
-  a failed holder hands the pass to the waiter, and the wait is bounded.
+* two concurrent entry setups create one resolver, and each returns only
+  after a pass that started after its own request; a failed holder hands the
+  pass to the waiter, and the wait is bounded.
 
 The helpers in ``custom_components.googlefindmy`` are reached through the
 module attribute inside each test, so a mutant that drops a helper fails the
@@ -515,7 +515,11 @@ def _second_setup_arrived(constructed: list[Any]) -> bool:
 async def test_concurrent_setups_create_one_resolver_and_wait_for_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two concurrent setups share one resolver and wait for its full refresh."""
+    """Two concurrent setups share one resolver, each waiting for its own pass.
+
+    The first setup holds the lock and returns after its pass; the second
+    waits for the lock and returns after the pass it requested.
+    """
     log: list[str] = []
     release = asyncio.Event()
     constructed: list[Any] = []
@@ -544,11 +548,15 @@ async def test_concurrent_setups_create_one_resolver_and_wait_for_refresh(
     # (iv) One resolver, and the bucket holds it.
     assert len(constructed) == 1, log
     assert bucket[DATA_EID_RESOLVER] is constructed[0]
-    last_end = max(i for i, item in enumerate(log) if item == "refresh_end")
-    scanner_positions = [i for i, item in enumerate(log) if item.startswith("scanner:")]
-    # (ii) Every scanner registration follows the last finished refresh.
-    assert len(scanner_positions) == 2, log
-    assert all(pos > last_end for pos in scanner_positions), log
+    ends = [i for i, item in enumerate(log) if item == "refresh_end"]
+    starts = [i for i, item in enumerate(log) if item == "refresh_start"]
+    # (ii) Each setup registers the scanner after the pass that includes its
+    # request: E1 after the first pass, E2 after the second, which starts
+    # after E2 requested it.
+    assert len(ends) == 2, log
+    assert ends[0] < log.index("scanner:E1"), log
+    assert starts[1] > ends[0], log
+    assert ends[1] < log.index("scanner:E2"), log
     # (iii) The pass requested by the second setup ran as well.
     assert log.count("refresh_start") == 2, log
 

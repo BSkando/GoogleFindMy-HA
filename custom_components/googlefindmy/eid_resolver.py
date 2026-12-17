@@ -45,6 +45,7 @@ from homeassistant.helpers.event import async_call_later, async_track_time_inter
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .Auth.log_safety import describe_exception
 from .Auth.username_provider import username_string
 from .const import DOMAIN
 from .coordinator import DeviceIdentity, GoogleFindMyCoordinator
@@ -81,6 +82,7 @@ from .FMDNCrypto.eid_generator import (
     ROTATION_PERIOD_900,
     ROTATION_PERIOD_3600,
     VARIANT_DERIVATIONS,
+    DerivationMemo,
     EidVariant,
     HeuristicBasis,
     HeuristicEidResult,
@@ -153,11 +155,16 @@ _VARIANT_CURVE_PARAMS: dict[EidVariant, tuple[int, int, ScalarDerivation]] = {
 }
 
 _REFRESH_WAIT_LIMIT_S = 60.0
-"""Upper bound in seconds for ``async_refresh(wait=True)`` to wait on a running refresh.
+"""Upper bound in seconds for ``async_refresh(wait=True)`` to wait for the lock.
 
-A setting, not a measurement: an entry setup should not hang on a refresh that
-does not finish, and a minute is far beyond a normal rebuild of the table.
+It bounds only the wait for a lock held by another refresh, not the pass the
+caller runs afterwards. A setting, not a measurement: an entry setup should not
+hang on a refresh that does not finish. A minute is far beyond a rebuild of the
+table measured on a desktop CPU (about one second with 40 trackers); slower
+devices such as a Raspberry Pi 3 have not been measured.
 """
+
+_REFRESH_DRAIN_TASK_NAME = "googlefindmy_eid_refresh_drain"
 
 # Per-variant crypto memoization (AP-A).
 # Both EID derivation (generate_eid_variant) and the flags XOR mask
@@ -169,6 +176,10 @@ does not finish, and a minute is far beyond a normal rebuild of the table.
 # functools.lru_cache is deliberately NOT used: as a method decorator it keys on
 # ``self`` (and pins it), leaking the resolver and preventing per-instance caches.
 # The minimal OrderedDict+Lock helper below keys only on the crypto inputs.
+# Behind their misses, one DerivationMemo per lookup build shares the Table 10
+# PRF output and the curve point among the variants and masks of a key and
+# window. It lives for that build only (created and cleared in
+# _build_lookup_sync), so it keeps no key-derived material beyond it.
 #
 # Both bounds are sized so that one lookup build of 13 unlocked devices fits,
 # with headroom, rounded up to the next power of two. The sizing case is an
@@ -234,11 +245,18 @@ def _memo_capacity(needed: int, *, floor: int, cap: int) -> int:
 # while staying byte-exact (the key carries every output-determining parameter,
 # so a window-boundary mismatch can only cause a benign miss, never a stale hit).
 #
-# _HEURISTIC_MEMO_MAXSIZE = 256: <= identities (~13) x hypotheses (4) x variants
-# (4) x ~2 concurrently live windows ~= 416 worst case for the learned + slow
-# paths combined, but in practice only a handful of phones reach the slow path;
-# 256 covers the realistic working set with LRU headroom and bounds memory.
+# Sizing: every cache-miss advertisement walks the slow path over ALL keyed
+# identities in the same order, using len(HEURISTIC_VARIANTS_TO_TEST) x (3, or
+# 4 with an anchor) keys per identity and window. That cyclic access defeats
+# an LRU smaller than the working set: each lookup evicts the entry the next
+# one needs, so the hit rate drops to zero (17 anchored identities need 272
+# keys). _size_heuristic_memo therefore bounds the memo by the working set
+# via _memo_capacity, like the two build memos:
+# _HEURISTIC_MEMO_MAXSIZE = 256 is the floor (unchanged for small setups),
+# _HEURISTIC_MEMO_HARD_CAP = 4096 bounds memory; above 128 anchored
+# identities (2 x 128 x 16 = 4096) the memo can thrash again.
 _HEURISTIC_MEMO_MAXSIZE = 256
+_HEURISTIC_MEMO_HARD_CAP = 4096
 
 
 class _BoundedLRUCache:
@@ -343,6 +361,9 @@ CLOCK_RECOVERY_BUSY = "busy"
 CLOCK_RECOVERY_NO_EIK = "no_eik"
 CLOCK_RECOVERY_NO_PAIR_DATE = "no_pair_date"
 
+# Longest single sleep of the ``listen_seconds`` wait; a stop is seen after
+# at most this long (``_async_listen``).
+CLOCK_RECOVERY_LISTEN_STEP_S = 1.0
 # Largest ``listen_seconds`` a recovery accepts; the service schema uses it.
 CLOCK_RECOVERY_MAX_LISTEN_S = 600
 
@@ -892,6 +913,21 @@ class VariantSpec:
 
 
 @dataclass(slots=True, frozen=True)
+class BuildPlan:
+    """Variant specs of one lookup build and the signature folded from them.
+
+    ``items`` pairs each work item with its specs and its number of window
+    groups; ``invalid_hint_ids`` lists the registry ids whose basis hint was
+    invalid. The skip-guard compares ``signature``; the build generates from
+    ``items``, so the window and variant derivation runs once per refresh.
+    """
+
+    items: list[tuple[WorkItem, list[VariantSpec], int]]
+    invalid_hint_ids: list[str]
+    signature: str
+
+
+@dataclass(slots=True, frozen=True)
 class GeneratedEid:
     """Result of generating a single EID variant."""
 
@@ -986,6 +1022,15 @@ class CacheBuilder:
         all matches are stored. For metadata, the entry with the smallest
         time_offset is used as the primary.
         """
+        if __debug__:
+            # Check only the touched key. Comparing the full key sets here
+            # costs O(n) per call and O(n^2) per cache build, which dominated
+            # the build time on slow hosts (BSkando#262). This method writes
+            # metadata only after lookup, so the invariant holds inductively;
+            # finalize() compares both key sets once per build.
+            assert eid_bytes in self.lookup or eid_bytes not in self.metadata, (
+                "metadata key without lookup entry before registration"
+            )
         existing_matches = self.lookup.get(eid_bytes, [])
         existing_metadata = self.metadata.get(eid_bytes)
         existing_bases: set[str] | None = None
@@ -1052,11 +1097,6 @@ class CacheBuilder:
             self.metadata[eid_bytes] = meta
         elif existing_metadata is not None and existing_bases is not None:
             existing_metadata["timestamp_bases"] = existing_bases
-
-        if __debug__:
-            assert set(self.lookup.keys()).issuperset(self.metadata.keys()), (
-                "metadata keys diverged after registration"
-            )
 
     def finalize(
         self,
@@ -1635,7 +1675,21 @@ class GoogleFindMyEIDResolver:
     _refresh_lock: asyncio.Lock = field(init=False, default_factory=asyncio.Lock)
     _pending_refresh: bool = field(init=False, default=False)
     _refresh_generation: int = field(init=False, default=0)
+    # Pass numbers: the last pass started, and the last one that completed.
+    # A ``wait=True`` caller compares them with the number at its call.
+    _refresh_passes_started: int = field(init=False, default=0)
+    _refresh_last_done_pass: int = field(init=False, default=0)
+    # Runs the passes left after a ``wait=True`` caller returned; see
+    # ``_schedule_refresh_drain``.
+    _refresh_drain_task: asyncio.Task[None] | None = field(init=False, default=None)
+    # Set first in stop() and for good: no pass refills the table, no drain
+    # task starts, no search result is applied and the anchor store, whose
+    # in-memory copy stop() has cleared, is not written after it.
+    _stopped: bool = field(init=False, default=False)
     _load_task: asyncio.Task[None] | None = field(init=False, default=None)
+    _stop_cancelled_tasks: list[asyncio.Task[None]] = field(
+        init=False, default_factory=list
+    )
     # Heuristic phone discovery state
     _learned_heuristic_params: dict[str, LearnedHeuristicParams] = field(
         init=False, default_factory=dict
@@ -1669,6 +1723,12 @@ class GoogleFindMyEIDResolver:
         init=False,
         default_factory=lambda: _BoundedLRUCache(_HEURISTIC_MEMO_MAXSIZE),
     )
+    # Identity list the heuristic memo was last sized for (compared by object
+    # identity; _refresh_cache always assigns a new list). Stubs that bypass
+    # __init__ get it seeded by _ensure_cache_defaults.
+    _heuristic_memo_sized_for: list[DeviceIdentity] | None = field(
+        init=False, default=None
+    )
     # Deterministic signature of the last successful build phase (AP-B1).
     # ``None`` means "no successful build yet", so the first refresh never
     # skips. Declared as a slots-backed dataclass field; stubs that bypass
@@ -1686,9 +1746,6 @@ class GoogleFindMyEIDResolver:
     # Stop flag of the search that is running, ``None`` otherwise; ``stop()``
     # sets it so that a search does not outlive the resolver.
     _clock_search_stop: threading.Event | None = field(init=False, default=None)
-    # Set by ``stop()`` for good: a stopped resolver neither applies a search
-    # result nor writes the anchor store, whose in-memory copy it has cleared.
-    _stopped: bool = field(init=False, default=False)
     # Set when the anchor file could not be read: no save replaces it.
     _clock_anchor_store_unreadable: bool = field(init=False, default=False)
 
@@ -1775,6 +1832,8 @@ class GoogleFindMyEIDResolver:
         # On-loop heuristic discovery memoization (AP-SWEEP), same guard.
         if not hasattr(self, "_heuristic_memo"):
             self._heuristic_memo = _BoundedLRUCache(_HEURISTIC_MEMO_MAXSIZE)
+        if not hasattr(self, "_heuristic_memo_sized_for"):
+            self._heuristic_memo_sized_for = None
         # Build-phase skip-guard signature (AP-B1). Same hasattr guard as the
         # AP-A memo caches so stubs that bypass __init__ get the default too.
         if not hasattr(self, "_last_build_signature"):
@@ -1871,10 +1930,18 @@ class GoogleFindMyEIDResolver:
 
         The anchors are loaded whether or not a lock was stored: an anchor
         outlives the lock of its device, and a tracker out of range for a
-        while is found again through its anchor alone.
+        while is found again through its anchor alone. They are loaded as
+        well when the lock file fails to load, which still fails the load
+        task as before: the anchors have a file of their own, and without
+        them in memory the next match would replace that file with itself
+        alone.
         """
 
-        payload = await self._store.async_load()
+        try:
+            payload = await self._store.async_load()
+        except Exception:
+            await self._async_load_clock_anchors()
+            raise
 
         for entry in payload or ():
             try:
@@ -2072,57 +2139,93 @@ class GoogleFindMyEIDResolver:
     async def async_refresh(self, *, wait: bool = False) -> None:
         """Trigger a cache refresh immediately.
 
-        While a refresh is running, the call only requests another pass
-        (``_pending_refresh``) and returns at once. With ``wait=True`` it
-        instead waits for the running refresh, at most
-        ``_REFRESH_WAIT_LIMIT_S`` seconds. The holder drains every requested
-        pass before it releases the lock, and ``asyncio.Lock`` wakes waiters
-        in FIFO order, so the waiter finds the table rebuilt including its own
-        request. When the holder raised instead, the waiter runs the pass
-        itself (and may raise in turn). When the limit is reached, the call
-        returns without a finished refresh; the holder runs the queued request
-        if its passes succeed, and drops it with the failure if one raises (a
-        stale request would keep the resolve path from scheduling a refresh).
-        A caller that needs a filled lookup table (an entry setup
-        before it registers the BLE scanner) uses ``wait=True``.
+        Without ``wait``, a call while a refresh is running only requests
+        another pass (``_pending_refresh``) and returns at once; otherwise it
+        runs passes until none is requested. With ``wait=True`` the call is
+        bounded to one pass of its own:
+
+        * It waits for the lock, at most ``_REFRESH_WAIT_LIMIT_S`` seconds;
+          the limit bounds only this wait, also when the lock reads free but
+          woken waiters still queue for it. ``asyncio.Lock`` hands the lock
+          over in FIFO order.
+        * With the lock, it runs one pass unless a pass that started after
+          the call has completed meanwhile (run by a holder without ``wait``,
+          the background task or an earlier waiter). Passes requested during
+          its pass run in one background task (``_schedule_refresh_drain``).
+          The call may raise in turn.
+        * When the limit is reached, the call returns without a finished
+          refresh and leaves its request to the holder or its background
+          task, which drop it with the failure if a pass raises (a stale
+          request would keep the resolve path from scheduling a refresh).
+          If the limit expires in the tick in which the holder released
+          the lock, nobody holds it any more; the call then hands its
+          request to the background task itself.
+
+        So a returning ``wait=True`` caller finds a pass finished that started
+        after its call, except when it gave up at the limit, its own pass
+        raised, or the resolver was stopped. A caller that needs a filled
+        lookup table (an entry setup before it registers the BLE scanner)
+        uses ``wait=True``. After stop() the call does nothing and drops a
+        standing request.
 
         Never call this with ``wait=True`` from inside ``_refresh_cache``:
         the lock is held there, and the call would wait for itself until the
         limit.
         """
-        if self._refresh_lock.locked():
-            self._pending_refresh = True
-            if not wait:
+        # getattr: test doubles built via ``__new__`` skip field defaults.
+        if getattr(self, "_stopped", False):
+            # Nobody runs a request on a stopped resolver; left set, it would
+            # read as "refresh on its way" in the resolve path.
+            self._pending_refresh = False
+            return
+        if not wait:
+            if self._refresh_lock.locked():
+                self._pending_refresh = True
                 return
-            # getattr: test doubles built via ``__new__`` skip field defaults.
-            generation = getattr(self, "_refresh_generation", 0)
-            try:
-                async with asyncio.timeout(_REFRESH_WAIT_LIMIT_S):
-                    await self._refresh_lock.acquire()
-            except TimeoutError:
-                _LOGGER.debug("EID refresh still running at the wait limit; continuing")
-                return
-            try:
-                if getattr(self, "_refresh_generation", 0) == generation:
-                    # The holder raised before its passes completed; the
-                    # requested pass has not run yet.
-                    await self._async_run_refresh_passes()
-            finally:
-                self._refresh_lock.release()
+            async with self._refresh_lock:
+                await self._async_run_refresh_passes()
             return
 
-        async with self._refresh_lock:
-            await self._async_run_refresh_passes()
+        # Passes numbered up to here started before this call.
+        started_before = getattr(self, "_refresh_passes_started", 0)
+        if self._refresh_lock.locked():
+            self._pending_refresh = True
+        try:
+            async with asyncio.timeout(_REFRESH_WAIT_LIMIT_S):
+                await self._refresh_lock.acquire()
+        except TimeoutError:
+            self._pending_refresh = True
+            _LOGGER.debug("EID refresh still running at the wait limit; continuing")
+            # The limit can expire in the tick in which the holder released the
+            # lock after its last pass; then no holder is left to see the request.
+            if not self._refresh_lock.locked():
+                self._schedule_refresh_drain()
+            return
+        try:
+            if getattr(self, "_refresh_last_done_pass", 0) <= started_before:
+                await self._async_run_refresh_passes(max_passes=1)
+        finally:
+            self._refresh_lock.release()
+        # After the release: Home Assistant starts tasks eagerly, and the task
+        # must queue for the lock behind the waiters woken by this release.
+        if self._pending_refresh:
+            self._schedule_refresh_drain()
 
-    async def _async_run_refresh_passes(self) -> None:
-        """Run refresh passes until none is requested; ``_refresh_lock`` is held."""
+    async def _async_run_refresh_passes(self, *, max_passes: int | None = None) -> None:
+        """Run refresh passes while one is requested; ``_refresh_lock`` is held.
+
+        With ``max_passes`` the run ends after that many passes and leaves a
+        request raised meanwhile in ``_pending_refresh`` for the caller.
+        """
         completed = False
         try:
             self._pending_refresh = False
-            await self._refresh_cache()
-            while self._pending_refresh:
+            await self._async_run_one_pass()
+            passes = 1
+            while self._pending_refresh and (max_passes is None or passes < max_passes):
                 self._pending_refresh = False
-                await self._refresh_cache()
+                await self._async_run_one_pass()
+                passes += 1
             completed = True
         finally:
             if not completed:
@@ -2131,12 +2234,99 @@ class GoogleFindMyEIDResolver:
                 # refresh is on its way, and a stale flag would keep it from
                 # scheduling one while the lookup table is empty.
                 self._pending_refresh = False
-        # Counts completed runs; a waiter compares it to see whether the
-        # holder finished its passes or raised before.
+        # Counts completed runs (an observable for tests and debugging; the
+        # bounded wait in async_refresh uses the pass numbers instead).
         self._refresh_generation = getattr(self, "_refresh_generation", 0) + 1
         # Unloading an entry also runs a refresh (or stop() for the last
         # one), so this drops the history of unloaded entries as well.
         self._purge_uwt_state()
+
+    async def _async_run_one_pass(self) -> None:
+        """Run one ``_refresh_cache`` pass and record its number."""
+        number = getattr(self, "_refresh_passes_started", 0) + 1
+        self._refresh_passes_started = number
+        await self._refresh_cache()
+        self._refresh_last_done_pass = number
+
+    def _schedule_refresh_drain(self) -> None:
+        """Run the requested passes left after a ``wait=True`` caller in one task.
+
+        Called after ``_refresh_lock`` was released. At most one task runs at
+        a time; a call while it runs does nothing, because the task runs
+        passes until none is requested. The task runs on the ``hass`` level,
+        not on a config entry: the resolver is shared by all entries, and a task
+        bound to one entry would end with that entry's unload.
+
+        Own pattern, not ``_schedule_lock_save``: a request that no task works
+        on must not stay behind, because ``_pending_refresh`` also tells the
+        resolve path that a refresh is on its way. The attempts in order:
+        ``hass.async_create_background_task(coro, name=...)``; the same helper
+        without ``name`` when it raises ``TypeError``; the running loop's
+        ``create_task`` when ``hass`` or the helper is missing. When the helper
+        raises or returns anything but an ``asyncio.Task`` (``None``, a mock),
+        the coroutine is closed and the request dropped.
+        """
+        if getattr(self, "_stopped", False):
+            self._pending_refresh = False
+            return
+        running = getattr(self, "_refresh_drain_task", None)
+        if running is not None and not running.done():
+            return
+        drain = self._async_drain_refresh()
+        scheduled: object = None
+        helper_failed = False
+        try:
+            create_task = getattr(
+                getattr(self, "hass", None), "async_create_background_task", None
+            )
+            if create_task is None:
+                scheduled = asyncio.get_running_loop().create_task(
+                    drain, name=_REFRESH_DRAIN_TASK_NAME
+                )
+            else:
+                try:
+                    scheduled = create_task(drain, name=_REFRESH_DRAIN_TASK_NAME)
+                except TypeError:
+                    scheduled = create_task(drain)
+        except Exception as err:
+            helper_failed = True
+            _LOGGER.warning(
+                "EID refresh follow-up pass not scheduled: %s", type(err).__name__
+            )
+            _LOGGER.debug(
+                "EID refresh follow-up pass not scheduled: %s", describe_exception(err)
+            )
+        if not isinstance(scheduled, asyncio.Task):
+            drain.close()
+            self._refresh_drain_task = None
+            self._pending_refresh = False
+            if not helper_failed:
+                _LOGGER.debug(
+                    "EID refresh follow-up pass dropped (task helper returned %s)",
+                    type(scheduled).__name__,
+                )
+            return
+        self._refresh_drain_task = scheduled
+        _LOGGER.debug("EID refresh: follow-up pass deferred to background")
+
+    async def _async_drain_refresh(self) -> None:
+        """Run the passes requested after a ``wait=True`` caller returned.
+
+        One pass per lock hold: the lock is released after each pass, so a
+        setup that waits for it queues behind at most one pass of this task.
+        The request is checked before and after taking the lock, and only the
+        second check decides: a waiter queued before this task may have run
+        the pass already. ``CancelledError`` from stop() is not caught.
+        """
+        try:
+            while self._pending_refresh:
+                async with self._refresh_lock:
+                    if not self._pending_refresh:
+                        return
+                    await self._async_run_refresh_passes(max_passes=1)
+        except Exception as err:
+            _LOGGER.warning("EID refresh follow-up pass failed: %s", type(err).__name__)
+            _LOGGER.debug("EID refresh drain failed: %s", describe_exception(err))
 
     def _purge_uwt_state(self) -> None:
         """Drop measurement-channel state of devices and entries now gone.
@@ -2677,6 +2867,15 @@ class GoogleFindMyEIDResolver:
             candidate_value: int | None = None
             reference_ts = now_unix
             total_window: int = 0
+            # The tracker's counter is 32 bits wide and wraps; around a learned
+            # clock every counter, the offset added included, is taken modulo
+            # 2^32 (``FHNA_COUNTER_MASK + 1``). The checks for reported dates
+            # (``_normalize_counter_candidate``) would read a sum just past the
+            # end as milliseconds and drop one at or below zero. Windows stay
+            # aligned across the wrap, because the rotation period divides 2^32.
+            anchor_basis = basis == CLOCK_ANCHOR_TIME_BASIS and isinstance(
+                clock_anchor_epoch, int
+            )
 
             if basis == "unix":
                 if not ENABLE_ABSOLUTE_UNIX_BASIS:
@@ -2700,16 +2899,11 @@ class GoogleFindMyEIDResolver:
                     params.min_unix_window, 3 + drift_windows + tz_windows
                 )
             else:
-                if basis == CLOCK_ANCHOR_TIME_BASIS and isinstance(
-                    clock_anchor_epoch, int
-                ):
+                if anchor_basis and isinstance(clock_anchor_epoch, int):
                     # A learned epoch is computed, not reported by a device,
                     # so the checks for reported dates do not apply: for a
-                    # counter above the Unix time it lies before 1970. The
-                    # counter is 32 bits wide and wraps like the tracker's.
-                    candidate_value = (
-                        now_unix - clock_anchor_epoch
-                    ) & FHNA_COUNTER_MASK
+                    # counter above the Unix time it lies before 1970.
+                    candidate_value = now_unix - clock_anchor_epoch
                 else:
                     raw_anchor = getattr(work_item.identity, basis, None)
                     anchor_value = _normalize_counter_candidate(raw_anchor, basis=basis)
@@ -2746,7 +2940,11 @@ class GoogleFindMyEIDResolver:
                         params.max_window,
                     )
 
-            normalized = _normalize_counter_candidate(candidate_value, basis=basis)
+            normalized = (
+                candidate_value & FHNA_COUNTER_MASK
+                if anchor_basis and isinstance(candidate_value, int)
+                else _normalize_counter_candidate(candidate_value, basis=basis)
+            )
             if normalized is None:
                 _LOGGER.debug(
                     "Skipping basis %s for %s: candidate_value=%s (counter normalized=None)",
@@ -2764,12 +2962,16 @@ class GoogleFindMyEIDResolver:
                 window_range=range(-total_window, total_window + 1),
                 include_neighbors=False,
             ):
-                if ts < 0:
+                if anchor_basis:
+                    window_ts = ts & FHNA_COUNTER_MASK
+                elif ts < 0:
                     continue
+                else:
+                    window_ts = ts
                 semantic_offset = ts - reference_ts
                 window_candidates.append(
                     WindowCandidate(
-                        timestamp=ts,
+                        timestamp=window_ts,
                         semantic_offset=semantic_offset,
                         time_basis=label,
                         candidate_value=normalized,
@@ -2894,22 +3096,28 @@ class GoogleFindMyEIDResolver:
     def _generate_eids_from_spec(
         self,
         variant_spec: VariantSpec,
+        *,
+        memo: DerivationMemo | None = None,
     ) -> Iterable[GeneratedEid]:
-        """Generate EIDs for a variant specification."""
+        """Generate EIDs for a variant specification.
+
+        ``memo`` is the derivation memo of the running build, if any.
+        """
 
         try:
             eid_bytes = self._generate_variant(
                 variant_spec.key_bytes,
                 time_counter=variant_spec.window.timestamp,
                 variant=variant_spec.variant,
+                memo=memo,
             )
-        except Exception as exc:  # pragma: no cover - defensive guard
+        except Exception as exc:  # defensive guard
             _LOGGER.debug(
                 "Skipping EID generation for variant=%s basis=%s window_ts=%s: %s",
                 variant_spec.variant.value,
                 variant_spec.window.time_basis,
                 variant_spec.window.timestamp,
-                exc,
+                describe_exception(exc),
             )
             return []
 
@@ -2939,7 +3147,28 @@ class GoogleFindMyEIDResolver:
         now_unix: int,
         params: RotationParams,
     ) -> str:
-        """Return a deterministic signature of the active-device build inputs.
+        """Return the skip-guard signature of the build inputs.
+
+        Same value as ``_plan_build(...).signature``; see ``_plan_build`` for
+        the correctness model.
+        """
+        return self._plan_build(work_items, now_unix=now_unix, params=params).signature
+
+    def _plan_build(
+        self,
+        work_items: list[WorkItem],
+        *,
+        now_unix: int,
+        params: RotationParams,
+    ) -> BuildPlan:
+        """Return the variant specs of a build and their signature.
+
+        The refresh calls it in the executor (``_refresh_build_sync``): the
+        window and variant derivation costs CPU in proportion to trackers and
+        windows and must not block the event loop. The build reuses the returned specs instead
+        of deriving them a second time.
+
+        The signature is a deterministic digest of the active-device build inputs.
 
         The signature is the skip-guard key for the expensive build phase: if it
         is unchanged, re-running the build would reproduce a byte-identical
@@ -2973,9 +3202,10 @@ class GoogleFindMyEIDResolver:
         ``EIDMatch``. Sorting makes the digest independent of iteration order.
         """
 
-        hasher = hashlib.blake2b(digest_size=32)
-
-        def _item_key(item: WorkItem) -> tuple[str, ...]:
+        items: list[tuple[WorkItem, list[VariantSpec], int]] = []
+        invalid_hint_ids: list[str] = []
+        item_keys: list[tuple[str, ...]] = []
+        for item in work_items:
             # Identity fields that flow straight into ``EIDMatch`` output but are
             # invisible to the window/variant derivation below.
             fields: list[str] = [
@@ -2985,7 +3215,7 @@ class GoogleFindMyEIDResolver:
                 item.key_bytes.hex(),
                 "" if item.locked_variant is None else item.locked_variant.value,
             ]
-            # Replay the pure window/variant derivation and fold the realized
+            # Run the pure window/variant derivation and fold the realized
             # specs. ``_compute_time_windows`` is read-only with respect to
             # ``self`` (it only reads the ``_known_offsets`` snapshot); see the
             # AP-C offload contract. The realized spec set fully determines the
@@ -2993,9 +3223,13 @@ class GoogleFindMyEIDResolver:
             windows, invalid_hint = self._compute_time_windows(
                 item, now_unix=now_unix, params=params
             )
+            if invalid_hint:
+                invalid_hint_ids.append(item.registry_id)
             fields.append("1" if invalid_hint else "0")
+            specs: list[VariantSpec] = []
             for window in windows:
                 for variant_spec in self._compute_variants(item, window):
+                    specs.append(variant_spec)
                     fields.append(
                         "|".join(
                             (
@@ -3012,19 +3246,27 @@ class GoogleFindMyEIDResolver:
                             )
                         )
                     )
-            return tuple(fields)
+            items.append((item, specs, len(windows)))
+            item_keys.append(tuple(fields))
 
-        for key in sorted(_item_key(item) for item in work_items):
+        hasher = hashlib.blake2b(digest_size=32)
+        for key in sorted(item_keys):
             hasher.update(b"W")
             for field_value in key:
                 hasher.update(field_value.encode())
                 hasher.update(b"\x00")
 
-        return hasher.hexdigest()
+        return BuildPlan(
+            items=items,
+            invalid_hint_ids=invalid_hint_ids,
+            signature=hasher.hexdigest(),
+        )
 
     async def _refresh_cache(self) -> None:
         """Rebuild the EID lookup table for all active devices."""
 
+        if getattr(self, "_stopped", False):
+            return
         self._ensure_cache_defaults()
         if self._load_task is not None:
             await asyncio.shield(self._load_task)
@@ -3054,10 +3296,28 @@ class GoogleFindMyEIDResolver:
         # signature means the hint state is unchanged; any newly invalid hint
         # changes ``basis_hint`` (read back from _known_timebases), which changes
         # the signature and forces a rebuild that runs the pop.
-        build_signature = self._build_signature(
-            work_items, now_unix=now_unix, params=rotation_params
+        #
+        # Offload the pure synchronous plan and build to a worker thread (AP-C). The
+        # build block touches ``self`` only through the two thread-safe AP-A
+        # memo caches (``_eid_memo``/``_flags_mask_memo``), whose locks guard
+        # the dict access only, and reads the learned ``_known_offsets`` via
+        # ``_compute_time_windows`` (the live dict, one ``.get`` per item and
+        # basis; a sighting during the build may already be visible). Every genuine ``self.*``
+        # mutation stays on the loop: the invalid-hint ``_known_timebases.pop``
+        # below (driven by the registry ids returned from the build) and the
+        # ``_lookup``/``_lookup_metadata`` assignment after the executor returns.
+        # The cooperative ``asyncio.sleep(0)`` yield is gone because no event
+        # loop exists inside the worker thread; running the whole build off-loop
+        # keeps the loop reactive without per-item yields. The signature is
+        # computed in the same call from the same specs as the build.
+        build_signature, built = await self.hass.async_add_executor_job(
+            self._refresh_build_sync,
+            work_items,
+            now_unix,
+            rotation_params,
+            self._last_build_signature,
         )
-        if self._last_build_signature == build_signature:
+        if built is None:
             _LOGGER.debug(
                 "Refresh stage: build signature unchanged, skipping rebuild "
                 "(%d work items, %d cached EIDs)",
@@ -3065,29 +3325,12 @@ class GoogleFindMyEIDResolver:
                 len(self._lookup),
             )
             return
+        lookup, lookup_metadata, invalid_hint_ids = built
 
-        # Offload the pure synchronous build to a worker thread (AP-C). The
-        # build block touches ``self`` only through the two thread-safe AP-A
-        # memo caches (``_eid_memo``/``_flags_mask_memo``), whose locks guard
-        # the dict access only, and reads the immutable learned ``_known_offsets``
-        # snapshot via ``_compute_time_windows``. Every genuine ``self.*``
-        # mutation stays on the loop: the invalid-hint ``_known_timebases.pop``
-        # below (driven by the registry ids returned from the build) and the
-        # ``_lookup``/``_lookup_metadata`` assignment after the executor returns.
-        # The cooperative ``asyncio.sleep(0)`` yield is gone because no event
-        # loop exists inside the worker thread; running the whole build off-loop
-        # keeps the loop reactive without per-item yields.
-        (
-            lookup,
-            lookup_metadata,
-            invalid_hint_ids,
-        ) = await self.hass.async_add_executor_job(
-            self._build_lookup_sync,
-            work_items,
-            now_unix,
-            rotation_params,
-        )
-
+        if getattr(self, "_stopped", False):
+            # stop() ran while the build was in the executor; a stopped
+            # resolver keeps its table empty.
+            return
         # Loop-side ``self.*`` mutations (single-threaded, no executor in flight).
         for registry_id in invalid_hint_ids:
             self._known_timebases.pop(registry_id, None)
@@ -3106,11 +3349,40 @@ class GoogleFindMyEIDResolver:
             len(self._lookup),
         )
 
+    def _refresh_build_sync(
+        self,
+        work_items: list[WorkItem],
+        now_unix: int,
+        rotation_params: RotationParams,
+        last_signature: str | None,
+    ) -> tuple[
+        str,
+        tuple[
+            dict[bytes, list[EIDMatch]],
+            dict[bytes, dict[str, Any]],
+            list[str],
+        ]
+        | None,
+    ]:
+        """Plan the build, and build unless the signature is ``last_signature``.
+
+        Runs in the executor. Returns the signature and the build result, or
+        ``None`` instead of the result when the signature is unchanged.
+        """
+        plan = self._plan_build(work_items, now_unix=now_unix, params=rotation_params)
+        if plan.signature == last_signature:
+            return plan.signature, None
+        return plan.signature, self._build_lookup_sync(
+            work_items, now_unix, rotation_params, plan=plan
+        )
+
     def _build_lookup_sync(
         self,
         work_items: list[WorkItem],
         now_unix: int,
         rotation_params: RotationParams,
+        *,
+        plan: BuildPlan | None = None,
     ) -> tuple[
         dict[bytes, list[EIDMatch]],
         dict[bytes, dict[str, Any]],
@@ -3130,33 +3402,29 @@ class GoogleFindMyEIDResolver:
         Returns the finalized ``(lookup, metadata)`` tables plus the list of
         registry ids whose basis hint was invalid; the caller pops their
         ``_known_timebases`` entries on the loop, where it is safe to mutate.
+        ``plan`` is the result of ``_plan_build`` for the same inputs; without
+        it the build plans itself.
         """
 
         builder = CacheBuilder()
-        invalid_hint_ids: list[str] = []
+        if plan is None:
+            plan = self._plan_build(
+                work_items, now_unix=now_unix, params=rotation_params
+            )
+        invalid_hint_ids = list(plan.invalid_hint_ids)
 
-        # Pass one: the variant specs of the whole build, and the exact memo
-        # keys they will use (same tuples as _generate_variant and
-        # _compute_flags_xor_mask build), so both memos can be sized first.
+        # Pass one: the exact memo keys the planned specs will use (same
+        # tuples as _generate_variant and _compute_flags_xor_mask build), so
+        # both memos can be sized first.
         planned: list[tuple[WorkItem, list[VariantSpec]]] = []
         eid_keys: set[tuple[bytes, int, EidVariant]] = set()
         mask_keys: set[tuple[bytes, int, int, int, ScalarDerivation]] = set()
-        for work_item in work_items:
-            windows, invalid_hint = self._compute_time_windows(
-                work_item, now_unix=now_unix, params=rotation_params
-            )
-            if invalid_hint:
-                invalid_hint_ids.append(work_item.registry_id)
+        for work_item, specs, window_groups in plan.items:
             _LOGGER.debug(
                 "Refresh stage: %s produced %d window groups",
                 work_item.registry_id,
-                len(windows),
+                window_groups,
             )
-            specs = [
-                spec
-                for window in windows
-                for spec in self._compute_variants(work_item, window)
-            ]
             for spec in specs:
                 timestamp = spec.window.timestamp
                 eid_keys.add((spec.key_bytes, timestamp, spec.variant))
@@ -3175,6 +3443,9 @@ class GoogleFindMyEIDResolver:
         self._eid_memo.resize(max(eid_bound, self._eid_memo.maxsize))
         self._flags_mask_memo.resize(max(mask_bound, self._flags_mask_memo.maxsize))
 
+        # One PRF output and one point per key, window, curve and derivation
+        # for this build only; cleared in the finally below.
+        memo = DerivationMemo()
         try:
             # Pass two: generate and register.
             for work_item, specs in planned:
@@ -3193,10 +3464,13 @@ class GoogleFindMyEIDResolver:
                             curve_byte_len=curve_len,
                             curve_order=curve_ord,
                             derivation=derivation,
+                            memo=memo,
                         )
                     except Exception:  # noqa: BLE001
                         pass
-                    for generated in self._generate_eids_from_spec(variant_spec):
+                    for generated in self._generate_eids_from_spec(
+                        variant_spec, memo=memo
+                    ):
                         match = EIDMatch(
                             device_id=work_item.registry_id,
                             config_entry_id=work_item.config_entry_id,
@@ -3220,6 +3494,7 @@ class GoogleFindMyEIDResolver:
             # leave the grown bound in place until the next one.
             self._eid_memo.resize(eid_bound)
             self._flags_mask_memo.resize(mask_bound)
+            memo.clear()
 
         lookup, lookup_metadata = builder.finalize()
         return lookup, lookup_metadata, invalid_hint_ids
@@ -3271,6 +3546,7 @@ class GoogleFindMyEIDResolver:
         *,
         time_counter: int,
         variant: EidVariant,
+        memo: DerivationMemo | None = None,
     ) -> bytes:
         """Generate an EID for a specific profile.
 
@@ -3279,6 +3555,8 @@ class GoogleFindMyEIDResolver:
         EID without recomputation. Cache invalidation is implicit: key rotation
         changes ``time_counter`` and re-keying changes ``key_bytes``, both of
         which produce a fresh key and let stale entries age out via the LRU.
+        ``memo`` (the derivation memo of the running build) is used on a miss
+        only and is not part of the key.
         """
 
         cache_key = (key_bytes, time_counter, variant)
@@ -3293,11 +3571,12 @@ class GoogleFindMyEIDResolver:
             time_counter,
             variant,
             strict=False,
+            memo=memo,
         )
         self._eid_memo.put(cache_key, eid_bytes)
         return eid_bytes
 
-    def _compute_flags_xor_mask(
+    def _compute_flags_xor_mask(  # noqa: PLR0913
         self,
         key_bytes: bytes,
         time_counter: int,
@@ -3305,6 +3584,7 @@ class GoogleFindMyEIDResolver:
         curve_byte_len: int,
         curve_order: int | None,
         derivation: ScalarDerivation,
+        memo: DerivationMemo | None = None,
     ) -> int:
         """Memoized wrapper around ``compute_flags_xor_mask``.
 
@@ -3314,7 +3594,7 @@ class GoogleFindMyEIDResolver:
         recomputation. ``derivation`` belongs in the key: two variants on the
         same curve with different derivations have different masks.
         Invalidation is implicit via key rotation, identical to
-        ``_generate_variant``.
+        ``_generate_variant``; ``memo`` is used on a miss only, as there.
         """
 
         cache_key = (key_bytes, time_counter, curve_byte_len, curve_order, derivation)
@@ -3330,6 +3610,7 @@ class GoogleFindMyEIDResolver:
             curve_byte_len=curve_byte_len,
             curve_order=curve_order,
             derivation=derivation,
+            memo=memo,
         )
         self._flags_mask_memo.put(cache_key, mask)
         return mask
@@ -3734,6 +4015,9 @@ class GoogleFindMyEIDResolver:
         if not ENABLE_HEURISTIC_PHONE_DISCOVERY:
             return None
 
+        # Before the empty check, so an emptied list shrinks the memo again.
+        self._size_heuristic_memo()
+
         if not self._cached_identities:
             _LOGGER.debug("Heuristic resolve skipped: no cached identities")
             return None
@@ -3766,6 +4050,45 @@ class GoogleFindMyEIDResolver:
                 return match
 
         return None
+
+    @staticmethod
+    def _heuristic_hypotheses_for(
+        anchor: int | None,
+    ) -> tuple[tuple[int, HeuristicBasis], ...]:
+        """Return the hypotheses that apply to an identity with this anchor.
+
+        RELATIVE needs a positive anchor. The slow path and the memo sizing
+        share this rule, so the sized working set matches the keys used.
+        """
+        has_anchor = anchor is not None and anchor > 0
+        return tuple(
+            (rotation_period, basis)
+            for rotation_period, basis in HEURISTIC_HYPOTHESES
+            if has_anchor or basis != HeuristicBasis.RELATIVE
+        )
+
+    def _size_heuristic_memo(self) -> None:
+        """Bound the heuristic memo by the working set of one window.
+
+        Recomputed once per identity list; an empty list shrinks the memo
+        back to its floor.
+        """
+        identities = self._cached_identities
+        if identities is self._heuristic_memo_sized_for:
+            return
+        variants = len(HEURISTIC_VARIANTS_TO_TEST)
+        needed = 0
+        for identity in identities:
+            if identity.identity_key is None:
+                continue
+            hypotheses = self._heuristic_hypotheses_for(self._get_best_anchor(identity))
+            needed += variants * len(hypotheses)
+        self._heuristic_memo.resize(
+            _memo_capacity(
+                needed, floor=_HEURISTIC_MEMO_MAXSIZE, cap=_HEURISTIC_MEMO_HARD_CAP
+            )
+        )
+        self._heuristic_memo_sized_for = identities
 
     def _heuristic_check_learned(
         self,
@@ -3859,11 +4182,7 @@ class GoogleFindMyEIDResolver:
         anchor = self._get_best_anchor(identity)
         device_id = identity.registry_id
 
-        for rotation_period, basis in HEURISTIC_HYPOTHESES:
-            # Skip RELATIVE basis if no valid anchor
-            if basis == HeuristicBasis.RELATIVE and (anchor is None or anchor <= 0):
-                continue
-
+        for rotation_period, basis in self._heuristic_hypotheses_for(anchor):
             for variant in HEURISTIC_VARIANTS_TO_TEST:
                 try:
                     results = self._generate_heuristic_eid(
@@ -5575,11 +5894,13 @@ class GoogleFindMyEIDResolver:
 
         One search runs at a time; a second call returns ``busy`` at once.
         The search itself runs in an executor and stops when the caller is
-        cancelled or the resolver is stopped; a match the thread returns
-        after the resolver was stopped is reported as ``cancelled`` and not
-        applied. The call returns when the search ends: after up to
-        ``listen_seconds`` plus ``time_budget_seconds`` (and the refresh a
-        match triggers).
+        cancelled, the resolver is stopped or Home Assistant stops; a match
+        the thread returns after that is reported as ``cancelled`` and not
+        applied. A stop during ``listen_seconds`` ends the wait within
+        ``CLOCK_RECOVERY_LISTEN_STEP_S`` and starts no search, nor does a call
+        while Home Assistant is stopping already. Otherwise the call returns
+        when the search ends: after up to ``listen_seconds`` plus
+        ``time_budget_seconds`` (and the refresh a match triggers).
 
         Args:
             identities: The identities of one tracker, one per candidate
@@ -5613,8 +5934,9 @@ class GoogleFindMyEIDResolver:
             A report without EIDs, addresses or key material. ``result`` is
             ``match``, ``no_match``, ``no_targets``,
             ``time_budget_exhausted``, ``cancelled``, ``no_eik``,
-            ``no_pair_date`` or ``busy``; the last three carry nothing else.
-            Otherwise the report echoes the options and holds ``targets``
+            ``no_pair_date`` or ``busy``; the last three carry nothing else,
+            and neither does a ``cancelled`` that came before the search
+            started. Otherwise the report echoes the options and holds ``targets``
             (EIDs searched for), ``heard_total`` and ``heard`` (up to
             ``CLOCK_RECOVERY_REPORT_HEARD`` heard advertisements, strongest
             first, each with ``rssi``, ``age_s``, ``frame_length``,
@@ -5647,15 +5969,68 @@ class GoogleFindMyEIDResolver:
         if self._clock_search_lock.locked():
             return {"result": CLOCK_RECOVERY_BUSY}
         async with self._clock_search_lock:
-            return await self._async_recover_beacon_clock(
-                identities,
-                listen_seconds=listen_seconds,
-                ahead_days=ahead_days,
-                time_budget_seconds=time_budget_seconds,
-                min_rssi=min_rssi,
-                include_matched=include_matched,
-                counter_hint=counter_hint,
-            )
+            # Config entries are not unloaded at shutdown, so ``_stopped``
+            # does not see Home Assistant stopping; its stop event does. It is
+            # watched for the whole call, the wait included: a listener added
+            # only when the search starts would miss an event fired during
+            # ``listen_seconds``. Once Home Assistant is stopping the event
+            # has fired already and will not come again.
+            if getattr(self.hass, "is_stopping", False) is True:
+                # The action turns exactly this one-key report into an error
+                # (``services.py``, ``len(report) == 1``); a key added here makes it
+                # a report again.
+                return {"result": RESULT_CANCELLED}
+            stop = threading.Event()
+            stopping = False
+            unsub_stop: Callable[[], None] | None = None
+
+            @callback
+            def _on_stop(_event: Event) -> None:
+                nonlocal stopping
+                stopping = True
+                stop.set()
+
+            try:
+                self._clock_search_stop = stop
+                bus = getattr(self.hass, "bus", None)
+                if bus is not None:
+                    unsub_stop = bus.async_listen_once(
+                        EVENT_HOMEASSISTANT_STOP, _on_stop
+                    )
+                return await self._async_recover_beacon_clock(
+                    identities,
+                    stop=stop,
+                    listen_seconds=listen_seconds,
+                    ahead_days=ahead_days,
+                    time_budget_seconds=time_budget_seconds,
+                    min_rssi=min_rssi,
+                    include_matched=include_matched,
+                    counter_hint=counter_hint,
+                )
+            finally:
+                self._clock_search_stop = None
+                # A listener that fired is removed already.
+                if unsub_stop is not None and not stopping:
+                    unsub_stop()
+
+    async def _async_listen(self, stop: threading.Event, seconds: float) -> None:
+        """Wait ``seconds``, or less once the resolver or Home Assistant stops.
+
+        Sleeps in steps of at most ``CLOCK_RECOVERY_LISTEN_STEP_S`` and reads
+        the same flags as the check after the wait. Both ways of stopping the
+        resolver or Home Assistant set one of them already (``stop()`` sets
+        ``_stopped``, the stop listener sets ``stop``), so no further signal
+        has to be kept in step with them; the price is up to one step of
+        delay. A cancelled caller sets neither and needs neither: the
+        cancellation ends the sleep itself. Counted in steps rather than
+        against a clock, so a sleep that returns at once (a test double) ends
+        the wait as well.
+        """
+        remaining = seconds
+        while remaining > 0 and not (self._stopped or stop.is_set()):
+            step = min(CLOCK_RECOVERY_LISTEN_STEP_S, remaining)
+            await asyncio.sleep(step)
+            remaining -= step
 
     def _anchor_search_centres(self, now_wall: float, reach: int) -> list[SearchCentre]:
         """Return the clocks of the stored anchors, carried forward to now.
@@ -5687,6 +6062,7 @@ class GoogleFindMyEIDResolver:
         self,
         identities: Sequence[DeviceIdentity],
         *,
+        stop: threading.Event,
         listen_seconds: float,
         ahead_days: int,
         time_budget_seconds: float,
@@ -5694,7 +6070,11 @@ class GoogleFindMyEIDResolver:
         include_matched: bool,
         counter_hint: int | None,
     ) -> dict[str, Any]:
-        """Run one recovery; ``_clock_search_lock`` is held."""
+        """Run one recovery; ``_clock_search_lock`` is held.
+
+        ``stop`` is set when the resolver or Home Assistant stops, or the
+        caller is cancelled during the search.
+        """
         key_identities = self._distinct_identity_keys(identities)
         if not key_identities:
             return {"result": CLOCK_RECOVERY_NO_EIK}
@@ -5708,12 +6088,25 @@ class GoogleFindMyEIDResolver:
         if provisioned_at is None:
             return {"result": CLOCK_RECOVERY_NO_PAIR_DATE}
 
+        # The stored anchors first: a match saved before they are loaded
+        # would replace their file with itself alone, since a save writes
+        # what is in memory. ``asyncio.wait`` neither raises what the load
+        # task raised or its cancellation nor swallows a cancellation of the
+        # caller.
+        load_task = getattr(self, "_load_task", None)
+        if load_task is not None and not load_task.done():
+            await asyncio.wait([load_task])
         # The wait holds the search lock, so a second call meanwhile gets
         # ``busy``; the targets and ``now`` are read after it.
         if listen_seconds > 0:
-            await asyncio.sleep(listen_seconds)
-            if self._stopped:
-                return {"result": RESULT_CANCELLED}
+            await self._async_listen(stop, listen_seconds)
+        # Stopped meanwhile, or before the call: no search starts. Nothing
+        # below awaits until the search is submitted.
+        if self._stopped or stop.is_set():
+            # The action turns exactly this one-key report into an error
+            # (``services.py``, ``len(report) == 1``); a key added here makes it
+            # a report again.
+            return {"result": RESULT_CANCELLED}
 
         now_wall = time.time()
         expected_now = int(now_wall) - provisioned_at
@@ -5765,6 +6158,7 @@ class GoogleFindMyEIDResolver:
         if counter_hint is not None:
             extra_centres.insert(0, SearchCentre(counter_hint, CENTRE_HINT, reach))
         outcome = await self._async_run_clock_search(
+            stop,
             functools.partial(
                 search_clock_counter,
                 build_search_keys(identity_keys, components=components),
@@ -5773,7 +6167,7 @@ class GoogleFindMyEIDResolver:
                 upper=expected_now + reach,
                 extra_centres=tuple(extra_centres),
                 time_budget=time_budget_seconds,
-            )
+            ),
         )
         report.update(outcome.as_report())
 
@@ -5850,42 +6244,26 @@ class GoogleFindMyEIDResolver:
         return keys
 
     async def _async_run_clock_search(
-        self, search: Callable[..., ClockSearchResult]
+        self, stop: threading.Event, search: Callable[..., ClockSearchResult]
     ) -> ClockSearchResult:
-        """Run ``search`` in an executor with a stop flag it honours.
+        """Run ``search`` in an executor with the stop flag ``stop``.
 
         The thread cannot be cancelled, so the flag is what ends it: when the
-        caller is cancelled, and when the resolver is stopped (``stop()``
-        sets the flag kept in ``_clock_search_stop``).
+        caller is cancelled, when the resolver is stopped (``stop()`` sets the
+        flag kept in ``_clock_search_stop``) and when Home Assistant stops
+        (the listener of :meth:`async_recover_beacon_clock`).
 
         The thread reads the flag before each counter, so it may return a
         match found on the counter it was deriving when ``stop()`` came. Such
         a result is reported as cancelled and carries no match: applying it
         would write an anchor into the emptied state of a stopped resolver and
         from there into the anchor file, replacing every other anchor stored
-        there. Home Assistant stopping sets the flag as well, since config
-        entries are not unloaded at shutdown and the thread would otherwise
+        there. Without the flag at Home Assistant's stop the thread would
         hold the executor until its budget ends.
         """
         # On cancellation the lock is released at once, while the thread runs
         # on until it next reads the flag (before its next counter), so a new
         # search may overlap its last moments; each has its own flag.
-        stop = threading.Event()
-        self._clock_search_stop = stop
-        stopping = False
-
-        @callback
-        def _on_stop(_event: Event) -> None:
-            nonlocal stopping
-            stopping = True
-            stop.set()
-
-        bus = getattr(self.hass, "bus", None)
-        unsub_stop = (
-            bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop)
-            if bus is not None
-            else None
-        )
         try:
             outcome: ClockSearchResult = await self.hass.async_add_executor_job(
                 functools.partial(search, stop=stop)
@@ -5893,11 +6271,6 @@ class GoogleFindMyEIDResolver:
         except asyncio.CancelledError:
             stop.set()
             raise
-        finally:
-            self._clock_search_stop = None
-            # A listener that fired is removed already.
-            if unsub_stop is not None and not stopping:
-                unsub_stop()
         if stop.is_set() or self._stopped:
             return outcome.as_cancelled()
         return outcome
@@ -6185,12 +6558,49 @@ class GoogleFindMyEIDResolver:
         self._ensure_cache_defaults()
         return self._clock_search_lock.locked()
 
-    def stop(self) -> None:
-        """Cancel background timers and clear cached state."""
+    async def async_wait_stopped(self) -> None:
+        """Wait until the tasks cancelled by :meth:`stop` have finished.
 
-        # First: from here on no search result is applied and no anchor is
-        # written (``_async_run_clock_search``, ``_async_save_clock_anchors``).
+        ``asyncio.wait`` neither raises the tasks' ``CancelledError`` nor
+        swallows a cancellation of the caller. A task that ended with an
+        error is logged like the drain task: its type on WARNING, a safe
+        summary on DEBUG.
+        """
+        tasks = getattr(self, "_stop_cancelled_tasks", None) or []
+        self._stop_cancelled_tasks = []
+        current = asyncio.current_task()
+        pending = [task for task in tasks if task is not current]
+        if not pending:
+            return
+        await asyncio.wait(pending)
+        for task in pending:
+            if task.cancelled():
+                continue
+            err = task.exception()
+            if err is not None:
+                _LOGGER.warning(
+                    "EID resolver task ended with %s while stopping",
+                    type(err).__name__,
+                )
+                _LOGGER.debug(
+                    "EID resolver task failed while stopping: %s",
+                    describe_exception(err),
+                )
+
+    def stop(self) -> None:
+        """Cancel background timers and clear cached state.
+
+        Final: a stopped resolver neither refreshes nor schedules again; a new
+        setup creates a new instance. The cancelled tasks are awaited by
+        :meth:`async_wait_stopped`.
+        """
+
+        # First: a pass still in the executor must not refill the table, no
+        # follow-up task may start, no search result is applied and no anchor
+        # is written after this point (``_async_run_clock_search``,
+        # ``_async_save_clock_anchors``).
         self._stopped = True
+        cancelled: list[asyncio.Task[None]] = []
         FOREIGN_READING_TRACKER.clear_curve_provider(self.locked_curve_name)
         self._cancel_callback(self._unsub_alignment, "alignment timer")
         self._unsub_alignment = None
@@ -6203,6 +6613,22 @@ class GoogleFindMyEIDResolver:
             self._load_task = None
             if not load_task.done():
                 load_task.cancel()
+                cancelled.append(load_task)
+
+        drain_task = getattr(self, "_refresh_drain_task", None)
+        self._refresh_drain_task = None
+        if drain_task is not None and not drain_task.done():
+            # Cancelled here, awaited in async_wait_stopped() (AGENTS.md 11.3):
+            # stop() is synchronous, and its caller
+            # ``_async_release_shared_singletons_if_last`` must not yield
+            # between its check and the last release.
+            drain_task.cancel()
+            cancelled.append(drain_task)
+        # Stubs that bypass __init__ may lack the field.
+        self._stop_cancelled_tasks = [
+            *getattr(self, "_stop_cancelled_tasks", ()),
+            *cancelled,
+        ]
 
         self._lookup.clear()
         self._lookup_metadata.clear()

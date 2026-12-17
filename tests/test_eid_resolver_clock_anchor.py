@@ -536,7 +536,9 @@ async def test_listening_collects_targets_before_the_search(at: Any) -> None:
     with patch.object(resolver_module.asyncio, "sleep", _sleep):
         report = await _recover(resolver, [_identity()], listen_seconds=120)
 
-    assert slept == [120]
+    # Waited in steps of at most a second, each followed by the stop check.
+    assert sum(slept) == 120
+    assert max(slept) <= resolver_module.CLOCK_RECOVERY_LISTEN_STEP_S
     assert report["result"] == RESULT_MATCH
     assert report["listen_seconds"] == 120
     assert report["targets"] == 1
@@ -557,6 +559,97 @@ async def test_a_stop_while_listening_cancels_the_recovery(at: Any) -> None:
 
     assert report == {"result": RESULT_CANCELLED}
     assert resolver._clock_anchors == {}
+
+
+@pytest.mark.asyncio
+async def test_home_assistant_stopping_while_listening_cancels_the_recovery(
+    at: Any,
+) -> None:
+    """Shutdown does not unload the entry, so only the stop event can end it.
+
+    The event fires during the wait; no search may start after it, since the
+    thread would hold the executor until its budget ends.
+    """
+    resolver = _new_resolver()
+    bus = _Bus()
+    resolver.hass.bus = bus  # type: ignore[attr-defined]
+    await resolver.async_refresh(wait=True)
+    assert _hear(resolver, _tracker_eid(NOW)) is None
+    jobs: list[Any] = []
+
+    async def _job(target: Any, *args: Any) -> Any:
+        jobs.append(target)
+        return target(*args)
+
+    async def _sleep(_seconds: float) -> None:
+        for listener in bus.listeners:
+            listener(object())
+
+    resolver.hass.async_add_executor_job = _job  # type: ignore[method-assign]
+    with patch.object(resolver_module.asyncio, "sleep", _sleep):
+        report = await _recover(resolver, [_identity()], listen_seconds=120)
+
+    assert report == {"result": RESULT_CANCELLED}
+    assert jobs == []
+    assert resolver._clock_anchors == {}
+    # A listener that fired is gone already; it is not removed twice.
+    assert (bus.listened, bus.removed) == (
+        [resolver_module.EVENT_HOMEASSISTANT_STOP],
+        0,
+    )
+    assert resolver._clock_search_stop is None
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_started_during_shutdown_does_not_search(at: Any) -> None:
+    """The stop event has fired already; it will not come again."""
+    resolver = _new_resolver()
+    bus = _Bus()
+    resolver.hass.bus = bus  # type: ignore[attr-defined]
+    resolver.hass.is_stopping = True  # type: ignore[attr-defined]
+    await resolver.async_refresh(wait=True)
+    assert _hear(resolver, _tracker_eid(NOW)) is None
+    jobs: list[Any] = []
+
+    async def _job(target: Any, *args: Any) -> Any:
+        jobs.append(target)
+        return target(*args)
+
+    resolver.hass.async_add_executor_job = _job  # type: ignore[method-assign]
+    report = await _recover(resolver, [_identity()])
+
+    assert report == {"result": RESULT_CANCELLED}
+    assert jobs == []
+    assert resolver._clock_anchors == {}
+    assert bus.listened == []
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_resolver_searches_nothing_without_a_wait(at: Any) -> None:
+    """The check before the search does not depend on ``listen_seconds``."""
+    resolver = _new_resolver()
+    bus = _Bus()
+    resolver.hass.bus = bus  # type: ignore[attr-defined]
+    await resolver.async_refresh(wait=True)
+    assert _hear(resolver, _tracker_eid(NOW)) is None
+    resolver._stopped = True
+    jobs: list[Any] = []
+
+    async def _job(target: Any, *args: Any) -> Any:
+        jobs.append(target)
+        return target(*args)
+
+    resolver.hass.async_add_executor_job = _job  # type: ignore[method-assign]
+    report = await _recover(resolver, [_identity()])
+
+    assert report == {"result": RESULT_CANCELLED}
+    assert jobs == []
+    # The listener that never fired is removed again.
+    assert (bus.listened, bus.removed) == (
+        [resolver_module.EVENT_HOMEASSISTANT_STOP],
+        1,
+    )
+    assert resolver._clock_search_stop is None
 
 
 class _UnreadableStore(_Store):
@@ -2498,17 +2591,16 @@ async def test_an_anchor_goes_once_no_device_carries_its_key(
 
 
 class _Bus:
-    """Event bus double: records the stop listener, may fire it at once."""
+    """Event bus double: records the stop listener; a test fires it."""
 
-    def __init__(self, *, fire: bool = False) -> None:
-        self.fire = fire
+    def __init__(self) -> None:
         self.listened: list[str] = []
+        self.listeners: list[Any] = []
         self.removed = 0
 
     def async_listen_once(self, event_type: str, listener: Any) -> Any:
         self.listened.append(event_type)
-        if self.fire:
-            listener(object())
+        self.listeners.append(listener)
 
         def _remove() -> None:
             self.removed += 1
@@ -2519,13 +2611,22 @@ class _Bus:
 @pytest.mark.asyncio
 async def test_home_assistant_stopping_ends_a_running_search(at: Any) -> None:
     resolver = _new_resolver()
-    bus = _Bus(fire=True)
+    bus = _Bus()
     resolver.hass.bus = bus  # type: ignore[attr-defined]
     await resolver.async_refresh(wait=True)
     _hear(resolver, _tracker_eid(NOW))
+    seen: dict[str, Any] = {}
 
+    async def _stop_fires_while_running(target: Any, *args: Any) -> Any:
+        for listener in bus.listeners:
+            listener(object())
+        seen["stop"] = target.keywords["stop"]
+        return target(*args)
+
+    resolver.hass.async_add_executor_job = _stop_fires_while_running  # type: ignore[method-assign]
     report = await _recover(resolver, [_identity()])
 
+    assert seen["stop"].is_set()
     assert report["result"] == RESULT_CANCELLED
     assert bus.listened == [resolver_module.EVENT_HOMEASSISTANT_STOP]
     # A listener that fired is gone already; it is not removed twice.
@@ -2567,3 +2668,209 @@ async def test_the_cleared_lock_is_written(
 
     assert report["anchor_stored"] is True
     assert saves
+
+
+# ---------------------------------------------------------------------------
+# Review of the whole pull request (R-1, R-3, R-4)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("signal", ["resolver_stop", "home_assistant_stop"])
+@pytest.mark.asyncio
+async def test_a_stop_ends_the_wait_at_once(
+    at: Any, signal: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop during ``listen_seconds`` returns the call, not only skips the search.
+
+    A call from an automation is a task Home Assistant waits for at shutdown;
+    a wait of up to ten minutes that runs on after the stop would hold it.
+    The wait is real here, only shortened by a smaller step.
+    """
+    monkeypatch.setattr(
+        resolver_module, "CLOCK_RECOVERY_LISTEN_STEP_S", 0.01, raising=False
+    )
+    resolver = _new_resolver()
+    bus = _Bus()
+    resolver.hass.bus = bus  # type: ignore[attr-defined]
+    await resolver.async_refresh(wait=True)
+    assert _hear(resolver, _tracker_eid(NOW)) is None
+    loop = asyncio.get_running_loop()
+    # Fire once the call listens, not after a fixed delay: under load the
+    # call may not have registered its stop listener yet.
+    listening = asyncio.Event()
+    listen = resolver._async_listen
+
+    async def _spy(stop: Any, seconds: float) -> None:
+        listening.set()
+        await listen(stop, seconds)
+
+    monkeypatch.setattr(resolver, "_async_listen", _spy)
+    call = asyncio.ensure_future(_recover(resolver, [_identity()], listen_seconds=600))
+    try:
+        await asyncio.wait_for(listening.wait(), timeout=5)
+        assert bus.listeners
+        if signal == "resolver_stop":
+            resolver.stop()
+        else:
+            for listener in bus.listeners:
+                listener(object())
+        started = loop.time()
+        report = await asyncio.wait_for(call, timeout=5)
+    finally:
+        # A failure above must not leave the ten-minute call running.
+        call.cancel()
+
+    assert report == {"result": RESULT_CANCELLED}
+    assert loop.time() - started < 2
+    assert resolver._clock_search_stop is None
+
+
+class _FailingLockStore(_Store):
+    async def async_load(self) -> Any:
+        raise RuntimeError("unsupported storage version")
+
+
+def _other_anchor() -> ClockAnchor:
+    return _anchor(
+        device_id="reg-other", key_fingerprint=_anchor_fingerprint(OTHER_EIK)
+    )
+
+
+def _with_other_tracker() -> list[DeviceIdentity]:
+    """This tracker and a second one whose anchor is stored; the refresh keeps it."""
+    return [
+        _identity(),
+        _identity(
+            registry_id="reg-other",
+            config_entry_id="entry-other",
+            identity_key=OTHER_EIK,
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_lock_file_that_fails_to_load_keeps_the_anchors(at: Any) -> None:
+    """The anchors have a file of their own; a broken lock file must not cost them.
+
+    Without them in memory the next match would write an anchor file that
+    holds this match alone.
+    """
+    anchor_store = _Store([_other_anchor().to_dict()])
+    resolver = _new_resolver(
+        identities=_with_other_tracker(), anchor_store=anchor_store
+    )
+    resolver._store = _FailingLockStore()  # type: ignore[assignment]
+
+    with pytest.raises(RuntimeError):
+        await resolver._async_load_locks()
+    assert "reg-other" in resolver._clock_anchors
+
+    await resolver.async_refresh(wait=True)
+    _hear(resolver, _tracker_eid(NOW))
+    report = await _recover(resolver, [_identity()])
+    await resolver.hass.drain()  # type: ignore[attr-defined]
+
+    assert report["anchor_stored"] is True
+    assert {entry["device_id"] for entry in anchor_store.payload} == {
+        REGISTRY_ID,
+        "reg-other",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_waits_for_the_stored_anchors(at: Any) -> None:
+    """A match saved while the anchors still load replaces the file with itself.
+
+    The save writes what is in memory, which is the match alone until the
+    load has run; the anchors stored for other trackers would be gone.
+    """
+    release = asyncio.Event()
+
+    class _SlowStore(_Store):
+        async def async_load(self) -> Any:
+            await release.wait()
+            return self.payload
+
+    anchor_store = _SlowStore([_other_anchor().to_dict()])
+    resolver = _new_resolver(
+        identities=_with_other_tracker(), anchor_store=anchor_store
+    )
+    await resolver.async_refresh(wait=True)
+    _hear(resolver, _tracker_eid(NOW))
+    loop = asyncio.get_running_loop()
+    load_task = loop.create_task(resolver._async_load_clock_anchors())
+    resolver._load_task = load_task
+    loop.call_later(0.05, release.set)
+
+    report = await asyncio.wait_for(_recover(resolver, [_identity()]), timeout=5)
+    await load_task
+    await resolver.hass.drain()  # type: ignore[attr-defined]
+
+    assert report["anchor_stored"] is True
+    assert set(resolver._clock_anchors) == {REGISTRY_ID, "reg-other"}
+    assert {entry["device_id"] for entry in anchor_store.payload} == {
+        REGISTRY_ID,
+        "reg-other",
+    }
+
+
+@pytest.mark.parametrize(
+    ("counter", "known_offset"),
+    [
+        # Just after zero, measured a little behind: the sum is negative.
+        (100, -2 * ROTATION_PERIOD),
+        # The sum is exactly zero, a valid counter.
+        (2 * ROTATION_PERIOD, -2 * ROTATION_PERIOD),
+        # Past the end and divisible by 1000: no milliseconds.
+        (FHNA_COUNTER_MASK + 1 + 704 - 2 * ROTATION_PERIOD, 2 * ROTATION_PERIOD),
+        # Past the end otherwise: wrapped, not left above 32 bits.
+        (FHNA_COUNTER_MASK - 100, 2 * ROTATION_PERIOD),
+    ],
+)
+def test_anchor_windows_with_a_measured_offset_wrap_at_both_ends(
+    counter: int, known_offset: int
+) -> None:
+    """Counter plus offset is taken modulo 2^32, and so is every window.
+
+    The tracker's counter wraps, so the windows around a learned clock are
+    ``(aligned((counter + offset) mod 2^32) + j * 1024) mod 2^32``. Verified
+    for all integers (Wolfram and Z3, pull request review R-4): masking
+    after the offset equals masking once; aligning commutes with the modulus
+    because 1024 divides 2^32; the windows stay distinct while
+    (2w + 1) * 1024 <= 2^32.
+    """
+    modulus = FHNA_COUNTER_MASK + 1
+    resolver = _new_resolver()
+    resolver._clock_anchors[REGISTRY_ID] = _anchor(epoch=NOW - counter)
+    resolver._known_offsets[(REGISTRY_ID, CLOCK_ANCHOR_TIME_BASIS)] = known_offset
+
+    by_basis, _invalid_hint = _relative_windows(resolver, _work_item(resolver))
+
+    centre = _aligned((counter + known_offset) % modulus)
+    spec = by_basis[CLOCK_ANCHOR_TIME_BASIS]
+    timestamps = [window.timestamp for window in spec.windows]
+    assert sorted(timestamps) == sorted(
+        (centre + step * ROTATION_PERIOD) % modulus for step in range(-3, 4)
+    )
+    assert spec.candidate_value == (counter + known_offset) % modulus
+
+
+def test_pairing_date_windows_below_zero_are_still_dropped() -> None:
+    """Only the learned clock wraps; a reported date keeps its lower bound.
+
+    A tracker paired 25 minutes ago has counter 1500: the windows below zero
+    belong to no counter it ever sent and are dropped, not wrapped to the
+    end of the 32-bit range.
+    """
+    resolver = _new_resolver()
+    resolver._clock_anchors[REGISTRY_ID] = _anchor()
+    item = _work_item(resolver, _identity(pair_date=NOW - 1500))
+
+    by_basis, _invalid_hint = _relative_windows(resolver, item)
+    far_from_zero, _hint = _relative_windows(resolver, _work_item(resolver))
+
+    timestamps = [window.timestamp for window in by_basis["pair_date"].windows]
+    assert timestamps
+    # Some windows fell below zero and were dropped, none came back wrapped.
+    assert len(timestamps) < len(far_from_zero["pair_date"].windows)
+    assert all(0 <= ts < FHNA_COUNTER_MASK // 2 for ts in timestamps)

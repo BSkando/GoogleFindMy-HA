@@ -530,9 +530,23 @@
         }
       }
     },
+    "check_device_keys": {
+      "name": "Check Device Keys",
+      "description": "Compares the key material held for one tracker: what the integration has in memory, what the last device list carried and, on request, what Google lists right now. For a tracker that is heard over Bluetooth but never matched it shows whether the identity key used for the matching is the one Google stores, and whether Google lists newer, rotated keys for it. Encrypted keys are decrypted with the account keys already stored for this entry; none is fetched or renewed. The response holds truth values, counts, dates and four-character fingerprints, never a key. It reads only: nothing is sent to the tracker and no device data or key is stored. Administrators only.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Select a Google Find My device (or pass a canonical ID via Developer Tools)."
+        },
+        "refresh": {
+          "name": "Fetch the device list (optional)",
+          "description": "Also fetch the device list from Google for this check and compare the registration it carries, including rotated identity keys. The request is the one a regular update sends and is handled the same way: like any update, it can obtain or renew the access token and send the request again. Without this option the check sends no request. The answer is used for the response only."
+        }
+      }
+    },
     "recover_beacon_clock": {
       "name": "Recuperar relógio do rastreador",
-      "description": "Encontra o relógio de um rastreador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de pareamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste rastreador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao rastreador, só é executada quando chamada e carrega a CPU por até 15 minutos se você não definir outro orçamento de tempo; apenas uma busca é executada por vez e recarregar a integração a encerra; somente para administradores.",
+      "description": "Encontra o relógio de um rastreador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de pareamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste rastreador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao rastreador, só é executada quando chamada e carrega a CPU por até 15 minutos se você não definir outro orçamento de tempo; apenas uma busca é executada por vez, e ela termina quando a última entrada da integração é recarregada ou removida ou quando o Home Assistant para; somente para administradores.",
       "fields": {
         "device_id": {
           "name": "Dispositivo",
@@ -1157,6 +1171,12 @@
     },
     "beacon_clock_recovery_busy": {
       "message": "Outra busca de relógio de rastreador está em execução. Tente novamente quando ela terminar."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "Este dispositivo não tem uma data de pareamento no passado a partir da qual buscar."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "A busca do relógio do rastreador foi cancelada antes de começar: o Home Assistant ou a integração está parando."
     },
     "poll_interval_not_whole_minutes": {
       "message": "O intervalo de pesquisa de localização deve ser um número inteiro de minutos; {value} não é."

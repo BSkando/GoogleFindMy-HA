@@ -10511,11 +10511,20 @@ async def _async_ensure_shared_eid_resolver(
     The instance goes into the bucket before the first ``await``, so two
     entries that set up concurrently share one resolver instead of the second
     overwriting the first (whose timers would keep running unowned). Both
-    paths then wait with ``wait=True``: a second setup that finds the instance
-    while the first refresh runs returns only after that refresh, including
-    its own requested pass, is done. The caller registers the BLE scanner
+    paths then wait with ``wait=True``, bounded to one pass: the call returns
+    after the pass that includes its own request, and passes requested later
+    run in the background. A second setup that finds the instance while the
+    first refresh runs returns after a pass that started after its call,
+    unless it gave up at the wait limit, its pass raised, or the resolver was
+    stopped (see ``async_refresh``). The caller registers the BLE scanner
     afterwards, and Home Assistant replays the advertisement history into the
-    callback on registration, which needs a filled lookup table.
+    callback on registration, which needs a filled lookup table. A regular
+    setup registers with ``replace_existing=True``, so an entry that returned
+    earlier still gets the full replay with the later setup; only the restore
+    path at the end of a setup, which recreates a missing scanner, uses
+    ``replace_existing=False``. Keys that arrive during the pass resolve only
+    from the next advertisement change, because the replay runs once per
+    registration (checked on Home Assistant 2026.9.3).
 
     It then creates or reuses the domain-wide automatic clock search
     (``clock_auto_search.py``), bound to the resolver in the bucket, and
@@ -10649,13 +10658,14 @@ async def _async_release_shared_singletons_if_last(
     """Release the domain-wide singletons unless another entry is still LOADED.
 
     Released together: the automatic clock search, the EID resolver, the
-    restart watchdog, the daily URL refresh timer and the FMDN BLE callback. Nothing in this function yields
-    between the predicate and the last release (the scanner unload runs last
-    and does not suspend), so a setup that checks the resolver afterwards
-    sees either all of them or none. Returns True when they were released;
-    the caller then closes the shared SPOT transport as well, unless another
-    entry is still setting up. While another
-    entry stays loaded, the resolver refreshes to drop this entry's devices.
+    restart watchdog, the daily URL refresh timer and the FMDN BLE callback.
+    Nothing in this function yields between the predicate and the last
+    release (the scanner unload runs last and does not suspend), so a setup
+    that checks the resolver afterwards sees either all of them or none. Only
+    then does it await the tasks the resolver cancelled. Returns True when they were released; the caller then closes
+    the shared SPOT transport as well, unless another entry is still setting
+    up or became LOADED during that wait. While another entry stays loaded,
+    the resolver refreshes to drop this entry's devices.
     """
     resolver = bucket.get(DATA_EID_RESOLVER)
     if _another_entry_loaded(hass, entry_id):
@@ -10693,6 +10703,10 @@ async def _async_release_shared_singletons_if_last(
         # homeassistant/components/bluetooth/match.py), so a handle removed
         # before (for example by a bluetooth reload) raises ValueError.
         _LOGGER.debug("BLE scanner handle was already removed")
+    # After the last release: awaiting here cannot let a setup see a
+    # partial release (AGENTS.md 11.3, cancel and then await).
+    if isinstance(resolver, GoogleFindMyEIDResolver):
+        await resolver.async_wait_stopped()
     return True
 
 
@@ -11023,9 +11037,16 @@ async def _async_unload_parent_entry(hass: HomeAssistant, entry: MyConfigEntry) 
             _LOGGER.debug("Owner-index cleanup failed: %s", err)
 
         # The SPOT channel is lazy and an entry still setting up may already
-        # use it, so it stays open while such an entry exists. An entry in
-        # SETUP_RETRY does not keep it (its next attempt reopens it).
-        if shared_released and not _another_entry_setting_up(hass, entry.entry_id):
+        # use it, so it stays open while such an entry exists. The release
+        # awaits the cancelled resolver tasks after its LOADED check, so an
+        # entry can finish its setup meanwhile; it keeps the channel too.
+        # An entry in SETUP_RETRY does not keep it (its next attempt
+        # reopens it).
+        if (
+            shared_released
+            and not _another_entry_setting_up(hass, entry.entry_id)
+            and not _another_entry_loaded(hass, entry.entry_id)
+        ):
             try:
                 await SPOT_GRPC_TRANSPORT.async_close()
             except Exception as err:  # pragma: no cover - defensive

@@ -530,9 +530,23 @@
         }
       }
     },
+    "check_device_keys": {
+      "name": "Check Device Keys",
+      "description": "Compares the key material held for one tracker: what the integration has in memory, what the last device list carried and, on request, what Google lists right now. For a tracker that is heard over Bluetooth but never matched it shows whether the identity key used for the matching is the one Google stores, and whether Google lists newer, rotated keys for it. Encrypted keys are decrypted with the account keys already stored for this entry; none is fetched or renewed. The response holds truth values, counts, dates and four-character fingerprints, never a key. It reads only: nothing is sent to the tracker and no device data or key is stored. Administrators only.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Select a Google Find My device (or pass a canonical ID via Developer Tools)."
+        },
+        "refresh": {
+          "name": "Fetch the device list (optional)",
+          "description": "Also fetch the device list from Google for this check and compare the registration it carries, including rotated identity keys. The request is the one a regular update sends and is handled the same way: like any update, it can obtain or renew the access token and send the request again. Without this option the check sends no request. The answer is used for the response only."
+        }
+      }
+    },
     "recover_beacon_clock": {
       "name": "Retrouver l'horloge du traceur",
-      "description": "Retrouve l'horloge d'un traceur qui est entendu en Bluetooth mais jamais associé, parce que son horloge a pris du retard (changement de pile) ou avance sur sa date d'appairage. Compare les annonces qui ne correspondaient à aucun appareil avec les clés de ce traceur et, en cas de correspondance, mémorise l'horloge afin que l'attribution Bluetooth locale fonctionne de nouveau. N'envoie rien au traceur, ne s'exécute que sur appel et sollicite le processeur jusqu'à 15 minutes si vous ne définissez pas un autre budget de temps ; une seule recherche s'exécute à la fois et le rechargement de l'intégration l'interrompt ; réservée aux administrateurs.",
+      "description": "Retrouve l'horloge d'un traceur qui est entendu en Bluetooth mais jamais associé, parce que son horloge a pris du retard (changement de pile) ou avance sur sa date d'appairage. Compare les annonces qui ne correspondaient à aucun appareil avec les clés de ce traceur et, en cas de correspondance, mémorise l'horloge afin que l'attribution Bluetooth locale fonctionne de nouveau. N'envoie rien au traceur, ne s'exécute que sur appel et sollicite le processeur jusqu'à 15 minutes si vous ne définissez pas un autre budget de temps ; une seule recherche s'exécute à la fois et elle s'arrête lorsque la dernière entrée de l'intégration est rechargée ou supprimée, ou lorsque Home Assistant s'arrête ; réservée aux administrateurs.",
       "fields": {
         "device_id": {
           "name": "Appareil",
@@ -1157,6 +1171,12 @@
     },
     "beacon_clock_recovery_busy": {
       "message": "Une autre recherche d'horloge de traceur est en cours. Réessayez lorsqu'elle sera terminée."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "Cet appareil n'a pas de date d'appairage passée à partir de laquelle chercher."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "La recherche d'horloge du traceur a été annulée avant de commencer : Home Assistant ou l'intégration est en cours d'arrêt."
     },
     "poll_interval_not_whole_minutes": {
       "message": "L’intervalle d’interrogation de position doit être un nombre entier de minutes ; {value} ne l’est pas."
