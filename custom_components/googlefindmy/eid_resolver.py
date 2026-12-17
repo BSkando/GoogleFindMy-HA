@@ -5874,9 +5874,9 @@ class GoogleFindMyEIDResolver:
         cancelled, the resolver is stopped or Home Assistant stops; a match
         the thread returns after that is reported as ``cancelled`` and not
         applied. A stop during ``listen_seconds``, or a call while Home
-        Assistant is stopping already, starts no search. The call returns when the search ends: after up to
-        ``listen_seconds`` plus ``time_budget_seconds`` (and the refresh a
-        match triggers).
+        Assistant is stopping already, starts no search. The call returns
+        when the search ends: after up to ``listen_seconds`` plus
+        ``time_budget_seconds`` (and the refresh a match triggers).
 
         Args:
             identities: The identities of one tracker, one per candidate
@@ -5910,8 +5910,9 @@ class GoogleFindMyEIDResolver:
             A report without EIDs, addresses or key material. ``result`` is
             ``match``, ``no_match``, ``no_targets``,
             ``time_budget_exhausted``, ``cancelled``, ``no_eik``,
-            ``no_pair_date`` or ``busy``; the last three carry nothing else.
-            Otherwise the report echoes the options and holds ``targets``
+            ``no_pair_date`` or ``busy``; the last three carry nothing else,
+            and neither does a ``cancelled`` that came before the search
+            started. Otherwise the report echoes the options and holds ``targets``
             (EIDs searched for), ``heard_total`` and ``heard`` (up to
             ``CLOCK_RECOVERY_REPORT_HEARD`` heard advertisements, strongest
             first, each with ``rssi``, ``age_s``, ``frame_length``,
@@ -5953,8 +5954,8 @@ class GoogleFindMyEIDResolver:
             if getattr(self.hass, "is_stopping", False) is True:
                 return {"result": RESULT_CANCELLED}
             stop = threading.Event()
-            self._clock_search_stop = stop
             stopping = False
+            unsub_stop: Callable[[], None] | None = None
 
             @callback
             def _on_stop(_event: Event) -> None:
@@ -5962,13 +5963,13 @@ class GoogleFindMyEIDResolver:
                 stopping = True
                 stop.set()
 
-            bus = getattr(self.hass, "bus", None)
-            unsub_stop = (
-                bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop)
-                if bus is not None
-                else None
-            )
             try:
+                self._clock_search_stop = stop
+                bus = getattr(self.hass, "bus", None)
+                if bus is not None:
+                    unsub_stop = bus.async_listen_once(
+                        EVENT_HOMEASSISTANT_STOP, _on_stop
+                    )
                 return await self._async_recover_beacon_clock(
                     identities,
                     stop=stop,

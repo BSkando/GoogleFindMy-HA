@@ -622,6 +622,34 @@ async def test_a_recovery_started_during_shutdown_does_not_search(at: Any) -> No
     assert bus.listened == []
 
 
+@pytest.mark.asyncio
+async def test_a_stopped_resolver_searches_nothing_without_a_wait(at: Any) -> None:
+    """The check before the search does not depend on ``listen_seconds``."""
+    resolver = _new_resolver()
+    bus = _Bus()
+    resolver.hass.bus = bus  # type: ignore[attr-defined]
+    await resolver.async_refresh(wait=True)
+    assert _hear(resolver, _tracker_eid(NOW)) is None
+    resolver._stopped = True
+    jobs: list[Any] = []
+
+    async def _job(target: Any, *args: Any) -> Any:
+        jobs.append(target)
+        return target(*args)
+
+    resolver.hass.async_add_executor_job = _job  # type: ignore[method-assign]
+    report = await _recover(resolver, [_identity()])
+
+    assert report == {"result": RESULT_CANCELLED}
+    assert jobs == []
+    # The listener that never fired is removed again.
+    assert (bus.listened, bus.removed) == (
+        [resolver_module.EVENT_HOMEASSISTANT_STOP],
+        1,
+    )
+    assert resolver._clock_search_stop is None
+
+
 class _UnreadableStore(_Store):
     async def async_load(self) -> Any:
         raise RuntimeError("unsupported storage version")
