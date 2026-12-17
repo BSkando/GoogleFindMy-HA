@@ -273,6 +273,35 @@ async def test_unload_of_last_loaded_entry_stops_the_automatic_clock_search(
 
 
 @pytest.mark.asyncio
+async def test_the_release_waits_for_the_automatic_search_after_the_last_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wait comes last, so no setup sees a partial release meanwhile."""
+    from custom_components.googlefindmy import clock_auto_search  # noqa: PLC0415
+
+    monkeypatch.setattr(clock_auto_search, "Store", lambda *_a, **_k: object())
+    log: list[str] = []
+
+    class _AutoSearch(clock_auto_search.BeaconClockAutoSearch):
+        def stop(self) -> None:
+            log.append("stop")
+
+        async def async_wait_stopped(self) -> None:
+            log.append("wait")
+
+    bucket: dict[str, Any] = {
+        gfm.DATA_CLOCK_AUTO_SEARCH: _AutoSearch(SimpleNamespace(), SimpleNamespace()),
+        DATA_BLE_SCANNER_UNSUB: lambda: log.append("scanner"),
+    }
+    hass = _hass_with_entries(
+        bucket, _entry("entry_a", ConfigEntryState.UNLOAD_IN_PROGRESS)
+    )
+
+    assert await gfm._async_release_shared_singletons_if_last(hass, bucket, "entry_a")
+    assert log == ["stop", "scanner", "wait"]
+
+
+@pytest.mark.asyncio
 async def test_unload_with_remaining_loaded_entry_keeps_the_automatic_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

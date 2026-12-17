@@ -1283,6 +1283,34 @@ async def test_start_is_idempotent_and_stop_cancels_the_search(
     assert event is not None and event.state == STATE_PENDING
 
 
+@pytest.mark.asyncio
+async def test_the_release_can_wait_for_the_search_that_stop_cancelled(
+    harness: _Harness,
+) -> None:
+    """``stop`` only cancels; the wait returns once the search has ended."""
+    await harness.search.async_start()
+    await harness.tick(NOW)
+    harness.resolver.gate = asyncio.Event()
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+    await asyncio.sleep(0)
+    task = harness.search.search_task
+    assert task is not None
+
+    harness.search.stop()
+    assert not task.done()
+    await harness.search.async_wait_stopped()
+    assert task.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_waiting_without_a_cancelled_search_returns_at_once(
+    harness: _Harness,
+) -> None:
+    await harness.search.async_start()
+    harness.search.stop()
+    await asyncio.wait_for(harness.search.async_wait_stopped(), timeout=1)
+
+
 # --- The repair issue ----------------------------------------------------------
 
 ISSUE_ID = f"beacon_clock_not_found_{DEVICE}"

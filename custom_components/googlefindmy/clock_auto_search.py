@@ -629,6 +629,8 @@ class BeaconClockAutoSearch:
         self._loaded = False
         self._unsub: CALLBACK_TYPE | None = None
         self._search_task: asyncio.Task[str] | None = None
+        # The search ``stop`` cancelled, until ``async_wait_stopped``.
+        self._cancelled_task: asyncio.Task[str] | None = None
         # The device and the event the running search is for, so that the
         # search is cancelled when that event ends (``_cancel_search_of``).
         self._search_for: tuple[str, SearchEvent] | None = None
@@ -690,6 +692,7 @@ class BeaconClockAutoSearch:
         A stopped instance is not started again; the next setup creates a new
         one (``_async_ensure_shared_eid_resolver``). The event of a cancelled
         search stays pending in the store, so that instance runs it again.
+        The cancelled search is awaited by :meth:`async_wait_stopped`.
         """
         self._stopped = True
         if self._unsub is not None:
@@ -697,8 +700,23 @@ class BeaconClockAutoSearch:
             self._unsub = None
         task = self._search_task
         if task is not None and not task.done():
+            # Cancelled here, awaited later (AGENTS.md 11.3): ``stop`` is
+            # synchronous, because the release of the shared singletons must
+            # not yield before its last step.
             task.cancel()
+            self._cancelled_task = task
         self._search_task = None
+
+    async def async_wait_stopped(self) -> None:
+        """Wait until the search cancelled by :meth:`stop` has finished.
+
+        ``asyncio.wait`` neither raises the task's ``CancelledError`` nor
+        swallows a cancellation of the caller.
+        """
+        task = self._cancelled_task
+        self._cancelled_task = None
+        if task is not None:
+            await asyncio.wait([task])
 
     async def _handle_tick(self, _now: datetime) -> None:
         """Timer callback."""
