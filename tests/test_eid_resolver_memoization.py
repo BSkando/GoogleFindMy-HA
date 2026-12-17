@@ -1243,3 +1243,58 @@ def test_heuristic_memo_resized_once_per_identity_list(
     resolver._heuristic_resolve([_FOREIGN_PACKET], now_unix=_SIZING_NOW)
 
     assert resizes["n"] == 1
+
+
+def test_heuristic_memo_skips_identities_without_key() -> None:
+    """Identities without a key derive nothing and must not grow the bound.
+
+    17 keyed, anchored identities need 17 x 16 x 2 = 544 entries; counting the
+    three keyless ones as well would give 640.
+    """
+
+    resolver = _sizing_resolver(
+        [_sizing_identity(i, anchor=_SIZING_ANCHOR) for i in range(17)]
+        + [
+            _sizing_identity(i, anchor=_SIZING_ANCHOR, with_key=False)
+            for i in range(17, 20)
+        ]
+    )
+
+    resolver._size_heuristic_memo()
+
+    assert resolver._heuristic_memo.maxsize == 544
+
+
+def test_heuristic_memo_zero_anchor_counts_as_no_anchor() -> None:
+    """A zero pairing or secrets date is no anchor: 30 x 12 x 2 = 720, not 960.
+
+    The slow path asks ``_get_best_anchor`` for the anchor, which ignores
+    values that are not positive; the sizing must count the same way.
+    """
+
+    identities = [_sizing_identity(i, anchor=None) for i in range(30)]
+    for identity in identities:
+        identity.pair_date = 0
+        identity.secrets_creation_date = 0
+    resolver = _sizing_resolver(identities)
+
+    resolver._size_heuristic_memo()
+
+    assert resolver._heuristic_memo.maxsize == 720
+
+
+@pytest.mark.usefixtures("no_heuristic_crypto")
+def test_heuristic_memo_default_seeded_for_stub() -> None:
+    """A resolver built without ``__init__`` gets the sizing marker as well."""
+
+    resolver = GoogleFindMyEIDResolver.__new__(GoogleFindMyEIDResolver)
+    resolver._ensure_cache_defaults()
+
+    assert resolver._heuristic_memo_sized_for is None
+
+    resolver._cached_identities = [
+        _sizing_identity(i, anchor=_SIZING_ANCHOR) for i in range(17)
+    ]
+    resolver._heuristic_resolve([_FOREIGN_PACKET], now_unix=_SIZING_NOW)
+
+    assert resolver._heuristic_memo.maxsize == 544
