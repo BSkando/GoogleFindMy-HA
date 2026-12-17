@@ -559,6 +559,69 @@ async def test_a_stop_while_listening_cancels_the_recovery(at: Any) -> None:
     assert resolver._clock_anchors == {}
 
 
+@pytest.mark.asyncio
+async def test_home_assistant_stopping_while_listening_cancels_the_recovery(
+    at: Any,
+) -> None:
+    """Shutdown does not unload the entry, so only the stop event can end it.
+
+    The event fires during the wait; no search may start after it, since the
+    thread would hold the executor until its budget ends.
+    """
+    resolver = _new_resolver()
+    bus = _Bus()
+    resolver.hass.bus = bus  # type: ignore[attr-defined]
+    await resolver.async_refresh(wait=True)
+    assert _hear(resolver, _tracker_eid(NOW)) is None
+    jobs: list[Any] = []
+
+    async def _job(target: Any, *args: Any) -> Any:
+        jobs.append(target)
+        return target(*args)
+
+    async def _sleep(_seconds: float) -> None:
+        for listener in bus.listeners:
+            listener(object())
+
+    resolver.hass.async_add_executor_job = _job  # type: ignore[method-assign]
+    with patch.object(resolver_module.asyncio, "sleep", _sleep):
+        report = await _recover(resolver, [_identity()], listen_seconds=120)
+
+    assert report == {"result": RESULT_CANCELLED}
+    assert jobs == []
+    assert resolver._clock_anchors == {}
+    # A listener that fired is gone already; it is not removed twice.
+    assert (bus.listened, bus.removed) == (
+        [resolver_module.EVENT_HOMEASSISTANT_STOP],
+        0,
+    )
+    assert resolver._clock_search_stop is None
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_started_during_shutdown_does_not_search(at: Any) -> None:
+    """The stop event has fired already; it will not come again."""
+    resolver = _new_resolver()
+    bus = _Bus()
+    resolver.hass.bus = bus  # type: ignore[attr-defined]
+    resolver.hass.is_stopping = True  # type: ignore[attr-defined]
+    await resolver.async_refresh(wait=True)
+    assert _hear(resolver, _tracker_eid(NOW)) is None
+    jobs: list[Any] = []
+
+    async def _job(target: Any, *args: Any) -> Any:
+        jobs.append(target)
+        return target(*args)
+
+    resolver.hass.async_add_executor_job = _job  # type: ignore[method-assign]
+    report = await _recover(resolver, [_identity()])
+
+    assert report == {"result": RESULT_CANCELLED}
+    assert jobs == []
+    assert resolver._clock_anchors == {}
+    assert bus.listened == []
+
+
 class _UnreadableStore(_Store):
     async def async_load(self) -> Any:
         raise RuntimeError("unsupported storage version")
@@ -2457,17 +2520,16 @@ async def test_an_anchor_goes_once_no_device_carries_its_key(
 
 
 class _Bus:
-    """Event bus double: records the stop listener, may fire it at once."""
+    """Event bus double: records the stop listener; a test fires it."""
 
-    def __init__(self, *, fire: bool = False) -> None:
-        self.fire = fire
+    def __init__(self) -> None:
         self.listened: list[str] = []
+        self.listeners: list[Any] = []
         self.removed = 0
 
     def async_listen_once(self, event_type: str, listener: Any) -> Any:
         self.listened.append(event_type)
-        if self.fire:
-            listener(object())
+        self.listeners.append(listener)
 
         def _remove() -> None:
             self.removed += 1
@@ -2478,13 +2540,22 @@ class _Bus:
 @pytest.mark.asyncio
 async def test_home_assistant_stopping_ends_a_running_search(at: Any) -> None:
     resolver = _new_resolver()
-    bus = _Bus(fire=True)
+    bus = _Bus()
     resolver.hass.bus = bus  # type: ignore[attr-defined]
     await resolver.async_refresh(wait=True)
     _hear(resolver, _tracker_eid(NOW))
+    seen: dict[str, Any] = {}
 
+    async def _stop_fires_while_running(target: Any, *args: Any) -> Any:
+        for listener in bus.listeners:
+            listener(object())
+        seen["stop"] = target.keywords["stop"]
+        return target(*args)
+
+    resolver.hass.async_add_executor_job = _stop_fires_while_running  # type: ignore[method-assign]
     report = await _recover(resolver, [_identity()])
 
+    assert seen["stop"].is_set()
     assert report["result"] == RESULT_CANCELLED
     assert bus.listened == [resolver_module.EVENT_HOMEASSISTANT_STOP]
     # A listener that fired is gone already; it is not removed twice.

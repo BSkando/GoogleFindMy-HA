@@ -5871,9 +5871,10 @@ class GoogleFindMyEIDResolver:
 
         One search runs at a time; a second call returns ``busy`` at once.
         The search itself runs in an executor and stops when the caller is
-        cancelled or the resolver is stopped; a match the thread returns
-        after the resolver was stopped is reported as ``cancelled`` and not
-        applied. The call returns when the search ends: after up to
+        cancelled, the resolver is stopped or Home Assistant stops; a match
+        the thread returns after that is reported as ``cancelled`` and not
+        applied. A stop during ``listen_seconds``, or a call while Home
+        Assistant is stopping already, starts no search. The call returns when the search ends: after up to
         ``listen_seconds`` plus ``time_budget_seconds`` (and the refresh a
         match triggers).
 
@@ -5943,15 +5944,46 @@ class GoogleFindMyEIDResolver:
         if self._clock_search_lock.locked():
             return {"result": CLOCK_RECOVERY_BUSY}
         async with self._clock_search_lock:
-            return await self._async_recover_beacon_clock(
-                identities,
-                listen_seconds=listen_seconds,
-                ahead_days=ahead_days,
-                time_budget_seconds=time_budget_seconds,
-                min_rssi=min_rssi,
-                include_matched=include_matched,
-                counter_hint=counter_hint,
+            # Config entries are not unloaded at shutdown, so ``_stopped``
+            # does not see Home Assistant stopping; its stop event does. It is
+            # watched for the whole call, the wait included: a listener added
+            # only when the search starts would miss an event fired during
+            # ``listen_seconds``. Once Home Assistant is stopping the event
+            # has fired already and will not come again.
+            if getattr(self.hass, "is_stopping", False) is True:
+                return {"result": RESULT_CANCELLED}
+            stop = threading.Event()
+            self._clock_search_stop = stop
+            stopping = False
+
+            @callback
+            def _on_stop(_event: Event) -> None:
+                nonlocal stopping
+                stopping = True
+                stop.set()
+
+            bus = getattr(self.hass, "bus", None)
+            unsub_stop = (
+                bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop)
+                if bus is not None
+                else None
             )
+            try:
+                return await self._async_recover_beacon_clock(
+                    identities,
+                    stop=stop,
+                    listen_seconds=listen_seconds,
+                    ahead_days=ahead_days,
+                    time_budget_seconds=time_budget_seconds,
+                    min_rssi=min_rssi,
+                    include_matched=include_matched,
+                    counter_hint=counter_hint,
+                )
+            finally:
+                self._clock_search_stop = None
+                # A listener that fired is removed already.
+                if unsub_stop is not None and not stopping:
+                    unsub_stop()
 
     def _anchor_search_centres(self, now_wall: float, reach: int) -> list[SearchCentre]:
         """Return the clocks of the stored anchors, carried forward to now.
@@ -5983,6 +6015,7 @@ class GoogleFindMyEIDResolver:
         self,
         identities: Sequence[DeviceIdentity],
         *,
+        stop: threading.Event,
         listen_seconds: float,
         ahead_days: int,
         time_budget_seconds: float,
@@ -5990,7 +6023,11 @@ class GoogleFindMyEIDResolver:
         include_matched: bool,
         counter_hint: int | None,
     ) -> dict[str, Any]:
-        """Run one recovery; ``_clock_search_lock`` is held."""
+        """Run one recovery; ``_clock_search_lock`` is held.
+
+        ``stop`` is set when the resolver or Home Assistant stops, or the
+        caller is cancelled during the search.
+        """
         key_identities = self._distinct_identity_keys(identities)
         if not key_identities:
             return {"result": CLOCK_RECOVERY_NO_EIK}
@@ -6008,8 +6045,10 @@ class GoogleFindMyEIDResolver:
         # ``busy``; the targets and ``now`` are read after it.
         if listen_seconds > 0:
             await asyncio.sleep(listen_seconds)
-            if self._stopped:
-                return {"result": RESULT_CANCELLED}
+        # Stopped meanwhile, or before the call: no search starts. Nothing
+        # below awaits until the search is submitted.
+        if self._stopped or stop.is_set():
+            return {"result": RESULT_CANCELLED}
 
         now_wall = time.time()
         expected_now = int(now_wall) - provisioned_at
@@ -6061,6 +6100,7 @@ class GoogleFindMyEIDResolver:
         if counter_hint is not None:
             extra_centres.insert(0, SearchCentre(counter_hint, CENTRE_HINT, reach))
         outcome = await self._async_run_clock_search(
+            stop,
             functools.partial(
                 search_clock_counter,
                 build_search_keys(identity_keys, components=components),
@@ -6069,7 +6109,7 @@ class GoogleFindMyEIDResolver:
                 upper=expected_now + reach,
                 extra_centres=tuple(extra_centres),
                 time_budget=time_budget_seconds,
-            )
+            ),
         )
         report.update(outcome.as_report())
 
@@ -6146,42 +6186,26 @@ class GoogleFindMyEIDResolver:
         return keys
 
     async def _async_run_clock_search(
-        self, search: Callable[..., ClockSearchResult]
+        self, stop: threading.Event, search: Callable[..., ClockSearchResult]
     ) -> ClockSearchResult:
-        """Run ``search`` in an executor with a stop flag it honours.
+        """Run ``search`` in an executor with the stop flag ``stop``.
 
         The thread cannot be cancelled, so the flag is what ends it: when the
-        caller is cancelled, and when the resolver is stopped (``stop()``
-        sets the flag kept in ``_clock_search_stop``).
+        caller is cancelled, when the resolver is stopped (``stop()`` sets the
+        flag kept in ``_clock_search_stop``) and when Home Assistant stops
+        (the listener of :meth:`async_recover_beacon_clock`).
 
         The thread reads the flag before each counter, so it may return a
         match found on the counter it was deriving when ``stop()`` came. Such
         a result is reported as cancelled and carries no match: applying it
         would write an anchor into the emptied state of a stopped resolver and
         from there into the anchor file, replacing every other anchor stored
-        there. Home Assistant stopping sets the flag as well, since config
-        entries are not unloaded at shutdown and the thread would otherwise
+        there. Without the flag at Home Assistant's stop the thread would
         hold the executor until its budget ends.
         """
         # On cancellation the lock is released at once, while the thread runs
         # on until it next reads the flag (before its next counter), so a new
         # search may overlap its last moments; each has its own flag.
-        stop = threading.Event()
-        self._clock_search_stop = stop
-        stopping = False
-
-        @callback
-        def _on_stop(_event: Event) -> None:
-            nonlocal stopping
-            stopping = True
-            stop.set()
-
-        bus = getattr(self.hass, "bus", None)
-        unsub_stop = (
-            bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop)
-            if bus is not None
-            else None
-        )
         try:
             outcome: ClockSearchResult = await self.hass.async_add_executor_job(
                 functools.partial(search, stop=stop)
@@ -6189,11 +6213,6 @@ class GoogleFindMyEIDResolver:
         except asyncio.CancelledError:
             stop.set()
             raise
-        finally:
-            self._clock_search_stop = None
-            # A listener that fired is removed already.
-            if unsub_stop is not None and not stopping:
-                unsub_stop()
         if stop.is_set() or self._stopped:
             return outcome.as_cancelled()
         return outcome
