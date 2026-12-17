@@ -1043,3 +1043,203 @@ def test_first_pass_skips_the_mask_key_of_a_variant_without_a_curve_row(
     assert all("flags_xor_mask" not in row for row in without_row)
     assert others
     assert all("flags_xor_mask" in row for row in others)
+
+
+# --- Heuristic slow path: characterization and memo sizing -----------------
+
+# Inside one rotation window of every heuristic period, far from any boundary.
+_SIZING_NOW = 900 * 3600 * 600 + 17
+_SIZING_ANCHOR = 1_700_000_000
+# Twenty bytes no identity derives: a foreign FMDN advertisement.
+_FOREIGN_PACKET = b"\xa5" * 20
+
+
+def _sizing_identity(
+    index: int, *, anchor: int | None, with_key: bool = True
+) -> DeviceIdentity:
+    """Return an identity with a distinct key and an optional pairing anchor."""
+
+    return DeviceIdentity(
+        registry_id=f"sizing-{index}",
+        canonical_id=f"sizing-canonical-{index}",
+        identity_key=(index + 1).to_bytes(2, "big") * 16 if with_key else None,
+        encrypted_identity_key=None,
+        owner_key_version=None,
+        device_type=None,
+        config_entry_id="entry-id",
+        fast_pair_model_id=None,
+        pair_date=None if anchor is None else anchor + index,
+    )
+
+
+def _sizing_resolver(identities: list[DeviceIdentity]) -> GoogleFindMyEIDResolver:
+    resolver = _build_resolver()
+    resolver._cached_identities = identities
+    return resolver
+
+
+@pytest.fixture
+def heuristic_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Count calls of the real ``generate_heuristic_eid`` behind the memo."""
+
+    calls = {"n": 0}
+    real = resolver_mod.generate_heuristic_eid
+
+    def _counting(*args: object, **kwargs: object) -> object:
+        calls["n"] += 1
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(resolver_mod, "generate_heuristic_eid", _counting)
+    return calls
+
+
+def test_heuristic_slow_path_calls_per_identity(
+    heuristic_calls: dict[str, int],
+) -> None:
+    """A foreign packet tests 3 hypotheses x 4 variants, 4 x 4 with an anchor."""
+
+    for anchor, expected in ((None, 12), (_SIZING_ANCHOR, 16)):
+        resolver = _sizing_resolver([_sizing_identity(0, anchor=anchor)])
+        heuristic_calls["n"] = 0
+
+        match = resolver._heuristic_resolve([_FOREIGN_PACKET], now_unix=_SIZING_NOW)
+
+        assert match is None
+        assert heuristic_calls["n"] == expected
+
+
+def test_heuristic_relative_hit_with_anchor() -> None:
+    """A RELATIVE-basis EID of an anchored identity resolves to that identity."""
+
+    identities = [
+        _sizing_identity(1, anchor=_SIZING_ANCHOR),
+        _sizing_identity(2, anchor=_SIZING_ANCHOR),
+    ]
+    target = identities[1]
+    assert target.identity_key is not None
+    assert target.pair_date is not None
+    variant = resolver_mod.HEURISTIC_VARIANTS_TO_TEST[2]
+    reference = generate_heuristic_eid(
+        target.identity_key,
+        _SIZING_NOW,
+        rotation_period=900,
+        basis=HeuristicBasis.RELATIVE,
+        variant=variant,
+        anchor=target.pair_date,
+    )
+    resolver = _sizing_resolver(identities)
+
+    match = resolver._heuristic_resolve(
+        [reference[len(reference) // 2].eid_bytes], now_unix=_SIZING_NOW
+    )
+
+    assert match is not None
+    assert match.device_id == target.registry_id
+    learned = resolver._learned_heuristic_params[target.registry_id]
+    assert (learned.rotation_period, learned.basis, learned.variant) == (
+        900,
+        HeuristicBasis.RELATIVE,
+        variant,
+    )
+
+
+@pytest.fixture
+def no_heuristic_crypto(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the derivation with an empty result: these tests check sizing only."""
+
+    monkeypatch.setattr(
+        resolver_mod, "generate_heuristic_eid", lambda *args, **kwargs: []
+    )
+
+
+def test_heuristic_memo_holds_working_set_beyond_floor(
+    heuristic_calls: dict[str, int],
+) -> None:
+    """17 anchored identities need 272 keys; a second packet must hit them all.
+
+    With the former fixed bound of 256 the cyclic slow path evicted each key
+    just before its next use and recomputed all 272 derivations per packet.
+    """
+
+    resolver = _sizing_resolver(
+        [_sizing_identity(index, anchor=_SIZING_ANCHOR) for index in range(17)]
+    )
+    resolver._heuristic_resolve([_FOREIGN_PACKET], now_unix=_SIZING_NOW)
+    heuristic_calls["n"] = 0
+
+    resolver._heuristic_resolve([_FOREIGN_PACKET], now_unix=_SIZING_NOW)
+
+    assert heuristic_calls["n"] == 0, (
+        f"second packet recomputed {heuristic_calls['n']} heuristic derivations"
+    )
+    assert resolver._heuristic_memo.maxsize == 544
+
+
+@pytest.mark.usefixtures("no_heuristic_crypto")
+def test_heuristic_memo_size_follows_identities() -> None:
+    """The bound follows the identity list, down to the floor for an empty one."""
+
+    resolver = _sizing_resolver([])
+
+    for identities, expected in (
+        ([_sizing_identity(i, anchor=_SIZING_ANCHOR) for i in range(40)], 1280),
+        ([_sizing_identity(i, anchor=None) for i in range(40)], 960),
+        ([], 256),
+    ):
+        resolver._cached_identities = identities
+        resolver._heuristic_resolve([_FOREIGN_PACKET], now_unix=_SIZING_NOW)
+        assert resolver._heuristic_memo.maxsize == expected
+
+
+def test_heuristic_memo_follows_variant_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A longer variant list grows the bound (5 variants x 4 x 17 x 2 = 680)."""
+
+    variants = resolver_mod.HEURISTIC_VARIANTS_TO_TEST
+    monkeypatch.setattr(
+        resolver_mod, "HEURISTIC_VARIANTS_TO_TEST", (*variants, variants[0])
+    )
+    resolver = _sizing_resolver(
+        [_sizing_identity(i, anchor=_SIZING_ANCHOR) for i in range(17)]
+    )
+
+    resolver._size_heuristic_memo()
+
+    assert resolver._heuristic_memo.maxsize == 680
+
+
+def test_heuristic_memo_capped() -> None:
+    """300 anchored identities would need 9600 entries; the cap holds 4096."""
+
+    resolver = _sizing_resolver(
+        [_sizing_identity(i, anchor=_SIZING_ANCHOR) for i in range(300)]
+    )
+
+    resolver._size_heuristic_memo()
+
+    assert resolver._heuristic_memo.maxsize == 4096
+
+
+@pytest.mark.usefixtures("no_heuristic_crypto")
+def test_heuristic_memo_resized_once_per_identity_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Packets against an unchanged identity list size the memo only once."""
+
+    resizes = {"n": 0}
+    real_resize = resolver_mod._BoundedLRUCache.resize
+
+    def _counting_resize(cache: object, maxsize: int) -> None:
+        resizes["n"] += 1
+        real_resize(cache, maxsize)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(resolver_mod._BoundedLRUCache, "resize", _counting_resize)
+    resolver = _sizing_resolver(
+        [_sizing_identity(i, anchor=_SIZING_ANCHOR) for i in range(17)]
+    )
+
+    resolver._heuristic_resolve([_FOREIGN_PACKET], now_unix=_SIZING_NOW)
+    resolver._heuristic_resolve([_FOREIGN_PACKET], now_unix=_SIZING_NOW)
+
+    assert resizes["n"] == 1

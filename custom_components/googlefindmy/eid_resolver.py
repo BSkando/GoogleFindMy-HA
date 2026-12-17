@@ -211,11 +211,18 @@ def _memo_capacity(needed: int, *, floor: int, cap: int) -> int:
 # while staying byte-exact (the key carries every output-determining parameter,
 # so a window-boundary mismatch can only cause a benign miss, never a stale hit).
 #
-# _HEURISTIC_MEMO_MAXSIZE = 256: <= identities (~13) x hypotheses (4) x variants
-# (4) x ~2 concurrently live windows ~= 416 worst case for the learned + slow
-# paths combined, but in practice only a handful of phones reach the slow path;
-# 256 covers the realistic working set with LRU headroom and bounds memory.
+# Sizing: every cache-miss advertisement walks the slow path over ALL keyed
+# identities in the same order, using len(HEURISTIC_VARIANTS_TO_TEST) x (3, or
+# 4 with an anchor) keys per identity and window. That cyclic access defeats
+# an LRU smaller than the working set: each lookup evicts the entry the next
+# one needs, so the hit rate drops to zero (17 anchored identities need 272
+# keys). _size_heuristic_memo therefore bounds the memo by the working set
+# via _memo_capacity, like the two build memos:
+# _HEURISTIC_MEMO_MAXSIZE = 256 is the floor (unchanged for small setups),
+# _HEURISTIC_MEMO_HARD_CAP = 4096 bounds memory; above 128 anchored
+# identities (2 x 128 x 16 = 4096) the memo can thrash again.
 _HEURISTIC_MEMO_MAXSIZE = 256
+_HEURISTIC_MEMO_HARD_CAP = 4096
 
 
 class _BoundedLRUCache:
@@ -1590,6 +1597,12 @@ class GoogleFindMyEIDResolver:
         init=False,
         default_factory=lambda: _BoundedLRUCache(_HEURISTIC_MEMO_MAXSIZE),
     )
+    # Identity list the heuristic memo was last sized for (compared by object
+    # identity; _refresh_cache always assigns a new list). Stubs that bypass
+    # __init__ get it seeded by _ensure_cache_defaults.
+    _heuristic_memo_sized_for: list[DeviceIdentity] | None = field(
+        init=False, default=None
+    )
     # Deterministic signature of the last successful build phase (AP-B1).
     # ``None`` means "no successful build yet", so the first refresh never
     # skips. Declared as a slots-backed dataclass field; stubs that bypass
@@ -1676,6 +1689,8 @@ class GoogleFindMyEIDResolver:
         # On-loop heuristic discovery memoization (AP-SWEEP), same guard.
         if not hasattr(self, "_heuristic_memo"):
             self._heuristic_memo = _BoundedLRUCache(_HEURISTIC_MEMO_MAXSIZE)
+        if not hasattr(self, "_heuristic_memo_sized_for"):
+            self._heuristic_memo_sized_for = None
         # Build-phase skip-guard signature (AP-B1). Same hasattr guard as the
         # AP-A memo caches so stubs that bypass __init__ get the default too.
         if not hasattr(self, "_last_build_signature"):
@@ -3589,6 +3604,9 @@ class GoogleFindMyEIDResolver:
         if not ENABLE_HEURISTIC_PHONE_DISCOVERY:
             return None
 
+        # Before the empty check, so an emptied list shrinks the memo again.
+        self._size_heuristic_memo()
+
         if not self._cached_identities:
             _LOGGER.debug("Heuristic resolve skipped: no cached identities")
             return None
@@ -3621,6 +3639,47 @@ class GoogleFindMyEIDResolver:
                 return match
 
         return None
+
+    @staticmethod
+    def _heuristic_hypotheses_for(
+        anchor: int | None,
+    ) -> tuple[tuple[int, HeuristicBasis], ...]:
+        """Return the hypotheses that apply to an identity with this anchor.
+
+        RELATIVE needs a positive anchor. The slow path and the memo sizing
+        share this rule, so the sized working set matches the keys used.
+        """
+        has_anchor = anchor is not None and anchor > 0
+        return tuple(
+            (rotation_period, basis)
+            for rotation_period, basis in HEURISTIC_HYPOTHESES
+            if has_anchor or basis != HeuristicBasis.RELATIVE
+        )
+
+    def _size_heuristic_memo(self) -> None:
+        """Bound the heuristic memo by the working set of one window.
+
+        Recomputed once per identity list; an empty list shrinks the memo
+        back to its floor.
+        """
+        identities = self._cached_identities
+        if identities is self._heuristic_memo_sized_for:
+            return
+        variants = len(HEURISTIC_VARIANTS_TO_TEST)
+        needed = 0
+        for identity in identities:
+            if identity.identity_key is None:
+                continue
+            hypotheses = self._heuristic_hypotheses_for(
+                self._get_best_anchor(identity)
+            )
+            needed += variants * len(hypotheses)
+        self._heuristic_memo.resize(
+            _memo_capacity(
+                needed, floor=_HEURISTIC_MEMO_MAXSIZE, cap=_HEURISTIC_MEMO_HARD_CAP
+            )
+        )
+        self._heuristic_memo_sized_for = identities
 
     def _heuristic_check_learned(
         self,
@@ -3714,11 +3773,7 @@ class GoogleFindMyEIDResolver:
         anchor = self._get_best_anchor(identity)
         device_id = identity.registry_id
 
-        for rotation_period, basis in HEURISTIC_HYPOTHESES:
-            # Skip RELATIVE basis if no valid anchor
-            if basis == HeuristicBasis.RELATIVE and (anchor is None or anchor <= 0):
-                continue
-
+        for rotation_period, basis in self._heuristic_hypotheses_for(anchor):
             for variant in HEURISTIC_VARIANTS_TO_TEST:
                 try:
                     results = self._generate_heuristic_eid(
