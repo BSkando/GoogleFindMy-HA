@@ -1139,7 +1139,7 @@
       "message": "Another beacon clock search is running. Try again when it has finished."
     },
     "beacon_clock_no_pair_date": {
-      "message": "This device has no pairing date to search from."
+      "message": "This device has no pairing date in the past to search from."
     },
     "beacon_clock_recovery_cancelled": {
       "message": "The beacon clock search was cancelled before it started: Home Assistant or the integration is stopping."

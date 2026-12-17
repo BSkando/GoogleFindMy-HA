@@ -1139,7 +1139,7 @@
       "message": "Er loopt al een andere zoekopdracht naar de klok van een tracker. Probeer het opnieuw als die klaar is."
     },
     "beacon_clock_no_pair_date": {
-      "message": "Dit apparaat heeft geen koppelingsdatum om vanaf te zoeken."
+      "message": "Dit apparaat heeft geen koppelingsdatum in het verleden om vanaf te zoeken."
     },
     "beacon_clock_recovery_cancelled": {
       "message": "De zoekopdracht naar de klok van de tracker is geannuleerd voordat die begon: Home Assistant of de integratie wordt gestopt."

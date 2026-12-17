@@ -1139,7 +1139,7 @@
       "message": "Trwa już inne wyszukiwanie zegara trackera. Spróbuj ponownie po jego zakończeniu."
     },
     "beacon_clock_no_pair_date": {
-      "message": "To urządzenie nie ma daty parowania, od której można zacząć wyszukiwanie."
+      "message": "To urządzenie nie ma daty parowania z przeszłości, od której można zacząć wyszukiwanie."
     },
     "beacon_clock_recovery_cancelled": {
       "message": "Wyszukiwanie zegara trackera zostało anulowane przed rozpoczęciem: Home Assistant lub integracja jest zatrzymywana."

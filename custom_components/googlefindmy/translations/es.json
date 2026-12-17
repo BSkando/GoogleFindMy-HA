@@ -1139,7 +1139,7 @@
       "message": "Se está ejecutando otra búsqueda de reloj de localizador. Inténtalo de nuevo cuando haya terminado."
     },
     "beacon_clock_no_pair_date": {
-      "message": "Este dispositivo no tiene una fecha de emparejamiento desde la que buscar."
+      "message": "Este dispositivo no tiene una fecha de emparejamiento en el pasado desde la que buscar."
     },
     "beacon_clock_recovery_cancelled": {
       "message": "La búsqueda del reloj del localizador se canceló antes de empezar: Home Assistant o la integración se están deteniendo."

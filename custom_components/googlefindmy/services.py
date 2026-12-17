@@ -2046,11 +2046,12 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         resolves the device, obtains its identity keys through the resolver's
         own key path (every candidate key the device carries, as the resolver
         builds its lookup from all of them) and turns the four outcomes that
-        carry no report into translated errors: no key, no pairing date,
+        carry no report into translated errors: no key, no pairing date in the past,
         another search running, and a stop before the search started. In
-        each of them nothing was searched; an outcome of a search that ran,
-        a ``cancelled`` one included, is the report. Nothing is sent to the
-        tracker or to Google.
+        each of them nothing was searched. Every other outcome is the report:
+        those of a search that ran, a ``cancelled`` one included, and
+        ``no_targets``, where nothing was heard to search for. Nothing is
+        sent to the tracker or to Google.
         """
         await _async_authorize_device_call(hass, call, call.data.get("device_id"), ctx)
         runtime, canonical_id = await _resolve_runtime_for_device_id(
@@ -2103,7 +2104,7 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
             )
         if outcome == CLOCK_RECOVERY_NO_PAIR_DATE:
             raise _service_validation_error(
-                "This device has no pairing date to search from.",
+                "This device has no pairing date in the past to search from.",
                 translation_key="beacon_clock_no_pair_date",
             )
         if outcome == RESULT_CANCELLED and len(report) == 1:

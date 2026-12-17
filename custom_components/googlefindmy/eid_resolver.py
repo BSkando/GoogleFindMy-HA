@@ -6014,12 +6014,14 @@ class GoogleFindMyEIDResolver:
         """Wait ``seconds``, or less once the resolver or Home Assistant stops.
 
         Sleeps in steps of at most ``CLOCK_RECOVERY_LISTEN_STEP_S`` and reads
-        the same flags as the check after the wait. Every way of stopping sets
-        one of them already (``stop()``, the stop listener, a cancelled
-        caller), so no further signal has to be kept in step with them; the
-        price is up to one step of delay. A cancelled caller ends the sleep
-        itself. Counted in steps rather than against a clock, so a sleep that
-        returns at once (a test double) ends the wait as well.
+        the same flags as the check after the wait. Both ways of stopping the
+        resolver or Home Assistant set one of them already (``stop()`` sets
+        ``_stopped``, the stop listener sets ``stop``), so no further signal
+        has to be kept in step with them; the price is up to one step of
+        delay. A cancelled caller sets neither and needs neither: the
+        cancellation ends the sleep itself. Counted in steps rather than
+        against a clock, so a sleep that returns at once (a test double) ends
+        the wait as well.
         """
         remaining = seconds
         while remaining > 0 and not (self._stopped or stop.is_set()):

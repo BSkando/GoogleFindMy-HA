@@ -1139,7 +1139,7 @@
       "message": "Eine andere Suche nach einer Beacon-Uhr läuft bereits. Bitte nach ihrem Ende erneut versuchen."
     },
     "beacon_clock_no_pair_date": {
-      "message": "Für dieses Gerät gibt es kein Kopplungsdatum, von dem aus gesucht werden kann."
+      "message": "Für dieses Gerät gibt es kein Kopplungsdatum in der Vergangenheit, von dem aus gesucht werden kann."
     },
     "beacon_clock_recovery_cancelled": {
       "message": "Die Suche nach der Beacon-Uhr wurde vor ihrem Start abgebrochen: Home Assistant oder die Integration wird beendet."

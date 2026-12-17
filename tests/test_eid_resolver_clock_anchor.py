@@ -2654,19 +2654,26 @@ async def test_a_stop_ends_the_wait_at_once(
     await resolver.async_refresh(wait=True)
     assert _hear(resolver, _tracker_eid(NOW)) is None
     loop = asyncio.get_running_loop()
+    # Fire once the call listens, not after a fixed delay: under load the
+    # call may not have registered its stop listener yet.
+    listening = asyncio.Event()
+    listen = resolver._async_listen
 
-    def _fire() -> None:
-        if signal == "resolver_stop":
-            resolver.stop()
-        else:
-            for listener in bus.listeners:
-                listener(object())
+    async def _spy(stop: Any, seconds: float) -> None:
+        listening.set()
+        await listen(stop, seconds)
 
-    loop.call_later(0.05, _fire)
+    monkeypatch.setattr(resolver, "_async_listen", _spy)
+    call = asyncio.ensure_future(_recover(resolver, [_identity()], listen_seconds=600))
+    await asyncio.wait_for(listening.wait(), timeout=5)
+    assert bus.listeners
+    if signal == "resolver_stop":
+        resolver.stop()
+    else:
+        for listener in bus.listeners:
+            listener(object())
     started = loop.time()
-    report = await asyncio.wait_for(
-        _recover(resolver, [_identity()], listen_seconds=600), timeout=5
-    )
+    report = await asyncio.wait_for(call, timeout=5)
 
     assert report == {"result": RESULT_CANCELLED}
     assert loop.time() - started < 2
@@ -2801,3 +2808,21 @@ def test_anchor_windows_with_a_measured_offset_wrap_at_both_ends(
         (centre + step * ROTATION_PERIOD) % modulus for step in range(-3, 4)
     )
     assert spec.candidate_value == (counter + known_offset) % modulus
+
+
+def test_pairing_date_windows_below_zero_are_still_dropped() -> None:
+    """Only the learned clock wraps; a reported date keeps its lower bound.
+
+    A tracker paired 25 minutes ago has counter 1500: the windows below zero
+    belong to no counter it ever sent and are dropped, not wrapped to the
+    end of the 32-bit range.
+    """
+    resolver = _new_resolver()
+    resolver._clock_anchors[REGISTRY_ID] = _anchor()
+    item = _work_item(resolver, _identity(pair_date=NOW - 1500))
+
+    by_basis, _invalid_hint = _relative_windows(resolver, item)
+
+    timestamps = [window.timestamp for window in by_basis["pair_date"].windows]
+    assert timestamps
+    assert all(0 <= ts < 8 * ROTATION_PERIOD for ts in timestamps)

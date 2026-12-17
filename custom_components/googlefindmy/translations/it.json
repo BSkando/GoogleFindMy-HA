@@ -1139,7 +1139,7 @@
       "message": "È in corso un'altra ricerca dell'orologio di un tracker. Riprova al termine."
     },
     "beacon_clock_no_pair_date": {
-      "message": "Questo dispositivo non ha una data di abbinamento da cui cercare."
+      "message": "Questo dispositivo non ha una data di abbinamento nel passato da cui cercare."
     },
     "beacon_clock_recovery_cancelled": {
       "message": "La ricerca dell'orologio del tracker è stata annullata prima di iniziare: Home Assistant o l'integrazione si stanno arrestando."

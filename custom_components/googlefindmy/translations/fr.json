@@ -1139,7 +1139,7 @@
       "message": "Une autre recherche d'horloge de traceur est en cours. Réessayez lorsqu'elle sera terminée."
     },
     "beacon_clock_no_pair_date": {
-      "message": "Cet appareil n'a pas de date d'appairage à partir de laquelle chercher."
+      "message": "Cet appareil n'a pas de date d'appairage passée à partir de laquelle chercher."
     },
     "beacon_clock_recovery_cancelled": {
       "message": "La recherche d'horloge du traceur a été annulée avant de commencer : Home Assistant ou l'intégration est en cours d'arrêt."
