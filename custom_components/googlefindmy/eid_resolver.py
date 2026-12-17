@@ -3670,9 +3670,7 @@ class GoogleFindMyEIDResolver:
         for identity in identities:
             if identity.identity_key is None:
                 continue
-            hypotheses = self._heuristic_hypotheses_for(
-                self._get_best_anchor(identity)
-            )
+            hypotheses = self._heuristic_hypotheses_for(self._get_best_anchor(identity))
             needed += variants * len(hypotheses)
         self._heuristic_memo.resize(
             _memo_capacity(
