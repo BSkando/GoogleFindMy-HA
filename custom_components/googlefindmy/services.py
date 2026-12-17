@@ -2050,7 +2050,7 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         another search running, and a stop before the search started. In
         each of them nothing was searched. Every other outcome is the report:
         those of a search that ran, a ``cancelled`` one included, and
-        ``no_targets``, where nothing was heard to search for. Nothing is
+        ``no_targets``, where nothing heard was left to search for. Nothing is
         sent to the tracker or to Google.
         """
         await _async_authorize_device_call(hass, call, call.data.get("device_id"), ctx)

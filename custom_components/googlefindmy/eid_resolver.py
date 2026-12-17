@@ -5976,6 +5976,9 @@ class GoogleFindMyEIDResolver:
             # ``listen_seconds``. Once Home Assistant is stopping the event
             # has fired already and will not come again.
             if getattr(self.hass, "is_stopping", False) is True:
+                # The action turns exactly this one-key report into an error
+                # (``services.py``, ``len(report) == 1``); a key added here makes it
+                # a report again.
                 return {"result": RESULT_CANCELLED}
             stop = threading.Event()
             stopping = False
@@ -6100,6 +6103,9 @@ class GoogleFindMyEIDResolver:
         # Stopped meanwhile, or before the call: no search starts. Nothing
         # below awaits until the search is submitted.
         if self._stopped or stop.is_set():
+            # The action turns exactly this one-key report into an error
+            # (``services.py``, ``len(report) == 1``); a key added here makes it
+            # a report again.
             return {"result": RESULT_CANCELLED}
 
         now_wall = time.time()

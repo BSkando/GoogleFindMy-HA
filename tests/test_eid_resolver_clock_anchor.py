@@ -2665,15 +2665,19 @@ async def test_a_stop_ends_the_wait_at_once(
 
     monkeypatch.setattr(resolver, "_async_listen", _spy)
     call = asyncio.ensure_future(_recover(resolver, [_identity()], listen_seconds=600))
-    await asyncio.wait_for(listening.wait(), timeout=5)
-    assert bus.listeners
-    if signal == "resolver_stop":
-        resolver.stop()
-    else:
-        for listener in bus.listeners:
-            listener(object())
-    started = loop.time()
-    report = await asyncio.wait_for(call, timeout=5)
+    try:
+        await asyncio.wait_for(listening.wait(), timeout=5)
+        assert bus.listeners
+        if signal == "resolver_stop":
+            resolver.stop()
+        else:
+            for listener in bus.listeners:
+                listener(object())
+        started = loop.time()
+        report = await asyncio.wait_for(call, timeout=5)
+    finally:
+        # A failure above must not leave the ten-minute call running.
+        call.cancel()
 
     assert report == {"result": RESULT_CANCELLED}
     assert loop.time() - started < 2
@@ -2822,7 +2826,10 @@ def test_pairing_date_windows_below_zero_are_still_dropped() -> None:
     item = _work_item(resolver, _identity(pair_date=NOW - 1500))
 
     by_basis, _invalid_hint = _relative_windows(resolver, item)
+    far_from_zero, _hint = _relative_windows(resolver, _work_item(resolver))
 
     timestamps = [window.timestamp for window in by_basis["pair_date"].windows]
     assert timestamps
-    assert all(0 <= ts < 8 * ROTATION_PERIOD for ts in timestamps)
+    # Some windows fell below zero and were dropped, none came back wrapped.
+    assert len(timestamps) < len(far_from_zero["pair_date"].windows)
+    assert all(0 <= ts < FHNA_COUNTER_MASK // 2 for ts in timestamps)
