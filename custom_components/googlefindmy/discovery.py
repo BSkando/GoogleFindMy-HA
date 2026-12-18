@@ -1059,14 +1059,15 @@ def read_secrets_bundle(path: Path) -> _SecretsScanResult | None:
     """Read, parse and identify a single secrets.json bundle.
 
     Executor-safe, watcher-independent core: a missing/unreadable/unparseable
-    file (or one without a Google account email or without any token the
-    importer could use) yields ``None`` and only debug logs. A file that names
+    file (or one without a Google account email or without any token) yields
+    ``None`` and only debug logs. A file that names
     an account but carries no token cannot be imported (the login add-on up to
     0.1.3 wrote one before the sign-in started); skipping it here keeps it out
     of the setup preview and stops it from hiding an older, usable bundle of the
-    same account. "Any token" is the importer's own candidate list
-    (``config_flow._extract_oauth_candidates_from_secrets``), so a bundle that
-    only uses one of its alias keys is still read. Both the watcher and the
+    same account. A token is any non-blank ``oauth_token``, ``aas_token`` or
+    ``token``, or a candidate the importer finds under its alias keys
+    (``config_flow._extract_oauth_candidates_from_secrets``). Whether the value
+    is usable is left to the importer. Both the watcher and the
     delete-after-import hook share this single read path so the JSON parsing and
     stable-key derivation live in one place.
 
@@ -1115,8 +1116,8 @@ def read_secrets_bundle(path: Path) -> _SecretsScanResult | None:
     skip_reason: str | None = None
     if not email:
         skip_reason = "Google account email missing"
-    # The importer normalizes the bundle before it looks for candidates; the
-    # skip rule asks the same question on the same input.
+    # Without one of the plain token keys, the importer's alias keys decide. The
+    # importer normalizes the bundle before it looks for candidates; so does this.
     elif token is None and not cf._extract_oauth_candidates_from_secrets(
         normalize_secrets_bundle(parsed)
     ):
@@ -1158,8 +1159,8 @@ def scan_secrets_bundles(
     candidate instead).
 
     A path that is missing, unreadable, unparseable or lacking an account email
-    is skipped, so an absent path is a strict no-op and the caller can only
-    conclude "account not determinable" for the paths that are missing from the
+    or a token is skipped, so an absent path is a strict no-op and the caller
+    can only conclude "account not determinable" for the paths that are missing from the
     result. The ordering key comes from :func:`read_secrets_bundle` (which stats
     the file it read), so the mtime and the digest of an entry always describe
     the same snapshot. Blocking file IO: call it from an executor job.
