@@ -1,0 +1,717 @@
+# tests/test_login_app_browser.py
+"""The login app against a stand-in for Google, through a real browser.
+
+A second Chromium plays the user: it opens the app's own page, taps the fields
+and types, so the picture, the taps and the keys are all covered. Skipped where
+no Chromium or Chrome is installed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import importlib.util
+import json
+import os
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+aiohttp_web = pytest.importorskip("aiohttp.web")
+
+APP = Path(__file__).parents[1] / "googlefindmy_signin" / "app" / "login.py"
+CHROME = shutil.which("chromium") or shutil.which("google-chrome")
+KEY = bytes(range(32))
+OWNER_KEYS = {1: b"a" * 32, 2: b"b" * 32}
+
+
+def _vault_answer(
+    *, foreign_key: bool = False, shared_key: bytes = KEY, empty: bool = False
+) -> str:
+    """Return what Google's Find Hub page gets, with one entry nobody asked for.
+
+    ``empty``: the answer a real sign-in got at first, a frame without a payload.
+    """
+    from Cryptodome.Cipher import AES  # noqa: PLC0415
+
+    def locked(key: bytes, shared_key: bytes) -> str:
+        cipher = AES.new(shared_key, AES.MODE_GCM, nonce=bytes(12))
+        return base64.b64encode(
+            bytes(12) + b"".join(cipher.encrypt_and_digest(key))
+        ).decode()
+
+    rows = [
+        [locked(key, shared_key), version, "finder_hw", 1_700_000_000 + version, None]
+        for version, key in OWNER_KEYS.items()
+    ]
+    rows.append([locked(b"old", shared_key), 1, "chromesync", 1_800_000_000, None])
+    if foreign_key:
+        rows.append([locked(b"c" * 32, b"x" * 32), 3, "finder_hw", 1, None])
+    payload = json.dumps([[None, None, None, None, None, rows]])
+    frame = ["wrb.fr", "FAvFKc", payload, None, None, None, "generic"]
+    if empty:
+        frame = ["wrb.fr", "FAvFKc", None, None, None, [16], "generic"]
+    chunks = [
+        [["di", 42]],
+        [frame],
+        [["af.httprm", 41, "-1", 7]],
+    ]
+    lines = [json.dumps(chunk, separators=(",", ":")) for chunk in chunks]
+    return ")]}'\n\n" + "".join(f"{len(line)}\n{line}\n" for line in lines)
+
+
+needs_chrome = pytest.mark.skipif(CHROME is None, reason="needs Chromium or Chrome")
+
+
+def _load() -> Any:
+    spec = importlib.util.spec_from_file_location("gfmy_login_app", APP)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.CHROMIUM = CHROME
+    return module
+
+
+def _html(body: str) -> Any:
+    return aiohttp_web.Response(
+        text=f"<!doctype html><meta name=viewport content='width=device-width'><body style='margin:0;font:20px sans-serif'>{body}",
+        content_type="text/html",
+    )
+
+
+DRAWN = (0, 1, 2, 4, 6)  # a Z without its last line
+# Google's page for a phone with a pattern: dots to draw over, then a button.
+PATTERN = (
+    "<h1 style='height:60px;margin:0'>Pattern</h1><div id=pad style='position:relative;"
+    "width:270px;height:270px;user-select:none'>"
+    + "".join(
+        f"<div style='position:absolute;width:10px;height:10px;"
+        f"left:{40.3 + i % 3 * 90}px;top:{40.4 + i // 3 * 90}px'>o</div>"
+        for i in range(9)
+    )
+    + "</div><button id=next style='display:block;width:270px;height:40px'>Next</button>"
+    "<div style='height:2000px'></div><script>let on=false,drawn=[];"
+    "pad.onmousedown=()=>{on=true;drawn=[]};window.onmouseup=()=>{on=false};"
+    "window.onmousemove=e=>{if(!on||!e.buttons)return;[...pad.children].forEach((d,i)=>{"
+    "const r=d.getBoundingClientRect();if(Math.hypot(e.clientX-r.x-5,e.clientY-r.y-5)<25"
+    "&&!drawn.includes(i))drawn.push(i)})};"
+    f"next.onclick=()=>{{if(drawn.join()==='{','.join(map(str, DRAWN))}')GIVE}}</script>"
+)
+
+
+# Every page of Google carries such data, with values of its own.
+OTHER_PAGE_DATA = (
+    "<script>window.WIZ_global_data={FdrFJe:'1',cfb2h:'other',SNlM0e:'x'}</script>"
+)
+
+
+def _google(
+    seen: dict[str, Any], *, pattern: bool, second_account: str, extra: str
+) -> Any:
+    """Return an app with the pages the login visits."""
+
+    async def sign_in(_request: Any) -> Any:
+        return _html(
+            "<h1 style='height:60px;margin:0'>Sign in</h1><form method=post action=/done>"
+            "<input name=email type=email style='display:block;width:300px;height:40px'>"
+            "<input name=password type=password style='display:block;width:300px;height:40px'>"
+            "</form><div style='height:3000px'></div>"
+            # A passkey request must fail like a closed dialog, not wait for ever.
+            "<script>navigator.credentials.get({publicKey:{challenge:new Uint8Array(16)}})"
+            ".catch(e=>{document.title='passkey '+e.name})</script>"
+            # Google's page for Android hands over the account's other keys here,
+            # and nothing but the unlock page may be listening.
+            "<script>window.mm?.setVaultSharedKeys('1',JSON.stringify("
+            "{chromesync:[{epoch:1,key:{0:1}}]}));window.mm?.closeView()</script>"
+            "<script>document.forms[0].onkeydown=e=>{if(e.key==='Enter')document.forms[0].submit()}</script>"
+        )
+
+    async def done(request: Any) -> Any:
+        seen.update(await request.post())
+        answer = _html(f"<div data-email='{seen['email']}'>loading</div>")
+        # By hand: set_cookie would put quotes around the slash.
+        answer.headers.add("Set-Cookie", "oauth_token=oauth2_4/once; Path=/; HttpOnly")
+        return answer
+
+    def signed_in() -> Any:
+        answer = aiohttp_web.HTTPFound("/myaccount")
+        answer.headers.add("Set-Cookie", "SID=signed-in; Path=/; HttpOnly")
+        return answer
+
+    async def link(_request: Any) -> Any:
+        seen["link"] = True
+        raise signed_in()
+
+    async def root(_request: Any) -> Any:
+        """Ask again; this one page needs no typing to be passed."""
+        seen["second_sign_in"] = True
+        return _html("<form method=post action=/second></form><script>"
+                     "setTimeout(()=>document.forms[0].submit(),300)</script>")  # fmt: skip
+
+    async def second(_request: Any) -> Any:
+        raise signed_in()
+
+    async def unlock(request: Any) -> Any:
+        assert request.cookies.get("SID") == "signed-in"
+        seen["kdi"] = request.query["kdi"]
+        vault = {
+            "finder_hw": [
+                {"epoch": 1, "key": {str(i): 0 for i in range(32)}},
+                {"epoch": 2, "key": {str(i): b for i, b in enumerate(KEY)}},
+            ]
+        }
+        give = f"mm.setVaultSharedKeys('', {json.dumps(json.dumps(vault))})"
+        if pattern:
+            return _html(OTHER_PAGE_DATA + PATTERN.replace("GIVE", give))
+        return _html(
+            f"{OTHER_PAGE_DATA}<h1 style='height:60px;margin:0'>PIN</h1>"
+            "<input id=p type=tel style='display:block;width:300px;height:40px'>"
+            # Keys of other domains may come first here as well.
+            "<script>mm.setVaultSharedKeys('1',JSON.stringify({chromesync:[]}));"
+            "p.onkeydown=e=>{if(e.key==='Enter'&&p.value==='2468')"
+            f"{give}}}</script>"
+        )
+
+    async def account(_request: Any) -> Any:
+        return _html("account")
+
+    async def list_accounts(request: Any) -> Any:
+        """Name the account of the browser's session, as Google does for Chromium."""
+        assert request.query["json"] == "standard"
+        seen["listed"] = True
+        rows = []
+        if request.cookies.get("SID") == "signed-in":
+            address = second_account if "second_sign_in" in seen else "ann@example.com"
+            photo = "https://lh3.example/a/ann@example.com"  # no address as a whole
+            rows.append(["gaia.l.a", 1, "Ann", address, photo, 1, 1, 0, None, 1, "17"])
+        return aiohttp_web.json_response(["gaia.l.a.r", rows])
+
+    # Find Hub signs in on its own: the session of step 2 does not count. After
+    # that sign-in the page keeps it itself, not in a cookie, and only the page's
+    # own requests are answered. With "cookie" and "late" the stand-in behaves
+    # like a browser whose session Find Hub accepts, where anyone may ask.
+    with_cookie = extra in ("cookie", "late")
+    batch = "/android/find/_/BoqWebFindMyDeviceUi/data/batchexecute"
+
+    async def find_hub(request: Any) -> Any:
+        assert request.cookies.get("SID") == "signed-in"
+        seen["find_hub"] = True
+        token = request.query.get("access_token")
+        if token is None and "FH" not in request.cookies:
+            raise aiohttp_web.HTTPFound("/o/oauth2/cl")
+        own_request = ""
+        if token is not None:
+            own_request = (
+                f"fetch('{batch}?rpcids=WZfWSd%2CFAvFKc&rt=c',{{method:'POST',"
+                f"headers:{{Authorization:'Bearer {token}'}},body:'page'}})"
+            )
+        # The data of the page arrives later than the page.
+        return _html(
+            "devices<script>setTimeout(()=>{window.WIZ_global_data="
+            f"{{FdrFJe:'-12',cfb2h:'build',SNlM0e:'at:1'}};{own_request}}},700)</script>"
+        )
+
+    async def find_hub_sign_in(_request: Any) -> Any:
+        return _html(
+            f"{OTHER_PAGE_DATA}<h1 style='height:60px;margin:0'>Find Hub</h1>"
+            "<form method=post action=/o/done>"
+            "<input name=email type=email style='display:block;width:300px;height:40px'>"
+            "<input name=password type=password style='display:block;width:300px;height:40px'>"
+            "</form><script>document.forms[0].onkeydown=e=>{if(e.key==='Enter')"
+            "document.forms[0].submit()};"
+            # Only the unlock page of step 2 may hand keys over.
+            "document.title='mm '+typeof window.mm</script>"
+        )
+
+    async def find_hub_done(request: Any) -> Any:
+        form = await request.post()
+        seen["find_hub_account"] = form["email"]
+        whose = "own" if form["email"] == "ann@example.com" else "other"
+        if not with_cookie:
+            raise aiohttp_web.HTTPFound(
+                f"/android/find/?device=1&rs=1&access_token={whose}"
+            )
+        answer = aiohttp_web.HTTPFound("/android/find/")
+        answer.headers.add("Set-Cookie", f"FH={whose}; Path=/; HttpOnly")
+        raise answer
+
+    async def vault_versions(request: Any) -> Any:
+        if extra == "refused":
+            raise aiohttp_web.HTTPForbidden
+        seen["asked"] = seen.get("asked", 0) + 1
+        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        if not token:  # the app's own request
+            form = await request.post()
+            assert (form["at"], request.query["f.sid"]) == ("at:1", "-12")
+            assert json.loads(form["f.req"]) == [[["FAvFKc", "[]", None, "generic"]]]
+        whose = token or request.cookies.get("FH")
+        # Refused without a sign-in; right after one the answer may be empty too.
+        if (
+            whose is None or extra == "empty" or (extra == "late" and seen["asked"] < 3)  # noqa: PLR2004
+        ):
+            return aiohttp_web.Response(text=_vault_answer(empty=True))
+        seen["told_the_page"] = bool(token)
+        return aiohttp_web.Response(
+            text=_vault_answer(shared_key=KEY if whose == "own" else b"o" * 32)
+        )
+
+    app = aiohttp_web.Application()
+    app.add_routes(
+        [
+            aiohttp_web.get("/EmbeddedSetup", sign_in),
+            aiohttp_web.post("/done", done),
+            aiohttp_web.get("/MergeSession", link),
+            aiohttp_web.get("/", root),
+            aiohttp_web.post("/second", second),
+            aiohttp_web.get("/myaccount", account),
+            aiohttp_web.post("/ListAccounts", list_accounts),
+            aiohttp_web.get("/android/find/", find_hub),
+            aiohttp_web.get("/o/oauth2/cl", find_hub_sign_in),
+            aiohttp_web.post("/o/done", find_hub_done),
+            aiohttp_web.post(batch, vault_versions),
+            aiohttp_web.get("/encryption/unlock/android", unlock),
+        ]
+    )
+    return app
+
+
+async def _until(check: Any, what: str, seconds: float = 20) -> Any:
+    for _ in range(int(seconds * 10)):
+        if value := await check():
+            return value
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"timed out: {what}")
+
+
+async def _sign_in(
+    tmp_path: Path,
+    shots: Path | None = None,
+    *,
+    with_link: bool = True,
+    pattern: str = "",
+    second_account: str = "Ann@Example.com",
+    extra: str = "",
+) -> dict[str, Any]:
+    module = _load()
+    seen: dict[str, Any] = {}
+    google = _google(
+        seen, pattern=bool(pattern), second_account=second_account, extra=extra
+    )
+    runner = aiohttp_web.AppRunner(google)
+    await runner.setup()
+    site = aiohttp_web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = runner.addresses[0][1]
+    module.ACCOUNTS = f"http://127.0.0.1:{port}"
+    module.SIGN_IN_URL = f"{module.ACCOUNTS}/EmbeddedSetup"
+    module.SIGNED_IN_URL = f"{module.ACCOUNTS}/myaccount"
+    module.FIND_HUB_URL = f"{module.ACCOUNTS}/android/find/"
+    module.NO_KEYS_RETRY_S, module.NO_KEYS_PAUSE_S = 3, 1
+    module.OFFER_LIMIT_S = 2 if extra == "unanswered" else 60
+    module.PAGE_GONE_S = 1
+    module.exchange_token = lambda address, token, _id: (
+        f"aas_et/{address}/{token}",
+        address,
+    )
+    link = f"{module.ACCOUNTS}/MergeSession" if with_link else None
+    module.signed_in_link = lambda _address, _token, _id: link
+
+    output = tmp_path / "out" / "secrets.json"
+    login = module.Login(output=output, allowed="127.0.0.1")
+    serving = asyncio.ensure_future(module.serve(login))
+    user = module.Browser(devtools_port=9444)
+
+    async def shot(name: str) -> None:
+        if shots is not None:
+            answer = await user.send("Page.captureScreenshot", format="png")
+            (shots / f"{name}.png").write_bytes(base64.b64decode(answer["data"]))
+
+    async def text() -> str:
+        return str(await user.evaluate("document.body.innerText"))
+
+    async def drag(points: list[tuple[float, float]]) -> None:
+        """Draw a line through the points, with a finger or the mouse."""
+        path = [points[0]]
+        for (x0, y0), (x1, y1) in zip(points, points[1:], strict=False):
+            path += [
+                (x0 + (x1 - x0) * i / 8, y0 + (y1 - y0) * i / 8) for i in range(1, 9)
+            ]
+        for i, (x, y) in enumerate(path):
+            if pattern == "mouse":
+                await user.act({"move" if i else "press": [x, y]})
+            else:
+                await user.send(
+                    "Input.dispatchTouchEvent",
+                    type="touchMove" if i else "touchStart",
+                    touchPoints=[{"x": x, "y": y}],
+                )
+            await asyncio.sleep(0.02)
+        if pattern == "mouse":
+            await user.act({"release": list(path[-1])})
+        else:
+            await user.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+
+    async def scrolled() -> bool:
+        before = float(await login.browser.evaluate("scrollY"))
+        await asyncio.sleep(0.5)
+        return before > 30 and before == await login.browser.evaluate("scrollY")
+
+    async def pad_is_known() -> bool:
+        """The user's page has heard where the pad is now; a finger draws there."""
+        pad = await login.browser.evaluate(module.FIND_PAD)
+        return pad is not None and pad == await user.evaluate("pad")
+
+    try:
+        await user.start("en-GB")
+        await user.send(
+            "Emulation.setDeviceMetricsOverride",
+            width=390, height=700, deviceScaleFactor=2, mobile=True,
+        )  # fmt: skip
+        await user.send("Page.navigate", url=f"http://127.0.0.1:{module.PORT}/")
+
+        async def fields(count: int) -> Any:
+            return await _until(
+                lambda: user.evaluate(f"!view.hidden && fields.length === {count}"),
+                f"{count} fields",
+            )
+
+        top = 45  # the app's own header line
+        await fields(2)
+
+        async def passkey_hint() -> bool:
+            return "try another way" in await text()
+
+        await _until(passkey_hint, "passkey hint")
+        assert await login.browser.evaluate("document.title") == (
+            "passkey NotAllowedError"
+        )
+        await shot("1-sign-in")
+        await user.act({"tap": [100, top + 80]})
+        await asyncio.sleep(0.3)
+        for letter in "ann@example.com":
+            await user.act({"text": letter})
+        await user.act({"text": "x"})
+        await user.act({"key": "Backspace"})
+        await user.act({"tap": [100, top + 120]})
+        await asyncio.sleep(0.3)
+        await user.act({"text": "pass word"})  # pasted in one piece
+        # The quick picture gives way to one that is sharp on this screen.
+        await _until(lambda: user.evaluate("view.naturalWidth === 780"), "sharpness")
+        await shot("2-typed")
+        await user.act({"key": "Enter"})
+
+        if second_account.casefold() != "ann@example.com":
+            return {
+                "status": await asyncio.wait_for(serving, 20),
+                "seen": seen,
+                "page": await text(),
+                "file": output,
+            }
+        if not pattern:
+            await fields(1)
+
+        async def second_step() -> bool:
+            return "Step 2 of 2" in await text()
+
+        await _until(second_step, "step 2")
+        if pattern == "touch":  # a page opened anew goes on where it was
+            await user.send("Page.reload")
+            await asyncio.sleep(1)
+        if pattern:
+            await _until(pad_is_known, "the pad")
+            if pattern == "touch":  # next to the pad a finger still scrolls
+                # On a busy machine a gesture can get lost; a finger tries again.
+                for tries_left in reversed(range(3)):
+                    await drag([(330, top + 450), (330, top + 350)])
+                    try:
+                        await _until(scrolled, "scrolling", seconds=2)
+                        break
+                    except AssertionError:
+                        if not tries_left:
+                            raise
+                await login.browser.evaluate("scrollTo(0, 0)")
+                await _until(pad_is_known, "the pad after scrolling")
+            await drag([(45 + i % 3 * 90, top + 105 + i // 3 * 90) for i in DRAWN])
+            await _until(
+                lambda: login.browser.evaluate(f"drawn.length === {len(DRAWN)}"),
+                "the drawn pattern",
+            )
+            await shot("3-pattern")
+            await user.act({"tap": [100, top + 350]})
+        else:
+            await user.act({"tap": [100, top + 80]})
+            await asyncio.sleep(0.3)
+            for digit in "2468":
+                await user.act({"text": digit})
+            await asyncio.sleep(0.5)
+            await shot("3-pin")
+            await user.act({"key": "Enter"})
+
+        # The sign-in is complete, and the extra step is offered. Nothing lies in
+        # /share until the user has answered and that step is over.
+        await _until(
+            lambda: user.evaluate("!!document.getElementById('fetch')"), "the offer"
+        )
+        page = await text()
+        assert "Signed in" in page and "You are signed in." in page
+        seen["saved_before"] = output.exists()
+        await shot("4-offer")
+        if extra == "left":  # the tab is closed without an answer
+            await user.send("Page.navigate", url="about:blank")
+        elif extra != "unanswered":
+            await user.evaluate(
+                f"document.getElementById('{'fetch' if extra else 'finish'}').click()"
+            )
+        if extra not in ("", "left", "unanswered"):
+
+            async def third_step() -> bool:
+                return "Extra step" in await text()
+
+            await _until(third_step, "the extra step")
+            seen["saved_before"] |= output.exists()
+            await _until(
+                lambda: login.browser.evaluate("document.title === 'mm undefined'"),
+                "Find Hub's own sign-in page",
+            )
+            await shot("5-find-hub")
+            if extra == "skip":
+                await user.evaluate("document.getElementById('skip').click()")
+            else:
+                await fields(2)
+                await user.act({"tap": [100, top + 80]})
+                await asyncio.sleep(0.3)
+                who = "bob@example.com" if extra == "other" else "ann@example.com"
+                await user.act({"text": who})
+                await user.act({"tap": [100, top + 120]})
+                await asyncio.sleep(0.3)
+                await user.act({"text": "pass word"})
+                await user.act({"key": "Enter"})
+        status = await asyncio.wait_for(serving, 20)
+        await shot("6-done")
+        return {
+            "status": status,
+            "seen": seen,
+            "page": page if extra == "left" else await text(),
+            "file": output,
+            "result": json.loads(output.read_text()),
+            "note": login.note,
+        }
+    finally:
+        serving.cancel()
+        await user.stop()
+        await runner.cleanup()
+
+
+@needs_chrome
+@pytest.mark.asyncio
+async def test_whole_sign_in(tmp_path: Path, socket_enabled: None) -> None:
+    """Typing into the app's page reaches Google; its answers reach the file."""
+    run = await _sign_in(tmp_path)
+    _check(run)
+    assert "second_sign_in" not in run["seen"]
+    assert "listed" not in run["seen"]
+    assert "find_hub" not in run["seen"]
+    assert not run["seen"]["saved_before"]
+    assert run["note"] == ""
+
+
+@needs_chrome
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", ["unanswered", "left"])
+async def test_an_offer_without_an_answer_ends_the_sign_in(
+    tmp_path: Path, socket_enabled: None, extra: str
+) -> None:
+    """The extra step is only an offer: no answer, or a closed tab, is a no."""
+    run = await _sign_in(tmp_path, extra=extra)
+    _check(run)
+    assert "find_hub" not in run["seen"]
+    assert not run["seen"]["saved_before"]
+    assert run["note"] == ""
+
+
+@needs_chrome
+@pytest.mark.asyncio
+async def test_second_sign_in_without_a_link(
+    tmp_path: Path, socket_enabled: None
+) -> None:
+    """Google may refuse the link; its own page then asks the user again."""
+    run = await _sign_in(tmp_path, with_link=False)
+    _check(run)
+    assert "second_sign_in" in run["seen"]
+    assert "listed" in run["seen"]
+
+
+@needs_chrome
+@pytest.mark.asyncio
+async def test_second_sign_in_with_another_account(
+    tmp_path: Path, socket_enabled: None
+) -> None:
+    """The key of another account is never saved next to this one's token."""
+    run = await _sign_in(tmp_path, with_link=False, second_account="bob@example.com")
+    assert run["status"] == 1
+    assert "another Google account" in run["page"]
+    assert "kdi" in run["seen"]  # refused on the unlock page, before any key
+    assert not run["file"].exists()
+
+
+def test_accounts_of_the_browser() -> None:
+    """Only whole addresses count, wherever Google's list holds them."""
+    module = _load()
+    row = ["gaia.l.a", 1, "Ann", " Ann@Example.com ", "https://x/a@b.example/p", 1]
+    assert module.signed_in_addresses(json.dumps(["gaia.l.a.r", [row]])) == {
+        "ann@example.com"
+    }
+    for other in (None, "", "<html>", '["gaia.l.a.r",[]]', '{"a":"ann@example.com"}'):
+        assert module.signed_in_addresses(other) == set()
+
+
+@needs_chrome
+@pytest.mark.asyncio
+async def test_extra_keys_after_one_more_sign_in(
+    tmp_path: Path, socket_enabled: None
+) -> None:
+    """Asked for after the sign-in: Find Hub's own sign-in, then its versions.
+
+    The app's own request is refused there; it reads what the page is told.
+    """
+    run = await _sign_in(tmp_path, extra="fetch")
+    _check(run, versions=True)
+    assert run["seen"]["told_the_page"]
+    assert not run["seen"]["saved_before"]
+    assert run["seen"]["find_hub_account"] == "ann@example.com"
+    assert run["note"] == "Extra tracker keys: 2."
+    assert run["note"] in run["page"]
+
+
+@needs_chrome
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("extra", "asked"), [("cookie", 1), ("late", 3)])
+async def test_extra_keys_where_the_session_is_accepted(
+    tmp_path: Path, socket_enabled: None, extra: str, asked: int
+) -> None:
+    """Where Find Hub accepts the session, the app's own request brings them.
+
+    An answer without keys right after the sign-in is not the last word there.
+    """
+    run = await _sign_in(tmp_path, extra=extra)
+    _check(run, versions=True)
+    assert run["seen"]["asked"] == asked
+
+
+@needs_chrome
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("extra", "why"),
+    [
+        ("skip", "the step was skipped."),
+        ("refused", "Google answered 403."),
+        ("empty", "Google returned none for this sign-in."),
+        ("other", "Google holds none that this account's key opens."),
+    ],
+)
+async def test_sign_in_is_complete_without_the_extra_keys(
+    tmp_path: Path, socket_enabled: None, extra: str, why: str
+) -> None:
+    """The extra step can be skipped or fail, and costs nothing but its keys."""
+    run = await _sign_in(tmp_path, extra=extra)
+    _check(run)
+    assert not run["seen"]["saved_before"]
+    assert run["note"] == f"No extra tracker keys: {why}"
+    assert run["note"] in run["page"]
+
+
+def test_key_versions_are_what_the_integration_reads() -> None:
+    """The app's small reader gives the result of the integration's parser."""
+    from custom_components.googlefindmy.KeyBackup import (  # noqa: PLC0415
+        cloud_key_decryptor,
+        vault_web_api,
+    )
+
+    module = _load()
+    answer = _vault_answer()
+    found = module.key_versions(answer, KEY.hex())
+    parsed = vault_web_api.parse_batchexecute(answer)
+    assert found == vault_web_api.to_bundle_field(parsed.entries)
+    entries = vault_web_api.from_bundle_field(found)
+    assert entries is not None
+    assert {
+        entry.version: cloud_key_decryptor.decrypt_owner_key(KEY, entry.key)
+        for entry in entries
+    } == OWNER_KEYS
+    # The fetch script is a copy as well: same request, same page values.
+    for part in ("FAvFKc", "BoqWebFindMyDeviceUi/data/batchexecute", "X-Same-Domain"):
+        assert part in module.FETCH_VERSIONS
+        assert part in vault_web_api.FETCH_SCRIPT
+    assert module.FIND_HUB_URL == vault_web_api.FIND_MY_DEVICE_URL
+
+    # A version locked with another key is of no use and is left out.
+    assert module.key_versions(_vault_answer(foreign_key=True), KEY.hex()) == found
+    assert module.key_versions(answer, bytes(32).hex()) == {}
+    # An answer without keys says so, with Google's reason and no value.
+    with pytest.raises(module.NoKeys, match=r"^\[null,null,null,\[16\],text7\]$"):
+        module.key_versions(_vault_answer(empty=True), KEY.hex())
+    assert module.outline(["secret", 12345, [True, None, 7]]) == (
+        "[text6,int,[bool,null,7]]"
+    )
+    # An answer in another form is named for the log, without anything from it.
+    with pytest.raises(LookupError, match=r"^\d+ \['di', 'er'\]$"):
+        module.key_versions('3\n[["di",42],["er",null,"secret"]]\n', KEY.hex())
+
+
+@needs_chrome
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pattern", ["mouse", "touch"])
+async def test_pattern_lock(tmp_path: Path, socket_enabled: None, pattern: str) -> None:
+    """A screen lock pattern can be drawn with the mouse and with a finger."""
+    _check(await _sign_in(tmp_path, pattern=pattern))
+
+
+@pytest.mark.asyncio
+async def test_only_the_person_who_started_is_admitted(socket_enabled: None) -> None:
+    """Another administrator cannot look in, and nothing but the proxy can."""
+    test_utils = pytest.importorskip("aiohttp.test_utils")
+    module = _load()
+    login = module.Login(allowed="127.0.0.1")
+    app = aiohttp_web.Application()
+    app.add_routes([aiohttp_web.get("/", login.index)])
+    async with test_utils.TestClient(test_utils.TestServer(app)) as client:
+
+        async def status(user: str) -> int:
+            answer = await client.get("/", headers={"X-Remote-User-Id": user})
+            return int(answer.status)
+
+        assert await status("ann") == 200
+        assert await status("bob") == 403
+        assert await status("ann") == 200
+        login.allowed = module.INGRESS_PROXY
+        assert await status("ann") == 403
+
+
+def test_answers_without_a_usable_key() -> None:
+    """Other answers are passed over and described without their values."""
+    module = _load()
+    key = {str(i): b for i, b in enumerate(KEY)}
+    good = json.dumps({"finder_hw": [{"epoch": 3, "key": key}]})
+    assert module.newest_key(good) == KEY.hex()
+    for other in (None, "", "[]", "{}", '{"finder_hw":[]}', '{"finder_hw":[{}]}'):
+        assert module.newest_key(other) is None
+    described = module.shape('{"chromesync":[{"epoch":77,"key":{"0":99}}]}')
+    assert described == "{'chromesync': ['epoch', 'key']}"
+
+
+def _check(run: dict[str, Any], *, versions: bool = False) -> None:
+    assert run["status"] == 0
+    assert run["seen"]["email"] == "ann@example.com"
+    assert run["seen"]["password"] == "pass word"
+    assert "You are signed in" in run["page"]
+    result = run["result"]
+    assert result["username"] == "ann@example.com"
+    assert result["aas_token"] == "aas_et/ann@example.com/oauth2_4/once"
+    assert result["shared_key"] == KEY.hex()
+    assert isinstance(result["android_id_ann@example.com"], int)
+    assert sorted(result.get("owner_key_versions", {})) == (
+        ["1", "2"] if versions else []
+    )
+    assert os.stat(run["file"]).st_mode & 0o777 == 0o600

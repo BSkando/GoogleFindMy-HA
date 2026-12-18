@@ -1,17 +1,21 @@
 # .github/workflows/addon-build.yml
 #
-# Builds the Home Assistant add-on image (googlefindmy_login/) for amd64 and
-# aarch64 and runs a start smoke test against the integration in this checkout.
-# Build only: the image is never pushed and the job uses no secret. The
-# Supervisor builds the add-on locally on the user's host; this workflow checks
-# that the same build still works. tests/test_addon_build_workflow.py pins the
-# shape of this file.
+# Builds the images of both Home Assistant apps for amd64 and aarch64:
+# googlefindmy_login/ with a start smoke test against the integration in this
+# checkout, and googlefindmy_signin/ with a whole sign-in against a stand-in for
+# Google inside the image. Build only: no image is ever pushed and no job uses a
+# secret. The Supervisor builds both locally on the user's host; this workflow
+# checks that the same builds still work. tests/test_addon_build_workflow.py pins
+# the shape of this file.
 name: Add-on build
 
 on:
   pull_request:
     paths:
       - "googlefindmy_login/**"
+      - "googlefindmy_signin/**"
+      - "script/try_login_app.py"
+      - "tests/test_login_app_browser.py"
       - "repository.yaml"
       - "custom_components/googlefindmy/requirements.txt"
       - "custom_components/googlefindmy/docker-login/**"
@@ -21,6 +25,9 @@ on:
       - main
     paths:
       - "googlefindmy_login/**"
+      - "googlefindmy_signin/**"
+      - "script/try_login_app.py"
+      - "tests/test_login_app_browser.py"
       - "repository.yaml"
       - "custom_components/googlefindmy/requirements.txt"
       - "custom_components/googlefindmy/docker-login/**"
@@ -108,3 +115,34 @@ jobs:
             echo "::error::unexpected keys in secrets.json after the smoke test: $keys"
             exit 1
           fi
+
+  build-sign-in:
+    name: Build and sign in (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+      IMAGE: local/gfmy-signin:ci-${{ matrix.arch }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The arguments the Supervisor passes; the Dockerfile needs none of them.
+      - name: Build the app image
+        run: docker build --pull --build-arg BUILD_ARCH="$ARCH" --tag "$IMAGE" googlefindmy_signin
+
+      # The image has Chromium, so the sign-in of tests/test_login_app_browser.py
+      # runs in it as it does on a Home Assistant host: as root, with the browser
+      # as "nobody". The stand-in listens on 127.0.0.1; nothing reaches Google.
+      - name: Whole sign-in against a stand-in for Google
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" "$IMAGE" python3 /repo/script/try_login_app.py

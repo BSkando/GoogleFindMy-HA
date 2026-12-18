@@ -1,5 +1,13 @@
 # Google Find My Device login (add-on)
 
+> [!WARNING]
+> **Deprecated.** This add-on stays installable for now and will be removed in a
+> later release. The same repository offers **Google Find My Device sign-in**
+> (`googlefindmy_signin`) for the same purpose: Google's page is shown inside
+> Home Assistant, without a viewer, a port or a password, the image is a third
+> of the size, and it cannot read your Home Assistant configuration. Its limits
+> are in its own documentation; passkeys and security keys work with neither.
+
 This add-on runs the one-time Google sign-in of the
 [Google Find My Device integration](https://github.com/BSkando/GoogleFindMy-HA)
 on your Home Assistant host. It is meant for Home Assistant OS and Supervised
@@ -83,9 +91,10 @@ The first time, paste the file's content into the integration:
 2. Copy the whole content and paste it into the field
    **Contents of secrets.json file** when you add the integration.
 
-To let the integration pick up a renewed file by itself later, add
-`/share/googlefindmy/secrets.json` to the integration option
-**Additional secrets.json watch paths (one per line)**.
+Current versions of the integration look in `/share/googlefindmy/secrets.json`
+by themselves: when you add the integration it offers to import the file, and a
+renewed file shows up under **Discovered**. On an older version, add the path to
+the integration option **Additional secrets.json watch paths (one per line)**.
 
 ### When the add-on stops with an error
 

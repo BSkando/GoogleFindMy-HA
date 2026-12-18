@@ -2,7 +2,9 @@
 """Pin the shape of ``.github/workflows/addon-build.yml``.
 
 The workflow builds the Home Assistant add-on ``googlefindmy_login`` and runs a
-start smoke test. It is meant to stay a build check: it never pushes an image,
+start smoke test, and builds the app ``googlefindmy_signin`` and runs a whole
+sign-in against a stand-in for Google inside its image
+(``script/try_login_app.py``). It is meant to stay a build check: it never pushes an image,
 never logs in to a registry, reads no repository secret, holds only
 ``contents: read`` and is not bound to an environment (so it is not gated, see
 the list of ungated workflows in ``AGENTS.md``). Its path filters must cover
@@ -17,14 +19,20 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "addon-build.yml"
 AUTH_FLOW = ROOT / "custom_components" / "googlefindmy" / "Auth" / "auth_flow.py"
 
+JOBS = ("build", "build-sign-in")
+
 REQUIRED_PATHS = {
     "googlefindmy_login/**",
+    "googlefindmy_signin/**",
+    "script/try_login_app.py",
+    "tests/test_login_app_browser.py",
     "repository.yaml",
     "custom_components/googlefindmy/requirements.txt",
     "custom_components/googlefindmy/docker-login/**",
@@ -81,8 +89,13 @@ def test_no_environment_and_every_job_has_a_timeout() -> None:
         assert isinstance(job.get("timeout-minutes"), int), name
 
 
-def test_both_architectures_are_built() -> None:
-    job = _workflow()["jobs"]["build"]
+def test_both_apps_are_built() -> None:
+    assert tuple(_workflow()["jobs"]) == JOBS
+
+
+@pytest.mark.parametrize("name", JOBS)
+def test_both_architectures_are_built(name: str) -> None:
+    job = _workflow()["jobs"][name]
     include = job["strategy"]["matrix"]["include"]
     assert {(entry["arch"], entry["runner"]) for entry in include} == {
         ("amd64", "ubuntu-latest"),
@@ -90,8 +103,9 @@ def test_both_architectures_are_built() -> None:
     }
 
 
-def test_checkout_does_not_keep_the_token() -> None:
-    steps = _workflow()["jobs"]["build"]["steps"]
+@pytest.mark.parametrize("name", JOBS)
+def test_checkout_does_not_keep_the_token(name: str) -> None:
+    steps = _workflow()["jobs"][name]["steps"]
     checkouts = [
         step
         for step in steps
@@ -99,6 +113,18 @@ def test_checkout_does_not_keep_the_token() -> None:
     ]
     assert len(checkouts) == 1
     assert checkouts[0]["with"]["persist-credentials"] is False
+
+
+def test_the_sign_in_app_is_built_from_its_folder_and_tried() -> None:
+    steps = _workflow()["jobs"]["build-sign-in"]["steps"]
+    runs = [str(step.get("run", "")) for step in steps]
+    builds = [run for run in runs if run.startswith("docker build ")]
+    assert len(builds) == 1 and builds[0].endswith(" googlefindmy_signin")
+    tries = [run for run in runs if "script/try_login_app.py" in run]
+    assert len(tries) == 1
+    # Read-only: the image under test cannot change the checkout.
+    assert ":/repo:ro" in tries[0]
+    assert (ROOT / "script" / "try_login_app.py").is_file()
 
 
 def test_smoke_line_matches_the_sign_in_heading() -> None:

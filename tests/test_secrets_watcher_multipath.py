@@ -642,6 +642,28 @@ async def test_default_watch_paths_include_container_data_default() -> None:
     assert integration_dir in auth_default.parents
 
 
+async def test_default_watch_paths_include_the_sign_in_apps_output() -> None:
+    """The sign-in apps' output is watched without any option.
+
+    The apps ``googlefindmy_signin`` and ``googlefindmy_login`` write
+    ``/share/googlefindmy/secrets.json``; Home Assistant OS maps ``/share`` into
+    Home Assistant at the same path. Declared ``async`` for the module-level
+    asyncio mark, like the test above.
+    """
+
+    defaults = discovery._default_watch_paths()
+
+    assert Path("/share/googlefindmy/secrets.json") in defaults
+    assert discovery._default_addon_share_path() == Path(
+        "/share/googlefindmy/secrets.json"
+    )
+    # The bundled and container defaults keep their places in front.
+    assert defaults[:2] == [
+        discovery._default_secrets_path(),
+        discovery._default_container_data_path(),
+    ]
+
+
 async def test_manager_watches_container_data_default_zero_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -670,6 +692,7 @@ async def test_manager_watches_container_data_default_zero_config(
     paths = captured["paths"]
     assert discovery._default_secrets_path() in paths
     assert discovery._default_container_data_path() in paths
+    assert discovery._default_addon_share_path() in paths
 
 
 async def test_delete_clears_container_data_default_same_account(

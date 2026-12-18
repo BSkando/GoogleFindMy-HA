@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Sign in with Google</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.4 system-ui, sans-serif; }
+  body { margin: 0; height: 100dvh; display: flex; flex-direction: column; }
+  header { padding: 10px 16px; border-bottom: 1px solid #8884; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  main { flex: 1; position: relative; overflow: hidden; }
+  img { position: absolute; left: 50%; top: 0; transform: translateX(-50%); touch-action: none; user-select: none; }
+  #keys { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; border: 0; padding: 0; opacity: 0; font-size: 16px; }
+  #open { margin: 0; padding: 8px 16px; background: #fbbc04; color: #202124; font-size: 14px; }
+  #note { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 12px; padding: 24px; background: Canvas; }
+  #note[hidden] { display: none; }
+  #note input, #note button { font: inherit; padding: 10px; }
+  #note small { max-width: 34em; opacity: .8; }
+  footer { padding: 8px 16px; border-top: 1px solid #8884; font-size: 14px; text-align: center; }
+  footer button { font: inherit; padding: 6px 12px; }
+</style>
+<header id="step" role="status">Starting…</header>
+<p id="open" hidden>Home Assistant is open over http, so nothing you type here is encrypted on your network. Sign in only on a network you trust.</p>
+<main>
+  <img id="view" alt="Google's sign-in page" draggable="false" hidden>
+  <input id="keys" aria-label="Type into Google's page" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <div id="note">Starting the sign-in. This takes a few seconds.</div>
+</main>
+<footer id="more" hidden>Sign in once more, on Google's Find Hub page. <button id="skip">Skip this step</button></footer>
+<script>
+const $ = id => document.getElementById(id);
+const view = $("view"), keys = $("keys"), note = $("note"), main = document.querySelector("main");
+const steps = ["Starting…", "Step 1 of 2: sign in to Google",
+               "Step 2 of 2: your phone's screen lock", "Extra step: sign in to Find Hub"];
+let fields = [], pad = null, over = false, misses = 0, size, socket, retry;
+
+const send = message => socket?.readyState === 1 && socket.send(JSON.stringify(message));
+const say = (text, ...more) => { note.replaceChildren(text, ...more); note.hidden = false; };
+
+function resize() {
+  // An opening keyboard makes the window lower; the page keeps its size then.
+  const width = Math.min(main.clientWidth, 600), height = main.clientHeight;
+  if (size && size[0] === width && document.activeElement === keys) return;
+  size = [width, height, devicePixelRatio || 1];
+  view.style.width = Math.max(width, 300) + "px";
+  send({size, language: navigator.language});
+}
+
+function askAddress() {
+  const input = Object.assign(document.createElement("input"), {type: "email", placeholder: "name@gmail.com"});
+  const button = Object.assign(document.createElement("button"), {textContent: "Continue"});
+  button.onclick = () => { if (input.value.includes("@")) { send({address: input.value}); note.hidden = true; } };
+  say("Which Google account did you just sign in to?", input, button);
+}
+
+// The sign-in is complete; the extra step is an offer, and no answer is a no.
+function offer() {
+  const button = (id, text, extra) => Object.assign(document.createElement("button"), {id, textContent: text,
+    onclick: () => { send({extra}); say(extra ? "Opening Google's Find Hub page…" : "Finishing…"); }});
+  const why = Object.assign(document.createElement("small"), {textContent:
+    "Rarely needed: fetch extra tracker keys only if Home Assistant reports a tracker it cannot read. It takes one more Google sign-in."});
+  say("You are signed in.", button("finish", "Finish", false), why, button("fetch", "Also fetch extra tracker keys", true));
+}
+
+function connect() {
+  socket = new WebSocket(new URL("ws", location.href.replace(/^http/, "ws")));
+  socket.onopen = () => { misses = 0; size = null; resize(); };
+  socket.onmessage = event => {
+    const message = JSON.parse(event.data);
+    if (message.image) {
+      view.src = "data:image/jpeg;base64," + message.image;
+      if (view.hidden) { view.hidden = false; note.hidden = true; }
+    }
+    if (message.fields) ({fields, pad} = message);
+    if ("step" in message) {
+      $("step").textContent = message.offer ? "Signed in" : steps[message.step];
+      $("more").hidden = message.step !== 3;
+      if (message.offer) offer();
+      else if (!view.hidden) note.hidden = true;
+    }
+    if (message.ask_address) askAddress();
+    if (message.passkey) $("step").textContent = "Passkeys and security keys aren't supported yet: try another way";
+    if (message.done || message.failed) {
+      over = true;
+      $("step").textContent = message.done ? "Signed in" : "Not signed in";
+      $("more").hidden = true;
+      say(message.done ? "You are signed in. " + (message.note ? message.note + " " : "") + "You can close this tab and go back to Home Assistant."
+                       : message.failed + " Close this tab and go back to Home Assistant.");
+    }
+  };
+  socket.onclose = () => {
+    if (over) return;
+    if (++misses > 20) {
+      $("step").textContent = "Not connected";
+      say("This sign-in has ended. Close this tab and go back to Home Assistant.");
+      return;
+    }
+    clearTimeout(retry);
+    retry = setTimeout(connect, 1000);
+  };
+}
+
+// --- Taps and scrolling ------------------------------------------------------
+let start;
+const point = event => {
+  const box = view.getBoundingClientRect(), scale = Math.max(size[0], 300) / box.width;
+  return [(event.clientX - box.left) * scale, (event.clientY - box.top) * scale];
+};
+const within = (x, y, [l, t, w, h], edge) => x >= l - edge && x <= l + w + edge && y >= t - edge && y <= t + h + edge;
+// A finger scrolls, except where the page wants a pattern drawn; a mouse draws.
+view.onpointerdown = event => {
+  start = {x: event.clientX, y: event.clientY, last: event.clientY, moved: false};
+  start.draws = event.pointerType === "mouse" || (pad && within(...point(event), pad, 0));
+  if (start.draws) send({press: point(event)});
+  view.setPointerCapture(event.pointerId);
+  event.preventDefault();
+};
+view.onpointermove = event => {
+  if (!start) return;
+  if (Math.abs(event.clientY - start.y) > 10) start.moved = true;
+  if (start.draws) send({move: point(event)});
+  else if (start.moved) { send({scroll: [...point(event), start.last - event.clientY]}); start.last = event.clientY; }
+};
+view.onpointerup = event => {
+  if (start && !start.moved) {
+    const [x, y] = point(event);
+    const field = fields.find(box => within(x, y, box, 8));
+    if (field) { keys.inputMode = field[4]; keys.focus({preventScroll: true}); }
+    else if (matchMedia("(pointer: coarse)").matches) keys.blur();
+    if (!start.draws) send({tap: [x, y]});
+  }
+  if (start?.draws) send({release: point(event)});
+  start = null;
+};
+view.onpointercancel = event => { if (start?.draws) send({release: point(event)}); start = null; };
+view.addEventListener("wheel", event => { send({scroll: [...point(event), event.deltaY]}); event.preventDefault(); }, {passive: false});
+
+// --- Keys --------------------------------------------------------------------
+// Phone keyboards send no usable key events, so text is read from the field. It
+// always holds one space, which lets Backspace be noticed there as well.
+const named = ["Enter", "Tab", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Delete"];
+const reset = () => { keys.value = " "; keys.setSelectionRange(1, 1); };
+keys.onfocus = reset;
+keys.onkeydown = event => { if (named.includes(event.key) && !event.isComposing) { send({key: event.key}); event.preventDefault(); } };
+keys.oninput = event => {
+  if (event.isComposing) return;
+  if (keys.value === "") send({key: "Backspace"});
+  else if (keys.value !== " ") send({text: keys.value.replace(/^ /, "")});
+  reset();
+};
+keys.addEventListener("compositionend", () => { const text = keys.value.replace(/^ /, ""); if (text) send({text}); reset(); });
+document.addEventListener("keydown", () => { if (note.hidden && document.activeElement !== keys) keys.focus({preventScroll: true}); }, true);
+
+$("skip").onclick = () => send({skip: true});
+$("open").hidden = isSecureContext;
+new ResizeObserver(resize).observe(main);
+connect();
+</script>
+</html>
