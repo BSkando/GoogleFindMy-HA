@@ -201,6 +201,10 @@ async def test_read_secrets_bundle_requires_a_token(
     path.write_text(json.dumps({"username": "user@example.com"}), encoding="utf-8")
     assert discovery.read_secrets_bundle(path) is None
 
+    # A token without any account name is no bundle either.
+    path.write_text(json.dumps({token_key: "aas_et/T"}), encoding="utf-8")
+    assert discovery.read_secrets_bundle(path) is None
+
     path.write_text(
         json.dumps({"username": "user@example.com", token_key: "aas_et/T"}),
         encoding="utf-8",
@@ -214,11 +218,11 @@ async def test_read_secrets_bundle_requires_a_token(
 @pytest.mark.parametrize(
     "bundle_extra",
     [
-        {"access_token": "ya29.a0AfH6SMBexampleexample"},
-        {"oauthToken": "ya29.a0AfH6SMBexampleexample"},
+        {"access_token": "oauth2_4/alias-key-fixture-0001"},
+        {"oauthToken": "oauth2_4/alias-key-fixture-0001"},
         {"fcm_credentials": {"installation": {"token": "eyJhbGciOi.example.sig"}}},
         # The importer normalizes first; a padded value must not be skipped.
-        {"access_token": "ya29.a0AfH6SMBexampleexample "},
+        {"access_token": "oauth2_4/alias-key-fixture-0001 "},
     ],
     ids=["access_token", "oauthToken", "fcm_installation", "access_token_padded"],
 )
