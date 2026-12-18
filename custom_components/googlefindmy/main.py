@@ -716,8 +716,15 @@ def _expected_account() -> str | None:
     return value
 
 
-def _report_account_switch(file_account: str, signed_in_account: str) -> None:
-    """Say on stdout that ``--reauth`` switched the account; masked only."""
+def _report_account_switch(
+    file_account: str, signed_in_account: str, *, announced: bool = False
+) -> None:
+    """Say on stdout that ``--reauth`` switched the account; masked only.
+
+    ``announced`` says the replaced account came from
+    ``GOOGLEFINDMY_ACCOUNT_EMAIL``, not from the file, so the line does not
+    claim a switch of a file that held no account.
+    """
 
     from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
         masked_account_pair,
@@ -726,9 +733,9 @@ def _report_account_switch(file_account: str, signed_in_account: str) -> None:
     file_mask, signed_in_mask, note = masked_account_pair(
         file_account, signed_in_account
     )
+    source = "the announced account" if announced else "the credential file"
     print(
-        f"Sign-in 1 of 2 switched the credential file from {file_mask} to "
-        f"{signed_in_mask}{note}.",
+        f"Sign-in 1 of 2 switched {source} from {file_mask} to {signed_in_mask}{note}.",
         flush=True,
     )
 
@@ -776,7 +783,7 @@ def _check_sign_in_one_account(
         )
         sys.exit(_EXIT_ACCOUNT_MISMATCH)
     data["username"] = detected_email
-    _report_account_switch(file_account, detected_email)
+    _report_account_switch(file_account, detected_email, announced=from_option)
 
 
 def _report_sign_in_two_mismatch(err: Exception, file_account: object) -> None:

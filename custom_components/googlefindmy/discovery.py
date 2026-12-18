@@ -1059,12 +1059,16 @@ def read_secrets_bundle(path: Path) -> _SecretsScanResult | None:
     """Read, parse and identify a single secrets.json bundle.
 
     Executor-safe, watcher-independent core: a missing/unreadable/unparseable
-    file (or one without a Google account email or without a token) yields
-    ``None`` and only debug logs. A file that names an account but carries no
-    token can never be imported (the login add-on up to 0.1.3 wrote one before
-    the sign-in started); skipping it here keeps it out of the setup preview and
-    stops it from hiding an older, usable bundle of the same account. Both the watcher and the delete-after-import hook share this single
-    read path so the JSON parsing and stable-key derivation live in one place.
+    file (or one without a Google account email or without any token the
+    importer could use) yields ``None`` and only debug logs. A file that names
+    an account but carries no token cannot be imported (the login add-on up to
+    0.1.3 wrote one before the sign-in started); skipping it here keeps it out
+    of the setup preview and stops it from hiding an older, usable bundle of the
+    same account. "Any token" is the importer's own candidate list
+    (``config_flow._extract_oauth_candidates_from_secrets``), so a bundle that
+    only uses one of its alias keys is still read. Both the watcher and the
+    delete-after-import hook share this single read path so the JSON parsing and
+    stable-key derivation live in one place.
 
     The ``stat()`` for :attr:`_SecretsScanResult.mtime` is taken *after* the
     read, deliberately: if the file is rewritten in between, the returned mtime
@@ -1108,7 +1112,9 @@ def read_secrets_bundle(path: Path) -> _SecretsScanResult | None:
 
     email = _extract_bundle_email(parsed)
     token = _extract_bundle_token(parsed)
-    if not email or token is None:
+    if not email or (
+        token is None and not cf._extract_oauth_candidates_from_secrets(parsed)
+    ):
         _LOGGER.debug(
             "Ignoring secrets bundle: %s",
             "Google account email missing" if not email else "no token yet",

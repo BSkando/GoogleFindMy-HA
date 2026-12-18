@@ -192,7 +192,7 @@ async def test_read_secrets_bundle_requires_a_token(
     """A bundle that names an account but carries no token is no bundle.
 
     The login add-on of versions up to 0.1.3 writes ``{"username": ...}`` before
-    the sign-in starts. Such a file can never be imported, so the shared reader
+    the sign-in starts. Such a file cannot be imported, so the shared reader
     skips it: it must not be offered in the setup dialog nor hide an older,
     usable bundle of the same account.
     """
@@ -209,6 +209,35 @@ async def test_read_secrets_bundle_requires_a_token(
     assert result is not None
     assert result.email == "user@example.com"
     assert result.token == "aas_et/T"
+
+
+@pytest.mark.parametrize(
+    "bundle_extra",
+    [
+        {"access_token": "ya29.a0AfH6SMBexampleexample"},
+        {"oauthToken": "ya29.a0AfH6SMBexampleexample"},
+        {"fcm_credentials": {"installation": {"token": "eyJhbGciOi.example.sig"}}},
+    ],
+    ids=["access_token", "oauthToken", "fcm_installation"],
+)
+async def test_a_token_under_an_importer_alias_key_is_still_read(
+    tmp_path: Path, bundle_extra: dict[str, Any]
+) -> None:
+    """The skip rule follows the importer, not a shorter list of its keys.
+
+    ``config_flow._extract_oauth_candidates_from_secrets`` also accepts alias
+    keys. A bundle that only uses one of them was importable before the skip
+    rule existed and must stay readable.
+    """
+
+    path = tmp_path / "secrets.json"
+    path.write_text(
+        json.dumps({"username": "user@example.com", **bundle_extra}),
+        encoding="utf-8",
+    )
+    result = discovery.read_secrets_bundle(path)
+    assert result is not None
+    assert result.email == "user@example.com"
 
 
 async def test_bundle_without_token_starts_no_flow(

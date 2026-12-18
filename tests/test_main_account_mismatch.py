@@ -203,6 +203,7 @@ def test_reauth_switches_to_the_signed_in_account(
     # Only the account name changes; other keys stay (bug-fix minimum).
     assert stored["android_id_alice@example.com"] == 7
     out = capsys.readouterr().out
+    assert "switched the credential file from" in out
     assert "a***@example.com" in out
     assert "b***@example.com" in out
     _assert_masked_only(out)
@@ -306,6 +307,29 @@ def test_the_announced_account_stops_another_signed_in_account(
     assert "but the option google_email is for a***@example.com" in err
     assert "Nothing was saved." in err
     _assert_masked_only(err)
+
+
+def test_reauth_over_the_announced_account_names_no_file_switch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Add-on with ``reauth`` and no file account: the line names the source.
+
+    The replaced account came from ``GOOGLEFINDMY_ACCOUNT_EMAIL``; the file held
+    none, so a "switched the credential file" line would be untrue.
+    """
+
+    path, _ = _setup(monkeypatch, tmp_path, {}, "bob@example.com")
+    monkeypatch.setenv("GOOGLEFINDMY_ACCOUNT_EMAIL", "alice@example.com")
+
+    cli_main._main(["--reauth"])
+
+    assert _stored(path)["username"] == "bob@example.com"
+    out = capsys.readouterr().out
+    assert "switched the announced account from a***@example.com" in out
+    assert "credential file" not in out
+    _assert_masked_only(out)
 
 
 def test_the_announced_account_lets_the_same_account_through(
