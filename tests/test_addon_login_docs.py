@@ -4,8 +4,12 @@
 * The repository URL users add in the add-on store appears identically in
   ``repository.yaml``, ``googlefindmy_login/DOCS.md`` and the root ``README.md``.
 * ``DOCS.md`` names the output file, has an "After use" section and quotes the
-  UI labels it refers to as they stand in ``strings.json`` (read from there, not
+  UI label it refers to as it stands in ``strings.json`` (read from there, not
   copied into this test).
+* ``DOCS.md`` says the integration picks the output up by itself and no longer
+  sends users to the extra watch path option, which now repeats a default.
+* The ``Secrets watcher`` item of the root ``README.md`` names every default
+  watch path of ``discovery._default_watch_paths``.
 * ``DOCS.md`` documents every option of the option schema.
 """
 
@@ -16,6 +20,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+from custom_components.googlefindmy import discovery
 
 ROOT = Path(__file__).resolve().parents[1]
 ADDON = ROOT / "googlefindmy_login"
@@ -58,13 +64,46 @@ def test_docs_name_the_output_and_the_after_use_steps() -> None:
 
 def test_docs_quote_the_ui_labels() -> None:
     strings = _strings()
+    paste_label = strings["config"]["step"]["secrets_json"]["data"]["secrets_json"]
+    assert f"**{paste_label}**" in _docs()
+
+
+def test_docs_describe_the_automatic_import() -> None:
+    """The output is a default watch path; the extra path advice is gone."""
+
+    strings = _strings()
     watch_label = strings["options"]["step"]["settings"]["data"][
         "secrets_extra_watch_paths"
     ]
-    paste_label = strings["config"]["step"]["secrets_json"]["data"]["secrets_json"]
     docs = _docs()
-    assert f"**{watch_label}**" in docs
-    assert f"**{paste_label}**" in docs
+    assert discovery.ADDON_SHARE_SECRETS_PATH == Path(OUTPUT_FILE)
+    assert "watches `/share/googlefindmy/secrets.json` by itself" in docs
+    assert "After the import the integration deletes the file." in docs
+    assert watch_label not in docs
+
+
+def _readme_watcher_item() -> str:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    items = [
+        line
+        for line in readme.splitlines()
+        if line.startswith("- **Secrets watcher (automatic pickup):**")
+    ]
+    assert len(items) == 1
+    return items[0]
+
+
+def test_readme_watcher_item_names_every_default_watch_path() -> None:
+    """Each default path appears in the watcher item, not just anywhere."""
+
+    item = _readme_watcher_item()
+    integration = Path(discovery.__file__).resolve().parent
+    for path in discovery._default_watch_paths():
+        if integration in path.parents:
+            shown = path.relative_to(integration).as_posix()
+        else:
+            shown = path.as_posix()
+        assert f"`{shown}`" in item, shown
 
 
 def test_docs_describe_every_option() -> None:
