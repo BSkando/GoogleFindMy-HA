@@ -1124,7 +1124,7 @@ def read_secrets_bundle(path: Path) -> _SecretsScanResult | None:
         skip_reason = "no token yet"
     if not email or skip_reason is not None:
         _LOGGER.debug(
-            "Ignoring secrets bundle: %s",
+            "Ignoring bundle file: %s",
             skip_reason,
             extra={"bundle_path": str(path)},
         )
