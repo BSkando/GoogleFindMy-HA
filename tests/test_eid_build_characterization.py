@@ -83,44 +83,44 @@ def digests(lookup: dict[bytes, Any], metadata: dict[bytes, dict[str, Any]]) -> 
 
 GOLDEN: dict[str, dict[int, tuple[str, str]]] = {
     "relative": {
-        0: ("cd48d14c4da1e8af", "edfb462631d38431"),
-        1: ("f90abc6d6a2fde4b", "edfb462631d38431"),
-        127: ("7e5f8b1e35063496", "b3ab7ca75e22ceb8"),
-        128: ("a87b9410aafdfbac", "4e206dcc64b10671"),
-        267: ("827bb4c7ae83de6c", "4e206dcc64b10671"),
-        268: ("05eda30399f637bb", "30ac31e23a6e1c18"),
-        512: ("957fcb2cb7ee2d57", "30ac31e23a6e1c18"),
-        735: ("f196c42babc01eca", "ac6ae41bf3013129"),
-        736: ("7ba45d17a0be537b", "2efb600ffba1c81b"),
-        879: ("0e3b7d76ef2ab894", "2efb600ffba1c81b"),
-        880: ("ef967fa930af9a87", "f17b3144d0b1ed61"),
-        912: ("462e7f1781cfb3d5", "f17b3144d0b1ed61"),
-        913: ("78adc2c41d5836a1", "67fc1dd5e41d988a"),
-        973: ("ba7f0bb269abe4a7", "eca9c765823cf515"),
-        974: ("aa4e3b385764c465", "2c7335db566d7ed4"),
-        979: ("f1f181621cd9a5d8", "2c7335db566d7ed4"),
-        980: ("d57624a7b04e7a75", "94d816d2a419e07b"),
-        1025: ("5c11c17ec59f842b", "94d816d2a419e07b"),
+        0: ("67f0bd92dc663d7e", "edfb462631d38431"),
+        1: ("67f0bd92dc663d7e", "edfb462631d38431"),
+        127: ("78a408ad9613b746", "b3ab7ca75e22ceb8"),
+        128: ("462da79dc6fa73db", "4e206dcc64b10671"),
+        267: ("462da79dc6fa73db", "4e206dcc64b10671"),
+        268: ("1c27b2163b90f6c9", "30ac31e23a6e1c18"),
+        512: ("1c27b2163b90f6c9", "30ac31e23a6e1c18"),
+        735: ("ca92515f40593f9a", "ac6ae41bf3013129"),
+        736: ("c1b7ee040e942250", "2efb600ffba1c81b"),
+        879: ("c1b7ee040e942250", "2efb600ffba1c81b"),
+        880: ("0a1838f95a7d8812", "f17b3144d0b1ed61"),
+        912: ("0a1838f95a7d8812", "f17b3144d0b1ed61"),
+        913: ("201fbbc318880737", "67fc1dd5e41d988a"),
+        973: ("0df2f3c6dce9a931", "eca9c765823cf515"),
+        974: ("d686032ecf788d9e", "2c7335db566d7ed4"),
+        979: ("d686032ecf788d9e", "2c7335db566d7ed4"),
+        980: ("16360743aa6eb245", "94d816d2a419e07b"),
+        1025: ("16360743aa6eb245", "94d816d2a419e07b"),
     },
     "unix": {
-        0: ("ced59ef3a85579b3", "590ee0d433e18343"),
-        1: ("e56d99afe9722d16", "590ee0d433e18343"),
-        127: ("abe78d7b4c2bf72c", "9fa926c062ce8694"),
-        128: ("560b22cebf95f4bc", "f575aad3c85cc4e5"),
-        267: ("2ce0f097524ed261", "f575aad3c85cc4e5"),
-        268: ("1326577d0b8f924c", "b62ed9c888392c9f"),
-        512: ("c61ab8be48560a48", "3a2fc9dfe21d962b"),
-        735: ("aa1e0393cc202ea4", "aab79e444f8a8843"),
-        736: ("1c2971c32208f4da", "27e115021c02eb40"),
-        879: ("1006f7329c8640e4", "27e115021c02eb40"),
-        880: ("c3e5d46f85ddf865", "90836cd1667f8bd8"),
-        912: ("c04ac92eee30e938", "90836cd1667f8bd8"),
-        913: ("2b057ab9ed1ee4b7", "49a57d9c9fa07aa8"),
-        973: ("12dd65d72dc2da0e", "257fe82efe1f7c09"),
-        974: ("53ad02e8b0d75421", "fae326e985ad200e"),
-        979: ("e7ad8f62ade15d8e", "fae326e985ad200e"),
-        980: ("da6295e7ee3c5d55", "6e26e5bb5501bb24"),
-        1025: ("9212f19ca76228a4", "6e26e5bb5501bb24"),
+        0: ("a5063d9fea6333dd", "590ee0d433e18343"),
+        1: ("a5063d9fea6333dd", "590ee0d433e18343"),
+        127: ("5a13dfbf23f2fd2d", "9fa926c062ce8694"),
+        128: ("95db83f8f7b8b5f4", "f575aad3c85cc4e5"),
+        267: ("95db83f8f7b8b5f4", "f575aad3c85cc4e5"),
+        268: ("ed17e1a968088ee3", "b62ed9c888392c9f"),
+        512: ("9fd6bce03b71610d", "3a2fc9dfe21d962b"),
+        735: ("676136ce780f9d05", "aab79e444f8a8843"),
+        736: ("0cd05645eccd608b", "27e115021c02eb40"),
+        879: ("0cd05645eccd608b", "27e115021c02eb40"),
+        880: ("847c060048f943f5", "90836cd1667f8bd8"),
+        912: ("847c060048f943f5", "90836cd1667f8bd8"),
+        913: ("d106bb8e696885eb", "49a57d9c9fa07aa8"),
+        973: ("06f9992edd9e3196", "257fe82efe1f7c09"),
+        974: ("3aba3da90d64fa73", "fae326e985ad200e"),
+        979: ("3aba3da90d64fa73", "fae326e985ad200e"),
+        980: ("4a4b8e726b2ed211", "6e26e5bb5501bb24"),
+        1025: ("4a4b8e726b2ed211", "6e26e5bb5501bb24"),
     },
 }
 
@@ -173,8 +173,7 @@ async def test_projection(monkeypatch: pytest.MonkeyPatch, bases: str) -> None:
     }
 
 
-def test_the_two_digests_answer_different_questions() -> None:
-    """One second without a roll moves the offsets, not the projection."""
-    at_0, at_1 = GOLDEN["relative"][0], GOLDEN["relative"][1]
-    assert at_0[1] == at_1[1]
-    assert at_0[0] != at_1[0]
+def test_nothing_changes_between_two_window_rolls() -> None:
+    """One second without a roll leaves the whole table as it is."""
+    assert GOLDEN["relative"][0] == GOLDEN["relative"][1]
+    assert GOLDEN["unix"][0] == GOLDEN["unix"][1]

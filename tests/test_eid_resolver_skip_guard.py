@@ -16,11 +16,12 @@ These tests pin three contracts:
   ``self._lookup`` content-identical, yet still runs ``_purge_stale_locks``.
 * **Work-item sensitivity** -- mutating any signature-relevant work-item field
   (here ``key_bytes``) forces a rebuild (no skip).
-* **Rotation-window sensitivity** -- advancing the clock across *any* of the
-  three rotation periods (1024 s, 900 s, 3600 s) changes the signature and
-  forces a rebuild. This is the phone-window protection (F5): a single 1024 s
-  term would miss the 900 s / 3600 s phone-window rollovers and leave those
-  trackers unresolvable.
+* **Rotation-window sensitivity** -- advancing the clock across a 1024 s window
+  forces a rebuild. The 900 s and 3600 s phone windows are not in the table:
+  ``_heuristic_resolve`` derives them from the clock when an advertisement
+  arrives. Their rollovers therefore need no rebuild, and the tests show both
+  that the kept table is the one a rebuild would give and that a phone is
+  still found.
 
 The byte-exact correctness of the cached EIDs is enforced separately by
 ``tests/test_eid_resolver_characterization.py``; here we only prove the
@@ -46,6 +47,18 @@ from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
     ROTATION_PERIOD,
     ROTATION_PERIOD_900,
     ROTATION_PERIOD_3600,
+    EidVariant,
+    HeuristicBasis,
+    generate_heuristic_eid,
+)
+
+from .helpers.eid_build import (
+    DAY,
+    T0,
+    BuildBench,
+    install_clock,
+    seconds_to_roll,
+    tracker,
 )
 
 
@@ -343,62 +356,66 @@ async def test_anchor_change_forces_rebuild(
     ],
 )
 @pytest.mark.asyncio
-async def test_rotation_window_rollover_forces_rebuild(
+async def test_rotation_window_rollover_leaves_nothing_stale(
     monkeypatch: pytest.MonkeyPatch,
     period: int,
     label: str,
 ) -> None:
-    """Advancing the clock across a rotation boundary forces a rebuild.
+    """No rollover of any of the three periods leaves a tracker unresolvable.
 
-    Under Variant B the signature folds the realized window timestamps, which
-    derive from ``now_unix`` (the unix basis is ``now_unix`` itself, with a
-    drift/tz-padded window), so advancing the clock shifts the window set and
-    forces a rebuild. We pick a base time and a one-second advance that flips
-    the ``//period`` counter under test, then assert the rebuild fires; this
-    keeps the original phone-window intent (no stale lookup across a rollover)
-    while exercising the new realized-window signature.
+    A 1024 s rollover moves the windows of the table and forces a rebuild. A
+    900 s or 3600 s rollover alone does not: the table holds no such window, so
+    it must equal a fresh build, and the phone heuristic must find the EID of
+    the new window without a rebuild.
 
-    Note on 3600 s: because ``ROTATION_PERIOD_3600 == 4 * ROTATION_PERIOD_900``,
-    every 3600 s boundary is also a 900 s boundary, so a 3600 s rollover can
-    never be isolated from the 900 s counter (a mathematical property of the
-    periods, not a test defect). For 1024 s and 900 s we require exact
-    isolation; for 3600 s we require that the target counter flips (the 900 s
-    counter is allowed to flip with it).
+    ``ROTATION_PERIOD_3600`` is a multiple of ``ROTATION_PERIOD_900``, so a
+    3600 s rollover always comes with a 900 s rollover; neither may coincide
+    with a 1024 s one here, or the rebuild would hide what is tested.
     """
 
+    identity = _identity()
     resolver = _build_refreshable_resolver()
-    finalize_calls = _install_common_patches(monkeypatch, identities=[_identity()])
+    finalize_calls = _install_common_patches(monkeypatch, identities=[identity])
 
-    all_periods = (ROTATION_PERIOD, ROTATION_PERIOD_900, ROTATION_PERIOD_3600)
-    require_isolation = period != ROTATION_PERIOD_3600
+    def _flips(base: int, checked: int) -> bool:
+        return base // checked != (base + 1) // checked
 
-    def _acceptable(base: int, advanced: int) -> bool:
-        flipped = [p for p in all_periods if base // p != advanced // p]
-        if require_isolation:
-            return flipped == [period]
-        return period in flipped
-
-    # Search for a base time whose next ``period`` boundary satisfies the
-    # isolation requirement above. Start from a fixed anchor for determinism.
-    anchor = 1_000_000
-    base = 0
-    advanced = 0
-    for candidate in range(anchor, anchor + 8 * max(all_periods)):
-        nxt = candidate + 1
-        if candidate // period != nxt // period and _acceptable(candidate, nxt):
-            base, advanced = candidate, nxt
-            break
-    assert advanced, f"no qualifying base found for {label}"
+    base = next(
+        candidate
+        for candidate in range(1_000_000, 1_000_000 + 8 * ROTATION_PERIOD_3600)
+        if _flips(candidate, period)
+        and (period == ROTATION_PERIOD or not _flips(candidate, ROTATION_PERIOD))
+    )
 
     monkeypatch.setattr(time, "time", lambda: float(base))
     await resolver._refresh_cache()
     assert finalize_calls["count"] == 1
 
-    monkeypatch.setattr(time, "time", lambda: float(advanced))
+    monkeypatch.setattr(time, "time", lambda: float(base + 1))
     await resolver._refresh_cache()
-    assert finalize_calls["count"] == 2, (
-        f"rotation window {label} rollover did not force a rebuild"
+    if period == ROTATION_PERIOD:
+        assert finalize_calls["count"] == 2, f"{label} rollover kept a stale table"
+        return
+    assert finalize_calls["count"] == 1, f"{label} rollover rebuilt for nothing"
+
+    fresh = _build_refreshable_resolver()
+    await fresh._refresh_cache()
+    assert resolver._lookup == fresh._lookup
+    assert resolver._lookup_metadata == fresh._lookup_metadata
+
+    assert identity.identity_key is not None
+    (phone, *_) = generate_heuristic_eid(
+        identity.identity_key,
+        base + 1,
+        rotation_period=period,
+        basis=HeuristicBasis.ABSOLUTE,
+        variant=EidVariant.LEGACY_SECP160R1_X20_BE,
+        drift_offsets=(0,),
     )
+    assert phone.eid_bytes not in resolver._lookup
+    match = resolver._heuristic_resolve([phone.eid_bytes], now_unix=base + 1)
+    assert match is not None
+    assert match.device_id == identity.registry_id
 
 
 def _lock_identity() -> DeviceIdentity:
@@ -568,3 +585,92 @@ async def test_mutation_old_absolute_counter_signature_misses_drift(
     fixed_1524 = resolver._build_signature(items_1524, now_unix=1524, params=params)
     # The Variant B signature does tell them apart: it rebuilds.
     assert fixed_1100 != fixed_1524
+
+
+# An unlocked tracker whose two anchors differ by a whole number of periods,
+# so both bases roll in the same second.
+_UNLOCKED = tracker(
+    "unlocked",
+    11,
+    pair_date=T0 - 40 * DAY - 300,
+    secrets_creation_date=T0 - 40 * DAY - 300 + 5 * ROTATION_PERIOD,
+)
+
+
+async def test_unlocked_signature_stable_between_window_rolls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The signature moves with the windows, not with every second."""
+    bench = BuildBench(install_clock(monkeypatch), [_UNLOCKED])
+    resolver = bench.resolver
+    params = resolver._build_rotation_params()
+
+    def signature(now: int) -> str:
+        items = resolver._collect_work_items([_UNLOCKED], now_unix=now)
+        return resolver._build_signature(items, now_unix=now, params=params)
+
+    roll = seconds_to_roll(_UNLOCKED, T0)
+    before = {signature(T0 + second) for second in range(roll)}
+    assert before == {signature(T0)}
+    assert signature(T0 + roll) not in before
+
+
+async def test_relative_time_offset_is_period_multiple(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Offsets count whole rotation periods from the current window."""
+    bench = BuildBench(install_clock(monkeypatch), [_UNLOCKED])
+    await bench.refresh()
+    lookup, metadata = bench.tables()
+    offsets = {match.time_offset for matches in lookup.values() for match in matches}
+    assert 0 in offsets
+    assert len(offsets) > 1
+    assert {offset % ROTATION_PERIOD for offset in offsets} == {0}
+    assert all(
+        lookup[eid][0].time_offset == metadata[eid]["time_offset"] for eid in lookup
+    )
+
+
+async def test_refresh_one_second_later_skips_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refresh inside the same window keeps the published table."""
+    clock = install_clock(monkeypatch)
+    bench = BuildBench(clock, [_UNLOCKED])
+    await bench.refresh()
+    table, _ = bench.tables()
+    clock[0] += 1
+    await bench.refresh()
+    assert bench.tables()[0] is table
+
+
+@pytest.mark.parametrize("basis", ["pair_date", "secrets_creation_date"])
+@pytest.mark.parametrize("periods", [-1, 0, 2])
+async def test_learned_offset_recentres_the_window_that_was_heard(
+    monkeypatch: pytest.MonkeyPatch, basis: str, periods: int
+) -> None:
+    """The offset learned from a hit makes the heard window the current one."""
+    clock = install_clock(monkeypatch, T0 + 5)
+    bench = BuildBench(clock, [_UNLOCKED])
+    resolver = bench.resolver
+    params = resolver._build_rotation_params()
+    anchor = getattr(_UNLOCKED, basis)
+    counter = clock[0] - anchor
+    heard = counter - counter % ROTATION_PERIOD + periods * ROTATION_PERIOD
+
+    def windows() -> dict[int, int]:
+        (item,) = resolver._collect_work_items([_UNLOCKED], now_unix=clock[0])
+        specs, _ = resolver._compute_time_windows(
+            item, now_unix=clock[0], params=params
+        )
+        return {
+            window.timestamp: window.semantic_offset
+            for spec in specs
+            if spec.time_basis == basis
+            for window in spec.windows
+        }
+
+    learned = windows()[heard]
+    assert learned == periods * ROTATION_PERIOD
+    resolver._known_offsets[("unlocked", basis)] = learned
+    assert windows()[heard] == 0

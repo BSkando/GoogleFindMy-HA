@@ -2954,6 +2954,10 @@ class GoogleFindMyEIDResolver:
                 )
                 continue
             reference_ts = normalized
+            # Offsets count from the start of the current window, as in the
+            # lock windows. Counted from the second of the build they would
+            # change with every second and say nothing about the tracker.
+            aligned_reference = reference_ts - (reference_ts % params.rotation_period)
 
             window_candidates: list[WindowCandidate] = []
             for ts in iter_rotation_windows(
@@ -2968,7 +2972,7 @@ class GoogleFindMyEIDResolver:
                     continue
                 else:
                     window_ts = ts
-                semantic_offset = ts - reference_ts
+                semantic_offset = ts - aligned_reference
                 window_candidates.append(
                     WindowCandidate(
                         timestamp=window_ts,
@@ -3195,6 +3199,8 @@ class GoogleFindMyEIDResolver:
         two clocks could share the old absolute-counter signature yet need
         different window sets. By hashing the windows the build actually
         produces, a missing or added drift window always changes the digest.
+        Every ``semantic_offset`` is a whole number of rotation periods, so
+        between two window rolls the digest stays the same.
 
         Per work item the digest additionally folds the identity fields that
         reach the build output but never the window math -- ``registry_id`` /
