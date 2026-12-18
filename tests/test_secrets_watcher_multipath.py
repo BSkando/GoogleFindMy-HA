@@ -715,6 +715,77 @@ async def test_default_watch_paths_include_container_data_default() -> None:
     assert integration_dir in auth_default.parents
 
 
+async def test_default_watch_paths_include_the_login_add_on_output() -> None:
+    """The login add-on's output is watched without any option.
+
+    The add-on ``googlefindmy_login`` writes ``/share/googlefindmy/secrets.json``;
+    Home Assistant OS maps ``/share`` into Home Assistant at the same path.
+    Declared ``async`` for the module-level asyncio mark, like the test above.
+    """
+
+    defaults = discovery._default_watch_paths()
+
+    assert Path("/share/googlefindmy/secrets.json") in defaults
+    assert discovery._default_addon_share_path() == Path(
+        "/share/googlefindmy/secrets.json"
+    )
+    # The bundled and container defaults keep their places in front.
+    assert defaults[:2] == [
+        discovery._default_secrets_path(),
+        discovery._default_container_data_path(),
+    ]
+
+
+async def test_delete_after_import_clears_the_login_add_on_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The imported bundle in ``/share`` is removed by default, no option needed.
+
+    ``/share`` is replaced by a temporary directory; the delete hook sees the
+    zero-config watch set exactly as ``_default_watch_paths`` returns it, so the
+    test fails as soon as the add-on output leaves that set.
+    """
+
+    share_secret = tmp_path / "share" / "googlefindmy" / "secrets.json"
+    monkeypatch.setattr(discovery, "ADDON_SHARE_SECRETS_PATH", share_secret)
+    _write_secrets(share_secret, "user@example.com", token="aas_et/ADDON")
+
+    hass = _FakeHass()
+    manager = SimpleNamespace(watch_paths=tuple(discovery._default_watch_paths()))
+    hass.data[DOMAIN] = {"discovery_manager": manager}
+
+    await config_flow._async_delete_watched_secrets(
+        hass,
+        imported_stable_key=_stable_key_for("user@example.com"),
+        imported_digest=_digest_for("user@example.com", "aas_et/ADDON"),
+    )
+
+    assert not share_secret.exists()
+
+
+async def test_extra_path_equal_to_the_add_on_default_is_watched_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The extra watch path the add-on docs used to recommend adds no duplicate.
+
+    Users who followed the old ``DOCS.md`` advice have
+    ``/share/googlefindmy/secrets.json`` as an extra watch path; it now equals a
+    default and must be observed exactly once.
+    """
+
+    triggered: list[dict[str, Any]] = []
+    _patch_discovery(monkeypatch, triggered)
+
+    hass = _FakeHass(extra_watch_paths=["/share/googlefindmy/secrets.json"])
+    manager = discovery.DiscoveryManager(hass)
+    await manager.async_start()
+
+    paths = list(manager.watch_paths)
+    assert paths.count(Path("/share/googlefindmy/secrets.json")) == 1
+
+    await manager.async_stop()
+
+
 async def test_manager_watches_container_data_default_zero_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -743,6 +814,7 @@ async def test_manager_watches_container_data_default_zero_config(
     paths = captured["paths"]
     assert discovery._default_secrets_path() in paths
     assert discovery._default_container_data_path() in paths
+    assert discovery._default_addon_share_path() in paths
 
 
 async def test_delete_clears_container_data_default_same_account(

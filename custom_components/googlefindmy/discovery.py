@@ -979,10 +979,39 @@ def _default_container_data_path() -> Path:
     return Path(__file__).resolve().parent / "docker-login" / "data" / "secrets.json"
 
 
-def _default_watch_paths() -> list[Path]:
-    """Return the zero-config default watch paths (bundled Auth + container data)."""
+# Where the login add-on ``googlefindmy_login`` writes its bundle. Home Assistant
+# OS and Supervised map the add-on's ``/share`` into Home Assistant at the same
+# path; on other installs the file simply never appears.
+ADDON_SHARE_SECRETS_PATH = Path("/share/googlefindmy/secrets.json")
 
-    return [_default_secrets_path(), _default_container_data_path()]
+
+def _default_addon_share_path() -> Path:
+    """Return the output path of the Home Assistant login add-on.
+
+    The add-on (``googlefindmy_login``) runs the same login on the Home
+    Assistant host and writes ``/share/googlefindmy/secrets.json``. Watching it
+    by default makes the add-on zero-config as well: on a first install the
+    setup form offers the bundle (local-bundle preflight), later the watcher
+    starts a discovery for a further account, and the delete-after-import hook
+    removes the imported copy from ``/share``. Before, users had to copy the
+    file's content into the form or add this path as an extra watch path.
+    """
+
+    return ADDON_SHARE_SECRETS_PATH
+
+
+def _default_watch_paths() -> list[Path]:
+    """Return the zero-config default watch paths.
+
+    The bundled ``Auth/secrets.json``, the login container's ``docker-login/data``
+    output and the login add-on's ``/share`` output.
+    """
+
+    return [
+        _default_secrets_path(),
+        _default_container_data_path(),
+        _default_addon_share_path(),
+    ]
 
 
 def _extract_bundle_email(bundle: Mapping[str, Any]) -> str | None:
@@ -1141,8 +1170,9 @@ class SecretsJSONWatcher:
 
     The watcher observes a *list* of candidate paths. In production the
     :class:`DiscoveryManager` supplies the zero-config defaults
-    (:func:`_default_watch_paths`: the bundled ``Auth/secrets.json`` plus the
-    deterministic login-container ``docker-login/data/secrets.json``), and users
+    (:func:`_default_watch_paths`: the bundled ``Auth/secrets.json``, the
+    deterministic login-container ``docker-login/data/secrets.json`` and the
+    login add-on's ``/share/googlefindmy/secrets.json``), and users
     may add further paths via the :data:`SECRETS_EXTRA_WATCH_PATHS` option (for a
     non-default container-data layout). When several candidate files exist
     simultaneously the *newest* one
@@ -1704,8 +1734,9 @@ class DiscoveryManager:
         if self._started:
             return
 
-        # Zero-config defaults (bundled Auth/secrets.json + the deterministic
-        # login-container docker-login/data/secrets.json) plus any advanced
+        # Zero-config defaults (bundled Auth/secrets.json, the deterministic
+        # login-container docker-login/data/secrets.json and the login add-on's
+        # /share/googlefindmy/secrets.json) plus any advanced
         # option override. SecretsJSONWatcher de-duplicates, so an override that
         # repeats a default is harmless. The container-data default is included
         # here so the account-aware delete hook (which reads the manager's
