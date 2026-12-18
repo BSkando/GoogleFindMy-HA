@@ -1112,8 +1112,13 @@ def read_secrets_bundle(path: Path) -> _SecretsScanResult | None:
 
     email = _extract_bundle_email(parsed)
     token = _extract_bundle_token(parsed)
+    # The importer normalizes the bundle before it looks for candidates; the
+    # skip rule asks the same question on the same input.
     if not email or (
-        token is None and not cf._extract_oauth_candidates_from_secrets(parsed)
+        token is None
+        and not cf._extract_oauth_candidates_from_secrets(
+            normalize_secrets_bundle(parsed)
+        )
     ):
         _LOGGER.debug(
             "Ignoring secrets bundle: %s",

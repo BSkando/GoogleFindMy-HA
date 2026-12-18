@@ -217,8 +217,10 @@ async def test_read_secrets_bundle_requires_a_token(
         {"access_token": "ya29.a0AfH6SMBexampleexample"},
         {"oauthToken": "ya29.a0AfH6SMBexampleexample"},
         {"fcm_credentials": {"installation": {"token": "eyJhbGciOi.example.sig"}}},
+        # The importer normalizes first; a padded value must not be skipped.
+        {"access_token": "ya29.a0AfH6SMBexampleexample "},
     ],
-    ids=["access_token", "oauthToken", "fcm_installation"],
+    ids=["access_token", "oauthToken", "fcm_installation", "access_token_padded"],
 )
 async def test_a_token_under_an_importer_alias_key_is_still_read(
     tmp_path: Path, bundle_extra: dict[str, Any]
