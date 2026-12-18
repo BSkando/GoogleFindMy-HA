@@ -185,6 +185,79 @@ async def test_newest_wins_across_paths(
     await watcher.async_stop()
 
 
+@pytest.mark.parametrize("token_key", ["oauth_token", "aas_token"])
+async def test_read_secrets_bundle_requires_a_token(
+    tmp_path: Path, token_key: str
+) -> None:
+    """A bundle that names an account but carries no token is no bundle.
+
+    The login add-on of versions up to 0.1.3 writes ``{"username": ...}`` before
+    the sign-in starts. Such a file can never be imported, so the shared reader
+    skips it: it must not be offered in the setup dialog nor hide an older,
+    usable bundle of the same account.
+    """
+
+    path = tmp_path / "secrets.json"
+    path.write_text(json.dumps({"username": "user@example.com"}), encoding="utf-8")
+    assert discovery.read_secrets_bundle(path) is None
+
+    path.write_text(
+        json.dumps({"username": "user@example.com", token_key: "aas_et/T"}),
+        encoding="utf-8",
+    )
+    result = discovery.read_secrets_bundle(path)
+    assert result is not None
+    assert result.email == "user@example.com"
+    assert result.token == "aas_et/T"
+
+
+async def test_bundle_without_token_starts_no_flow(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A watched file with an account but no token triggers no discovery."""
+
+    hass = _FakeHass()
+    triggered: list[dict[str, Any]] = []
+    _patch_discovery(monkeypatch, triggered)
+
+    prefilled = tmp_path / "share" / "secrets.json"
+    _write_secrets(prefilled, "user@example.com")
+
+    watcher = discovery.SecretsJSONWatcher(hass, paths=[prefilled])
+    await watcher.async_start()
+    await asyncio.sleep(0)
+
+    assert triggered == []
+
+    await watcher.async_stop()
+
+
+async def test_newer_bundle_without_token_does_not_hide_an_older_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A newer token-less file of an account leaves its older bundle in charge."""
+
+    hass = _FakeHass()
+    triggered: list[dict[str, Any]] = []
+    _patch_discovery(monkeypatch, triggered)
+
+    usable = tmp_path / "data" / "secrets.json"
+    prefilled = tmp_path / "share" / "secrets.json"
+    _write_secrets(usable, "user@example.com", token="aas_et/USABLE")
+    _write_secrets(prefilled, "user@example.com")
+    os.utime(usable, (1_000, 1_000))
+    os.utime(prefilled, (2_000, 2_000))
+
+    watcher = discovery.SecretsJSONWatcher(hass, paths=[usable, prefilled])
+    await watcher.async_start()
+    await asyncio.sleep(0)
+
+    assert len(triggered) == 1
+    assert triggered[0]["token"] == "aas_et/USABLE"
+
+    await watcher.async_stop()
+
+
 def _stable_key_for(email: str, token: str | None = None) -> str:
     """Return the account stable-key the delete hook compares against."""
 
