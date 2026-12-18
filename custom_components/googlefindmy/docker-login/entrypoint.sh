@@ -333,7 +333,8 @@ function notice_partial_bundle {
   [ "${status}" -ne 3 ] || return 0
   [ -f "${path}" ] || return 0
   # Without either token key sign-in 1 of 2 left nothing here, for example when
-  # the file only holds the address the add-on stored before the login.
+  # the file only holds an address (add-on versions up to 0.1.3 wrote one
+  # before the login).
   if grep -q '"shared_key"' "${path}" 2>/dev/null ||
     ! grep -Eq '"(aas|oauth)_token"' "${path}" 2>/dev/null; then
     return 0

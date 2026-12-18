@@ -276,6 +276,108 @@ def test_a_first_run_never_saves_a_value_that_is_no_address(
     assert _stored(path)["username"] == "carol@example.com"
 
 
+def _no_prompt(prompt: str = "") -> str:
+    raise AssertionError(f"input() must not be called: {prompt!r}")
+
+
+def test_the_announced_account_stops_another_signed_in_account(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """No file account, ``GOOGLEFINDMY_ACCOUNT_EMAIL`` names another: status 3.
+
+    The login add-on announces its option in the environment instead of
+    writing it into the file before the sign-in.
+    """
+
+    path, writes = _setup(monkeypatch, tmp_path, {}, "bob@example.com")
+    monkeypatch.setenv("GOOGLEFINDMY_ACCOUNT_EMAIL", "alice@example.com")
+    monkeypatch.setenv("GOOGLEFINDMY_ADDON_LOGIN", "1")
+    before = path.read_bytes()
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli_main._main([])
+
+    assert excinfo.value.code == _EXIT_ACCOUNT_MISMATCH
+    assert path.read_bytes() == before
+    assert writes == []
+    err = capsys.readouterr().err
+    assert "but the option google_email is for a***@example.com" in err
+    assert "Nothing was saved." in err
+    _assert_masked_only(err)
+
+
+def test_the_announced_account_lets_the_same_account_through(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Same account as announced: the run goes on and stores it."""
+
+    path, _ = _setup(monkeypatch, tmp_path, {}, "Alice@Example.com")
+    monkeypatch.setenv("GOOGLEFINDMY_ACCOUNT_EMAIL", " alice@example.com ")
+
+    cli_main._main([])
+
+    assert _stored(path)["username"] == "Alice@Example.com"
+    assert _stored(path)["oauth_token"] == "oauth2_4/NEW"
+
+
+def test_the_announced_account_replaces_the_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No address detected: the announced account is stored, nothing is asked."""
+
+    path, _ = _setup(monkeypatch, tmp_path, {}, None)
+    monkeypatch.setenv("GOOGLEFINDMY_ACCOUNT_EMAIL", "alice@example.com")
+    monkeypatch.setattr("builtins.input", _no_prompt)
+
+    cli_main._main([])
+
+    assert _stored(path)["username"] == "alice@example.com"
+
+
+def test_the_file_account_wins_over_the_announced_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A ``username`` in the file is compared, not the announced account."""
+
+    path, _ = _setup(
+        monkeypatch, tmp_path, {"username": "bob@example.com"}, "bob@example.com"
+    )
+    monkeypatch.setenv("GOOGLEFINDMY_ACCOUNT_EMAIL", "alice@example.com")
+
+    cli_main._main([])
+
+    assert _stored(path)["username"] == "bob@example.com"
+
+
+@pytest.mark.parametrize("value", ["a@b", "q", "@example.com"])
+def test_an_announced_value_without_address_shape_stops_before_the_browser(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    value: str,
+) -> None:
+    """A set but unusable value never falls back to the prompt (stdin holds ``q``)."""
+
+    path, writes = _setup(monkeypatch, tmp_path, {}, None)
+    monkeypatch.setenv("GOOGLEFINDMY_ACCOUNT_EMAIL", value)
+    monkeypatch.setattr("builtins.input", _no_prompt)
+
+    def _no_browser(flow: object) -> tuple[str, str | None]:
+        raise AssertionError("the browser must not open")
+
+    monkeypatch.setattr(cli_main, "_run_oauth_flow_or_exit", _no_browser)
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli_main._main([])
+
+    assert excinfo.value.code == 1
+    assert writes == []
+    assert _stored(path) == {}
+    assert "GOOGLEFINDMY_ACCOUNT_EMAIL" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("stored", ["", 123])
 def test_an_empty_or_odd_username_counts_as_no_account(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stored: object
