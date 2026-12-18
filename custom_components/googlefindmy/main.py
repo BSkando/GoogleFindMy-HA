@@ -690,8 +690,41 @@ def _is_account_address(value: str | None) -> bool:
     return is_account_address(value)
 
 
-def _report_account_switch(file_account: str, signed_in_account: str) -> None:
-    """Say on stdout that ``--reauth`` switched the account; masked only."""
+def _expected_account() -> str | None:
+    """Return the account the caller announced in the environment, or ``None``.
+
+    The login add-on hands its option ``google_email`` over in
+    ``GOOGLEFINDMY_ACCOUNT_EMAIL`` instead of writing it into ``secrets.json``
+    before the sign-in, so the file only appears with a token. The value takes
+    the place of the file's ``username`` for the account check after sign-in 1
+    and of the address prompt. A set value without address shape ends the run
+    before the browser opens: the prompt would read the ``q`` the add-on feeds
+    to stdin and store it as the account.
+    """
+
+    value = os.environ.get("GOOGLEFINDMY_ACCOUNT_EMAIL", "").strip()
+    if not value:
+        return None
+    if not _is_account_address(value):
+        print(
+            "GOOGLEFINDMY_ACCOUNT_EMAIL is set but holds no Google account "
+            "address; set it to the address you sign in with.",
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(1)
+    return value
+
+
+def _report_account_switch(
+    file_account: str, signed_in_account: str, *, announced: bool = False
+) -> None:
+    """Say on stdout that ``--reauth`` switched the account; masked only.
+
+    ``announced`` says the replaced account came from
+    ``GOOGLEFINDMY_ACCOUNT_EMAIL``, not from the file, so the line does not
+    claim a switch of a file that held no account.
+    """
 
     from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
         masked_account_pair,
@@ -700,9 +733,9 @@ def _report_account_switch(file_account: str, signed_in_account: str) -> None:
     file_mask, signed_in_mask, note = masked_account_pair(
         file_account, signed_in_account
     )
+    source = "the announced account" if announced else "the credential file"
     print(
-        f"Sign-in 1 of 2 switched the credential file from {file_mask} to "
-        f"{signed_in_mask}{note}.",
+        f"Sign-in 1 of 2 switched {source} from {file_mask} to {signed_in_mask}{note}.",
         flush=True,
     )
 
@@ -722,10 +755,16 @@ def _check_sign_in_one_account(
     account ends the run before anything is written unless ``reauth`` is set
     outside the read-only diagnosis; then the signed-in account replaces
     ``username`` (only that key: the bug-fix minimum, other per-account keys
-    stay).
+    stay). The account announced in ``GOOGLEFINDMY_ACCOUNT_EMAIL`` (see
+    :func:`_expected_account`) stands in for a missing ``username``; the file's
+    own account always wins.
     """
 
     file_account = data.get("username")
+    from_option = False
+    if not isinstance(file_account, str) or not file_account:
+        file_account = _expected_account()
+        from_option = file_account is not None
     if (
         not isinstance(file_account, str)
         or not file_account
@@ -736,11 +775,15 @@ def _check_sign_in_one_account(
         return
     if not reauth or diagnosis:
         _report_sign_in_one_mismatch(
-            file_account, detected_email, secrets_path, diagnosis=diagnosis
+            file_account,
+            detected_email,
+            secrets_path,
+            diagnosis=diagnosis,
+            from_option=from_option,
         )
         sys.exit(_EXIT_ACCOUNT_MISMATCH)
     data["username"] = detected_email
-    _report_account_switch(file_account, detected_email)
+    _report_account_switch(file_account, detected_email, announced=from_option)
 
 
 def _report_sign_in_two_mismatch(err: Exception, file_account: object) -> None:
@@ -791,9 +834,18 @@ def _credential_file_location(bundle_path: Path) -> str:
 
 
 def _report_sign_in_one_mismatch(
-    file_account: str, signed_in_account: str, bundle_path: Path, *, diagnosis: bool
+    file_account: str,
+    signed_in_account: str,
+    bundle_path: Path,
+    *,
+    diagnosis: bool,
+    from_option: bool = False,
 ) -> None:
-    """Explain on stderr why sign-in 1 of 2 stopped; masked addresses only."""
+    """Explain on stderr why sign-in 1 of 2 stopped; masked addresses only.
+
+    ``from_option`` says the expected account came from
+    ``GOOGLEFINDMY_ACCOUNT_EMAIL`` rather than from the file's ``username``.
+    """
 
     from custom_components.googlefindmy.Auth.auth_flow import (  # noqa: PLC0415
         masked_account_pair,
@@ -807,12 +859,18 @@ def _report_sign_in_one_mismatch(
     )
     container = _is_container_login()
     location = _credential_file_location(bundle_path)
+    expected_from = (
+        "the option google_email"
+        if from_option and _is_addon_login()
+        else "GOOGLEFINDMY_ACCOUNT_EMAIL"
+        if from_option
+        else f"the credential file ({location})"
+    )
     if _is_addon_login() and not diagnosis:
         # The add-on's own lines name the options to change.
         print(
-            f"\nSign-in 1 of 2 used the Google account {signed_in_mask}, but the "
-            f"credential file ({location}) is for {file_mask}{note}. Nothing was "
-            "saved.",
+            f"\nSign-in 1 of 2 used the Google account {signed_in_mask}, but "
+            f"{expected_from} is for {file_mask}{note}. Nothing was saved.",
             file=sys.stderr,
             flush=True,
         )
@@ -837,9 +895,8 @@ def _report_sign_in_one_mismatch(
         " (Docker login helper: GFMY_ARGS=--no-account-check)" if container else ""
     )
     print(
-        f"\nSign-in 1 of 2 used the Google account {signed_in_mask}, but the "
-        f"credential file ({location}) is for {file_mask}{note}. Nothing was "
-        "saved.\n"
+        f"\nSign-in 1 of 2 used the Google account {signed_in_mask}, but "
+        f"{expected_from} is for {file_mask}{note}. Nothing was saved.\n"
         f"To keep {file_mask}, run the login again and sign in with that "
         f"account. {switch} If both are the same account and this check is "
         f"wrong, {way_out}.",
@@ -917,6 +974,10 @@ def _ensure_authenticated(
         print(f"Details: {err}")
         raise SystemExit(1) from err
 
+    # Checked before the browser opens; a set value without address shape ends
+    # the run here.
+    expected = _expected_account()
+
     oauth_token, detected_email = _run_oauth_flow_or_exit(
         request_oauth_account_token_flow
     )
@@ -934,11 +995,16 @@ def _ensure_authenticated(
         )
 
     # 2) Set the Google account e-mail (needed for gpsoauth exchange).
-    #    Prefer the email extracted from the Chrome session; fall back to
-    #    a CLI prompt only when extraction failed.
+    #    Prefer the email extracted from the Chrome session, then the account
+    #    the caller announced; fall back to a CLI prompt only without both.
     if not has_user:
-        if detected_email and _is_account_address(detected_email):
-            data["username"] = detected_email
+        account = (
+            detected_email
+            if detected_email and _is_account_address(detected_email)
+            else expected
+        )
+        if account:
+            data["username"] = account
         else:
             email = input("\nEnter your Google account email: ").strip()
             if not email:

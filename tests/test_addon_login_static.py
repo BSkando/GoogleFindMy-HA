@@ -70,6 +70,7 @@ PINNED_BUILD_DIGESTS = {
     "0.1.1": "af74008cbce4d69e12114bc9d37703deb7cbc04b4932fb1061ca5d4392d20902",
     "0.1.2": "b0ac074d78ac84fb85a18498dc4ce39722e6f050a0aa705e4ba32f6fb91c1d06",
     "0.1.3": "542899707560a209dfd299f44f5c329e9de0a6dda604c23c4cbee977f34c5512",
+    "0.1.4": "7fecfe1682d6041ec917589035b035403d9a7369e961da3b57b7cda4c4a666a9",
 }
 
 # Build steps of docker-login/Dockerfile that the add-on Dockerfile repeats verbatim.

@@ -76,20 +76,36 @@ The result is written to `/share/googlefindmy/secrets.json`.
 
 ### Import into the integration
 
-The first time, paste the file's content into the integration:
+The integration watches `/share/googlefindmy/secrets.json` by itself; Home
+Assistant OS and Supervised map `/share` into Home Assistant at that path, so
+there is nothing to configure:
+
+- When you add the integration for the first time, the setup dialog offers the
+  file it found there. Confirm it.
+- When the integration is already set up, a discovery card appears for the new
+  or renewed account. Confirm it.
+
+After the import the integration deletes the file. The file only appears once
+the sign-in has a result: from add-on version 0.1.4 on, the add-on no longer
+writes the account address into it beforehand. A file that holds no token, such
+as the address-only file an aborted run of an older add-on version left behind,
+is ignored and not deleted; delete it yourself.
+
+An integration version that does not watch this path yet does not pick the file
+up. Update the integration, or paste the file's content instead (the add-on then
+also writes the account address into the file before the sign-in, as older
+add-on versions did, and asks in its log to update the integration):
 
 1. Open `/share/googlefindmy/secrets.json` with the File editor add-on or
    through the Samba share (`share/googlefindmy/secrets.json`).
 2. Copy the whole content and paste it into the field
    **Contents of secrets.json file** when you add the integration.
 
-To let the integration pick up a renewed file by itself later, add
-`/share/googlefindmy/secrets.json` to the integration option
-**Additional secrets.json watch paths (one per line)**.
-
 ### When the add-on stops with an error
 
 - *Integration not found:* install the integration first, then start again.
+- *Cannot read `/share/googlefindmy/secrets.json`:* the add-on may not read the
+  file that is there. Fix its permissions or delete it, then start again.
 - *`secrets.json` belongs to another Google account than the option
   `google_email`:* a file from another account is already in
   `/share/googlefindmy/`. Set `google_email` to the account you want, or delete
@@ -114,9 +130,9 @@ masked.
 The add-on is only needed for the sign-in. Afterwards:
 
 1. Stop the add-on if it is still running.
-2. Once the integration has imported the file, delete
-   `/share/googlefindmy/secrets.json` unless you use the watch path above. The
-   file holds the credentials of your Google account.
+2. The integration deletes `/share/googlefindmy/secrets.json` after the import.
+   If you pasted its content by hand instead, delete the file yourself once the
+   integration is set up: it holds the credentials of your Google account.
 3. Uninstall the add-on if you do not expect to sign in again soon; it frees
    about 2.5 GB. To sign in again later, install it again from the store.
 

@@ -8,7 +8,8 @@
 #   1. reads the add-on options,
 #   2. copies the installed integration to /app/gfmy (without stored credentials),
 #   3. installs the integration's start-novnc.sh,
-#   4. pre-fills the account address in /share/googlefindmy/secrets.json,
+#   4. checks an existing /share/googlefindmy/secrets.json against the option
+#      google_email (an older integration gets the address pre-filled instead),
 #   5. runs the integration's docker-login/entrypoint.sh and passes its exit status on.
 #
 # The roots below default to the add-on container paths. The GFMY_ADDON_*
@@ -127,8 +128,19 @@ if "${SUDO}" test -L "${TARGET_DIR}"; then
 fi
 "${SUDO}" install -d -o "${RUN_USER}" -g "${RUN_GROUP}" -m 0700 "${TARGET_DIR}"
 
-prefill_rc=0
-GFMY_ADDON_EMAIL="${opt_email}" python3 -I -c '
+# secrets.json appears only with the sign-in: main.py gets the account in
+# GOOGLEFINDMY_ACCOUNT_EMAIL (section 6) and compares it after sign-in 1. A file
+# that names an account must still be that account. An integration that does
+# not read the variable yet gets the address pre-filled as before; otherwise its
+# main.py would ask for it, and stdin carries the "q" for the device list.
+prefill=""
+if ! grep -qF 'os.environ.get("GOOGLEFINDMY_ACCOUNT_EMAIL"' "${APP_DIR}/main.py"; then
+  prefill="1"
+  info "The installed integration is older than this add-on; update it. Until then the account address is pre-filled in ${SECRETS}."
+fi
+
+account_rc=0
+GFMY_ADDON_EMAIL="${opt_email}" GFMY_ADDON_PREFILL="${prefill}" python3 -I -c '
 import json, os, sys, tempfile
 
 path = sys.argv[1]
@@ -138,6 +150,8 @@ try:
         raw = handle.read()
 except FileNotFoundError:
     data = {}
+except (OSError, UnicodeDecodeError) as err:
+    sys.exit(f"[addon] ERROR: cannot read {path} ({type(err).__name__}); fix its permissions or delete it")
 else:
     try:
         data = json.loads(raw)
@@ -152,6 +166,9 @@ if isinstance(current, str) and current.strip():
         sys.exit(0)
     sys.exit(2)
 
+if not os.environ.get("GFMY_ADDON_PREFILL"):
+    sys.exit(0)
+
 data["username"] = email
 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".secrets.", suffix=".tmp")
 try:
@@ -164,13 +181,13 @@ try:
 except BaseException:
     os.unlink(tmp)
     raise
-' "${SECRETS}" || prefill_rc=$?
-if [ "${prefill_rc}" -eq 2 ]; then
+' "${SECRETS}" || account_rc=$?
+if [ "${account_rc}" -eq 2 ]; then
   fail "${SECRETS} belongs to another Google account than the option google_email."
   fail "Set google_email to the signed-in account, or delete ${SECRETS} to start over."
   exit 2
-elif [ "${prefill_rc}" -ne 0 ]; then
-  exit "${prefill_rc}"
+elif [ "${account_rc}" -ne 0 ]; then
+  exit "${account_rc}"
 fi
 
 # --- 6. Environment for entrypoint.sh -----------------------------------------
@@ -185,6 +202,9 @@ case "${opt_novnc_host}" in
 esac
 
 export GOOGLEFINDMY_SECRETS_PATH="${SECRETS}"
+# main.py compares the signed-in account with it and stores it when the browser
+# shows no address; read before opt_email is cleared below.
+export GOOGLEFINDMY_ACCOUNT_EMAIL="${opt_email}"
 export GOOGLEFINDMY_CONTAINER_LOGIN=1
 # main.py and entrypoint.sh leave out the command-line and Docker remedies.
 export GOOGLEFINDMY_ADDON_LOGIN=1
