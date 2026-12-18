@@ -5,8 +5,8 @@
 - The add-on no longer pre-creates `/share/googlefindmy/secrets.json` with only
   the account address before the sign-in. It hands the option `google_email`
   over in the environment instead; the file appears only with the sign-in, so
-  the integration never meets a file it cannot import. An existing file is
-  still checked against `google_email` and left as it is.
+  the integration no longer meets an address-only file without a token. An
+  existing file is still checked against `google_email` and left as it is.
 - The integration now picks the file up by itself (it watches
   `/share/googlefindmy/secrets.json` by default) and deletes it after the
   import; copying its content into the setup form is only needed with an older
