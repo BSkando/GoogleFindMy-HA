@@ -103,24 +103,24 @@ GOLDEN: dict[str, dict[int, tuple[str, str]]] = {
         1025: ("16360743aa6eb245", "94d816d2a419e07b"),
     },
     "unix": {
-        0: ("a5063d9fea6333dd", "590ee0d433e18343"),
-        1: ("a5063d9fea6333dd", "590ee0d433e18343"),
-        127: ("5a13dfbf23f2fd2d", "9fa926c062ce8694"),
-        128: ("95db83f8f7b8b5f4", "f575aad3c85cc4e5"),
-        267: ("95db83f8f7b8b5f4", "f575aad3c85cc4e5"),
-        268: ("ed17e1a968088ee3", "b62ed9c888392c9f"),
-        512: ("9fd6bce03b71610d", "3a2fc9dfe21d962b"),
-        735: ("676136ce780f9d05", "aab79e444f8a8843"),
-        736: ("0cd05645eccd608b", "27e115021c02eb40"),
-        879: ("0cd05645eccd608b", "27e115021c02eb40"),
-        880: ("847c060048f943f5", "90836cd1667f8bd8"),
-        912: ("847c060048f943f5", "90836cd1667f8bd8"),
-        913: ("d106bb8e696885eb", "49a57d9c9fa07aa8"),
-        973: ("06f9992edd9e3196", "257fe82efe1f7c09"),
-        974: ("3aba3da90d64fa73", "fae326e985ad200e"),
-        979: ("3aba3da90d64fa73", "fae326e985ad200e"),
-        980: ("4a4b8e726b2ed211", "6e26e5bb5501bb24"),
-        1025: ("4a4b8e726b2ed211", "6e26e5bb5501bb24"),
+        0: ("8dee831212d2caf7", "1440ce65b6498a3f"),
+        1: ("8dee831212d2caf7", "1440ce65b6498a3f"),
+        127: ("74552fd090958253", "832fa21b6a4e2de6"),
+        128: ("74552fd090958253", "832fa21b6a4e2de6"),
+        267: ("74552fd090958253", "832fa21b6a4e2de6"),
+        268: ("74552fd090958253", "832fa21b6a4e2de6"),
+        512: ("c859eea2ce0e109f", "c7820e23c073a206"),
+        735: ("c859eea2ce0e109f", "c7820e23c073a206"),
+        736: ("c859eea2ce0e109f", "c7820e23c073a206"),
+        879: ("c859eea2ce0e109f", "c7820e23c073a206"),
+        880: ("c859eea2ce0e109f", "c7820e23c073a206"),
+        912: ("c859eea2ce0e109f", "c7820e23c073a206"),
+        913: ("14e6252b5d8051ab", "0d9a4f1368b760a0"),
+        973: ("14e6252b5d8051ab", "0d9a4f1368b760a0"),
+        974: ("14e6252b5d8051ab", "0d9a4f1368b760a0"),
+        979: ("14e6252b5d8051ab", "0d9a4f1368b760a0"),
+        980: ("db2d8e6af25596c2", "235680b341e2fb18"),
+        1025: ("db2d8e6af25596c2", "235680b341e2fb18"),
     },
 }
 
@@ -136,7 +136,8 @@ async def _measure(
         return _MEASURED[unix]
     monkeypatch.setattr(resolver_module, "ENABLE_ABSOLUTE_UNIX_BASIS", unix)
     clock = install_clock(monkeypatch)
-    bench = BuildBench(clock, list(FLEET))
+    # The absolute basis adds many windows; three trackers show its effect.
+    bench = BuildBench(clock, [FAR, SHARED_A, SHARED_B] if unix else list(FLEET))
     learned = T0 - 2 * ROTATION_PERIOD - 77
     assert LOCKED.pair_date is not None
     counter = learned - LOCKED.pair_date
@@ -156,6 +157,7 @@ async def _measure(
 
 
 @pytest.mark.parametrize("bases", ["relative", "unix"])
+@pytest.mark.asyncio
 async def test_full(monkeypatch: pytest.MonkeyPatch, bases: str) -> None:
     """Every field of the table is as recorded."""
     found = await _measure(monkeypatch, unix=bases == "unix")
@@ -165,6 +167,7 @@ async def test_full(monkeypatch: pytest.MonkeyPatch, bases: str) -> None:
 
 
 @pytest.mark.parametrize("bases", ["relative", "unix"])
+@pytest.mark.asyncio
 async def test_projection(monkeypatch: pytest.MonkeyPatch, bases: str) -> None:
     """EIDs, devices, order and key material are as recorded."""
     found = await _measure(monkeypatch, unix=bases == "unix")

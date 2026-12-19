@@ -9,7 +9,6 @@ everything again on every step.
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import hashlib
 import logging
@@ -45,6 +44,7 @@ from .helpers.eid_build import (
     DAY,
     T0,
     BuildBench,
+    complete,
     install_clock,
     key,
     lock,
@@ -240,7 +240,6 @@ class ResolverMachine(RuleBasedStateMachine):
         super().__init__()
         self.patch = pytest.MonkeyPatch()
         self.clock = install_clock(self.patch)
-        self.loop = asyncio.new_event_loop()
         self.subject = BuildBench(self.clock, [PLAIN, SHARED_A, SHARED_B])
         self.oracle = BuildBench(self.clock)
         self.built_order = list(self.subject.identities)
@@ -251,7 +250,6 @@ class ResolverMachine(RuleBasedStateMachine):
             bench.resolver._eid_memo, bench.resolver._flags_mask_memo = memos  # type: ignore[assignment]
 
     def teardown(self) -> None:
-        self.loop.close()
         self.patch.undo()
 
     @rule(seconds=st.sampled_from([1, 500, 3 * ROTATION_PERIOD]))
@@ -334,14 +332,14 @@ class ResolverMachine(RuleBasedStateMachine):
             "_clock_anchors",
         ):
             setattr(target, name, dict(getattr(source, name)))
-        self.loop.run_until_complete(self.subject.refresh())
+        complete(self.subject.refresh())
         # The signature ignores the order of the devices, so a mere reordering
         # is skipped and the table keeps the order of the last build.
         if source._lookup is not table:
             self.built_order = list(self.subject.identities)
         assert len(self.built_order) == len(self.subject.identities)
         self.oracle.identities = self.built_order
-        self.loop.run_until_complete(self.oracle.full_build())
+        complete(self.oracle.full_build())
         assert self.subject.tables() == self.oracle.tables()
 
 
@@ -360,6 +358,7 @@ def _stages(caplog: pytest.LogCaptureFixture) -> list[str]:
     return found
 
 
+@pytest.mark.asyncio
 async def test_only_the_tracker_whose_window_rolled_is_built(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -382,6 +381,7 @@ async def test_only_the_tracker_whose_window_rolled_is_built(
     assert line.startswith("partial build (1 of 4 units, ")
 
 
+@pytest.mark.asyncio
 async def test_shared_tracker_loses_one_account(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -397,6 +397,7 @@ async def test_shared_tracker_loses_one_account(
     } == {("shared-b",)}
 
 
+@pytest.mark.asyncio
 async def test_partial_build_keeps_the_memo_bound_of_all_units(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -412,6 +413,7 @@ async def test_partial_build_keeps_the_memo_bound_of_all_units(
     assert bench.resolver._eid_memo.maxsize == full
 
 
+@pytest.mark.asyncio
 async def test_no_key_material_in_the_representation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

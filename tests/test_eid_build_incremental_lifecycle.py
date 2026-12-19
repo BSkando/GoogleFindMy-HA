@@ -45,6 +45,7 @@ async def _expect_full_build_result(bench: BuildBench) -> None:
     assert bench.tables() == fresh.tables()
 
 
+@pytest.mark.asyncio
 async def test_stop_drops_the_state_and_leaves_published_tables_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -60,6 +61,7 @@ async def test_stop_drops_the_state_and_leaves_published_tables_alone(
     assert len(lookup) == len(metadata) == size
 
 
+@pytest.mark.asyncio
 async def test_stop_during_a_partial_build(monkeypatch: pytest.MonkeyPatch) -> None:
     """A build that was running at stop() ends cleanly and publishes nothing."""
     clock = install_clock(monkeypatch)
@@ -94,6 +96,7 @@ async def test_stop_during_a_partial_build(monkeypatch: pytest.MonkeyPatch) -> N
     assert bench.resolver._build_state is None
 
 
+@pytest.mark.asyncio
 async def test_failed_partial_build_changes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -119,6 +122,7 @@ async def test_failed_partial_build_changes_nothing(
 
 
 @pytest.mark.parametrize(("learned", "rebuilt"), [(0, False), (ROTATION_PERIOD, True)])
+@pytest.mark.asyncio
 async def test_offset_learned_during_a_build_reaches_the_next_one(
     monkeypatch: pytest.MonkeyPatch, learned: int, rebuilt: bool
 ) -> None:
@@ -141,6 +145,7 @@ async def test_offset_learned_during_a_build_reaches_the_next_one(
     await _expect_full_build_result(bench)
 
 
+@pytest.mark.asyncio
 async def test_removed_tracker_leaves_the_table(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -156,6 +161,7 @@ async def test_removed_tracker_leaves_the_table(
     await _expect_full_build_result(bench)
 
 
+@pytest.mark.asyncio
 async def test_two_refreshes_never_build_at_the_same_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

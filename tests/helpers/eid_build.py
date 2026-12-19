@@ -37,6 +37,20 @@ def drop_task(coro: Any, *_args: Any, **_kwargs: Any) -> None:
     coro.close()
 
 
+def complete(coro: Any) -> Any:
+    """Run a coroutine that never waits, without an event loop.
+
+    With ``run_inline`` a refresh has nothing to wait for. A state machine of
+    Hypothesis is synchronous and must not bring a loop of its own.
+    """
+    try:
+        coro.send(None)
+    except StopIteration as done:
+        return done.value
+    coro.close()
+    raise AssertionError("the coroutine waited for something")
+
+
 async def run_inline(func: Any, *args: Any) -> Any:
     """Stand in for ``hass.async_add_executor_job``."""
     return func(*args)

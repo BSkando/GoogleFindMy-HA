@@ -597,6 +597,7 @@ _UNLOCKED = tracker(
 )
 
 
+@pytest.mark.asyncio
 async def test_unlocked_signature_stable_between_window_rolls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -615,6 +616,7 @@ async def test_unlocked_signature_stable_between_window_rolls(
     assert signature(T0 + roll) not in before
 
 
+@pytest.mark.asyncio
 async def test_relative_time_offset_is_period_multiple(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -631,6 +633,7 @@ async def test_relative_time_offset_is_period_multiple(
     )
 
 
+@pytest.mark.asyncio
 async def test_refresh_one_second_later_skips_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -646,6 +649,7 @@ async def test_refresh_one_second_later_skips_build(
 
 @pytest.mark.parametrize("basis", ["pair_date", "secrets_creation_date"])
 @pytest.mark.parametrize("periods", [-1, 0, 2])
+@pytest.mark.asyncio
 async def test_learned_offset_recentres_the_window_that_was_heard(
     monkeypatch: pytest.MonkeyPatch, basis: str, periods: int
 ) -> None:
