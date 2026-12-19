@@ -1037,7 +1037,7 @@
           }
         },
         "abort": {
-          "search_requested": "The full search was requested. It starts as soon as an advertisement that matches no device is heard close by and waits for one for at most 48 hours. This repair stays open until the clock is found.",
+          "search_requested": "The full search was requested. Leave the tracker next to the scanner: the search starts about 20 minutes from now, once an advertisement that matches no device has been heard close by since you submitted, and waits for one for at most 48 hours. This repair stays open until the clock is found.",
           "integration_not_loaded": "The integration is not loaded or is still starting, so no search can be requested. Load it, wait a moment and try again.",
           "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search was requested and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request."
         }
@@ -1049,11 +1049,11 @@
         "step": {
           "confirm": {
             "title": "Search the beacon clock of {device}",
-            "description": "**{device}** was paired again (Google reports a new pairing date) and is not attributed over Bluetooth since. A short automatic search, starting at the expected clock and at the clocks learned for other trackers, found no clock that fits, while a recent location report places the tracker at home. That alone means nothing is wrong: most often the tracker was simply out of range of every Bluetooth scanner of Home Assistant.\n\nPlace the tracker right next to a Bluetooth scanner and select **Submit**. The full search then starts as soon as an advertisement that matches no device is heard close by (-70 dBm or stronger). It compares only such advertisements, may load one CPU core for about {hours} h on this system and sends nothing to the tracker.\n\nThis repair closes when the clock is found, also when the tracker is attributed without a search, and on its own 30 days after the pairing date."
+            "description": "**{device}** was paired again (Google reports a new pairing date) and is not attributed over Bluetooth since. A short automatic search, starting at the expected clock and at the clocks learned for other trackers, found no clock that fits, while a recent location report places the tracker at home. That alone means nothing is wrong: most often the tracker was simply out of range of every Bluetooth scanner of Home Assistant.\n\nPlace the tracker right next to a Bluetooth scanner and select **Submit**. Leave it there: the full search starts about 20 minutes later, once an advertisement that matches no device has been heard close by (-70 dBm or stronger) since you submitted. It compares only such advertisements, may load one CPU core for about {hours} h on this system and sends nothing to the tracker.\n\nThis repair closes when the clock is found, also when the tracker is attributed without a search, and on its own 30 days after the pairing date."
           }
         },
         "abort": {
-          "search_requested": "The full search was requested. It starts as soon as an advertisement that matches no device is heard close by and waits for one for at most 48 hours. This repair stays open until the clock is found.",
+          "search_requested": "The full search was requested. Leave the tracker next to the scanner: the search starts about 20 minutes from now, once an advertisement that matches no device has been heard close by since you submitted, and waits for one for at most 48 hours. This repair stays open until the clock is found.",
           "integration_not_loaded": "The integration is not loaded or is still starting, so no search can be requested. Load it, wait a moment and try again.",
           "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search was requested and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request."
         }

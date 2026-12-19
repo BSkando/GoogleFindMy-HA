@@ -1037,7 +1037,7 @@
           }
         },
         "abort": {
-          "search_requested": "Die vollständige Suche wurde angefordert. Die Suche beginnt, sobald in der Nähe eine Anzeige gehört wird, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
+          "search_requested": "Die vollständige Suche wurde angefordert. Lass den Tracker neben dem Scanner liegen: Die Suche beginnt in etwa 20 Minuten, sobald seit dem Absenden in der Nähe eine Anzeige gehört wurde, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
           "integration_not_loaded": "Die Integration ist nicht geladen oder startet noch, deshalb kann keine Suche angefordert werden. Lade sie, warte einen Moment und versuche es erneut.",
           "automatic_search_off": "Die automatische Suche der Beacon-Uhr ist für dieses Konto ausgeschaltet, deshalb wurde keine Suche angefordert und dieser Eintrag geschlossen. Die Aktion googlefindmy.recover_beacon_clock sucht weiterhin auf Anforderung."
         }
@@ -1049,11 +1049,11 @@
         "step": {
           "confirm": {
             "title": "Beacon-Uhr von {device} suchen",
-            "description": "**{device}** wurde neu gekoppelt (Google meldet ein neues Kopplungsdatum) und wird seitdem nicht per Bluetooth zugeordnet. Eine kurze automatische Suche, ausgehend von der erwarteten Uhr und den für andere Tracker gelernten Uhren, hat keine passende Uhr gefunden, während ein aktueller Standortbericht den Tracker zu Hause zeigt. Das allein heißt nicht, dass etwas nicht stimmt: Meist war der Tracker einfach außer Reichweite aller Bluetooth-Scanner von Home Assistant.\n\nLege den Tracker direkt neben einen Bluetooth-Scanner und wähle **Absenden**. Die vollständige Suche beginnt dann, sobald in der Nähe (-70 dBm oder stärker) eine Anzeige gehört wird, die zu keinem Gerät passt. Dabei werden nur solche Anzeigen verglichen; die Suche kann einen CPU-Kern auf diesem System etwa {hours} Std. belasten und sendet nichts an den Tracker.\n\nDieser Eintrag schließt sich, wenn die Uhr gefunden ist, auch wenn der Tracker ohne Suche zugeordnet wird, und von selbst 30 Tage nach dem Kopplungsdatum."
+            "description": "**{device}** wurde neu gekoppelt (Google meldet ein neues Kopplungsdatum) und wird seitdem nicht per Bluetooth zugeordnet. Eine kurze automatische Suche, ausgehend von der erwarteten Uhr und den für andere Tracker gelernten Uhren, hat keine passende Uhr gefunden, während ein aktueller Standortbericht den Tracker zu Hause zeigt. Das allein heißt nicht, dass etwas nicht stimmt: Meist war der Tracker einfach außer Reichweite aller Bluetooth-Scanner von Home Assistant.\n\nLege den Tracker direkt neben einen Bluetooth-Scanner und wähle **Absenden**. Lass ihn dort liegen: Die vollständige Suche beginnt etwa 20 Minuten später, sobald seit dem Absenden in der Nähe (-70 dBm oder stärker) eine Anzeige gehört wurde, die zu keinem Gerät passt. Dabei werden nur solche Anzeigen verglichen; die Suche kann einen CPU-Kern auf diesem System etwa {hours} Std. belasten und sendet nichts an den Tracker.\n\nDieser Eintrag schließt sich, wenn die Uhr gefunden ist, auch wenn der Tracker ohne Suche zugeordnet wird, und von selbst 30 Tage nach dem Kopplungsdatum."
           }
         },
         "abort": {
-          "search_requested": "Die vollständige Suche wurde angefordert. Die Suche beginnt, sobald in der Nähe eine Anzeige gehört wird, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
+          "search_requested": "Die vollständige Suche wurde angefordert. Lass den Tracker neben dem Scanner liegen: Die Suche beginnt in etwa 20 Minuten, sobald seit dem Absenden in der Nähe eine Anzeige gehört wurde, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
           "integration_not_loaded": "Die Integration ist nicht geladen oder startet noch, deshalb kann keine Suche angefordert werden. Lade sie, warte einen Moment und versuche es erneut.",
           "automatic_search_off": "Die automatische Suche der Beacon-Uhr ist für dieses Konto ausgeschaltet, deshalb wurde keine Suche angefordert und dieser Eintrag geschlossen. Die Aktion googlefindmy.recover_beacon_clock sucht weiterhin auf Anforderung."
         }

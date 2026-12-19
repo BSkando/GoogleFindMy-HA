@@ -1037,7 +1037,7 @@
           }
         },
         "abort": {
-          "search_requested": "A busca completa foi solicitada. Ela começa assim que um anúncio que não corresponde a nenhum dispositivo é ouvido por perto e espera por um por no máximo 48 horas. Este reparo permanece aberto até que o relógio seja encontrado.",
+          "search_requested": "A busca completa foi solicitada. Deixe o rastreador ao lado do scanner: a busca começa em cerca de 20 minutos, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido por perto desde o envio, e espera por um por no máximo 48 horas. Este reparo permanece aberto até que o relógio seja encontrado.",
           "integration_not_loaded": "A integração não está carregada ou ainda está iniciando, então nenhuma busca pode ser solicitada. Carregue-a, aguarde um momento e tente novamente.",
           "automatic_search_off": "A busca automática do relógio do beacon está desativada para esta conta, então nenhuma busca foi solicitada e este reparo foi fechado. A ação googlefindmy.recover_beacon_clock continua fazendo a busca sob demanda."
         }
@@ -1049,11 +1049,11 @@
         "step": {
           "confirm": {
             "title": "Procurar o relógio do beacon de {device}",
-            "description": "**{device}** foi pareado novamente (o Google informa uma nova data de pareamento) e desde então não é atribuído por Bluetooth. Uma breve busca automática, a partir do relógio esperado e dos relógios aprendidos para outros rastreadores, não encontrou nenhum relógio correspondente, enquanto um relatório de localização recente situa o rastreador em casa. Isso por si só não significa que algo esteja errado: na maioria das vezes o rastreador simplesmente estava fora do alcance de todos os scanners Bluetooth do Home Assistant.\n\nColoque o rastreador bem ao lado de um scanner Bluetooth e selecione **Enviar**. A busca completa começa assim que um anúncio que não corresponde a nenhum dispositivo é ouvido por perto (-70 dBm ou mais forte). Ela compara apenas esses anúncios, pode sobrecarregar um núcleo da CPU por cerca de {hours} h neste sistema e não envia nada ao rastreador.\n\nEste reparo é fechado quando o relógio é encontrado, também quando o rastreador é atribuído sem uma busca, e por conta própria 30 dias após a data de pareamento."
+            "description": "**{device}** foi pareado novamente (o Google informa uma nova data de pareamento) e desde então não é atribuído por Bluetooth. Uma breve busca automática, a partir do relógio esperado e dos relógios aprendidos para outros rastreadores, não encontrou nenhum relógio correspondente, enquanto um relatório de localização recente situa o rastreador em casa. Isso por si só não significa que algo esteja errado: na maioria das vezes o rastreador simplesmente estava fora do alcance de todos os scanners Bluetooth do Home Assistant.\n\nColoque o rastreador bem ao lado de um scanner Bluetooth e selecione **Enviar**. Deixe-o ali: a busca completa começa cerca de 20 minutos depois, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido por perto (-70 dBm ou mais forte) desde o envio. Ela compara apenas esses anúncios, pode sobrecarregar um núcleo da CPU por cerca de {hours} h neste sistema e não envia nada ao rastreador.\n\nEste reparo é fechado quando o relógio é encontrado, também quando o rastreador é atribuído sem uma busca, e por conta própria 30 dias após a data de pareamento."
           }
         },
         "abort": {
-          "search_requested": "A busca completa foi solicitada. Ela começa assim que um anúncio que não corresponde a nenhum dispositivo é ouvido por perto e espera por um por no máximo 48 horas. Este reparo permanece aberto até que o relógio seja encontrado.",
+          "search_requested": "A busca completa foi solicitada. Deixe o rastreador ao lado do scanner: a busca começa em cerca de 20 minutos, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido por perto desde o envio, e espera por um por no máximo 48 horas. Este reparo permanece aberto até que o relógio seja encontrado.",
           "integration_not_loaded": "A integração não está carregada ou ainda está iniciando, então nenhuma busca pode ser solicitada. Carregue-a, aguarde um momento e tente novamente.",
           "automatic_search_off": "A busca automática do relógio do beacon está desativada para esta conta, então nenhuma busca foi solicitada e este reparo foi fechado. A ação googlefindmy.recover_beacon_clock continua fazendo a busca sob demanda."
         }

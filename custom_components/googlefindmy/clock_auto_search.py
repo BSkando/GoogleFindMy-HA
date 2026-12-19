@@ -69,9 +69,11 @@ and the request is raised once it is reported at home
 
 Confirming (``async_request_retry``) requests the full search: the whole
 counter (``AUTO_SEARCH_COUNTER_WINDOWS``), compared only with advertisements
-heard at ``AUTO_SEARCH_NEAR_MIN_RSSI`` or stronger,
-so that trackers in other rooms drop out. It starts only once such an
-advertisement is heard and waits for one for ``AUTO_SEARCH_WAIT_LIMIT_S``;
+heard at ``AUTO_SEARCH_NEAR_MIN_RSSI`` or stronger since the confirmation,
+so that trackers in other rooms and what was heard before the tracker was
+placed drop out. It starts ``AUTO_SEARCH_FULL_WAIT_S`` (one rotation) after
+the confirmation at the earliest, once such an advertisement is heard, and
+waits for one for ``AUTO_SEARCH_WAIT_LIMIT_S``;
 one that cannot start in time falls back to the request, with the issue
 still open. Which tracker sent that advertisement is not known: another
 tracker near the scanner starts the search as well. A full search that
@@ -237,6 +239,13 @@ AUTO_SEARCH_DEFER_BACKOFF_MAX_S: Final = 3600
 # tracker is strong, while trackers in other rooms are mostly weaker.
 AUTO_SEARCH_NEAR_MIN_RSSI: Final = -70
 
+# The full search compares only advertisements heard since the confirmation,
+# and starts no earlier than one rotation period after it: what was heard
+# before the tracker was placed may not come from it, and by then the placed
+# tracker has advertised under at least one EID of its own. The targets are
+# read once, when the search starts.
+AUTO_SEARCH_FULL_WAIT_S: Final = ROTATION_PERIOD
+
 
 def _key_prints(identities: Sequence[DeviceIdentity]) -> frozenset[bytes]:
     """Return one-way prints of a device's identity keys, to compare devices.
@@ -375,8 +384,10 @@ class ClockSearchResolver(Protocol):
     def clock_search_identities(self) -> dict[str, list[DeviceIdentity]]:
         """Return the identities of the last refresh, per registry id."""
 
-    def clock_search_target_count(self, min_rssi: int | None = None) -> int:
-        """Return how many heard EIDs matched no device, at ``min_rssi`` or more."""
+    def clock_search_target_count(
+        self, min_rssi: int | None = None, heard_since: float | None = None
+    ) -> int:
+        """Return how many heard EIDs matched no device, by the search's filters."""
 
     @property
     def clock_search_running(self) -> bool:
@@ -392,6 +403,7 @@ class ClockSearchResolver(Protocol):
         ahead_days: int = ...,
         time_budget_seconds: float = ...,
         min_rssi: int | None = ...,
+        heard_since: float | None = ...,
     ) -> dict[str, Any]:
         """Search the beacon clock of one tracker."""
 
@@ -1147,17 +1159,20 @@ class BeaconClockAutoSearch:
             ),
             key=lambda item: (item[1].created, item[0]),
         )
-        # Target counts per signal floor (``None`` for the short search),
-        # read once per look. An event without targets at its floor is passed
-        # over, so that a full search waiting for a near advertisement does
-        # not hold up a short one behind it.
-        counts: dict[int | None, int] = {}
+        # Target counts per filter (signal floor and time of the request;
+        # ``None`` for the short search), read once per look. An event
+        # without targets under its filter is passed over, so that a full
+        # search waiting for a near advertisement does not hold up a short
+        # one behind it.
+        counts: dict[tuple[int | None, int | None], int] = {}
         for registry_id, event in ready:
             full = event.retry
-            min_rssi = AUTO_SEARCH_NEAR_MIN_RSSI if full else None
-            if min_rssi not in counts:
-                counts[min_rssi] = self._resolver.clock_search_target_count(min_rssi)
-            targets = counts[min_rssi]
+            filters = (
+                (AUTO_SEARCH_NEAR_MIN_RSSI, event.created) if full else (None, None)
+            )
+            if filters not in counts:
+                counts[filters] = self._resolver.clock_search_target_count(*filters)
+            targets = counts[filters]
             if targets <= 0:
                 # Nothing (near enough) was heard that matched no device.
                 continue
@@ -1200,15 +1215,17 @@ class BeaconClockAutoSearch:
     def _event_ready(self, event: SearchEvent, now_s: int) -> bool:
         """Return whether a pending event may be searched now.
 
-        A requested full search is: the user asked for it after placing the
-        tracker next to a scanner. The short search runs once, after the
+        A requested full search is, ``AUTO_SEARCH_FULL_WAIT_S`` after the
+        request: the user asked for it after placing the tracker next to a
+        scanner, and by then the tracker has advertised under an EID of its
+        own. The short search runs once, after the
         grace period, wherever the device is: it costs
         ``AUTO_SEARCH_SHORT_BUDGET_S`` and a match is proof by the key, so it
         needs no presence. Presence decides only whether its failure raises
         a request (``_request_when_present``).
         """
         if event.retry:
-            return True
+            return now_s - event.created >= AUTO_SEARCH_FULL_WAIT_S
         if event.short_done:
             return False
         return now_s - event.created >= AUTO_SEARCH_GRACE_S
@@ -1333,6 +1350,9 @@ class BeaconClockAutoSearch:
                     else AUTO_SEARCH_SHORT_BUDGET_S
                 ),
                 min_rssi=AUTO_SEARCH_NEAR_MIN_RSSI if full else None,
+                heard_since=(
+                    searched.created if full and searched is not None else None
+                ),
             )
         except asyncio.CancelledError:
             # ``stop``, shutdown, or the end of the event the search was for
@@ -1519,8 +1539,10 @@ class BeaconClockAutoSearch:
         Called by the fix flow of the repair issue, after the user placed the
         tracker next to a scanner. The event becomes pending again without a
         grace period and without the presence check; the full search starts
-        once an advertisement that matched no device is heard at
-        ``AUTO_SEARCH_NEAR_MIN_RSSI`` or stronger and no search runs.
+        ``AUTO_SEARCH_FULL_WAIT_S`` after the request at the earliest, once an
+        advertisement that matched no device was heard at
+        ``AUTO_SEARCH_NEAR_MIN_RSSI`` or stronger since the request and no
+        search runs.
 
         Args:
             registry_id: Home Assistant device registry id of the device.

@@ -1037,7 +1037,7 @@
           }
         },
         "abort": {
-          "search_requested": "Zażądano pełnego wyszukiwania. Rozpocznie się, gdy tylko w pobliżu zostanie usłyszane ogłoszenie niepasujące do żadnego urządzenia, i będzie na nie czekać najwyżej 48 godzin. Ta naprawa pozostaje otwarta, dopóki zegar nie zostanie znaleziony.",
+          "search_requested": "Zażądano pełnego wyszukiwania. Zostaw lokalizator obok skanera: wyszukiwanie rozpocznie się za około 20 minut, gdy tylko od wysłania zostanie usłyszane w pobliżu ogłoszenie niepasujące do żadnego urządzenia, i będzie na nie czekać najwyżej 48 godzin. Ta naprawa pozostaje otwarta, dopóki zegar nie zostanie znaleziony.",
           "integration_not_loaded": "Integracja nie jest załadowana lub wciąż się uruchamia, więc nie można zażądać wyszukiwania. Załaduj ją, poczekaj chwilę i spróbuj ponownie.",
           "automatic_search_off": "Automatyczne wyszukiwanie zegara beacona jest wyłączone dla tego konta, więc nie zażądano wyszukiwania, a ta naprawa została zamknięta. Akcja googlefindmy.recover_beacon_clock nadal wyszukuje na żądanie."
         }
@@ -1049,11 +1049,11 @@
         "step": {
           "confirm": {
             "title": "Wyszukaj zegar beacona {device}",
-            "description": "**{device}** został sparowany ponownie (Google zgłasza nową datę parowania) i od tego czasu nie jest przypisywany przez Bluetooth. Krótkie automatyczne wyszukiwanie, wychodzące od oczekiwanego zegara i od zegarów poznanych dla innych lokalizatorów, nie znalazło pasującego zegara, podczas gdy niedawny raport lokalizacji umieszcza lokalizator w domu. Samo to nie oznacza, że coś jest nie tak: najczęściej lokalizator po prostu był poza zasięgiem wszystkich skanerów Bluetooth Home Assistant.\n\nUmieść lokalizator tuż obok skanera Bluetooth i wybierz **Wyślij**. Pełne wyszukiwanie rozpocznie się, gdy tylko w pobliżu (-70 dBm lub silniej) zostanie usłyszane ogłoszenie niepasujące do żadnego urządzenia. Porównuje tylko takie ogłoszenia, może obciążać jeden rdzeń procesora przez około {hours} h w tym systemie i niczego nie wysyła do lokalizatora.\n\nTa naprawa zamknie się, gdy zegar zostanie znaleziony, także gdy lokalizator zostanie przypisany bez wyszukiwania, a także sama po 30 dniach od daty parowania."
+            "description": "**{device}** został sparowany ponownie (Google zgłasza nową datę parowania) i od tego czasu nie jest przypisywany przez Bluetooth. Krótkie automatyczne wyszukiwanie, wychodzące od oczekiwanego zegara i od zegarów poznanych dla innych lokalizatorów, nie znalazło pasującego zegara, podczas gdy niedawny raport lokalizacji umieszcza lokalizator w domu. Samo to nie oznacza, że coś jest nie tak: najczęściej lokalizator po prostu był poza zasięgiem wszystkich skanerów Bluetooth Home Assistant.\n\nUmieść lokalizator tuż obok skanera Bluetooth i wybierz **Wyślij**. Zostaw go tam: pełne wyszukiwanie rozpocznie się około 20 minut później, gdy tylko od wysłania zostanie usłyszane w pobliżu (-70 dBm lub silniej) ogłoszenie niepasujące do żadnego urządzenia. Porównuje tylko takie ogłoszenia, może obciążać jeden rdzeń procesora przez około {hours} h w tym systemie i niczego nie wysyła do lokalizatora.\n\nTa naprawa zamknie się, gdy zegar zostanie znaleziony, także gdy lokalizator zostanie przypisany bez wyszukiwania, a także sama po 30 dniach od daty parowania."
           }
         },
         "abort": {
-          "search_requested": "Zażądano pełnego wyszukiwania. Rozpocznie się, gdy tylko w pobliżu zostanie usłyszane ogłoszenie niepasujące do żadnego urządzenia, i będzie na nie czekać najwyżej 48 godzin. Ta naprawa pozostaje otwarta, dopóki zegar nie zostanie znaleziony.",
+          "search_requested": "Zażądano pełnego wyszukiwania. Zostaw lokalizator obok skanera: wyszukiwanie rozpocznie się za około 20 minut, gdy tylko od wysłania zostanie usłyszane w pobliżu ogłoszenie niepasujące do żadnego urządzenia, i będzie na nie czekać najwyżej 48 godzin. Ta naprawa pozostaje otwarta, dopóki zegar nie zostanie znaleziony.",
           "integration_not_loaded": "Integracja nie jest załadowana lub wciąż się uruchamia, więc nie można zażądać wyszukiwania. Załaduj ją, poczekaj chwilę i spróbuj ponownie.",
           "automatic_search_off": "Automatyczne wyszukiwanie zegara beacona jest wyłączone dla tego konta, więc nie zażądano wyszukiwania, a ta naprawa została zamknięta. Akcja googlefindmy.recover_beacon_clock nadal wyszukuje na żądanie."
         }
