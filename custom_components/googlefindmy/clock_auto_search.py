@@ -126,8 +126,11 @@ Limits, stated because they follow from what the module can know:
   else locates the device: the short search still runs, but a failed one
   raises no request, and the event expires with its pairing date.
 * The config entry option ``automatic_clock_search`` (off by default) switches
-  the events of that entry's devices on; off, none is raised, and open or
-  failed ones are dropped with their repair issue. It is off by default
+  the events of that entry's devices on; off, none is raised, open or failed
+  ones are dropped with their repair issue, and the pairing dates of the
+  entry's devices are forgotten (``_forget_switched_off_dates``), at the
+  next look and for the devices its refresh lists: switched off and on
+  again within one look is not seen. It is off by default
   because a short search without a match raises a repair issue for a
   tracker that may only have been out of range, which a user should opt
   into. The action is not affected.
@@ -800,6 +803,7 @@ class BeaconClockAutoSearch:
         changed = self._prune_records(identities)
         changed |= self._note_identities(identities, now_s)
         changed |= self._settle_events(identities, now_s)
+        changed |= self._forget_switched_off_dates(identities)
         changed |= self._request_when_present(identities, now_s)
         changed |= self._end_search_of_unloaded_entry()
         if changed:
@@ -958,10 +962,31 @@ class BeaconClockAutoSearch:
                 )
             else:
                 self._drop_event(registry_id, reason)
-                if reason == _REASON_SWITCHED_OFF:
-                    # Dates are remembered only while the option is on:
-                    # switched on again, a recent pairing counts as new.
-                    record.pair_date = None
+        return changed
+
+    def _forget_switched_off_dates(
+        self, identities: Mapping[str, Sequence[DeviceIdentity]]
+    ) -> bool:
+        """Forget the pairing date of every device whose entry has the option off.
+
+        Dates are remembered only while the option is on, so that switched on
+        again, a recent pairing counts as new. Judged apart from the event and
+        from what the refresh reports as the date: the event may be settled
+        already or dropped by the fix flow, and a refresh may carry no date or
+        a fallback one. Only a device listed by the refresh can be judged,
+        since its config entry is known through it.
+        """
+        changed = False
+        for registry_id, device_identities in identities.items():
+            record = self._records.get(registry_id)
+            if record is None or record.pair_date is None:
+                continue
+            if self._entry_enabled(
+                getattr(device_identities[0], "config_entry_id", None)
+            ):
+                continue
+            record.pair_date = None
+            changed = True
         return changed
 
     def _request_when_present(
@@ -1520,6 +1545,7 @@ class BeaconClockAutoSearch:
             getattr(device_identities[0], "config_entry_id", None)
         ):
             self._drop_event(registry_id, _REASON_SWITCHED_OFF)
+            self._forget_switched_off_dates({registry_id: device_identities})
             await self._async_save()
             return RETRY_SWITCHED_OFF
         if event.state == STATE_NOT_FOUND:

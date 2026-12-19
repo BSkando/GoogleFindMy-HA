@@ -3191,3 +3191,107 @@ async def test_the_reported_date_after_a_fallback_raises_its_event(
     event = harness.search.event_for(DEVICE)
     assert event is not None and event.pair_date == PAIR_DATE
     assert _Store.payload["devices"][DEVICE]["pair_date"] == PAIR_DATE
+
+
+# C5: switching the option off forgets the pairing date in every case, so
+# that switching it on again counts a recent pairing as new (``docs/FMDN.md``).
+
+
+async def _settled(harness: _Harness) -> None:
+    """Raise the event and let the regular lookup settle it; the date stays."""
+    await harness.raised()
+    harness.resolver.sightings[DEVICE] = SimpleNamespace(observed_at=PAIR_DATE)
+    await harness.tick(NOW + 60)
+    assert harness.search.event_for(DEVICE) is None
+    assert _Store.payload["devices"][DEVICE]["pair_date"] == PAIR_DATE
+    harness.resolver.sightings.clear()
+
+
+@pytest.mark.asyncio
+async def test_switching_off_after_a_settled_event_forgets_the_date(
+    harness: _Harness,
+) -> None:
+    await _settled(harness)
+    harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = False
+    await harness.tick(NOW + 120)
+    assert _Store.payload["devices"][DEVICE]["pair_date"] is None
+
+    harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = True
+    await harness.tick(NOW + 180)
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.pair_date == PAIR_DATE
+
+
+@pytest.mark.asyncio
+async def test_switching_off_through_the_fix_flow_forgets_the_date(
+    harness: _Harness,
+) -> None:
+    failed_at = await harness.not_found()
+    harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = False
+    done = await harness.flow().async_step_confirm({})
+    assert done["type"] == "abort" and done["reason"] == "automatic_search_off"
+    assert _Store.payload["devices"][DEVICE] == {"pair_date": None, "event": None}
+
+    harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = True
+    await harness.tick(failed_at + 60)
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.pair_date == PAIR_DATE
+
+
+@pytest.mark.asyncio
+async def test_switched_off_and_matched_in_one_look_forgets_the_date(
+    harness: _Harness,
+) -> None:
+    await harness.raised()
+    harness.resolver.sightings[DEVICE] = SimpleNamespace(observed_at=PAIR_DATE)
+    harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = False
+    await harness.tick(NOW + 60)
+    assert harness.search.event_for(DEVICE) is None
+    assert _Store.payload["devices"][DEVICE]["pair_date"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "overrides",
+    [{"pair_date": None}, {"pair_date": NOW, "pair_date_is_fallback": True}],
+    ids=["no date", "fallback date"],
+)
+async def test_switching_off_forgets_the_date_whatever_the_refresh_reports(
+    harness: _Harness, overrides: dict[str, Any]
+) -> None:
+    await _settled(harness)
+    harness.resolver.identities = [_identity(**overrides)]
+    harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = False
+    await harness.tick(NOW + 120)
+    assert _Store.payload["devices"][DEVICE]["pair_date"] is None
+
+
+@pytest.mark.asyncio
+async def test_forgetting_writes_only_when_a_date_was_remembered(
+    harness: _Harness,
+) -> None:
+    await _settled(harness)
+    harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = False
+    saves = _Store.saves
+    await harness.tick(NOW + 120)
+    assert _Store.saves == saves + 1
+    await harness.tick(NOW + 180)
+    assert _Store.saves == saves + 1
+
+
+@pytest.mark.asyncio
+async def test_switching_off_one_entry_keeps_the_dates_of_another(
+    harness: _Harness,
+) -> None:
+    harness.second_entry()
+    harness.resolver.identities = [
+        _identity(),
+        _identity(OTHER, config_entry_id=OTHER_ENTRY),
+    ]
+    await harness.raised()
+    harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = False
+    await harness.tick(NOW + 60)
+
+    assert _Store.payload["devices"][DEVICE]["pair_date"] is None
+    assert _Store.payload["devices"][OTHER]["pair_date"] == PAIR_DATE
+    assert harness.search.event_for(OTHER) is not None
