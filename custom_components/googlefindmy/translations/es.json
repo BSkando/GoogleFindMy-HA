@@ -1126,7 +1126,7 @@
       "message": "No key material is available for this device."
     },
     "local_eid_resolution_disabled": {
-      "message": "La resolución local por Bluetooth está desactivada en las opciones de la integración. Actívala en Ajustes > Dispositivos y servicios > Google Find My Device > Configurar; la entrada se recarga sola."
+      "message": "La resolución local por Bluetooth está desactivada en las opciones de la integración. Actívala en Ajustes > Dispositivos y servicios > Google Find My Device > Configurar > Modificar ajustes; la entrada se recarga sola."
     },
     "beacon_invalid_address": {
       "message": "The address is not a valid Bluetooth address."

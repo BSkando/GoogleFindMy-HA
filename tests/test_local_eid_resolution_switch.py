@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import importlib.util
 import logging
 import sys
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -349,8 +348,7 @@ def real_modules(
     ``tests/test_setup_retry_reason_translation.py``; every new key is handed
     to ``monkeypatch``, which removes it on teardown.
     """
-    if importlib.util.find_spec(ha_plugin.PLUGIN) is None:  # pragma: no cover
-        pytest.skip("a Home Assistant pytest plugin is required")
+    pytest.importorskip(ha_plugin.PLUGIN)
 
     def _ours() -> set[str]:
         return {

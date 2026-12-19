@@ -1126,7 +1126,7 @@
       "message": "No key material is available for this device."
     },
     "local_eid_resolution_disabled": {
-      "message": "De lokale Bluetooth-herkenning is uitgeschakeld in de opties van de integratie. Schakel deze in via Instellingen > Apparaten en diensten > Google Find My Device > Configureren; de vermelding wordt vanzelf opnieuw geladen."
+      "message": "De lokale Bluetooth-herkenning is uitgeschakeld in de opties van de integratie. Schakel deze in via Instellingen > Apparaten en diensten > Google Find My Device > Configureren > Instellingen wijzigen; de vermelding wordt vanzelf opnieuw geladen."
     },
     "beacon_invalid_address": {
       "message": "The address is not a valid Bluetooth address."

@@ -10605,8 +10605,7 @@ async def _async_start_ble_singletons(
         await _async_setup_shared_ble_scanner(hass)
         return
     _LOGGER.debug(
-        "Local EID resolution switched off by option; "
-        "resolver and BLE callback not started"
+        "BLE callback not registered: local EID resolution is switched off by option"
     )
 
 

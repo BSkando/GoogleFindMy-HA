@@ -1126,7 +1126,7 @@
       "message": "Für dieses Gerät ist kein Schlüsselmaterial verfügbar."
     },
     "local_eid_resolution_disabled": {
-      "message": "Die lokale Bluetooth-Auflösung ist in den Optionen der Integration ausgeschaltet. Schalte sie unter Einstellungen > Geräte & Dienste > Google Find My Device > Konfigurieren ein; der Eintrag lädt sich danach selbst neu."
+      "message": "Die lokale Bluetooth-Auflösung ist in den Optionen der Integration ausgeschaltet. Schalte sie unter Einstellungen > Geräte & Dienste > Google Find My Device > Konfigurieren > Einstellungen ändern ein; der Eintrag lädt sich danach selbst neu."
     },
     "beacon_invalid_address": {
       "message": "Die Adresse ist keine gültige Bluetooth-Adresse."

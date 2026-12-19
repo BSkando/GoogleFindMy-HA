@@ -251,7 +251,7 @@ Setup steps, troubleshooting, the device-matching contract (congealment via HA `
 
 ### Switching off local Bluetooth resolution
 
-By default the integration matches the Bluetooth advertisements that Home Assistant hears to your trackers. That costs CPU time. If Home Assistant has no Bluetooth adapter and no Bluetooth proxy, there is nothing to match, and you can switch it off without losing anything: **Settings > Devices & services > Google Find My Device > Configure > Settings**, *Local Bluetooth resolution*. The diagnostics download shows the number of Bluetooth scanners as `bluetooth_scanner_count`.
+By default the integration matches the Bluetooth advertisements that Home Assistant hears to your trackers. That costs CPU time. If Home Assistant has no Bluetooth adapter and no Bluetooth proxy, there is nothing to match, and you can switch it off without losing anything: **Settings > Devices & services > Google Find My Device > Configure > Modify settings**, *Local Bluetooth resolution*. The diagnostics download shows the number of Bluetooth scanners as `bluetooth_scanner_count`.
 
 The option belongs to each account, but the matching runs once for all accounts. It stops when all accounts have the option switched off. While one account has it on, the trackers of the others are matched as well. Saving the option triggers a reload of the entry.
 
@@ -260,7 +260,7 @@ The option belongs to each account, but the matching runs once for all accounts.
 - The battery level and the unwanted tracking protection state read over Bluetooth. Existing entities stay. The battery sensor shows its last value for at most 7 days after the last sighting.
 - [Bermuda](#local-ble-presence-via-bermuda) can no longer assign the advertisements of these trackers to a device.
 - The actions `read_beacon_state` and `recover_beacon_clock` fail with an error that names the option. A running clock search ends.
-- The diagnostics no longer list the flags of multi-part trackers, and the block `foreign_report_readings` no longer names the curve of a tracker.
+- The diagnostics no longer list changes of the protection state (`uwt_transitions` stays empty) or the flags of multi-part trackers, and the block `foreign_report_readings` no longer names the curve of a tracker.
 
 **What stays:**
 

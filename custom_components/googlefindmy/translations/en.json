@@ -1126,7 +1126,7 @@
       "message": "No key material is available for this device."
     },
     "local_eid_resolution_disabled": {
-      "message": "Local Bluetooth resolution is switched off in the integration options. Switch it on under Settings > Devices & services > Google Find My Device > Configure; the entry reloads by itself."
+      "message": "Local Bluetooth resolution is switched off in the integration options. Switch it on under Settings > Devices & services > Google Find My Device > Configure > Modify settings; the entry reloads by itself."
     },
     "beacon_invalid_address": {
       "message": "The address is not a valid Bluetooth address."
