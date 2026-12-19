@@ -212,8 +212,10 @@ AUTO_SEARCH_WAIT_LIMIT_S: Final = 48 * 3600
 
 # The short search after a new pairing date, in seconds of wall time: a time,
 # not a number of counters, so that it costs about the same on every machine.
-# It reaches a clock near the expectation or near a stored anchor.
-AUTO_SEARCH_SHORT_BUDGET_S: Final = 30.0
+# It reaches a clock near the expectation or near a stored anchor. The search
+# rests as long as it works (``eid_clock_recovery._PAUSE_AFTER_S``), so half
+# of this is work: as much as the 30 seconds took before the rests grew.
+AUTO_SEARCH_SHORT_BUDGET_S: Final = 60.0
 
 # The full search on request covers the whole counter: this many rotation
 # windows. How long that takes depends on the CPU and on the number of key
@@ -226,9 +228,12 @@ AUTO_SEARCH_SHORT_BUDGET_S: Final = 30.0
 AUTO_SEARCH_COUNTER_WINDOWS: Final = (SEARCH_COUNTER_MAX + 1) // ROTATION_PERIOD
 AUTO_SEARCH_FULL_MIN_BUDGET_S: Final = 24 * 3600.0
 # Windows per second and key series where this machine's rate is not known
-# (no search of the event reported one): the rate measured with the pauses
-# on one small virtual machine (``docs/FMDN.md`` S3.3.1, "Cost").
-AUTO_SEARCH_REFERENCE_RATE: Final = 1140.0
+# (no search of the event reported one), for one small virtual machine with
+# the rests the search takes now: derived, not measured there. That machine
+# measured 1 140 with the shorter rests before, and the rests as long as the
+# work leave 0.517 of the rate the shorter ones left where both were measured
+# alternately (``docs/FMDN.md`` S3.3.1, "Cost"); 1 140 x 0.517, rounded down.
+AUTO_SEARCH_REFERENCE_RATE: Final = 590.0
 AUTO_SEARCH_AHEAD_DAYS: Final = SEARCH_AHEAD_MAX_DAYS
 
 # A search that did not run (an error, no pairing date or key, no targets

@@ -8,7 +8,12 @@ import time
 
 import pytest
 
+from custom_components.googlefindmy import (
+    eid_clock_recovery as eid_clock_recovery_module,
+)
 from custom_components.googlefindmy.eid_clock_recovery import (
+    _PAUSE_AFTER_S,
+    _PAUSE_MAX_S,
     CENTRE_ANCHOR,
     CENTRE_EXPECTED,
     CENTRE_HINT,
@@ -26,6 +31,7 @@ from custom_components.googlefindmy.eid_clock_recovery import (
     SearchKey,
     _nearest_first,
     _plan_cells,
+    _rest,
     _round_robin,
     anchor_epoch,
     build_search_keys,
@@ -393,21 +399,180 @@ def test_a_stop_ends_the_search_before_the_next_counter() -> None:
     assert outcome.counters_checked == 3
 
 
-def test_search_pauses_while_it_works() -> None:
-    """A long search hands the interpreter over; a caller may switch that off."""
-    pauses: list[None] = []
-    ticks = iter(range(10_000))
+# The derivation the fake machine times; patched in the module under test.
+_REAL_PRF = eid_clock_recovery_module.prf_aes_256_ecb
+
+
+class _Machine:
+    """A fake clock on which every key derivation costs a fixed time.
+
+    It records the derivations and rests in order, so a test sees how much
+    the search worked and rested and where the rests fell.
+    """
+
+    def __init__(self, cost: float) -> None:
+        self.time = 0.0
+        self.cost = cost
+        self.log: list[tuple[str, float]] = []
+
+    def now(self) -> float:
+        return self.time
+
+    def derive(self, key: bytes, data: bytes) -> bytes:
+        self.time += self.cost
+        self.log.append(("work", self.cost))
+        return _REAL_PRF(key, data)
+
+    def pause(self, seconds: float, stop: threading.Event | None) -> None:
+        self.time += seconds
+        self.log.append(("rest", seconds))
+
+    def total(self, kind: str) -> float:
+        return sum(length for what, length in self.log if what == kind)
+
+
+def _measured(
+    monkeypatch: pytest.MonkeyPatch,
+    cost: float,
+    keys: tuple[SearchKey, ...] = KEYS,
+    **overrides: object,
+) -> tuple[_Machine, ClockSearchResult]:
+    """Run a search that finds nothing on a fake machine."""
+    machine = _Machine(cost)
+    monkeypatch.setattr(
+        eid_clock_recovery_module, "prf_aes_256_ecb", machine.derive, raising=True
+    )
+    options: dict[str, object] = {
+        "now": machine.now,
+        "time_budget": 1e9,
+        "pause": machine.pause,
+        "keys": keys,
+    }
+    options.update(overrides)
+    outcome = _search({_eid(BEHIND, eik=OTHER_EIK)}, **options)
+    return machine, outcome
+
+
+@pytest.mark.parametrize("cost", [0.0005, 0.0013, 0.01, 0.4])
+def test_search_rests_as_long_as_it_worked(
+    monkeypatch: pytest.MonkeyPatch, cost: float
+) -> None:
+    """The rests add up to the work, for a cheap and an expensive derivation."""
+    machine, outcome = _measured(monkeypatch, cost)
+
+    assert outcome.result == RESULT_NO_MATCH
+    assert outcome.counters_checked == 131
+    work, rest = machine.total("work"), machine.total("rest")
+    # The last stretch has no rest after it: at most one stretch is missing.
+    stretch = max(_PAUSE_AFTER_S, cost) + cost
+    assert work - stretch <= rest <= work
+    assert outcome.duration_s == pytest.approx(work + rest, abs=0.1)
+    # No rest is shorter than the shortest stretch.
+    assert all(
+        length >= _PAUSE_AFTER_S for what, length in machine.log if what == "rest"
+    )
+
+
+def test_search_rests_within_a_counter_for_many_key_series(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With several series per counter a rest falls between two of its keys."""
+    keys = build_search_keys([EIK], components=MEASURED_COMPONENT_ROWS)
+    per_counter = len(keys)
+    machine, outcome = _measured(monkeypatch, 0.0009, keys=keys)
+
+    assert outcome.counters_checked == 131
+    derivations = 0
+    inside = 0
+    for what, _length in machine.log:
+        if what == "work":
+            derivations += 1
+        elif derivations % per_counter:
+            inside += 1
+    assert inside > 0
+    assert machine.total("rest") == pytest.approx(machine.total("work"), rel=0.05)
+
+
+def test_a_rest_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stretch longer than the cap rests only for the cap."""
+    machine, _outcome = _measured(monkeypatch, 3.0)
+
+    rests = [length for what, length in machine.log if what == "rest"]
+    assert rests and set(rests) == {_PAUSE_MAX_S}
+
+
+def test_the_budget_is_still_read_per_counter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rests count against the budget, and it ends the search between counters."""
+    keys = build_search_keys([EIK], components=MEASURED_COMPONENT_ROWS)
+    machine, outcome = _measured(monkeypatch, 0.001, keys=keys, time_budget=0.05)
+
+    assert outcome.result == RESULT_TIME_BUDGET_EXHAUSTED
+    derivations = sum(1 for what, _length in machine.log if what == "work")
+    assert derivations == outcome.counters_checked * len(keys)
+    # About half the budget went into work, the rest into rests.
+    assert machine.total("work") == pytest.approx(0.025, abs=0.01)
+
+
+def test_a_search_without_pauses_runs_flat_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``pause=None`` never rests."""
+    machine, outcome = _measured(monkeypatch, 0.01, pause=None)
+
+    assert outcome.counters_checked == 131
+    assert machine.total("rest") == 0
+
+
+def test_the_default_rest_sleeps_and_a_stop_ends_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a stop flag the rest sleeps; with one it ends when it is set."""
+    slept: list[float] = []
+    monkeypatch.setattr(eid_clock_recovery_module.time, "sleep", slept.append)
+    _rest(0.25, None)
+    assert slept == [0.25]
+
+    stop = threading.Event()
+    stop.set()
+    started = time.monotonic()
+    _rest(30.0, stop)
+    assert time.monotonic() - started < 1.0
+
+    stop = threading.Event()
+    timer = threading.Timer(0.05, stop.set)
+    timer.start()
+    started = time.monotonic()
+    _rest(30.0, stop)
+    timer.join()
+    assert time.monotonic() - started < 5.0
+
+
+def test_a_stop_during_a_rest_ends_the_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The flag set while the search rests ends it before the next counter."""
+    stop = threading.Event()
+    machine = _Machine(0.01)
+    monkeypatch.setattr(
+        eid_clock_recovery_module, "prf_aes_256_ecb", machine.derive, raising=True
+    )
+
+    def pause(seconds: float, flag: threading.Event | None) -> None:
+        assert flag is stop
+        stop.set()
 
     outcome = _search(
         {_eid(BEHIND, eik=OTHER_EIK)},
-        now=lambda: float(next(ticks)),
+        now=machine.now,
         time_budget=1e9,
-        pause=lambda: pauses.append(None),
+        pause=pause,
+        stop=stop,
     )
-
-    # The fake clock advances a second per reading, far past the interval.
-    assert outcome.result == RESULT_NO_MATCH
-    assert len(pauses) == outcome.counters_checked == 131
+    # The first rest falls before the second counter, which is finished.
+    assert outcome.result == RESULT_CANCELLED
+    assert outcome.counters_checked == 2
 
 
 def test_search_without_keys_is_a_caller_error() -> None:

@@ -886,7 +886,7 @@ async def test_the_first_search_is_short_and_compares_every_target(
         "heard_since": None,
     }
     assert AUTO_SEARCH_AHEAD_DAYS == SEARCH_AHEAD_MAX_DAYS
-    assert AUTO_SEARCH_SHORT_BUDGET_S == 30.0
+    assert AUTO_SEARCH_SHORT_BUDGET_S == 60.0
 
 
 @pytest.mark.asyncio
@@ -1675,7 +1675,7 @@ def test_the_full_search_is_estimated_from_the_measured_rate() -> None:
     assert clock_auto_search.full_search_seconds([earbuds], 400.0) == windows / 400
     # Not measured: the reference rate per key series.
     reference = clock_auto_search.AUTO_SEARCH_REFERENCE_RATE
-    assert reference == 1140.0
+    assert reference == 590.0
     assert clock_auto_search.full_search_seconds([one]) == windows / reference
     assert clock_auto_search.full_search_seconds([earbuds], None) == pytest.approx(
         6 * windows / reference

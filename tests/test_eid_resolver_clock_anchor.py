@@ -35,6 +35,7 @@ from custom_components.googlefindmy.eid_clock_recovery import (
     ClockAnchor,
     HeardEid,
     anchor_epoch,
+    search_clock_counter,
 )
 from custom_components.googlefindmy.eid_resolver import (
     CLOCK_ANCHOR_TIME_BASIS,
@@ -192,6 +193,17 @@ def _anchor(**overrides: Any) -> ClockAnchor:
     }
     fields.update(overrides)
     return ClockAnchor(**fields)
+
+
+@pytest.fixture(autouse=True)
+def _no_rests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the searches without their rests, which would double their time.
+
+    The rests are covered in ``tests/test_eid_clock_recovery.py``.
+    """
+    defaults = search_clock_counter.__kwdefaults__
+    assert defaults is not None
+    monkeypatch.setitem(defaults, "pause", None)
 
 
 @pytest.fixture
