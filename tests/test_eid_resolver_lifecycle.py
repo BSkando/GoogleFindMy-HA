@@ -286,6 +286,10 @@ class _SlowStore:
         await self.release.wait()
         self.payload = payload
 
+    async def started(self) -> None:
+        """Wait for the write; fail instead of hanging if it never starts."""
+        await asyncio.wait_for(self.writing.wait(), timeout=5)
+
 
 def _task_helper(result: str) -> Callable[..., Any]:
     """Return a ``hass`` task helper of the kind ``_schedule_save`` accepts."""
@@ -317,7 +321,7 @@ async def test_wait_stopped_waits_for_a_running_save(kind: str, helper: str) -> 
         resolver._anchor_store = store  # type: ignore[assignment]
         resolver._clock_anchors = {"device-1": anchor}
         resolver._schedule_clock_anchor_save()
-    await store.writing.wait()
+    await store.started()
 
     resolver.stop()
     waiter = asyncio.create_task(resolver.async_wait_stopped())
@@ -328,6 +332,30 @@ async def test_wait_stopped_waits_for_a_running_save(kind: str, helper: str) -> 
     await waiter
     assert store.payload is not None
     assert [entry["device_id"] for entry in store.payload] == ["device-1"]
+
+
+@pytest.mark.asyncio
+async def test_wait_stopped_waits_for_every_running_save() -> None:
+    """A later save must not displace an earlier one that is still running."""
+    resolver = _build_resolver()
+    resolver.hass.async_create_background_task = _task_helper("task")
+    locks, anchors = _SlowStore(), _SlowStore()
+    resolver._store = locks  # type: ignore[assignment]
+    resolver._anchor_store = anchors  # type: ignore[assignment]
+    resolver._clock_anchors = {}
+    resolver._schedule_lock_save()
+    resolver._schedule_clock_anchor_save()
+    await asyncio.gather(locks.started(), anchors.started())
+
+    resolver.stop()
+    waiter = asyncio.create_task(resolver.async_wait_stopped())
+    anchors.release.set()
+    done, _ = await asyncio.wait([waiter], timeout=0.05)
+    assert not done
+
+    locks.release.set()
+    await waiter
+    assert locks.payload is not None
 
 
 @pytest.mark.asyncio
@@ -439,7 +467,7 @@ async def test_release_of_last_entry_awaits_a_running_save() -> None:
     store = _SlowStore()
     resolver._store = store  # type: ignore[assignment]
     resolver._schedule_lock_save()
-    await store.writing.wait()
+    await store.started()
     bucket: dict[str, object] = {DATA_EID_RESOLVER: resolver}
     entry = make_config_entry(entry_id="entry_a")
     entry.state = ConfigEntryState.UNLOAD_IN_PROGRESS

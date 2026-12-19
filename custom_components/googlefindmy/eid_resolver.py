@@ -1833,9 +1833,9 @@ class GoogleFindMyEIDResolver:
     # ``_schedule_refresh_drain``.
     _refresh_drain_task: asyncio.Task[None] | None = field(init=False, default=None)
     # Set first in stop() and for good: no pass refills the table, no drain
-    # task starts, no search result is applied and neither the lock store nor
-    # the anchor store, whose in-memory copies stop() has cleared, is written
-    # after it.
+    # task starts, no search result is applied and no write of the lock or
+    # anchor store, whose in-memory copies stop() has cleared, starts after it.
+    # A write that is already running is completed.
     _stopped: bool = field(init=False, default=False)
     _load_task: asyncio.Task[None] | None = field(init=False, default=None)
     _stop_cancelled_tasks: list[asyncio.Task[None]] = field(
@@ -6790,8 +6790,8 @@ class GoogleFindMyEIDResolver:
         """
 
         # First: a pass still in the executor must not refill the table, no
-        # follow-up task may start, no search result is applied and neither a
-        # lock nor an anchor is written after this point
+        # follow-up task may start, no search result is applied and no write of
+        # locks or anchors starts after this point
         # (``_async_run_clock_search``, ``_async_save_locks``,
         # ``_async_save_clock_anchors``).
         self._stopped = True

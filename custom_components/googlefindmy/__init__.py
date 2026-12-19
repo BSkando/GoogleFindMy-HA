@@ -10633,8 +10633,7 @@ async def _async_release_shared_singletons_if_last(
     between the predicate and the last release (the scanner unload runs last
     and does not suspend), so a setup that checks the resolver afterwards
     sees either all of them or none. Only then does it await the tasks the
-    resolver cancelled and its storage writes that are still running, so the
-    next setup reads complete files. Returns True when they were released;
+    resolver cancelled. Returns True when they were released;
     the caller then closes the shared SPOT transport as well, unless another
     entry is still setting up or became LOADED during that wait. While another
     entry stays loaded, the resolver refreshes to drop this entry's devices.
