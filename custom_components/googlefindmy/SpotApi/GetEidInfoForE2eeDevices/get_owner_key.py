@@ -597,10 +597,11 @@ async def async_get_vault_owner_key(
     does for the Spot owner key. The unwrapped key is never persisted.
 
     Error contract: any exception while reading the cache (field, username or
-    shared key, including a cache without ``get``) gives ``field_missing``; an
-    absent field gives ``field_missing``; a field in a foreign shape gives
-    ``undecryptable``; a field without ``version`` gives ``version_missing``; a
-    missing shared key, a failing decryption or a result that is not exactly 32
+    shared key, including a cache without ``get``) gives ``field_missing``, and
+    so does a missing, empty or undecodable shared key, because reading it
+    raises; an absent field gives ``field_missing``; a field in a foreign shape
+    gives ``undecryptable``; a field without ``version`` gives
+    ``version_missing``; a failing decryption or a result that is not exactly 32
     bytes gives ``undecryptable``. Only the exception class name is logged, at
     DEBUG. ``asyncio.CancelledError`` is not an ``Exception`` and propagates.
     """
@@ -618,6 +619,39 @@ async def async_get_vault_owner_key(
     if unwrapped is None:
         return _lookup_failure("undecryptable", versions)
     return VaultOwnerKeyLookup(key=unwrapped, status="found", versions=versions)
+
+
+async def async_stored_owner_key_versions_are_stale(*, cache: TokenCache) -> bool:
+    """Return True when the stored bundle field is of no use with the cached key.
+
+    True for a field in a foreign shape, an empty field, and a field of which
+    every version answers the shared key in the cache with ``InvalidTag``, the
+    only proof of a wrong key. One version that opens is enough to keep the
+    field: AES-GCM authenticates the key, and a single damaged entry must not cost
+    the others. An absent field, a field or shared key that cannot be read, or a
+    decryption that fails for any other reason gives False: that proves nothing
+    about the versions. Never raises an ``Exception`` and does not touch the field;
+    reading a Base64 shared key stores it as hex, as every lookup does.
+    """
+    entries = await _read_vault_field(cache)
+    if isinstance(entries, str):
+        return entries == "undecryptable"
+    if not entries:
+        return True
+    wrapping_key = await _read_wrapping_key(cache)
+    if isinstance(wrapping_key, str):
+        return False
+    for entry in entries:
+        try:
+            await _run_in_executor(decrypt_owner_key, wrapping_key, entry.key)
+        except InvalidTag:
+            continue
+        except Exception as exc:  # noqa: BLE001 - no verdict, so the field stays
+            _LOGGER.debug(
+                "Stored owner-key versions: check failed (%s)", type(exc).__name__
+            )
+        return False
+    return True
 
 
 # Minimum spacing of owner-key Spot refreshes outside a poll cycle (push path,
