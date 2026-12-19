@@ -9454,7 +9454,8 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             # credential-relevant keys changed, and this form writes none.
             # Ordering is safe for the reason spelled out in
             # ``async_step_visibility``: the unload half runs first and never
-            # reads ``entry.options``.
+            # reads ``entry.options``. For ``local_eid_resolution_enabled`` it
+            # reads the options of the OTHER entries, never those of this one.
             #
             # Only for a write that changes something, though, and that is
             # not a refinement of the inherited behaviour but a copy of it:
