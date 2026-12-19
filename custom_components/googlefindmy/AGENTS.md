@@ -1011,6 +1011,12 @@ Regression tests: `tests/test_phone_ring_paths.py`, `tests/test_phone_locate_flo
 * Values that arrive through a public route (`requires_auth = False`, for example a device id from the URL) go into log messages with `%r`, never `%s`, so a CR, LF, U+2028 or NEL in the value cannot start a forged log line (CWE-117).
 * Share tokens are compared only through `_token_matches`, which runs `hmac.compare_digest` on UTF-8 bytes against every accepted token; `_resolve_entry_by_token` likewise compares against every entry before it returns. Never compare a token with `==`, `in` or an early `return`.
 
+### Local EID resolution reminders
+
+* Decide whether local EID resolution is on only through `local_eid_resolution.py`: `_is_local_eid_resolution_enabled_for_entry` reads the option of one entry, `_local_eid_resolution_active` answers for the whole instance. Code that handles the stored options as data (flows, migrations) reads and writes the value without deciding anything.
+* Only an entry with the option on creates the shared resolver and the BLE callback (`_ble_singletons_wanted` in `__init__.py`). Setup end and unload match both to the options; the global timers never depend on them.
+* Every reader of `hass.data[DOMAIN][DATA_EID_RESOLVER]` must accept a missing resolver.
+
 ### Import deferral reminder
 
 Heavyweight runtime dependencies (for example, browser drivers such as `undetected_chromedriver`) must be imported lazily inside
