@@ -1633,7 +1633,11 @@ class BeaconClockAutoSearch:
         text), the running search is cancelled, and the state is saved.
         Setting the resolver's stop flag alone would not do: its
         ``cancelled`` report defers the event, and the search would start
-        again after the backoff.
+        again after the backoff. A stop that lands while the resolver applies
+        a match (``_async_apply_clock_match``, which awaits a refresh after
+        storing the anchor) keeps the anchor, and the issue says what it
+        said before the request until the regular lookup matches the
+        tracker under that anchor and closes it.
 
         Returns:
             ``CANCEL_STOPPED`` if the request was ended;
