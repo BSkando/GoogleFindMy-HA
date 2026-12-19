@@ -546,7 +546,7 @@
     },
     "recover_beacon_clock": {
       "name": "Odzyskaj zegar trackera",
-      "description": "Znajduje zegar trackera, który jest słyszany przez Bluetooth, ale nigdy nie zostaje dopasowany, ponieważ jego zegar się cofnął (wymiana baterii) albo wyprzedza datę parowania. Porównuje reklamy, które nie pasowały do żadnego urządzenia, z kluczami tego trackera, a po trafieniu zapamiętuje zegar, aby lokalne przypisywanie przez Bluetooth znów działało. Nie wysyła niczego do trackera, działa tylko po wywołaniu i obciąża procesor do 15 minut, jeśli nie ustawisz innego budżetu czasu; naraz działa tylko jedno wyszukiwanie, a kończy się ono, gdy ostatni wpis integracji zostanie przeładowany lub usunięty albo gdy Home Assistant się zatrzyma; tylko dla administratorów.",
+      "description": "Znajduje zegar trackera, który jest słyszany przez Bluetooth, ale nigdy nie zostaje dopasowany, ponieważ jego zegar się cofnął (wymiana baterii) albo wyprzedza datę parowania. Porównuje reklamy, które nie pasowały do żadnego urządzenia, z kluczami tego trackera, a po trafieniu zapamiętuje zegar, aby lokalne przypisywanie przez Bluetooth znów działało. Nie wysyła niczego do trackera, działa tylko po wywołaniu i obciąża procesor do 15 minut, jeśli nie ustawisz innego budżetu czasu; naraz działa tylko jedno wyszukiwanie, a kończy się ono, gdy ostatni wpis integracji z włączonym lokalnym rozpoznawaniem Bluetooth zostanie przeładowany, usunięty lub wyłączony, albo gdy Home Assistant się zatrzyma; tylko dla administratorów.",
       "fields": {
         "device_id": {
           "name": "Urządzenie",

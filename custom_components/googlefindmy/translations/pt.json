@@ -546,7 +546,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recuperar relógio do localizador",
-      "description": "Encontra o relógio de um localizador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de emparelhamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste localizador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao localizador, só corre quando chamada e carrega a CPU até 15 minutos se não definir outro orçamento de tempo; só corre uma pesquisa de cada vez, e termina quando a última entrada da integração é recarregada ou removida ou quando o Home Assistant para; apenas para administradores.",
+      "description": "Encontra o relógio de um localizador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de emparelhamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste localizador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao localizador, só corre quando chamada e carrega a CPU até 15 minutos se não definir outro orçamento de tempo; só corre uma pesquisa de cada vez, e termina quando a última entrada da integração com a resolução local por Bluetooth ativada é recarregada, removida ou desativada, ou quando o Home Assistant para; apenas para administradores.",
       "fields": {
         "device_id": {
           "name": "Dispositivo",

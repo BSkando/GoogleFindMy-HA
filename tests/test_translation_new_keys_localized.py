@@ -108,6 +108,7 @@ CHANGED_KEYS: tuple[str, ...] = (
     "options.step.settings.data.location_poll_interval",
     "config.step.device_selection.description",
     "options.step.settings.description",
+    "services.recover_beacon_clock.description",
 )
 
 # Texts that quote numbers of the code; each language must carry each number.

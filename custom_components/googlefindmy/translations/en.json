@@ -546,7 +546,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recover Beacon Clock",
-      "description": "Finds the clock of a tracker that is heard over Bluetooth but never matched, because its clock fell behind (a battery change) or runs ahead of its pairing date. Compares the advertisements that matched no device with this tracker's keys and remembers the clock on a match, so that local Bluetooth attribution works again. It sends nothing to the tracker, runs only when called and loads the CPU for up to 15 minutes unless you set another time budget; one search runs at a time, and it ends when the last entry of the integration is reloaded or removed or Home Assistant stops; administrators only.",
+      "description": "Finds the clock of a tracker that is heard over Bluetooth but never matched, because its clock fell behind (a battery change) or runs ahead of its pairing date. Compares the advertisements that matched no device with this tracker's keys and remembers the clock on a match, so that local Bluetooth attribution works again. It sends nothing to the tracker, runs only when called and loads the CPU for up to 15 minutes unless you set another time budget; one search runs at a time, and it ends when the last entry of the integration with local Bluetooth resolution on is reloaded, removed or switched off, or when Home Assistant stops; administrators only.",
       "fields": {
         "device_id": {
           "name": "Device",

@@ -546,7 +546,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recupera orologio del tracker",
-      "description": "Trova l'orologio di un tracker che viene sentito via Bluetooth ma mai associato, perché il suo orologio è rimasto indietro (cambio della batteria) o è in anticipo rispetto alla data di abbinamento. Confronta gli annunci che non corrispondevano a nessun dispositivo con le chiavi di questo tracker e, se trova una corrispondenza, memorizza l'orologio in modo che l'attribuzione Bluetooth locale funzioni di nuovo. Non invia nulla al tracker, viene eseguita solo quando richiamata e carica la CPU fino a 15 minuti se non imposti un altro budget di tempo; è in esecuzione una sola ricerca alla volta e termina quando l'ultima voce dell'integrazione viene ricaricata o rimossa oppure quando Home Assistant si arresta; solo per amministratori.",
+      "description": "Trova l'orologio di un tracker che viene sentito via Bluetooth ma mai associato, perché il suo orologio è rimasto indietro (cambio della batteria) o è in anticipo rispetto alla data di abbinamento. Confronta gli annunci che non corrispondevano a nessun dispositivo con le chiavi di questo tracker e, se trova una corrispondenza, memorizza l'orologio in modo che l'attribuzione Bluetooth locale funzioni di nuovo. Non invia nulla al tracker, viene eseguita solo quando richiamata e carica la CPU fino a 15 minuti se non imposti un altro budget di tempo; è in esecuzione una sola ricerca alla volta e termina quando l'ultima voce dell'integrazione con la risoluzione Bluetooth locale attiva viene ricaricata, rimossa o disattivata, oppure quando Home Assistant si arresta; solo per amministratori.",
       "fields": {
         "device_id": {
           "name": "Dispositivo",

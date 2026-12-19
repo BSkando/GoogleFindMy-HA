@@ -546,7 +546,7 @@
     },
     "recover_beacon_clock": {
       "name": "Klok van tracker herstellen",
-      "description": "Zoekt de klok van een tracker die via Bluetooth wordt gehoord maar nooit wordt gekoppeld aan een apparaat, omdat zijn klok achterloopt (batterijwissel) of voorloopt op zijn koppelingsdatum. Vergelijkt de advertenties die bij geen enkel apparaat pasten met de sleutels van deze tracker en onthoudt bij een treffer de klok, zodat de lokale Bluetooth-toewijzing weer werkt. Stuurt niets naar de tracker, draait alleen wanneer aangeroepen en belast de CPU tot 15 minuten als je geen ander tijdbudget instelt; er draait telkens maar één zoekopdracht, en die stopt wanneer de laatste vermelding van de integratie opnieuw wordt geladen of verwijderd, of wanneer Home Assistant stopt; alleen voor beheerders.",
+      "description": "Zoekt de klok van een tracker die via Bluetooth wordt gehoord maar nooit wordt gekoppeld aan een apparaat, omdat zijn klok achterloopt (batterijwissel) of voorloopt op zijn koppelingsdatum. Vergelijkt de advertenties die bij geen enkel apparaat pasten met de sleutels van deze tracker en onthoudt bij een treffer de klok, zodat de lokale Bluetooth-toewijzing weer werkt. Stuurt niets naar de tracker, draait alleen wanneer aangeroepen en belast de CPU tot 15 minuten als je geen ander tijdbudget instelt; er draait telkens maar één zoekopdracht, en die stopt wanneer de laatste vermelding van de integratie met lokale Bluetooth-herkenning ingeschakeld opnieuw wordt geladen, verwijderd of uitgeschakeld, of wanneer Home Assistant stopt; alleen voor beheerders.",
       "fields": {
         "device_id": {
           "name": "Apparaat",

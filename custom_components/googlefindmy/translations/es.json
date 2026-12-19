@@ -546,7 +546,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recuperar reloj del localizador",
-      "description": "Encuentra el reloj de un rastreador que se oye por Bluetooth pero nunca se asocia, porque su reloj se ha atrasado (cambio de batería) o va por delante de su fecha de emparejamiento. Compara los anuncios que no coincidieron con ningún dispositivo con las claves de este rastreador y, si hay una coincidencia, recuerda el reloj para que la atribución local por Bluetooth vuelva a funcionar. No envía nada al rastreador, solo se ejecuta cuando se invoca y carga la CPU hasta 15 minutos si no fijas otro presupuesto de tiempo; solo se ejecuta una búsqueda a la vez y termina cuando se recarga o se elimina la última entrada de la integración o cuando Home Assistant se detiene; solo para administradores.",
+      "description": "Encuentra el reloj de un rastreador que se oye por Bluetooth pero nunca se asocia, porque su reloj se ha atrasado (cambio de batería) o va por delante de su fecha de emparejamiento. Compara los anuncios que no coincidieron con ningún dispositivo con las claves de este rastreador y, si hay una coincidencia, recuerda el reloj para que la atribución local por Bluetooth vuelva a funcionar. No envía nada al rastreador, solo se ejecuta cuando se invoca y carga la CPU hasta 15 minutos si no fijas otro presupuesto de tiempo; solo se ejecuta una búsqueda a la vez y termina cuando se recarga, se elimina o se desactiva la última entrada de la integración con la resolución local por Bluetooth activada, o cuando Home Assistant se detiene; solo para administradores.",
       "fields": {
         "device_id": {
           "name": "Dispositivo",

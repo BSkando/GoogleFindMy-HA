@@ -546,7 +546,7 @@
     },
     "recover_beacon_clock": {
       "name": "Beacon-Uhr wiederfinden",
-      "description": "Findet die Uhr eines Trackers, der per Bluetooth gehört, aber nie zugeordnet wird, weil seine Uhr zurückgefallen ist (Batteriewechsel) oder seinem Kopplungsdatum vorausläuft. Vergleicht die Anzeigen, die zu keinem Gerät gepasst haben, mit den Schlüsseln dieses Trackers und merkt sich bei einem Treffer die Uhr, damit die lokale Bluetooth-Zuordnung wieder funktioniert. Sendet nichts an den Tracker, läuft nur bei Aufruf und belastet die CPU bis zu 15 Minuten, wenn du kein anderes Zeitbudget setzt; es läuft immer nur eine Suche, und sie endet, wenn der letzte Eintrag der Integration neu geladen oder entfernt wird oder Home Assistant stoppt; nur für Administratoren.",
+      "description": "Findet die Uhr eines Trackers, der per Bluetooth gehört, aber nie zugeordnet wird, weil seine Uhr zurückgefallen ist (Batteriewechsel) oder seinem Kopplungsdatum vorausläuft. Vergleicht die Anzeigen, die zu keinem Gerät gepasst haben, mit den Schlüsseln dieses Trackers und merkt sich bei einem Treffer die Uhr, damit die lokale Bluetooth-Zuordnung wieder funktioniert. Sendet nichts an den Tracker, läuft nur bei Aufruf und belastet die CPU bis zu 15 Minuten, wenn du kein anderes Zeitbudget setzt; es läuft immer nur eine Suche, und sie endet, wenn der letzte Eintrag der Integration mit eingeschalteter lokaler Bluetooth-Auflösung neu geladen, entfernt oder ausgeschaltet wird oder Home Assistant stoppt; nur für Administratoren.",
       "fields": {
         "device_id": {
           "name": "Gerät",

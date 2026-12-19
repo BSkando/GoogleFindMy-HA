@@ -546,7 +546,7 @@
     },
     "recover_beacon_clock": {
       "name": "Retrouver l'horloge du traceur",
-      "description": "Retrouve l'horloge d'un traceur qui est entendu en Bluetooth mais jamais associé, parce que son horloge a pris du retard (changement de pile) ou avance sur sa date d'appairage. Compare les annonces qui ne correspondaient à aucun appareil avec les clés de ce traceur et, en cas de correspondance, mémorise l'horloge afin que l'attribution Bluetooth locale fonctionne de nouveau. N'envoie rien au traceur, ne s'exécute que sur appel et sollicite le processeur jusqu'à 15 minutes si vous ne définissez pas un autre budget de temps ; une seule recherche s'exécute à la fois et elle s'arrête lorsque la dernière entrée de l'intégration est rechargée ou supprimée, ou lorsque Home Assistant s'arrête ; réservée aux administrateurs.",
+      "description": "Retrouve l'horloge d'un traceur qui est entendu en Bluetooth mais jamais associé, parce que son horloge a pris du retard (changement de pile) ou avance sur sa date d'appairage. Compare les annonces qui ne correspondaient à aucun appareil avec les clés de ce traceur et, en cas de correspondance, mémorise l'horloge afin que l'attribution Bluetooth locale fonctionne de nouveau. N'envoie rien au traceur, ne s'exécute que sur appel et sollicite le processeur jusqu'à 15 minutes si vous ne définissez pas un autre budget de temps ; une seule recherche s'exécute à la fois et elle s'arrête lorsque la dernière entrée de l'intégration dont la résolution Bluetooth locale est activée est rechargée, supprimée ou désactivée, ou lorsque Home Assistant s'arrête ; réservée aux administrateurs.",
       "fields": {
         "device_id": {
           "name": "Appareil",
