@@ -600,10 +600,11 @@ async def async_get_vault_owner_key(
     shared key, including a cache without ``get``) gives ``field_missing``, and
     so does a missing, empty or undecodable shared key, because reading it
     raises; an absent field gives ``field_missing``; a field in a foreign shape
-    gives ``undecryptable``; a field without ``version`` gives
-    ``version_missing``; a failing decryption or a result that is not exactly 32
-    bytes gives ``undecryptable``. Only the exception class name is logged, at
-    DEBUG. ``asyncio.CancelledError`` is not an ``Exception`` and propagates.
+    or one that makes the parser raise gives ``undecryptable``; a field without
+    ``version`` gives ``version_missing``; a failing decryption or a result that
+    is not exactly 32 bytes gives ``undecryptable``. Only the exception class name
+    is logged, at DEBUG. ``asyncio.CancelledError`` is not an ``Exception`` and
+    propagates.
     """
     entries = await _read_vault_field(cache)
     if isinstance(entries, str):
@@ -629,13 +630,22 @@ async def async_stored_owner_key_versions_are_stale(*, cache: TokenCache) -> boo
     only proof of a wrong key. One version that opens is enough to keep the
     field: AES-GCM authenticates the key, and a single damaged entry must not cost
     the others. An absent field, a field or shared key that cannot be read, or a
-    decryption that fails for any other reason gives False: that proves nothing
-    about the versions. Never raises an ``Exception`` and does not touch the field;
-    reading a Base64 shared key stores it as hex, as every lookup does.
+    parse or decryption that fails for any other reason gives False: that proves
+    nothing about the versions. Never raises an ``Exception`` and does not touch
+    the field; reading a Base64 shared key stores it as hex, as every lookup does.
     """
-    entries = await _read_vault_field(cache)
-    if isinstance(entries, str):
-        return entries == "undecryptable"
+    # Not ``_read_vault_field``: it reports a raising parser like a foreign shape.
+    try:
+        raw_field = await cache.get(OWNER_KEY_VERSIONS_FIELD)
+        if raw_field is None:
+            return False
+        entries = from_bundle_field(raw_field)
+    except Exception as exc:  # noqa: BLE001 - no verdict, so the field stays
+        _LOGGER.debug(
+            "Stored owner-key versions: field read or parse failed (%s)",
+            type(exc).__name__,
+        )
+        return False
     if not entries:
         return True
     wrapping_key = await _read_wrapping_key(cache)

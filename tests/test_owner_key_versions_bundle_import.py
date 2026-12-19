@@ -5,10 +5,10 @@
 reaches the ``TokenCache`` without a dedicated branch. What the import adds
 is the removal: after a bundle that carries a ``shared_key`` and no versions,
 versions an earlier import left in the cache go if the shared key now in the
-cache opens none of them, or if the field has a foreign shape. They stay if one
-version opens, or if reading or decrypting fails for a reason other than a wrong
-key. A bundle without a
-``shared_key`` leaves them alone.
+cache opens none of them, or if the field is empty or has a foreign shape. They
+stay if one version opens, or if reading, parsing or decrypting fails for a
+reason other than a wrong key. A bundle without a ``shared_key`` leaves them
+alone.
 
 The cache is a real ``TokenCache`` on the Store stub of ``tests/conftest.py``, so
 "the same bytes in the cache" is read back from the class the integration uses.
@@ -348,15 +348,61 @@ async def test_one_damaged_version_does_not_cost_the_others() -> None:
         pytest.param({"1": {"version": 1}}, id="foreign"),
     ],
 )
-async def test_unusable_shape_is_removed(field: dict[str, Any]) -> None:
-    """A field no lookup can use goes, whatever the shared key is."""
+@pytest.mark.parametrize(
+    "shared_key", [None, "not a key"], ids=["usable", "unreadable"]
+)
+async def test_unusable_shape_is_removed(
+    field: dict[str, Any],
+    shared_key: str | None,
+    debug_log: pytest.LogCaptureFixture,
+) -> None:
+    """A field no lookup can use goes, whatever the shared key is.
 
+    The log line must not blame the shared key alone: here it was never tried.
+    """
+
+    world = make_vault_world()
     cache = await _new_cache()
     await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, field)
+    bundle = _bundle(world)
+    if shared_key is not None:
+        bundle["shared_key"] = shared_key
 
-    await integration_init._async_save_secrets_data(cache, _bundle(make_vault_world()))
+    await integration_init._async_save_secrets_data(cache, bundle)
 
     assert OWNER_KEY_VERSIONS_FIELD not in await cache.all()
+    removal = [
+        record.getMessage()
+        for record in debug_log.records
+        if "removed bundle field owner_key_versions" in record.getMessage()
+    ]
+    assert len(removal) == 1
+    assert "the stored field is empty or malformed, or" in removal[0]
+    assert "opens none of its versions" in removal[0]
+    _assert_clean_log(debug_log.text, world)
+
+
+@pytest.mark.asyncio
+async def test_failed_parse_keeps_versions(
+    monkeypatch: pytest.MonkeyPatch, debug_log: pytest.LogCaptureFixture
+) -> None:
+    """The parser rejects a foreign shape with ``None``; an exception is no verdict."""
+
+    world = make_vault_world(versions=(1, 2), spot_version=2)
+    cache = await _new_cache()
+    await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, world.bundle_field)
+
+    def _fail(_value: object) -> None:
+        raise MemoryError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(get_owner_key, "from_bundle_field", _fail)
+        await integration_init._async_save_secrets_data(cache, _bundle(world))
+
+    stored = await cache.async_get_cached_value(OWNER_KEY_VERSIONS_FIELD)
+    assert stored == world.bundle_field
+    assert "field read or parse failed (MemoryError)" in debug_log.text
+    _assert_clean_log(debug_log.text, world)
 
 
 @pytest.mark.asyncio
