@@ -33,7 +33,7 @@ def _entry(
     options: dict[str, Any] | None = None, data: dict[str, Any] | None = None
 ) -> SimpleNamespace:
     """Build the part of a config entry the reader looks at."""
-    return SimpleNamespace(options=options or {}, data=data or {})
+    return make_config_entry(options=options or {}, data=data or {})
 
 
 @pytest.fixture

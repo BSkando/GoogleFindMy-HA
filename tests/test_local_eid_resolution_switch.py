@@ -43,6 +43,7 @@ KEY = "local_eid_resolution_enabled"
 UNSUB = "ble_scanner_unsub"
 TIMERS = {"restart_check_registered": True, "url_refresh_registered": True}
 PACKAGE = "custom_components.googlefindmy"
+PLUGIN_COMMON = f"{ha_plugin.PLUGIN}.common"
 SCANNER_MODULE = f"{PACKAGE}.fmdn_finder.ble_scanner"
 
 pytestmark = pytest.mark.asyncio
@@ -348,7 +349,7 @@ def real_modules(
     ``tests/test_setup_retry_reason_translation.py``; every new key is handed
     to ``monkeypatch``, which removes it on teardown.
     """
-    pytest.importorskip(ha_plugin.PLUGIN)
+    plugin = pytest.importorskip(ha_plugin.PLUGIN)
 
     def _ours() -> set[str]:
         return {
@@ -356,19 +357,18 @@ def real_modules(
             for name in sys.modules
             if name == PACKAGE
             or name.startswith(f"{PACKAGE}.")
-            or name == ha_plugin.COMMON
-            or name.startswith(f"{ha_plugin.COMMON}.")
+            or name == PLUGIN_COMMON
+            or name.startswith(f"{PLUGIN_COMMON}.")
         }
 
     for name in _ours():
         monkeypatch.delitem(sys.modules, name)
     parent = importlib.import_module("custom_components")
-    plugin = importlib.import_module(ha_plugin.PLUGIN)
     monkeypatch.setattr(parent, "googlefindmy", None, raising=False)
     monkeypatch.setattr(plugin, "common", None, raising=False)
     try:
         yield (
-            importlib.import_module(ha_plugin.COMMON),
+            importlib.import_module(PLUGIN_COMMON),
             importlib.import_module(PACKAGE),
         )
     finally:
