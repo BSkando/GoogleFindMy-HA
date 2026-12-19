@@ -765,10 +765,12 @@ async def test_async_setup_entry_ends_with_restoring_shared_singletons(
     )
     integration = harness.integration
     hass = harness.hass
-    calls: list[tuple[object, object]] = []
+    calls: list[tuple[object, object, object]] = []
 
-    async def _record_restore(hass_arg: object, bucket: object) -> None:
-        calls.append((hass_arg, bucket))
+    async def _record_restore(
+        hass_arg: object, bucket: object, entry: object = None
+    ) -> None:
+        calls.append((hass_arg, bucket, entry))
 
     monkeypatch.setattr(
         integration, "_async_restore_shared_singletons", _record_restore
@@ -780,6 +782,8 @@ async def test_async_setup_entry_ends_with_restoring_shared_singletons(
     assert len(calls) == 1
     assert calls[0][0] is hass
     assert calls[0][1] is hass.data[DOMAIN]
+    # The entry decides whether a missing resolver is restored or stays away.
+    assert calls[0][2] is harness.entry
 
 
 @pytest.mark.asyncio

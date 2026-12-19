@@ -70,6 +70,10 @@ from .const import (
     coerce_tracker_poll_interval_mapping,
 )
 from .KeyBackup.vault_web_api import OWNER_KEY_VERSIONS_FIELD, from_bundle_field
+from .local_eid_resolution import (
+    _is_local_eid_resolution_enabled_for_entry,
+    _local_eid_resolution_active,
+)
 from .redaction import REDACTED, async_redact_data
 from .shared_helpers import normalize_fcm_entry_snapshot, safe_fcm_health_snapshots
 
@@ -645,6 +649,32 @@ def _component_flags_block(hass: HomeAssistant, entry_id: str) -> list[dict[str,
         return []
 
 
+def _local_eid_resolution_block(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> dict[str, bool | int | None]:
+    """Report the option, its effect across all accounts and the scanners.
+
+    The three can differ: an option of one account has no effect while another
+    account has it on, and an account in ``SETUP_RETRY`` is not counted. A
+    scanner count of 0 says that the resolution has nothing to work on;
+    ``None`` says that the bluetooth integration is not loaded.
+    """
+    scanners: int | None = None
+    if "bluetooth" in getattr(getattr(hass, "config", None), "components", ()):
+        from homeassistant.components import bluetooth  # noqa: PLC0415
+
+        # ``connectable=False`` counts every scanner, connectable or not.
+        scanners = bluetooth.async_scanner_count(hass, connectable=False)
+    return {
+        "local_eid_resolution_enabled": _is_local_eid_resolution_enabled_for_entry(
+            entry
+        ),
+        "local_eid_resolution_active": _local_eid_resolution_active(hass),
+        "local_eid_resolver_present": DATA_EID_RESOLVER in hass.data.get(DOMAIN, {}),
+        "bluetooth_scanner_count": scanners,
+    }
+
+
 def _read_uwt_snapshot(hass: HomeAssistant, entry_id: str) -> Any | None:
     """Read the resolver's protection-mode snapshot for ``entry_id`` once.
 
@@ -881,6 +911,7 @@ async def async_get_config_entry_diagnostics(
                 OPT_MAP_VIEW_TOKEN_EXPIRATION, DEFAULT_MAP_VIEW_TOKEN_EXPIRATION
             )
         ),
+        **_local_eid_resolution_block(hass, entry),
         # Counts only (never expose strings/IDs)
         "google_home_filter_keywords_count": keywords_count,
         "ignored_devices_count": ignored_count,
