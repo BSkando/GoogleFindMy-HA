@@ -1833,13 +1833,16 @@ class GoogleFindMyEIDResolver:
     # ``_schedule_refresh_drain``.
     _refresh_drain_task: asyncio.Task[None] | None = field(init=False, default=None)
     # Set first in stop() and for good: no pass refills the table, no drain
-    # task starts, no search result is applied and the anchor store, whose
-    # in-memory copy stop() has cleared, is not written after it.
+    # task starts, no search result is applied and neither the lock store nor
+    # the anchor store, whose in-memory copies stop() has cleared, is written
+    # after it.
     _stopped: bool = field(init=False, default=False)
     _load_task: asyncio.Task[None] | None = field(init=False, default=None)
     _stop_cancelled_tasks: list[asyncio.Task[None]] = field(
         init=False, default_factory=list
     )
+    # Storage writes that are still running; async_wait_stopped() waits for them.
+    _save_tasks: set[asyncio.Task[Any]] = field(init=False, default_factory=set)
     # Heuristic phone discovery state
     _learned_heuristic_params: dict[str, LearnedHeuristicParams] = field(
         init=False, default_factory=dict
@@ -2149,8 +2152,14 @@ class GoogleFindMyEIDResolver:
                 self._clock_anchors[anchor.device_id] = anchor
 
     async def _async_save_locks(self) -> None:
-        """Persist locks to storage."""
+        """Persist locks to storage.
 
+        Refused once the resolver is stopped, like the clock anchors below:
+        ``stop()`` clears the locks in memory only.
+        """
+        if getattr(self, "_stopped", False):
+            _LOGGER.debug("EID lock save skipped: the resolver is stopped")
+            return
         await self._store.async_save([lock.to_dict() for lock in self._locks.values()])
 
     async def _async_save_clock_anchors(self) -> None:
@@ -2173,6 +2182,8 @@ class GoogleFindMyEIDResolver:
     def _schedule_lock_save(self) -> None:
         """Schedule persistence of EID locks."""
 
+        if getattr(self, "_stopped", False):
+            return
         self._schedule_save(
             self._async_save_locks,
             task_name="googlefindmy_eid_resolver_save",
@@ -2219,13 +2230,13 @@ class GoogleFindMyEIDResolver:
             except TypeError:
                 scheduled = create_task(lock_save)
             if scheduled is None:
-                asyncio.create_task(lock_save)
+                self._track_save(asyncio.create_task(lock_save))
                 lock_save = None  # Ownership transferred to asyncio.create_task
                 _LOGGER.warning(
                     "%s save was not scheduled (task helper returned None)", label
                 )
             elif asyncio.iscoroutine(scheduled):
-                asyncio.create_task(scheduled)
+                self._track_save(asyncio.create_task(scheduled))
                 lock_save = None  # Ownership transferred
             elif not isinstance(scheduled, asyncio.Task):
                 try:
@@ -2239,6 +2250,7 @@ class GoogleFindMyEIDResolver:
                     type(scheduled).__name__,
                 )
             else:
+                self._track_save(scheduled)
                 lock_save = None  # Ownership transferred to task
         except Exception as err:  # pragma: no cover - defensive log
             _LOGGER.error("Failed to schedule %s persistence: %s", label, err)
@@ -2247,6 +2259,17 @@ class GoogleFindMyEIDResolver:
                     lock_save.close()
                 except Exception:  # pragma: no cover - defensive close
                     pass
+
+    def _track_save(self, task: asyncio.Task[Any]) -> None:
+        """Remember a storage write until it has ended."""
+
+        if task.done():  # Home Assistant starts tasks eagerly
+            return
+        # Stubs that bypass __init__ may lack the field.
+        if getattr(self, "_save_tasks", None) is None:
+            self._save_tasks = set()
+        self._save_tasks.add(task)
+        task.add_done_callback(self._save_tasks.discard)
 
     def _purge_stale_locks(self, *, now: int) -> None:  # noqa: PLR0912
         """Drop expired generation locks to keep cache fresh."""
@@ -6722,14 +6745,22 @@ class GoogleFindMyEIDResolver:
         return self._confirmed_sightings.get(registry_id)
 
     async def async_wait_stopped(self) -> None:
-        """Wait until the tasks cancelled by :meth:`stop` have finished.
+        """Wait until the cancelled tasks and running storage writes have ended.
+
+        The tasks were cancelled by :meth:`stop`. A write is not cancelled: the
+        next setup reads the same files in a new instance, and read before the
+        write has ended, they lack the last lock or clock anchor, which the new
+        instance then drops for good with its own next save.
 
         ``asyncio.wait`` neither raises the tasks' ``CancelledError`` nor
         swallows a cancellation of the caller. A task that ended with an
         error is logged like the drain task: its type on WARNING, a safe
         summary on DEBUG.
         """
-        tasks = getattr(self, "_stop_cancelled_tasks", None) or []
+        tasks = [
+            *(getattr(self, "_stop_cancelled_tasks", None) or ()),
+            *(getattr(self, "_save_tasks", None) or ()),
+        ]
         self._stop_cancelled_tasks = []
         current = asyncio.current_task()
         pending = [task for task in tasks if task is not current]
@@ -6754,13 +6785,14 @@ class GoogleFindMyEIDResolver:
         """Cancel background timers and clear cached state.
 
         Final: a stopped resolver neither refreshes nor schedules again; a new
-        setup creates a new instance. The cancelled tasks are awaited by
-        :meth:`async_wait_stopped`.
+        setup creates a new instance. The cancelled tasks and the storage
+        writes still running are awaited by :meth:`async_wait_stopped`.
         """
 
         # First: a pass still in the executor must not refill the table, no
-        # follow-up task may start, no search result is applied and no anchor
-        # is written after this point (``_async_run_clock_search``,
+        # follow-up task may start, no search result is applied and neither a
+        # lock nor an anchor is written after this point
+        # (``_async_run_clock_search``, ``_async_save_locks``,
         # ``_async_save_clock_anchors``).
         self._stopped = True
         cancelled: list[asyncio.Task[None]] = []

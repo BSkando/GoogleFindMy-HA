@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable, Coroutine
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -271,6 +273,118 @@ async def test_wait_stopped_passes_on_a_cancellation_of_the_caller() -> None:
     await asyncio.wait([task])
 
 
+class _SlowStore:
+    """Storage double: a write takes effect once ``release`` is set."""
+
+    def __init__(self) -> None:
+        self.payload: list[dict[str, Any]] | None = None
+        self.writing = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def async_save(self, payload: list[dict[str, Any]]) -> None:
+        self.writing.set()
+        await self.release.wait()
+        self.payload = payload
+
+
+def _task_helper(result: str) -> Callable[..., Any]:
+    """Return a ``hass`` task helper of the kind ``_schedule_save`` accepts."""
+
+    def helper(coro: Coroutine[Any, Any, None], name: str | None = None) -> Any:
+        if result == "none":
+            return None
+        if result == "coroutine":
+            return coro
+        return asyncio.get_running_loop().create_task(coro, name=name)
+
+    return helper
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("helper", ["task", "none", "coroutine"])
+@pytest.mark.parametrize("kind", ["lock", "anchor"])
+async def test_wait_stopped_waits_for_a_running_save(kind: str, helper: str) -> None:
+    """A reload must not read the file before the last write has ended."""
+    resolver = _build_resolver()
+    resolver.hass.async_create_background_task = _task_helper(helper)
+    store = _SlowStore()
+    if kind == "lock":
+        resolver._store = store  # type: ignore[assignment]
+        resolver._schedule_lock_save()
+    else:
+        anchor = MagicMock()
+        anchor.to_dict.return_value = {"device_id": "device-1"}
+        resolver._anchor_store = store  # type: ignore[assignment]
+        resolver._clock_anchors = {"device-1": anchor}
+        resolver._schedule_clock_anchor_save()
+    await store.writing.wait()
+
+    resolver.stop()
+    waiter = asyncio.create_task(resolver.async_wait_stopped())
+    done, _ = await asyncio.wait([waiter], timeout=0.05)
+    assert not done
+
+    store.release.set()
+    await waiter
+    assert store.payload is not None
+    assert [entry["device_id"] for entry in store.payload] == ["device-1"]
+
+
+@pytest.mark.asyncio
+async def test_an_ended_save_is_not_kept() -> None:
+    """The set of running writes empties itself."""
+    resolver = _build_resolver()
+    resolver.hass.async_create_background_task = _task_helper("task")
+    store = _SlowStore()
+    resolver._store = store  # type: ignore[assignment]
+
+    resolver._schedule_lock_save()
+    (task,) = resolver._save_tasks
+    store.release.set()
+    await task
+    await asyncio.sleep(0)
+
+    assert resolver._save_tasks == set()
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_ended_at_once_is_not_tracked() -> None:
+    """Home Assistant starts tasks eagerly; one may be done when returned."""
+    resolver = _build_resolver()
+    task = asyncio.create_task(asyncio.sleep(0))
+    await task
+
+    resolver._track_save(task)
+
+    assert not getattr(resolver, "_save_tasks", None)
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_resolver_does_not_write_the_lock_file() -> None:
+    """A save that runs after ``stop()`` would write the emptied memory."""
+    resolver = _build_resolver()
+    resolver._store = MagicMock()
+    resolver._store.async_save = AsyncMock()
+
+    pending = resolver._async_save_locks()
+    resolver.stop()
+    await pending
+
+    resolver._store.async_save.assert_not_awaited()
+
+
+def test_a_stopped_resolver_schedules_no_lock_save() -> None:
+    """Forgetting a device on a stopped resolver starts no write."""
+    resolver = _build_resolver()
+    resolver._known_timebases = {"device-1": "relative"}
+    resolver.stop()
+
+    with patch.object(GoogleFindMyEIDResolver, "_schedule_save") as save:
+        resolver.reset_device_offset("device-1")
+
+    save.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_wait_stopped_skips_the_calling_task() -> None:
     """A stop() from inside the drain task must not wait for itself."""
@@ -315,6 +429,36 @@ async def test_release_of_last_entry_awaits_the_cancelled_drain_task() -> None:
     assert released is True
     assert drain_task.done()
     assert DATA_EID_RESOLVER not in bucket
+
+
+@pytest.mark.asyncio
+async def test_release_of_last_entry_awaits_a_running_save() -> None:
+    """The unload of the last entry returns after the lock file is written."""
+    resolver = _build_resolver()
+    resolver.hass.async_create_background_task = _task_helper("task")
+    store = _SlowStore()
+    resolver._store = store  # type: ignore[assignment]
+    resolver._schedule_lock_save()
+    await store.writing.wait()
+    bucket: dict[str, object] = {DATA_EID_RESOLVER: resolver}
+    entry = make_config_entry(entry_id="entry_a")
+    entry.state = ConfigEntryState.UNLOAD_IN_PROGRESS
+    hass = SimpleNamespace(
+        data={DOMAIN: bucket},
+        config=SimpleNamespace(components=set()),
+        config_entries=SimpleNamespace(async_entries=lambda domain=None: [entry]),
+        async_create_task=asyncio.ensure_future,
+    )
+
+    release = asyncio.create_task(
+        gfm._async_release_shared_singletons_if_last(hass, bucket, "entry_a")
+    )
+    done, _ = await asyncio.wait([release], timeout=0.05)
+    assert not done
+
+    store.release.set()
+    assert await release is True
+    assert store.payload is not None
 
 
 @pytest.mark.asyncio
