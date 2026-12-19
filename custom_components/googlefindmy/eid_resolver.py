@@ -4003,6 +4003,7 @@ class GoogleFindMyEIDResolver:
                     trackable_components=normalize_component_count(
                         identity.get("trackable_components")
                     ),
+                    pair_date_is_fallback=identity.get("pair_date_is_fallback") is True,
                 )
             elif isinstance(identity, DeviceIdentity):
                 target_identity = identity

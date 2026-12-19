@@ -3126,3 +3126,68 @@ async def test_a_match_keeps_the_pairing_date_remembered(harness: _Harness) -> N
     assert _Store.payload["devices"][DEVICE]["pair_date"] == PAIR_DATE
     await harness.tick(NOW + 120)
     assert harness.search.event_for(DEVICE) is None
+
+
+# --- Review round of the maintainer (2026-12-19) -------------------------------
+
+# C4: an anchor date that stands in for a missing pairing date
+# (``DeviceIdentity.pair_date_is_fallback``) is no provisioning.
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_date_raises_no_event_and_keeps_the_remembered_one(
+    harness: _Harness,
+) -> None:
+    _Store.payload = {"devices": {DEVICE: {"pair_date": NOW - 400 * DAY}}}
+    harness.resolver.identities = [
+        _identity(pair_date=NOW - 5 * DAY, pair_date_is_fallback=True)
+    ]
+    await harness.search.async_start()
+    await harness.tick(NOW)
+
+    assert harness.search.event_for(DEVICE) is None
+    assert _Store.saves == 0
+    assert _Store.payload["devices"][DEVICE]["pair_date"] == NOW - 400 * DAY
+
+
+@pytest.mark.asyncio
+async def test_a_first_fallback_date_is_not_remembered(harness: _Harness) -> None:
+    harness.resolver.identities = [
+        _identity(pair_date=NOW - 5 * DAY, pair_date_is_fallback=True)
+    ]
+    await harness.search.async_start()
+    await harness.tick(NOW)
+
+    assert DEVICE not in harness.search._records
+    assert _Store.saves == 0
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_date_leaves_an_open_event_alone(harness: _Harness) -> None:
+    await harness.raised()
+    event = harness.search.event_for(DEVICE)
+    harness.resolver.identities = [
+        _identity(pair_date=PAIR_DATE + DAY, pair_date_is_fallback=True)
+    ]
+    await harness.tick(NOW + 60)
+
+    assert harness.search.event_for(DEVICE) is event
+    assert _Store.payload["devices"][DEVICE]["pair_date"] == PAIR_DATE
+
+
+@pytest.mark.asyncio
+async def test_the_reported_date_after_a_fallback_raises_its_event(
+    harness: _Harness,
+) -> None:
+    harness.resolver.identities = [
+        _identity(pair_date=NOW - DAY, pair_date_is_fallback=True)
+    ]
+    await harness.search.async_start()
+    await harness.tick(NOW)
+    # The pairing date arrives, earlier than the fallback was.
+    harness.resolver.identities = [_identity(pair_date=PAIR_DATE)]
+    await harness.tick(NOW + 60)
+
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.pair_date == PAIR_DATE
+    assert _Store.payload["devices"][DEVICE]["pair_date"] == PAIR_DATE

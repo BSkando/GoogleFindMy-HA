@@ -10,8 +10,11 @@ The one event is ``pair_date``: Google reports a pairing date for a device
 that is later than the latest one this installation has seen for it and that
 is recent. A tracker that was provisioned anew does not have to restart its
 clock (``docs/FMDN.md`` S3.3.1). An earlier date never replaces the latest
-one, so a date that goes back and forth (the coordinator falls back to
-another date while the pairing date is missing) raises nothing again. A
+one, so a date that goes back and forth (the sources of a pairing date can
+disagree for a moment) raises nothing again. The anchor date the
+coordinator puts in place of a missing pairing date
+(``DeviceIdentity.pair_date_is_fallback``) is no date the device reported:
+it is neither remembered nor an event. A
 date is remembered only while the option is on for the device's config
 entry: on the first start with the option, and after switching it on later,
 every device with a pairing date from the last
@@ -128,6 +131,9 @@ Limits, stated because they follow from what the module can know:
   because a short search without a match raises a repair issue for a
   tracker that may only have been out of range, which a user should opt
   into. The action is not affected.
+* A device that reports no pairing date of its own gets no automatic search:
+  the anchor date the coordinator uses in its place says nothing about a
+  provisioning. The action still searches it.
 
 Log records name a device by its Home Assistant device id only, never by its
 name, an EID, an address or key material.
@@ -443,9 +449,9 @@ class DeviceRecord:
     Attributes:
         pair_date: Latest pairing date seen for the device, ``None`` if it
             never reported one. An earlier date reported later does not
-            replace it: the coordinator falls back to another date of the
-            device while its pairing date is missing for a moment, and a
-            date that went back and forth must not raise the event again.
+            replace it: the sources of a pairing date can disagree for a
+            moment, and a date that went back and forth must not raise the
+            event again. A fallback date is never remembered.
         event: The open or failed event, ``None`` if there is none.
     """
 
@@ -828,6 +834,11 @@ class BeaconClockAutoSearch:
             pair_date = _positive_int(getattr(identity, "pair_date", None))
             if pair_date is None:
                 # Missing for a moment is not a change (as for the anchor).
+                continue
+            if getattr(identity, "pair_date_is_fallback", False):
+                # The coordinator's anchor date in place of a missing pairing
+                # date (``DeviceIdentity.pair_date_is_fallback``): no date the
+                # device reported, so neither remembered nor an event.
                 continue
             if pair_date > now_s:
                 # Not remembered: once it is no longer in the future, the
