@@ -341,7 +341,6 @@ from .eid_resolver import (  # noqa: E402
     async_remove_clock_anchors,
 )
 from .SpotApi.GetEidInfoForE2eeDevices.get_owner_key import (  # noqa: E402
-    async_stored_owner_key_versions_are_stale,
     forget_owner_key_refresh_state,
 )
 
@@ -9947,33 +9946,23 @@ async def _async_save_secrets_data(
 
     # The loop above only sets the fields the bundle carries. A bundle with a
     # shared_key but without owner-key versions was written by a login run whose
-    # vault fetch failed or by an older login tool. Versions kept from an earlier
-    # import still decrypt trackers if they belong to the shared_key now in the
-    # cache, so they go only when that key opens none of them (or the field is
-    # unusable); versions of another shared_key would only produce wrong
-    # diagnoses. A bundle without a shared_key leaves them alone: it says nothing
-    # about which shared_key they belong to.
+    # vault fetch failed or by an older login tool; versions kept from an earlier
+    # import belong to an older shared_key and would only produce wrong
+    # diagnoses, so they go. A bundle without a shared_key leaves them alone:
+    # it says nothing about which shared_key they belong to.
     if secrets_data.get("shared_key") and OWNER_KEY_VERSIONS_FIELD not in secrets_data:
         try:
-            if await async_stored_owner_key_versions_are_stale(cache=cache):
+            if await cache.async_get_cached_value(OWNER_KEY_VERSIONS_FIELD) is not None:
                 await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, None)
                 _LOGGER.debug(
                     "Account %s: removed bundle field owner_key_versions; "
-                    "the imported bundle has no versions and the shared_key in "
-                    "the cache opens none of the stored ones",
+                    "the imported bundle has a shared_key and no versions",
                     log_label,
                 )
-            elif await cache.async_get_cached_value(OWNER_KEY_VERSIONS_FIELD):
-                _LOGGER.debug(
-                    "Account %s: kept bundle field owner_key_versions from an "
-                    "earlier import; the imported bundle has no versions",
-                    log_label,
-                )
-        # RuntimeError: the cache was closed while the versions were checked.
-        except (OSError, RuntimeError, TypeError) as err:
+        except (OSError, TypeError) as err:
             _LOGGER.warning(
-                "Failed to check or remove bundle field owner_key_versions for %s "
-                "in persistent cache: %s",
+                "Failed to remove bundle field owner_key_versions for %s "
+                "from persistent cache: %s",
                 log_label,
                 err,
             )
