@@ -3694,3 +3694,81 @@ async def test_the_issue_says_again_what_it_said_when_a_request_ends(
     if way != "stop":
         event = harness.search.event_for(DEVICE)
         assert event is not None and event.retry is False
+
+
+@pytest.mark.asyncio
+async def test_a_restart_restores_a_finding_with_its_targets(
+    harness: _Harness,
+) -> None:
+    start = await harness.not_found()
+    harness.resolver.report = {"result": RESULT_NO_MATCH, "targets": 3}
+    await harness.search.async_request_retry(DEVICE, now=start + 60)
+    await harness.after_wait(start + 60)
+    await harness.finish()
+    await harness.search.async_request_retry(DEVICE, now=start + 7200)
+    assert _Store.payload["devices"][DEVICE]["event"]["targets"] == 3
+
+    harness.search = BeaconClockAutoSearch(harness.hass, harness.resolver)
+    await harness.search.async_start()
+    issue = harness.issues[ISSUE_ID]
+    assert issue["translation_key"] == FOUND_KEY
+    assert issue["translation_placeholders"]["targets"] == "3"
+
+
+@pytest.mark.asyncio
+async def test_a_stop_wins_over_a_result_that_is_ready(harness: _Harness) -> None:
+    _failed_at, _task = await _requested_full_search(harness)
+    harness.resolver.report = {"result": RESULT_MATCH}
+    assert harness.resolver.gate is not None
+    harness.resolver.gate.set()
+    stopped = await harness.search.async_cancel_request(DEVICE)
+    assert stopped == clock_auto_search.CANCEL_STOPPED
+    assert await harness.finish() == [CANCELLED]
+    event = harness.search.event_for(DEVICE)
+    assert event is not None
+    assert (event.state, event.retry) == (STATE_NOT_FOUND, False)
+    assert harness.issues[ISSUE_ID]["translation_key"] == NEAR_KEY
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_request_outlasts_the_unload_of_one_of_two_entries(
+    harness: _Harness,
+) -> None:
+    # Only a running search ends with its entry while another stays loaded;
+    # the instance, and with it a waiting request, lives on.
+    harness.second_entry()
+    failed_at = await harness.not_found()
+    await harness.search.async_request_retry(DEVICE, now=failed_at + 60)
+    harness.entries[ENTRY].state = ConfigEntryState.NOT_LOADED
+    harness.search.entry_unloaded(ENTRY)
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.retry is True
+    assert harness.issues[ISSUE_ID]["translation_key"] == SEARCHING_KEY
+
+
+def test_the_issue_texts_match_across_keys_in_every_language() -> None:
+    import json  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    base = Path(clock_auto_search.__file__).parent
+    names = [
+        "strings.json",
+        *sorted(
+            str(path.relative_to(base))
+            for path in (base / "translations").glob("*.json")
+        ),
+    ]
+    assert len(names) == 11
+    for name in names:
+        issues = json.loads((base / name).read_text(encoding="utf-8"))["issues"]
+        flows = [
+            issues[key]["fix_flow"] for key in (NEAR_KEY, FOUND_KEY, SEARCHING_KEY)
+        ]
+        for flow in flows:
+            assert set(flow["abort"]) == ABORT_REASONS, name
+            assert set(flow["step"]) == {"confirm", "stop"}, name
+        # The stop step and the abort texts are the same under every key: the
+        # key may change while a dialog is open.
+        assert flows[0]["abort"] == flows[1]["abort"] == flows[2]["abort"], name
+        assert flows[0]["step"]["stop"] == flows[1]["step"]["stop"], name
+        assert flows[1]["step"]["stop"] == flows[2]["step"]["stop"], name

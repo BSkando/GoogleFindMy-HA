@@ -231,8 +231,9 @@ AUTO_SEARCH_FULL_MIN_BUDGET_S: Final = 24 * 3600.0
 # (no search of the event reported one), for one small virtual machine with
 # the rests the search takes now: derived, not measured there. That machine
 # measured 1 140 with the shorter rests before, and the rests as long as the
-# work leave 0.517 of the rate the shorter ones left where both were measured
-# alternately (``docs/FMDN.md`` S3.3.1, "Cost"); 1 140 x 0.517, rounded down.
+# work leave 0.518 of the rate the shorter ones left where both were measured
+# alternately with a busy event loop beside them (``docs/FMDN.md`` S3.3.1,
+# "Cost"); 1 140 x 0.518, rounded down.
 AUTO_SEARCH_REFERENCE_RATE: Final = 590.0
 AUTO_SEARCH_AHEAD_DAYS: Final = SEARCH_AHEAD_MAX_DAYS
 
@@ -251,8 +252,11 @@ AUTO_SEARCH_NEAR_MIN_RSSI: Final = -70
 # The full search compares only advertisements heard since the confirmation,
 # and starts no earlier than one rotation period after it: what was heard
 # before the tracker was placed may not come from it, and by then the placed
-# tracker has advertised under at least one EID of its own. The targets are
-# read once, when the search starts.
+# tracker has advertised under at least one EID of its own. Home Assistant
+# passes an unchanged advertisement on only once, so an EID is in general
+# noted when it is first heard: the filter keeps the EIDs that appeared after
+# the confirmation, and the EID the tracker sent at that moment does not
+# count. The targets are read once, when the search starts.
 AUTO_SEARCH_FULL_WAIT_S: Final = ROTATION_PERIOD
 
 
@@ -713,9 +717,13 @@ class BeaconClockAutoSearch:
                 self._records = records_from_stored(stored)
                 for registry_id, record in self._records.items():
                     if record.event is not None and record.event.retry:
-                        # A requested full search does not outlast a reload
-                        # or restart: the request stands again, and a new
-                        # confirmation starts it (as after an unload).
+                        # A requested full search does not outlast this
+                        # instance, which stops with the last config entry
+                        # and on a restart: the request stands again, and a
+                        # new confirmation starts it. Unloading one entry of
+                        # several ends only a search that runs for one of its
+                        # devices (``entry_unloaded``); a request that waits
+                        # stays.
                         self._end_request(registry_id, record.event)
                 self._loaded = True
         if self._stopped:

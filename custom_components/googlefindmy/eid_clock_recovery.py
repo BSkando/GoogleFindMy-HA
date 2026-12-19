@@ -764,7 +764,7 @@ def search_clock_counter(  # noqa: PLR0912, PLR0913, PLR0915 - one loop, keyword
     Pure and synchronous: it reads no resolver state and is meant to run in
     an executor thread. ``stop`` ends it before the next counter when the
     caller is cancelled, and the budget is read before every counter too, so
-    it is overrun by at most one counter's derivations and one rest. The
+    it is overrun by at most one counter's derivations and their rests. The
     budget is wall time, rests included (:data:`_PAUSE_AFTER_S`).
 
     Args:

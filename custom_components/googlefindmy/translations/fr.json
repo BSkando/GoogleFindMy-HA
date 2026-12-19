@@ -1041,9 +1041,9 @@
           }
         },
         "abort": {
-          "search_requested": "La recherche complète a été demandée. Laissez le traceur à côté du scanner : la recherche démarre dans environ 20 minutes, dès qu'une annonce ne correspondant à aucun appareil a été entendue à proximité depuis votre validation, et en attend une pendant 48 heures au maximum. Cette réparation reste ouverte jusqu'à ce que l'horloge soit trouvée.",
-          "integration_not_loaded": "L'intégration n'est pas chargée ou est encore en cours de démarrage ; aucune recherche ne peut donc être demandée. Chargez-la, patientez un instant et réessayez.",
-          "automatic_search_off": "La recherche automatique de l'horloge de balise est désactivée pour ce compte ; aucune recherche n'a donc été demandée et cette réparation a été fermée. L'action googlefindmy.recover_beacon_clock effectue toujours une recherche sur demande.",
+          "search_requested": "La recherche complète a été demandée. Laissez le traceur à côté du scanner : la recherche démarre dans environ 20 minutes, dès qu'une annonce ne correspondant à aucun appareil a été entendue à proximité depuis votre validation, et en attend une pendant 48 heures au maximum. Un redémarrage de Home Assistant ou un rechargement de l'intégration peut mettre fin à la demande ; cette réparation la propose alors de nouveau. Cette réparation reste ouverte jusqu'à ce que l'horloge soit trouvée.",
+          "integration_not_loaded": "L'intégration n'est pas chargée ou est encore en cours de démarrage ; aucune recherche ne peut donc être demandée ni arrêtée. Chargez-la, patientez un instant et réessayez.",
+          "automatic_search_off": "La recherche automatique de l'horloge de balise est désactivée pour ce compte ; aucune recherche ne s'exécute donc pour ce traceur et cette réparation a été fermée. L'action googlefindmy.recover_beacon_clock effectue toujours une recherche sur demande.",
           "search_stopped": "La recherche complète a été arrêtée. Cette réparation indique de nouveau ce qu'elle indiquait avant la demande ; rouvrez-la pour redemander la recherche.",
           "search_not_running": "Aucune recherche complète demandée n'est plus en attente ni en cours. Rouvrez cette réparation pour voir ce qu'elle indique maintenant."
         }
@@ -1063,9 +1063,9 @@
           }
         },
         "abort": {
-          "search_requested": "La recherche complète a été demandée. Laissez le traceur à côté du scanner : la recherche démarre dans environ 20 minutes, dès qu'une annonce ne correspondant à aucun appareil a été entendue à proximité depuis votre validation, et en attend une pendant 48 heures au maximum. Cette réparation reste ouverte jusqu'à ce que l'horloge soit trouvée.",
-          "integration_not_loaded": "L'intégration n'est pas chargée ou est encore en cours de démarrage ; aucune recherche ne peut donc être demandée. Chargez-la, patientez un instant et réessayez.",
-          "automatic_search_off": "La recherche automatique de l'horloge de balise est désactivée pour ce compte ; aucune recherche n'a donc été demandée et cette réparation a été fermée. L'action googlefindmy.recover_beacon_clock effectue toujours une recherche sur demande.",
+          "search_requested": "La recherche complète a été demandée. Laissez le traceur à côté du scanner : la recherche démarre dans environ 20 minutes, dès qu'une annonce ne correspondant à aucun appareil a été entendue à proximité depuis votre validation, et en attend une pendant 48 heures au maximum. Un redémarrage de Home Assistant ou un rechargement de l'intégration peut mettre fin à la demande ; cette réparation la propose alors de nouveau. Cette réparation reste ouverte jusqu'à ce que l'horloge soit trouvée.",
+          "integration_not_loaded": "L'intégration n'est pas chargée ou est encore en cours de démarrage ; aucune recherche ne peut donc être demandée ni arrêtée. Chargez-la, patientez un instant et réessayez.",
+          "automatic_search_off": "La recherche automatique de l'horloge de balise est désactivée pour ce compte ; aucune recherche ne s'exécute donc pour ce traceur et cette réparation a été fermée. L'action googlefindmy.recover_beacon_clock effectue toujours une recherche sur demande.",
           "search_stopped": "La recherche complète a été arrêtée. Cette réparation indique de nouveau ce qu'elle indiquait avant la demande ; rouvrez-la pour redemander la recherche.",
           "search_not_running": "Aucune recherche complète demandée n'est plus en attente ni en cours. Rouvrez cette réparation pour voir ce qu'elle indique maintenant."
         }
@@ -1085,9 +1085,9 @@
           }
         },
         "abort": {
-          "search_requested": "La recherche complète a été demandée. Laissez le traceur à côté du scanner : la recherche démarre dans environ 20 minutes, dès qu'une annonce ne correspondant à aucun appareil a été entendue à proximité depuis votre validation, et en attend une pendant 48 heures au maximum. Cette réparation reste ouverte jusqu'à ce que l'horloge soit trouvée.",
-          "integration_not_loaded": "L'intégration n'est pas chargée ou est encore en cours de démarrage ; aucune recherche ne peut donc être demandée. Chargez-la, patientez un instant et réessayez.",
-          "automatic_search_off": "La recherche automatique de l'horloge de balise est désactivée pour ce compte ; aucune recherche n'a donc été demandée et cette réparation a été fermée. L'action googlefindmy.recover_beacon_clock effectue toujours une recherche sur demande.",
+          "search_requested": "La recherche complète a été demandée. Laissez le traceur à côté du scanner : la recherche démarre dans environ 20 minutes, dès qu'une annonce ne correspondant à aucun appareil a été entendue à proximité depuis votre validation, et en attend une pendant 48 heures au maximum. Un redémarrage de Home Assistant ou un rechargement de l'intégration peut mettre fin à la demande ; cette réparation la propose alors de nouveau. Cette réparation reste ouverte jusqu'à ce que l'horloge soit trouvée.",
+          "integration_not_loaded": "L'intégration n'est pas chargée ou est encore en cours de démarrage ; aucune recherche ne peut donc être demandée ni arrêtée. Chargez-la, patientez un instant et réessayez.",
+          "automatic_search_off": "La recherche automatique de l'horloge de balise est désactivée pour ce compte ; aucune recherche ne s'exécute donc pour ce traceur et cette réparation a été fermée. L'action googlefindmy.recover_beacon_clock effectue toujours une recherche sur demande.",
           "search_stopped": "La recherche complète a été arrêtée. Cette réparation indique de nouveau ce qu'elle indiquait avant la demande ; rouvrez-la pour redemander la recherche.",
           "search_not_running": "Aucune recherche complète demandée n'est plus en attente ni en cours. Rouvrez cette réparation pour voir ce qu'elle indique maintenant."
         }

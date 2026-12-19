@@ -1041,9 +1041,9 @@
           }
         },
         "abort": {
-          "search_requested": "The full search was requested. Leave the tracker next to the scanner: the search starts about 20 minutes from now, once an advertisement that matches no device has been heard close by since you submitted, and waits for one for at most 48 hours. This repair stays open until the clock is found.",
-          "integration_not_loaded": "The integration is not loaded or is still starting, so no search can be requested. Load it, wait a moment and try again.",
-          "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search was requested and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request.",
+          "search_requested": "The full search was requested. Leave the tracker next to the scanner: the search starts about 20 minutes from now, once an advertisement that matches no device has been heard close by since you submitted, and waits for one for at most 48 hours. A restart of Home Assistant or a reload of the integration can end the request; this repair then asks for it again. This repair stays open until the clock is found.",
+          "integration_not_loaded": "The integration is not loaded or is still starting, so no search can be requested or stopped. Load it, wait a moment and try again.",
+          "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search runs for this tracker and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request.",
           "search_stopped": "The full search was stopped. This repair says again what it said before the request; open it again to request the search once more.",
           "search_not_running": "No requested full search waits or runs any more. Open this repair again to see what it says now."
         }
@@ -1063,9 +1063,9 @@
           }
         },
         "abort": {
-          "search_requested": "The full search was requested. Leave the tracker next to the scanner: the search starts about 20 minutes from now, once an advertisement that matches no device has been heard close by since you submitted, and waits for one for at most 48 hours. This repair stays open until the clock is found.",
-          "integration_not_loaded": "The integration is not loaded or is still starting, so no search can be requested. Load it, wait a moment and try again.",
-          "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search was requested and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request.",
+          "search_requested": "The full search was requested. Leave the tracker next to the scanner: the search starts about 20 minutes from now, once an advertisement that matches no device has been heard close by since you submitted, and waits for one for at most 48 hours. A restart of Home Assistant or a reload of the integration can end the request; this repair then asks for it again. This repair stays open until the clock is found.",
+          "integration_not_loaded": "The integration is not loaded or is still starting, so no search can be requested or stopped. Load it, wait a moment and try again.",
+          "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search runs for this tracker and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request.",
           "search_stopped": "The full search was stopped. This repair says again what it said before the request; open it again to request the search once more.",
           "search_not_running": "No requested full search waits or runs any more. Open this repair again to see what it says now."
         }
@@ -1085,9 +1085,9 @@
           }
         },
         "abort": {
-          "search_requested": "The full search was requested. Leave the tracker next to the scanner: the search starts about 20 minutes from now, once an advertisement that matches no device has been heard close by since you submitted, and waits for one for at most 48 hours. This repair stays open until the clock is found.",
-          "integration_not_loaded": "The integration is not loaded or is still starting, so no search can be requested. Load it, wait a moment and try again.",
-          "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search was requested and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request.",
+          "search_requested": "The full search was requested. Leave the tracker next to the scanner: the search starts about 20 minutes from now, once an advertisement that matches no device has been heard close by since you submitted, and waits for one for at most 48 hours. A restart of Home Assistant or a reload of the integration can end the request; this repair then asks for it again. This repair stays open until the clock is found.",
+          "integration_not_loaded": "The integration is not loaded or is still starting, so no search can be requested or stopped. Load it, wait a moment and try again.",
+          "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search runs for this tracker and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request.",
           "search_stopped": "The full search was stopped. This repair says again what it said before the request; open it again to request the search once more.",
           "search_not_running": "No requested full search waits or runs any more. Open this repair again to see what it says now."
         }

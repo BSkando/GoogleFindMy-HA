@@ -1770,7 +1770,12 @@ def _clock_search_target(
 
     ``min_rssi`` compares the strongest signal of all sightings and
     ``heard_since`` the newest sighting (``HeardEid``): an EID heard strongly
-    before ``heard_since`` and weakly after it still counts as near.
+    before ``heard_since`` and weakly after it still counts as near. Home
+    Assistant passes an unchanged advertisement on only once, so an EID is in
+    general noted once, when it is first heard; it is noted again only when
+    something hands it over a second time (the history replayed when an
+    entry loads, another caller of ``resolve_eid``). ``heard_since`` thus in
+    general selects the EIDs that appeared since then.
     """
     if min_rssi is not None and (sighting.rssi is None or sighting.rssi < min_rssi):
         return False

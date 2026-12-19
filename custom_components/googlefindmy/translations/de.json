@@ -1041,9 +1041,9 @@
           }
         },
         "abort": {
-          "search_requested": "Die vollständige Suche wurde angefordert. Lass den Tracker neben dem Scanner liegen: Die Suche beginnt in etwa 20 Minuten, sobald seit dem Absenden in der Nähe eine Anzeige gehört wurde, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
-          "integration_not_loaded": "Die Integration ist nicht geladen oder startet noch, deshalb kann keine Suche angefordert werden. Lade sie, warte einen Moment und versuche es erneut.",
-          "automatic_search_off": "Die automatische Suche der Beacon-Uhr ist für dieses Konto ausgeschaltet, deshalb wurde keine Suche angefordert und dieser Eintrag geschlossen. Die Aktion googlefindmy.recover_beacon_clock sucht weiterhin auf Anforderung.",
+          "search_requested": "Die vollständige Suche wurde angefordert. Lass den Tracker neben dem Scanner liegen: Die Suche beginnt in etwa 20 Minuten, sobald seit dem Absenden in der Nähe eine Anzeige gehört wurde, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Ein Neustart von Home Assistant oder ein Neuladen der Integration kann die Anforderung beenden; dieser Eintrag fragt dann erneut danach. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
+          "integration_not_loaded": "Die Integration ist nicht geladen oder startet noch, deshalb kann keine Suche angefordert oder beendet werden. Lade sie, warte einen Moment und versuche es erneut.",
+          "automatic_search_off": "Die automatische Suche der Beacon-Uhr ist für dieses Konto ausgeschaltet, deshalb läuft für diesen Tracker keine Suche, und dieser Eintrag wurde geschlossen. Die Aktion googlefindmy.recover_beacon_clock sucht weiterhin auf Anforderung.",
           "search_stopped": "Die vollständige Suche wurde beendet. Dieser Eintrag sagt wieder, was er vor der Anforderung gesagt hat; öffne ihn erneut, um die Suche noch einmal anzufordern.",
           "search_not_running": "Es wartet oder läuft keine angeforderte vollständige Suche mehr. Öffne diesen Eintrag erneut, um zu sehen, was er jetzt sagt."
         }
@@ -1063,9 +1063,9 @@
           }
         },
         "abort": {
-          "search_requested": "Die vollständige Suche wurde angefordert. Lass den Tracker neben dem Scanner liegen: Die Suche beginnt in etwa 20 Minuten, sobald seit dem Absenden in der Nähe eine Anzeige gehört wurde, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
-          "integration_not_loaded": "Die Integration ist nicht geladen oder startet noch, deshalb kann keine Suche angefordert werden. Lade sie, warte einen Moment und versuche es erneut.",
-          "automatic_search_off": "Die automatische Suche der Beacon-Uhr ist für dieses Konto ausgeschaltet, deshalb wurde keine Suche angefordert und dieser Eintrag geschlossen. Die Aktion googlefindmy.recover_beacon_clock sucht weiterhin auf Anforderung.",
+          "search_requested": "Die vollständige Suche wurde angefordert. Lass den Tracker neben dem Scanner liegen: Die Suche beginnt in etwa 20 Minuten, sobald seit dem Absenden in der Nähe eine Anzeige gehört wurde, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Ein Neustart von Home Assistant oder ein Neuladen der Integration kann die Anforderung beenden; dieser Eintrag fragt dann erneut danach. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
+          "integration_not_loaded": "Die Integration ist nicht geladen oder startet noch, deshalb kann keine Suche angefordert oder beendet werden. Lade sie, warte einen Moment und versuche es erneut.",
+          "automatic_search_off": "Die automatische Suche der Beacon-Uhr ist für dieses Konto ausgeschaltet, deshalb läuft für diesen Tracker keine Suche, und dieser Eintrag wurde geschlossen. Die Aktion googlefindmy.recover_beacon_clock sucht weiterhin auf Anforderung.",
           "search_stopped": "Die vollständige Suche wurde beendet. Dieser Eintrag sagt wieder, was er vor der Anforderung gesagt hat; öffne ihn erneut, um die Suche noch einmal anzufordern.",
           "search_not_running": "Es wartet oder läuft keine angeforderte vollständige Suche mehr. Öffne diesen Eintrag erneut, um zu sehen, was er jetzt sagt."
         }
@@ -1085,9 +1085,9 @@
           }
         },
         "abort": {
-          "search_requested": "Die vollständige Suche wurde angefordert. Lass den Tracker neben dem Scanner liegen: Die Suche beginnt in etwa 20 Minuten, sobald seit dem Absenden in der Nähe eine Anzeige gehört wurde, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
-          "integration_not_loaded": "Die Integration ist nicht geladen oder startet noch, deshalb kann keine Suche angefordert werden. Lade sie, warte einen Moment und versuche es erneut.",
-          "automatic_search_off": "Die automatische Suche der Beacon-Uhr ist für dieses Konto ausgeschaltet, deshalb wurde keine Suche angefordert und dieser Eintrag geschlossen. Die Aktion googlefindmy.recover_beacon_clock sucht weiterhin auf Anforderung.",
+          "search_requested": "Die vollständige Suche wurde angefordert. Lass den Tracker neben dem Scanner liegen: Die Suche beginnt in etwa 20 Minuten, sobald seit dem Absenden in der Nähe eine Anzeige gehört wurde, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Ein Neustart von Home Assistant oder ein Neuladen der Integration kann die Anforderung beenden; dieser Eintrag fragt dann erneut danach. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
+          "integration_not_loaded": "Die Integration ist nicht geladen oder startet noch, deshalb kann keine Suche angefordert oder beendet werden. Lade sie, warte einen Moment und versuche es erneut.",
+          "automatic_search_off": "Die automatische Suche der Beacon-Uhr ist für dieses Konto ausgeschaltet, deshalb läuft für diesen Tracker keine Suche, und dieser Eintrag wurde geschlossen. Die Aktion googlefindmy.recover_beacon_clock sucht weiterhin auf Anforderung.",
           "search_stopped": "Die vollständige Suche wurde beendet. Dieser Eintrag sagt wieder, was er vor der Anforderung gesagt hat; öffne ihn erneut, um die Suche noch einmal anzufordern.",
           "search_not_running": "Es wartet oder läuft keine angeforderte vollständige Suche mehr. Öffne diesen Eintrag erneut, um zu sehen, was er jetzt sagt."
         }

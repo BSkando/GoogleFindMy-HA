@@ -1041,9 +1041,9 @@
           }
         },
         "abort": {
-          "search_requested": "A pesquisa completa foi pedida. Deixe o localizador junto ao scanner: a pesquisa começa dentro de cerca de 20 minutos, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde o envio, e espera por um durante no máximo 48 horas. Esta reparação permanece aberta até que o relógio seja encontrado.",
-          "integration_not_loaded": "A integração não está carregada ou ainda está a iniciar, por isso não é possível pedir nenhuma pesquisa. Carregue-a, aguarde um momento e tente novamente.",
-          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não foi pedida nenhuma pesquisa e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido.",
+          "search_requested": "A pesquisa completa foi pedida. Deixe o localizador junto ao scanner: a pesquisa começa dentro de cerca de 20 minutos, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde o envio, e espera por um durante no máximo 48 horas. Um reinício do Home Assistant ou um recarregamento da integração pode terminar o pedido; esta reparação volta então a pedi-lo. Esta reparação permanece aberta até que o relógio seja encontrado.",
+          "integration_not_loaded": "A integração não está carregada ou ainda está a iniciar, por isso não é possível pedir nem parar nenhuma pesquisa. Carregue-a, aguarde um momento e tente novamente.",
+          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não é feita nenhuma pesquisa para este localizador e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido.",
           "search_stopped": "A pesquisa completa foi parada. Esta reparação volta a dizer o que dizia antes do pedido; abra-a de novo para pedir a pesquisa mais uma vez.",
           "search_not_running": "Já não há nenhuma pesquisa completa pedida em espera ou em curso. Abra esta reparação de novo para ver o que diz agora."
         }
@@ -1063,9 +1063,9 @@
           }
         },
         "abort": {
-          "search_requested": "A pesquisa completa foi pedida. Deixe o localizador junto ao scanner: a pesquisa começa dentro de cerca de 20 minutos, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde o envio, e espera por um durante no máximo 48 horas. Esta reparação permanece aberta até que o relógio seja encontrado.",
-          "integration_not_loaded": "A integração não está carregada ou ainda está a iniciar, por isso não é possível pedir nenhuma pesquisa. Carregue-a, aguarde um momento e tente novamente.",
-          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não foi pedida nenhuma pesquisa e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido.",
+          "search_requested": "A pesquisa completa foi pedida. Deixe o localizador junto ao scanner: a pesquisa começa dentro de cerca de 20 minutos, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde o envio, e espera por um durante no máximo 48 horas. Um reinício do Home Assistant ou um recarregamento da integração pode terminar o pedido; esta reparação volta então a pedi-lo. Esta reparação permanece aberta até que o relógio seja encontrado.",
+          "integration_not_loaded": "A integração não está carregada ou ainda está a iniciar, por isso não é possível pedir nem parar nenhuma pesquisa. Carregue-a, aguarde um momento e tente novamente.",
+          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não é feita nenhuma pesquisa para este localizador e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido.",
           "search_stopped": "A pesquisa completa foi parada. Esta reparação volta a dizer o que dizia antes do pedido; abra-a de novo para pedir a pesquisa mais uma vez.",
           "search_not_running": "Já não há nenhuma pesquisa completa pedida em espera ou em curso. Abra esta reparação de novo para ver o que diz agora."
         }
@@ -1085,9 +1085,9 @@
           }
         },
         "abort": {
-          "search_requested": "A pesquisa completa foi pedida. Deixe o localizador junto ao scanner: a pesquisa começa dentro de cerca de 20 minutos, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde o envio, e espera por um durante no máximo 48 horas. Esta reparação permanece aberta até que o relógio seja encontrado.",
-          "integration_not_loaded": "A integração não está carregada ou ainda está a iniciar, por isso não é possível pedir nenhuma pesquisa. Carregue-a, aguarde um momento e tente novamente.",
-          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não foi pedida nenhuma pesquisa e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido.",
+          "search_requested": "A pesquisa completa foi pedida. Deixe o localizador junto ao scanner: a pesquisa começa dentro de cerca de 20 minutos, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde o envio, e espera por um durante no máximo 48 horas. Um reinício do Home Assistant ou um recarregamento da integração pode terminar o pedido; esta reparação volta então a pedi-lo. Esta reparação permanece aberta até que o relógio seja encontrado.",
+          "integration_not_loaded": "A integração não está carregada ou ainda está a iniciar, por isso não é possível pedir nem parar nenhuma pesquisa. Carregue-a, aguarde um momento e tente novamente.",
+          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não é feita nenhuma pesquisa para este localizador e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido.",
           "search_stopped": "A pesquisa completa foi parada. Esta reparação volta a dizer o que dizia antes do pedido; abra-a de novo para pedir a pesquisa mais uma vez.",
           "search_not_running": "Já não há nenhuma pesquisa completa pedida em espera ou em curso. Abra esta reparação de novo para ver o que diz agora."
         }

@@ -1041,9 +1041,9 @@
           }
         },
         "abort": {
-          "search_requested": "Se ha solicitado la búsqueda completa. Deja el rastreador junto al escáner: la búsqueda comienza dentro de unos 20 minutos, en cuanto se haya oído cerca, desde que lo enviaste, un anuncio que no coincide con ningún dispositivo, y espera uno como máximo 48 horas. Esta reparación permanece abierta hasta que se encuentre el reloj.",
-          "integration_not_loaded": "La integración no está cargada o todavía se está iniciando, así que no se puede solicitar ninguna búsqueda. Cárgala, espera un momento y vuelve a intentarlo.",
-          "automatic_search_off": "La búsqueda automática del reloj de baliza está desactivada para esta cuenta, así que no se ha solicitado ninguna búsqueda y esta reparación se ha cerrado. La acción googlefindmy.recover_beacon_clock sigue buscando cuando se solicita.",
+          "search_requested": "Se ha solicitado la búsqueda completa. Deja el rastreador junto al escáner: la búsqueda comienza dentro de unos 20 minutos, en cuanto se haya oído cerca, desde que lo enviaste, un anuncio que no coincide con ningún dispositivo, y espera uno como máximo 48 horas. Un reinicio de Home Assistant o una recarga de la integración puede terminar la solicitud; entonces esta reparación vuelve a pedirla. Esta reparación permanece abierta hasta que se encuentre el reloj.",
+          "integration_not_loaded": "La integración no está cargada o todavía se está iniciando, así que no se puede solicitar ni detener ninguna búsqueda. Cárgala, espera un momento y vuelve a intentarlo.",
+          "automatic_search_off": "La búsqueda automática del reloj de baliza está desactivada para esta cuenta, así que no se ejecuta ninguna búsqueda para este rastreador y esta reparación se ha cerrado. La acción googlefindmy.recover_beacon_clock sigue buscando cuando se solicita.",
           "search_stopped": "Se ha detenido la búsqueda completa. Esta reparación vuelve a decir lo que decía antes de la solicitud; ábrela de nuevo para solicitar otra vez la búsqueda.",
           "search_not_running": "Ya no hay ninguna búsqueda completa solicitada esperando ni en curso. Abre de nuevo esta reparación para ver lo que dice ahora."
         }
@@ -1063,9 +1063,9 @@
           }
         },
         "abort": {
-          "search_requested": "Se ha solicitado la búsqueda completa. Deja el rastreador junto al escáner: la búsqueda comienza dentro de unos 20 minutos, en cuanto se haya oído cerca, desde que lo enviaste, un anuncio que no coincide con ningún dispositivo, y espera uno como máximo 48 horas. Esta reparación permanece abierta hasta que se encuentre el reloj.",
-          "integration_not_loaded": "La integración no está cargada o todavía se está iniciando, así que no se puede solicitar ninguna búsqueda. Cárgala, espera un momento y vuelve a intentarlo.",
-          "automatic_search_off": "La búsqueda automática del reloj de baliza está desactivada para esta cuenta, así que no se ha solicitado ninguna búsqueda y esta reparación se ha cerrado. La acción googlefindmy.recover_beacon_clock sigue buscando cuando se solicita.",
+          "search_requested": "Se ha solicitado la búsqueda completa. Deja el rastreador junto al escáner: la búsqueda comienza dentro de unos 20 minutos, en cuanto se haya oído cerca, desde que lo enviaste, un anuncio que no coincide con ningún dispositivo, y espera uno como máximo 48 horas. Un reinicio de Home Assistant o una recarga de la integración puede terminar la solicitud; entonces esta reparación vuelve a pedirla. Esta reparación permanece abierta hasta que se encuentre el reloj.",
+          "integration_not_loaded": "La integración no está cargada o todavía se está iniciando, así que no se puede solicitar ni detener ninguna búsqueda. Cárgala, espera un momento y vuelve a intentarlo.",
+          "automatic_search_off": "La búsqueda automática del reloj de baliza está desactivada para esta cuenta, así que no se ejecuta ninguna búsqueda para este rastreador y esta reparación se ha cerrado. La acción googlefindmy.recover_beacon_clock sigue buscando cuando se solicita.",
           "search_stopped": "Se ha detenido la búsqueda completa. Esta reparación vuelve a decir lo que decía antes de la solicitud; ábrela de nuevo para solicitar otra vez la búsqueda.",
           "search_not_running": "Ya no hay ninguna búsqueda completa solicitada esperando ni en curso. Abre de nuevo esta reparación para ver lo que dice ahora."
         }
@@ -1085,9 +1085,9 @@
           }
         },
         "abort": {
-          "search_requested": "Se ha solicitado la búsqueda completa. Deja el rastreador junto al escáner: la búsqueda comienza dentro de unos 20 minutos, en cuanto se haya oído cerca, desde que lo enviaste, un anuncio que no coincide con ningún dispositivo, y espera uno como máximo 48 horas. Esta reparación permanece abierta hasta que se encuentre el reloj.",
-          "integration_not_loaded": "La integración no está cargada o todavía se está iniciando, así que no se puede solicitar ninguna búsqueda. Cárgala, espera un momento y vuelve a intentarlo.",
-          "automatic_search_off": "La búsqueda automática del reloj de baliza está desactivada para esta cuenta, así que no se ha solicitado ninguna búsqueda y esta reparación se ha cerrado. La acción googlefindmy.recover_beacon_clock sigue buscando cuando se solicita.",
+          "search_requested": "Se ha solicitado la búsqueda completa. Deja el rastreador junto al escáner: la búsqueda comienza dentro de unos 20 minutos, en cuanto se haya oído cerca, desde que lo enviaste, un anuncio que no coincide con ningún dispositivo, y espera uno como máximo 48 horas. Un reinicio de Home Assistant o una recarga de la integración puede terminar la solicitud; entonces esta reparación vuelve a pedirla. Esta reparación permanece abierta hasta que se encuentre el reloj.",
+          "integration_not_loaded": "La integración no está cargada o todavía se está iniciando, así que no se puede solicitar ni detener ninguna búsqueda. Cárgala, espera un momento y vuelve a intentarlo.",
+          "automatic_search_off": "La búsqueda automática del reloj de baliza está desactivada para esta cuenta, así que no se ejecuta ninguna búsqueda para este rastreador y esta reparación se ha cerrado. La acción googlefindmy.recover_beacon_clock sigue buscando cuando se solicita.",
           "search_stopped": "Se ha detenido la búsqueda completa. Esta reparación vuelve a decir lo que decía antes de la solicitud; ábrela de nuevo para solicitar otra vez la búsqueda.",
           "search_not_running": "Ya no hay ninguna búsqueda completa solicitada esperando ni en curso. Abre de nuevo esta reparación para ver lo que dice ahora."
         }
