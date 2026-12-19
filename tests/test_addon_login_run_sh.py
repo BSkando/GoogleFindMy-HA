@@ -2,9 +2,10 @@
 """Behaviour and contract tests for ``googlefindmy_login/run.sh``.
 
 ``run.sh`` is the start wrapper of the Home Assistant add-on. It reads the add-on
-options, copies the installed integration to ``/app/gfmy``, pre-fills the account
-address in ``/share/googlefindmy/secrets.json`` and starts the integration's own
-``docker-login/entrypoint.sh``. The tests run it against a fake integration under
+options, copies the installed integration to ``/app/gfmy``, checks an existing
+``/share/googlefindmy/secrets.json`` against the option ``google_email`` (an
+integration older than the add-on gets the address pre-filled instead) and starts
+the integration's own ``docker-login/entrypoint.sh``. The tests run it against a fake integration under
 ``tmp_path``; every root it touches is overridable through ``GFMY_ADDON_*``
 variables, and ``GFMY_ADDON_SUDO`` points at a stub that runs the command as the
 test user. The fake ``entrypoint.sh`` records its path, environment and stdin.
@@ -33,6 +34,11 @@ DOCKER_LOGIN = INTEGRATION / "docker-login"
 
 EMAIL = "owner@example.com"
 OTHER_EMAIL = "other@example.com"
+
+# What main.py of an integration that takes the account from the environment
+# contains; run.sh looks for exactly this text.
+ACCOUNT_READ = 'os.environ.get("GOOGLEFINDMY_ACCOUNT_EMAIL"'
+STUB_MAIN = f"import os\n\n{ACCOUNT_READ}, '')\nprint('main')\n"
 
 STUB_ENTRYPOINT = """#!/usr/bin/env bash
 out="$GFMY_TEST_RECORD"
@@ -161,7 +167,7 @@ def addon(tmp_path: Path) -> AddonFixture:
     integration = tmp_path / "homeassistant" / "custom_components" / "googlefindmy"
     (integration / "Auth").mkdir(parents=True)
     (integration / "docker-login" / "data").mkdir(parents=True)
-    (integration / "main.py").write_text("print('main')\n", encoding="utf-8")
+    (integration / "main.py").write_text(STUB_MAIN, encoding="utf-8")
     (integration / "requirements.txt").write_text("aiohttp\n", encoding="utf-8")
     (integration / "Auth" / "secrets.json").write_text('{"x": 1}\n', encoding="utf-8")
     (integration / "Auth" / "token_cache.py").write_text("# kept\n", encoding="utf-8")
@@ -232,6 +238,7 @@ def test_environment_for_entrypoint(addon: AddonFixture) -> None:
     assert result.returncode == 0, result.stderr
     env = addon.entrypoint_env()
     assert env["GOOGLEFINDMY_SECRETS_PATH"] == str(addon.secrets)
+    assert env["GOOGLEFINDMY_ACCOUNT_EMAIL"] == EMAIL
     assert env["GOOGLEFINDMY_CONTAINER_LOGIN"] == "1"
     assert env["PYTHONUNBUFFERED"] == "1"
     assert env["GFMY_KEYBOARD_FIX"] == "1"
@@ -275,28 +282,31 @@ def test_options_are_read_through_sudo(addon: AddonFixture) -> None:
     assert f"cat {addon.options}" in calls
 
 
-def test_prefill_creates_the_bundle(addon: AddonFixture) -> None:
+def test_no_bundle_is_created_before_the_sign_in(addon: AddonFixture) -> None:
+    """The output folder exists, ``secrets.json`` only comes with the sign-in."""
+
     result = addon.run()
     assert result.returncode == 0, result.stderr
-    assert json.loads(addon.secrets.read_text(encoding="utf-8")) == {"username": EMAIL}
-    assert stat.S_IMODE(addon.secrets.stat().st_mode) == 0o600
+    assert not addon.secrets.exists()
     assert stat.S_IMODE(addon.secrets.parent.stat().st_mode) == 0o700
+    assert "older than this add-on" not in result.stdout + result.stderr
 
 
-def test_prefill_adds_a_missing_username_and_keeps_other_keys(
+def test_an_existing_bundle_without_account_stays_as_it_is(
     addon: AddonFixture,
 ) -> None:
     addon.secrets.parent.mkdir(mode=0o700)
     addon.secrets.write_text(json.dumps({"aas_token": "t", "fcm": {"a": 1}}))
     addon.secrets.chmod(0o600)
+    before = addon.secrets.read_bytes()
     result = addon.run()
     assert result.returncode == 0, result.stderr
-    data = json.loads(addon.secrets.read_text(encoding="utf-8"))
-    assert data == {"aas_token": "t", "fcm": {"a": 1}, "username": EMAIL}
-    assert stat.S_IMODE(addon.secrets.stat().st_mode) == 0o600
+    assert addon.secrets.read_bytes() == before
 
 
-def test_prefill_leaves_the_same_username_untouched(addon: AddonFixture) -> None:
+def test_an_existing_bundle_of_the_same_account_is_untouched(
+    addon: AddonFixture,
+) -> None:
     addon.secrets.parent.mkdir(mode=0o700)
     addon.secrets.write_text(json.dumps({"username": EMAIL.upper(), "aas_token": "t"}))
     before = addon.secrets.read_bytes()
@@ -305,7 +315,7 @@ def test_prefill_leaves_the_same_username_untouched(addon: AddonFixture) -> None
     assert addon.secrets.read_bytes() == before
 
 
-def test_prefill_stops_on_another_account(addon: AddonFixture) -> None:
+def test_an_existing_bundle_of_another_account_stops(addon: AddonFixture) -> None:
     addon.secrets.parent.mkdir(mode=0o700)
     addon.secrets.write_text(json.dumps({"username": OTHER_EMAIL, "aas_token": "t"}))
     before = addon.secrets.read_bytes()
@@ -318,14 +328,66 @@ def test_prefill_stops_on_another_account(addon: AddonFixture) -> None:
     assert not addon.recorded(".script").exists()
 
 
-def test_prefill_stops_on_a_broken_bundle(addon: AddonFixture) -> None:
+def test_a_broken_bundle_stops(addon: AddonFixture) -> None:
     addon.secrets.parent.mkdir(mode=0o700)
     addon.secrets.write_text("{not json")
     before = addon.secrets.read_bytes()
     result = addon.run()
     assert result.returncode == 1
     assert addon.secrets.read_bytes() == before
+    assert "[addon] ERROR:" in result.stderr
     assert not addon.recorded(".script").exists()
+
+
+def test_an_unreadable_bundle_stops_with_a_line_not_a_traceback(
+    addon: AddonFixture,
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root reads a mode 000 file directly")
+    addon.secrets.parent.mkdir(mode=0o700)
+    addon.secrets.write_text(json.dumps({"username": EMAIL}))
+    addon.secrets.chmod(0)
+    try:
+        result = addon.run()
+    finally:
+        addon.secrets.chmod(0o600)
+    assert result.returncode == 1
+    assert "[addon] ERROR: cannot read" in result.stderr
+    assert "PermissionError" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not addon.recorded(".script").exists()
+
+
+@pytest.mark.parametrize(
+    "old_main",
+    [
+        "print('main')\n",
+        # The name alone (here in a comment) is no read of the variable.
+        "# GOOGLEFINDMY_ACCOUNT_EMAIL\nprint('main')\n",
+    ],
+)
+def test_an_older_integration_gets_the_address_pre_filled(
+    addon: AddonFixture, old_main: str
+) -> None:
+    """Without the read in main.py the add-on falls back to the old pre-fill.
+
+    An older ``main.py`` would ask for the address, and stdin carries ``q``.
+    """
+
+    (addon.integration / "main.py").write_text(old_main, encoding="utf-8")
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    assert json.loads(addon.secrets.read_text(encoding="utf-8")) == {"username": EMAIL}
+    assert stat.S_IMODE(addon.secrets.stat().st_mode) == 0o600
+    assert "older than this add-on; update it" in result.stdout
+
+
+def test_the_fallback_check_looks_for_the_read_main_py_performs() -> None:
+    """run.sh and main.py share one literal; a rename breaks this test, not users."""
+
+    main_text = (INTEGRATION / "main.py").read_text(encoding="utf-8")
+    assert ACCOUNT_READ in main_text
+    assert f"grep -qF '{ACCOUNT_READ}'" in _run_sh_text()
 
 
 def test_a_symlinked_output_folder_stops_without_touching_its_target(

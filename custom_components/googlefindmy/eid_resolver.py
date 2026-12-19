@@ -860,6 +860,11 @@ class GoogleFindMyEIDResolverProtocol(Protocol):  # pylint: disable=unnecessary-
         ...
 
 
+# One work item across builds: registry id, config entry id, identity key. The
+# registry id alone is not unique, a device has one work item per candidate key.
+type _UnitKey = tuple[str, str, bytes]
+
+
 @dataclass(slots=True, frozen=True)
 class WorkItem:
     """Normalized device identity with optional lock context."""
@@ -920,11 +925,14 @@ class BuildPlan:
     groups; ``invalid_hint_ids`` lists the registry ids whose basis hint was
     invalid. The skip-guard compares ``signature``; the build generates from
     ``items``, so the window and variant derivation runs once per refresh.
+    ``units`` holds, in the order of ``items``, the key and the digest of each
+    work item; the build reuses the registrations of the unchanged ones.
     """
 
     items: list[tuple[WorkItem, list[VariantSpec], int]]
     invalid_hint_ids: list[str]
     signature: str
+    units: list[tuple[_UnitKey, bytes]] = field(repr=False)
 
 
 @dataclass(slots=True, frozen=True)
@@ -1118,6 +1126,148 @@ class CacheBuilder:
             for key in missing_lookup:
                 self.lookup.pop(key, None)
         return self.lookup, self.metadata
+
+
+def _encode_fields(fields: tuple[str, ...]) -> bytes:
+    """Return the signature input of one work item."""
+    return b"".join(value.encode() + b"\x00" for value in fields)
+
+
+class _Registration(NamedTuple):
+    """Arguments of one ``CacheBuilder.register_eid`` call, kept for replay."""
+
+    eid_bytes: bytes
+    match: EIDMatch
+    variant: EidVariant
+    window: WindowCandidate
+    flags_xor_mask: int | None
+    key_fingerprint: bytes | None
+
+
+@dataclass(slots=True, frozen=True)
+class _UnitFragment:
+    """What one work item contributed to the table, in registration order."""
+
+    signature: bytes
+    registrations: tuple[_Registration, ...] = field(repr=False)
+
+
+@dataclass(slots=True, frozen=True)
+class _BuildState:
+    """A published table and the fragments it was assembled from.
+
+    Nothing in it is modified after the build: the next build runs in the
+    executor and reads it while the event loop may read the same tables.
+    """
+
+    fragments: dict[_UnitKey, _UnitFragment] = field(repr=False)
+    lookup: dict[bytes, list[EIDMatch]] = field(repr=False)
+    metadata: dict[bytes, dict[str, Any]] = field(repr=False)
+
+
+@dataclass(slots=True, frozen=True)
+class _Assembly:
+    """Result of ``_assemble_lookup``.
+
+    ``state`` is ``None`` when a unit key occurs twice, so nothing can be
+    reused next time. ``full_reason`` is ``None`` for a partial assembly.
+    """
+
+    lookup: dict[bytes, list[EIDMatch]] = field(repr=False)
+    metadata: dict[bytes, dict[str, Any]] = field(repr=False)
+    state: _BuildState | None
+    full_reason: str | None
+    changed_units: int
+    touched_eids: int
+
+
+def _assemble_lookup(
+    previous: _BuildState | None,
+    units: Sequence[tuple[_UnitKey, bytes]],
+    register_unit: Callable[[int], tuple[_Registration, ...]],
+) -> _Assembly:
+    """Return the table of ``units``, reusing what did not change.
+
+    ``units`` lists key and signature of every work item in plan order;
+    ``register_unit`` generates the registrations of the unit at a position
+    and is called for new and changed units only.
+
+    The entry of an EID is a fold over its registrations in plan order, and
+    ``register_eid`` touches no other entry. So it is enough to replay, for the
+    EIDs that a changed or removed unit has or had, the registrations of all
+    units, and to take every other entry from the previous table. The result
+    equals a full build.
+    """
+    keys = [key for key, _ in units]
+    unique = len(set(keys)) == len(keys)
+    known = previous.fragments if previous is not None else {}
+
+    fragments: list[_UnitFragment] = []
+    changed: list[_UnitFragment] = []
+    for position, (key, signature) in enumerate(units):
+        fragment = known.get(key)
+        if fragment is None or fragment.signature != signature:
+            fragment = _UnitFragment(signature, register_unit(position))
+            changed.append(fragment)
+        fragments.append(fragment)
+    current = dict(zip(keys, fragments, strict=True))
+
+    full_reason: str | None = None
+    if not unique:
+        full_reason = "duplicate_unit"
+    elif previous is None:
+        full_reason = "no_state"
+    elif len(changed) == len(units):
+        full_reason = "all_changed"
+    elif [key for key in known if key in current] != [k for k in keys if k in known]:
+        # Units sharing an EID are folded in another order now.
+        full_reason = "order_changed"
+
+    builder = CacheBuilder()
+    touched: set[bytes] = set()
+    if full_reason is None:
+        stale = [old for key, old in known.items() if current.get(key) is not old]
+        touched = {
+            registration.eid_bytes
+            for fragment in (*stale, *changed)
+            for registration in fragment.registrations
+        }
+    for fragment in fragments:
+        for registration in fragment.registrations:
+            if full_reason is None and registration.eid_bytes not in touched:
+                continue
+            builder.register_eid(
+                registration.eid_bytes,
+                match=registration.match,
+                variant=registration.variant,
+                window=registration.window,
+                advertisement_reversed=registration.match.is_reversed,
+                flags_xor_mask=registration.flags_xor_mask,
+                key_fingerprint=registration.key_fingerprint,
+                component=registration.match.component,
+            )
+    lookup, metadata = builder.finalize()
+    if full_reason is None and previous is not None:
+        # New dictionaries: readers may hold the published ones.
+        lookup = {
+            eid: matches
+            for eid, matches in previous.lookup.items()
+            if eid not in touched
+        } | lookup
+        metadata = {
+            eid: fields
+            for eid, fields in previous.metadata.items()
+            if eid not in touched
+        } | metadata
+
+    return _Assembly(
+        lookup=lookup,
+        metadata=metadata,
+        state=_BuildState(current, lookup, metadata) if unique else None,
+        full_reason=full_reason,
+        changed_units=len(changed),
+        touched_eids=len(touched),
+    )
 
 
 def iter_rotation_windows(
@@ -1683,13 +1833,16 @@ class GoogleFindMyEIDResolver:
     # ``_schedule_refresh_drain``.
     _refresh_drain_task: asyncio.Task[None] | None = field(init=False, default=None)
     # Set first in stop() and for good: no pass refills the table, no drain
-    # task starts, no search result is applied and the anchor store, whose
-    # in-memory copy stop() has cleared, is not written after it.
+    # task starts, no search result is applied and no write of the lock or
+    # anchor store, whose in-memory copies stop() has cleared, starts after it.
+    # A write that is already running is completed.
     _stopped: bool = field(init=False, default=False)
     _load_task: asyncio.Task[None] | None = field(init=False, default=None)
     _stop_cancelled_tasks: list[asyncio.Task[None]] = field(
         init=False, default_factory=list
     )
+    # Storage writes that are still running; async_wait_stopped() waits for them.
+    _save_tasks: set[asyncio.Task[Any]] = field(init=False, default_factory=set)
     # Heuristic phone discovery state
     _learned_heuristic_params: dict[str, LearnedHeuristicParams] = field(
         init=False, default_factory=dict
@@ -1734,6 +1887,10 @@ class GoogleFindMyEIDResolver:
     # skips. Declared as a slots-backed dataclass field; stubs that bypass
     # __init__ get it seeded by _ensure_cache_defaults under its hasattr guard.
     _last_build_signature: str | None = field(init=False, default=None)
+    # The published table with the fragments it was assembled from, so the next
+    # build generates only the work items that changed. Set together with
+    # ``_lookup`` on the event loop.
+    _build_state: _BuildState | None = field(init=False, default=None, repr=False)
     # Beacon clock recovery (eid_clock_recovery.py). The buffers of heard
     # EIDs live in memory only: the unresolved ones may belong to foreign
     # trackers, the matched ones exist for a cross-check of the search. The
@@ -1838,6 +1995,8 @@ class GoogleFindMyEIDResolver:
         # AP-A memo caches so stubs that bypass __init__ get the default too.
         if not hasattr(self, "_last_build_signature"):
             self._last_build_signature = None
+        if not hasattr(self, "_build_state"):
+            self._build_state = None
         # Beacon clock recovery state, same guard.
         if not hasattr(self, "_unresolved_eids"):
             self._unresolved_eids = HeardEidBuffer()
@@ -1993,8 +2152,14 @@ class GoogleFindMyEIDResolver:
                 self._clock_anchors[anchor.device_id] = anchor
 
     async def _async_save_locks(self) -> None:
-        """Persist locks to storage."""
+        """Persist locks to storage.
 
+        Refused once the resolver is stopped, like the clock anchors below:
+        ``stop()`` clears the locks in memory only.
+        """
+        if getattr(self, "_stopped", False):
+            _LOGGER.debug("EID lock save skipped: the resolver is stopped")
+            return
         await self._store.async_save([lock.to_dict() for lock in self._locks.values()])
 
     async def _async_save_clock_anchors(self) -> None:
@@ -2017,6 +2182,8 @@ class GoogleFindMyEIDResolver:
     def _schedule_lock_save(self) -> None:
         """Schedule persistence of EID locks."""
 
+        if getattr(self, "_stopped", False):
+            return
         self._schedule_save(
             self._async_save_locks,
             task_name="googlefindmy_eid_resolver_save",
@@ -2063,13 +2230,13 @@ class GoogleFindMyEIDResolver:
             except TypeError:
                 scheduled = create_task(lock_save)
             if scheduled is None:
-                asyncio.create_task(lock_save)
+                self._track_save(asyncio.create_task(lock_save))
                 lock_save = None  # Ownership transferred to asyncio.create_task
                 _LOGGER.warning(
                     "%s save was not scheduled (task helper returned None)", label
                 )
             elif asyncio.iscoroutine(scheduled):
-                asyncio.create_task(scheduled)
+                self._track_save(asyncio.create_task(scheduled))
                 lock_save = None  # Ownership transferred
             elif not isinstance(scheduled, asyncio.Task):
                 try:
@@ -2083,6 +2250,7 @@ class GoogleFindMyEIDResolver:
                     type(scheduled).__name__,
                 )
             else:
+                self._track_save(scheduled)
                 lock_save = None  # Ownership transferred to task
         except Exception as err:  # pragma: no cover - defensive log
             _LOGGER.error("Failed to schedule %s persistence: %s", label, err)
@@ -2091,6 +2259,17 @@ class GoogleFindMyEIDResolver:
                     lock_save.close()
                 except Exception:  # pragma: no cover - defensive close
                     pass
+
+    def _track_save(self, task: asyncio.Task[Any]) -> None:
+        """Remember a storage write until it has ended."""
+
+        if task.done():  # Home Assistant starts tasks eagerly
+            return
+        # Stubs that bypass __init__ may lack the field.
+        if getattr(self, "_save_tasks", None) is None:
+            self._save_tasks = set()
+        self._save_tasks.add(task)
+        task.add_done_callback(self._save_tasks.discard)
 
     def _purge_stale_locks(self, *, now: int) -> None:  # noqa: PLR0912
         """Drop expired generation locks to keep cache fresh."""
@@ -2954,6 +3133,10 @@ class GoogleFindMyEIDResolver:
                 )
                 continue
             reference_ts = normalized
+            # Offsets count from the start of the current window, as in the
+            # lock windows. Counted from the second of the build they would
+            # change with every second and say nothing about the tracker.
+            aligned_reference = reference_ts - (reference_ts % params.rotation_period)
 
             window_candidates: list[WindowCandidate] = []
             for ts in iter_rotation_windows(
@@ -2968,7 +3151,7 @@ class GoogleFindMyEIDResolver:
                     continue
                 else:
                     window_ts = ts
-                semantic_offset = ts - reference_ts
+                semantic_offset = ts - aligned_reference
                 window_candidates.append(
                     WindowCandidate(
                         timestamp=window_ts,
@@ -3195,6 +3378,8 @@ class GoogleFindMyEIDResolver:
         two clocks could share the old absolute-counter signature yet need
         different window sets. By hashing the windows the build actually
         produces, a missing or added drift window always changes the digest.
+        Every ``semantic_offset`` is a whole number of rotation periods, so
+        between two window rolls the digest stays the same.
 
         Per work item the digest additionally folds the identity fields that
         reach the build output but never the window math -- ``registry_id`` /
@@ -3251,15 +3436,19 @@ class GoogleFindMyEIDResolver:
 
         hasher = hashlib.blake2b(digest_size=32)
         for key in sorted(item_keys):
-            hasher.update(b"W")
-            for field_value in key:
-                hasher.update(field_value.encode())
-                hasher.update(b"\x00")
+            hasher.update(b"W" + _encode_fields(key))
 
         return BuildPlan(
             items=items,
             invalid_hint_ids=invalid_hint_ids,
             signature=hasher.hexdigest(),
+            units=[
+                (
+                    (item.registry_id, item.config_entry_id, item.key_bytes),
+                    hashlib.blake2b(_encode_fields(key), digest_size=16).digest(),
+                )
+                for (item, _, _), key in zip(items, item_keys, strict=True)
+            ],
         )
 
     async def _refresh_cache(self) -> None:
@@ -3316,6 +3505,7 @@ class GoogleFindMyEIDResolver:
             now_unix,
             rotation_params,
             self._last_build_signature,
+            self._build_state,
         )
         if built is None:
             _LOGGER.debug(
@@ -3325,7 +3515,7 @@ class GoogleFindMyEIDResolver:
                 len(self._lookup),
             )
             return
-        lookup, lookup_metadata, invalid_hint_ids = built
+        lookup, lookup_metadata, build_state, invalid_hint_ids = built
 
         if getattr(self, "_stopped", False):
             # stop() ran while the build was in the executor; a stopped
@@ -3335,6 +3525,7 @@ class GoogleFindMyEIDResolver:
         for registry_id in invalid_hint_ids:
             self._known_timebases.pop(registry_id, None)
         self._lookup, self._lookup_metadata = lookup, lookup_metadata
+        self._build_state = build_state
         # Record the signature only after a successful build so a failure leaves
         # the guard cleared and the next trigger rebuilds (AP-B1).
         self._last_build_signature = build_signature
@@ -3355,11 +3546,13 @@ class GoogleFindMyEIDResolver:
         now_unix: int,
         rotation_params: RotationParams,
         last_signature: str | None,
+        previous: _BuildState | None,
     ) -> tuple[
         str,
         tuple[
             dict[bytes, list[EIDMatch]],
             dict[bytes, dict[str, Any]],
+            _BuildState | None,
             list[str],
         ]
         | None,
@@ -3372,9 +3565,10 @@ class GoogleFindMyEIDResolver:
         plan = self._plan_build(work_items, now_unix=now_unix, params=rotation_params)
         if plan.signature == last_signature:
             return plan.signature, None
-        return plan.signature, self._build_lookup_sync(
-            work_items, now_unix, rotation_params, plan=plan
+        lookup, metadata, state = self._build_lookup_sync(
+            work_items, now_unix, rotation_params, plan=plan, previous=previous
         )
+        return plan.signature, (lookup, metadata, state, list(plan.invalid_hint_ids))
 
     def _build_lookup_sync(
         self,
@@ -3383,10 +3577,11 @@ class GoogleFindMyEIDResolver:
         rotation_params: RotationParams,
         *,
         plan: BuildPlan | None = None,
+        previous: _BuildState | None = None,
     ) -> tuple[
         dict[bytes, list[EIDMatch]],
         dict[bytes, dict[str, Any]],
-        list[str],
+        _BuildState | None,
     ]:
         """Build the EID lookup table off the event loop (AP-C).
 
@@ -3399,19 +3594,17 @@ class GoogleFindMyEIDResolver:
         and its callees read the learned ``_known_offsets`` snapshot but never
         write it, and the ``CacheBuilder`` is thread-local to this call.
 
-        Returns the finalized ``(lookup, metadata)`` tables plus the list of
-        registry ids whose basis hint was invalid; the caller pops their
-        ``_known_timebases`` entries on the loop, where it is safe to mutate.
-        ``plan`` is the result of ``_plan_build`` for the same inputs; without
-        it the build plans itself.
+        Returns the finalized ``(lookup, metadata)`` tables and the state the
+        next build can start from. ``previous`` is that state of the last
+        build: only work items that changed since are generated again
+        (``_assemble_lookup``). ``plan`` is the result of ``_plan_build`` for
+        the same inputs; without it the build plans itself.
         """
 
-        builder = CacheBuilder()
         if plan is None:
             plan = self._plan_build(
                 work_items, now_unix=now_unix, params=rotation_params
             )
-        invalid_hint_ids = list(plan.invalid_hint_ids)
 
         # Pass one: the exact memo keys the planned specs will use (same
         # tuples as _generate_variant and _compute_flags_xor_mask build), so
@@ -3446,49 +3639,14 @@ class GoogleFindMyEIDResolver:
         # One PRF output and one point per key, window, curve and derivation
         # for this build only; cleared in the finally below.
         memo = DerivationMemo()
+
+        def register_unit(position: int) -> tuple[_Registration, ...]:
+            work_item, specs = planned[position]
+            return self._generate_registrations(work_item, specs, memo=memo)
+
         try:
-            # Pass two: generate and register.
-            for work_item, specs in planned:
-                # Always the EIK, also for component series: the finder finds
-                # the identity by this fingerprint and derives the series key.
-                fingerprint = identity_key_fingerprint(work_item.key_bytes)
-                for variant_spec in specs:
-                    xor_mask: int | None = None
-                    try:
-                        curve_len, curve_ord, derivation = _VARIANT_CURVE_PARAMS[
-                            variant_spec.variant
-                        ]
-                        xor_mask = self._compute_flags_xor_mask(
-                            variant_spec.key_bytes,
-                            variant_spec.window.timestamp,
-                            curve_byte_len=curve_len,
-                            curve_order=curve_ord,
-                            derivation=derivation,
-                            memo=memo,
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-                    for generated in self._generate_eids_from_spec(
-                        variant_spec, memo=memo
-                    ):
-                        match = EIDMatch(
-                            device_id=work_item.registry_id,
-                            config_entry_id=work_item.config_entry_id,
-                            canonical_id=work_item.canonical_id,
-                            time_offset=generated.window.semantic_offset,
-                            is_reversed=generated.is_reversed,
-                            component=variant_spec.component,
-                        )
-                        builder.register_eid(
-                            generated.eid_bytes,
-                            match=match,
-                            variant=generated.variant,
-                            window=generated.window,
-                            advertisement_reversed=generated.is_reversed,
-                            flags_xor_mask=xor_mask,
-                            key_fingerprint=fingerprint,
-                            component=variant_spec.component,
-                        )
+            # Pass two: generate the changed work items and assemble the table.
+            assembly = _assemble_lookup(previous, plan.units, register_unit)
         finally:
             # Shrink even when pass two raised, so a failed build does not
             # leave the grown bound in place until the next one.
@@ -3496,8 +3654,73 @@ class GoogleFindMyEIDResolver:
             self._flags_mask_memo.resize(mask_bound)
             memo.clear()
 
-        lookup, lookup_metadata = builder.finalize()
-        return lookup, lookup_metadata, invalid_hint_ids
+        if assembly.full_reason is None:
+            _LOGGER.debug(
+                "Refresh stage: partial build (%d of %d units, %d EIDs touched)",
+                assembly.changed_units,
+                len(plan.units),
+                assembly.touched_eids,
+            )
+        else:
+            _LOGGER.debug(
+                "Refresh stage: full build (reason=%s, %d units)",
+                assembly.full_reason,
+                len(plan.units),
+            )
+        return assembly.lookup, assembly.metadata, assembly.state
+
+    def _generate_registrations(
+        self,
+        work_item: WorkItem,
+        specs: list[VariantSpec],
+        *,
+        memo: DerivationMemo,
+    ) -> tuple[_Registration, ...]:
+        """Generate the EIDs of one work item, in the order they register.
+
+        A derivation that fails leaves its EID or mask out. The result is kept
+        until the work item changes, so after a passing failure (out of memory,
+        for example) the gap closes with the next window roll at the latest.
+        """
+        registrations: list[_Registration] = []
+        # Always the EIK, also for component series: the finder finds
+        # the identity by this fingerprint and derives the series key.
+        fingerprint = identity_key_fingerprint(work_item.key_bytes)
+        for variant_spec in specs:
+            xor_mask: int | None = None
+            try:
+                curve_len, curve_ord, derivation = _VARIANT_CURVE_PARAMS[
+                    variant_spec.variant
+                ]
+                xor_mask = self._compute_flags_xor_mask(
+                    variant_spec.key_bytes,
+                    variant_spec.window.timestamp,
+                    curve_byte_len=curve_len,
+                    curve_order=curve_ord,
+                    derivation=derivation,
+                    memo=memo,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            for generated in self._generate_eids_from_spec(variant_spec, memo=memo):
+                registrations.append(
+                    _Registration(
+                        eid_bytes=generated.eid_bytes,
+                        match=EIDMatch(
+                            device_id=work_item.registry_id,
+                            config_entry_id=work_item.config_entry_id,
+                            canonical_id=work_item.canonical_id,
+                            time_offset=generated.window.semantic_offset,
+                            is_reversed=generated.is_reversed,
+                            component=variant_spec.component,
+                        ),
+                        variant=generated.variant,
+                        window=generated.window,
+                        flags_xor_mask=xor_mask,
+                        key_fingerprint=fingerprint,
+                    )
+                )
+        return tuple(registrations)
 
     def _normalize_variant_value(self, raw: object, *, eid_len: int) -> str:
         """Return a valid `EidVariant` value string for persistence."""
@@ -6559,14 +6782,22 @@ class GoogleFindMyEIDResolver:
         return self._clock_search_lock.locked()
 
     async def async_wait_stopped(self) -> None:
-        """Wait until the tasks cancelled by :meth:`stop` have finished.
+        """Wait until the cancelled tasks and running storage writes have ended.
+
+        The tasks were cancelled by :meth:`stop`. A write is not cancelled: the
+        next setup reads the same files in a new instance, and read before the
+        write has ended, they lack the last lock or clock anchor, which the new
+        instance then drops for good with its own next save.
 
         ``asyncio.wait`` neither raises the tasks' ``CancelledError`` nor
         swallows a cancellation of the caller. A task that ended with an
         error is logged like the drain task: its type on WARNING, a safe
         summary on DEBUG.
         """
-        tasks = getattr(self, "_stop_cancelled_tasks", None) or []
+        tasks = [
+            *(getattr(self, "_stop_cancelled_tasks", None) or ()),
+            *(getattr(self, "_save_tasks", None) or ()),
+        ]
         self._stop_cancelled_tasks = []
         current = asyncio.current_task()
         pending = [task for task in tasks if task is not current]
@@ -6591,13 +6822,14 @@ class GoogleFindMyEIDResolver:
         """Cancel background timers and clear cached state.
 
         Final: a stopped resolver neither refreshes nor schedules again; a new
-        setup creates a new instance. The cancelled tasks are awaited by
-        :meth:`async_wait_stopped`.
+        setup creates a new instance. The cancelled tasks and the storage
+        writes still running are awaited by :meth:`async_wait_stopped`.
         """
 
         # First: a pass still in the executor must not refill the table, no
-        # follow-up task may start, no search result is applied and no anchor
-        # is written after this point (``_async_run_clock_search``,
+        # follow-up task may start, no search result is applied and no write of
+        # locks or anchors starts after this point
+        # (``_async_run_clock_search``, ``_async_save_locks``,
         # ``_async_save_clock_anchors``).
         self._stopped = True
         cancelled: list[asyncio.Task[None]] = []
@@ -6630,8 +6862,11 @@ class GoogleFindMyEIDResolver:
             *cancelled,
         ]
 
-        self._lookup.clear()
-        self._lookup_metadata.clear()
+        # New objects instead of ``clear()``: a build that is still in the
+        # executor reads the published tables through ``_build_state``.
+        self._lookup = {}
+        self._lookup_metadata = {}
+        self._build_state = None
         self._locks.clear()
         self._persisted_locks.clear()
         # Stubs that bypass __init__ may lack the fields.

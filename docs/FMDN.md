@@ -113,7 +113,7 @@ This is consistent with the general principle that the EIK remains within the ow
 
 **Jitter (important):** The rotation time is **randomized**: the next rotation time is a multiple of the rotation period **plus a random offset (measured recommendation: 1–204 seconds)**; the study reports all tested trackers implement this. (Böttger et al., 2025). ([Pet Symposium][1])
 
-**Resolver requirement:** any resolver that precomputes expected EIDs must keep **previous / current / next** windows (“rolling window”) to tolerate overlap caused by jitter. The resolver computes an **offset** per hit: `offset = observed_broadcast_time - expected_rotation_anchor`. Negative offsets indicate the advertisement arrived earlier than the nominal anchor (common when jitter advances the beacon); positive offsets capture late/clock-skewed broadcasts. Rolling-window lookups stay tolerant of these offsets by accepting matches in adjacent windows and recording the offset for diagnostics.
+**Resolver requirement:** any resolver that precomputes expected EIDs must keep **previous / current / next** windows (“rolling window”) to tolerate overlap caused by jitter. The resolver reports an **offset** per hit: `offset = matched_window_start - expected_window_start`, a whole number of rotation periods in seconds. A negative offset means the beacon still sends an earlier window (its clock is behind, or the rotation is delayed by jitter); a positive offset means it is already in a later one. Rolling-window lookups stay tolerant of these offsets by accepting matches in adjacent windows and recording the offset for diagnostics.
 
 ### S3.3 Timebase: “seconds since setup”, not Unix epoch (Measured)
 
@@ -519,7 +519,7 @@ Fetch secrets → Unwrap EIK (if wrapped) → Precompute rolling EIDs → Fetch 
 
 * `Data: 40…` — `0x40` is the **Frame Type / UT byte** for the legacy 160-bit advert. The following **20 bytes** encode the EID, and the final **1 byte** carries hashed/flag bits, for a total of 22 bytes in the service data payload.
 * `HIT` — the resolver found the broadcast EID in the **precomputed rolling window (previous/current/next)** derived from the unwrapped 32-byte EIK.
-* `offset` — `observed_broadcast_time - expected_rotation_anchor`. Negative values show the beacon arrived earlier than the nominal anchor (jitter advancing the frame); positive values would indicate a late/clock-skewed advert. The resolver records the offset for diagnostics while accepting matches in adjacent windows so jitter and clock skew do not cause false negatives.
+* `offset` — `matched_window_start - expected_window_start`, a whole number of rotation periods in seconds. Captures from versions before this definition also carry the seconds since the window began. Negative values show an earlier window (beacon clock behind or rotation delayed by jitter); positive values a later one. The resolver records the offset for diagnostics while accepting matches in adjacent windows so jitter and clock skew do not cause false negatives.
 * **Anonymization:** Device IDs, canonical IDs, MAC addresses, and EID payloads above are redacted into realistic placeholders while preserving structure (0x40 prefix, 20-byte EID body, 1-byte flag) to illustrate the frame format without exposing production data.
 
 ---
