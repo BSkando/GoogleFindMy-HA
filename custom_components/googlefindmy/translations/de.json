@@ -334,6 +334,7 @@
           "delete_caches_on_remove": "Caches beim Entfernen löschen",
           "map_view_token_expiration": "Ablauf von Kartenansicht-Tokens aktivieren",
           "map_view_enabled": "Kartenansicht aktivieren",
+          "local_eid_resolution_enabled": "Lokale Bluetooth-Auflösung",
           "contributor_mode": "Modus für Standortmeldungen",
           "secrets_extra_watch_paths": "Zusätzliche secrets.json-Überwachungspfade (einer pro Zeile)"
         },
@@ -348,6 +349,7 @@
           "delete_caches_on_remove": "Löscht zwischengespeicherte Tokens und Gerätemetadaten, wenn dieser Eintrag entfernt wird.",
           "map_view_token_expiration": "Wenn aktiviert, laufen die Token für die Kartenansicht nach 1 Woche ab. Wenn deaktiviert (Standard), laufen die Token nicht ab.",
           "map_view_enabled": "Standardmäßig aktiviert. Wenn deaktiviert, werden Kartenansicht-Anfragen wie mit einem ungültigen Token abgelehnt und Geräte-Links gelöscht. Bestehende Freigabelinks werden nicht erneuert; könnte ein Link geleakt sein, nutze 'Ablauf von Kartenansicht-Tokens aktivieren' (bis zu zwei Wochen, falls bereits aktiviert).",
+          "local_eid_resolution_enabled": "Standardmäßig aktiviert. Ordnet Bluetooth-Signale, die Home Assistant empfängt, deinen Trackern zu. Ausschalten spart Rechenzeit und lohnt sich, wenn kein Bluetooth-Adapter oder Proxy in Reichweite deiner Tracker ist. Es wirkt erst, wenn alle Konten dieser Integration die Auflösung ausgeschaltet haben. Vorhandene Bluetooth-Entitäten bleiben bestehen, gespeicherte Akkuwerte werden aber höchstens 7 Tage angezeigt, und Bermuda ordnet deine Tracker nicht mehr zu. Wiedergefundene Uhren bleiben gespeichert; gelernte Zuordnungen verfallen nach 90 Minuten ohne Empfang und bilden sich beim nächsten Empfang neu.",
           "contributor_mode": "Lege fest, wie dein Gerät zum Google-Netzwerk beiträgt (standardmäßig Alle Bereiche für Crowdsourcing oder nur stark frequentierte Bereiche).",
           "secrets_extra_watch_paths": "Optional. Zusätzliche absolute Pfade zu secrets.json-Dateien, die die Integration zur automatischen Übernahme überwachen soll, einer pro Zeile. Leer lassen, um nur die Standardorte zu überwachen.",
           "location_poll_interval": "Gilt für jeden Tracker ohne eigenes Intervall; auf der Geräteseite kannst du je Tracker mit „Standort-Abfrageintervall“ einen eigenen Wert setzen. Der kleinste Wert ist 5 Minuten: Fern vom eigenen Telefon bringt eine häufigere Anfrage selten Neues, weil Google die Berichte von Findern für einen Tracker auf einen alle 5 oder 10 Minuten drosselt. Berichte fremder Telefone (Finder-Netzwerk) kommen fast nur als Antwort auf eine Anfrage; ein langes Intervall verzögert sie bis zur nächsten Anfrage. Kein Abstand ist kürzer als eingestellt; jede Abfrage kann sich um die Zeit verspäten, die das Konto für die vor ihr fälligen Tracker braucht: je Tracker bis zu 65 s für die Antwort von Google (rund 30 s, wenn kein Finder in der Nähe ist) plus den Geräteabstand. Eine Standortmeldung zwischendurch (Push oder manuelle Ortung) startet den Abstand neu. Der Knopf „Jetzt orten“ ist nur gesperrt, solange für diesen Tracker eine Anfrage läuft, bis zu 5 Minuten, nachdem seine letzte Anfrage Google erreicht hat, und solange der Tracker als abwesend gilt. Bringt das Konto nicht alle Tracker unter, werden die Abstände länger; das Attribut „Letzter automatischer Abstand“ zeigt den gemessenen Wert."
@@ -1122,6 +1124,9 @@
     },
     "beacon_keys_unavailable": {
       "message": "Für dieses Gerät ist kein Schlüsselmaterial verfügbar."
+    },
+    "local_eid_resolution_disabled": {
+      "message": "Die lokale Bluetooth-Auflösung ist in den Optionen der Integration ausgeschaltet. Schalte sie unter Einstellungen > Geräte & Dienste > Google Find My Device > Konfigurieren ein; der Eintrag lädt sich danach selbst neu."
     },
     "beacon_invalid_address": {
       "message": "Die Adresse ist keine gültige Bluetooth-Adresse."

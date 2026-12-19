@@ -268,6 +268,7 @@ Accessible via the ⚙️ cogwheel button on the main Google Find My Device Inte
 | `google_home_filter_keywords` | nest,google,home,mini,hub,display,chromecast,speaker | text input | Comma-separated keywords used to filter out location data from Google Home devices. |
 | `map_view_token_expiration` | false | toggle | Enables expiration of generated API tokens used in Map View history queries. |
 | `map_view_enabled` | true | toggle | Enables the Map View web page and tile-token endpoint for this entry; disabling refuses requests exactly like an invalid token and clears device `configuration_url` links. Does not rotate existing share links -- see [Map View link expiry](#map-view-link-expiry-map_view_token_expiration) below. |
+| `local_eid_resolution_enabled` | true | toggle | Matches the Bluetooth advertisements that Home Assistant hears to your trackers (*Local Bluetooth resolution* in the form). Switching it off saves CPU time; it takes effect once all accounts have it switched off. |
 | `semantic_locations` | none | - | User-defined semantic location zones (managed via a dedicated options flow step). |
 | `delete_caches_on_remove` | true | toggle | Removes stored authentication caches when the integration is deleted. |
 | `contributor_mode` | in_all_areas | selection | Chooses whether Google shares aggregated network-only data (`high_traffic`) or participates in full crowdsourced reporting (`in_all_areas`). |

@@ -132,6 +132,7 @@ from .const import (
     DEFAULT_DEVICE_POLL_DELAY,
     DEFAULT_ENABLE_STATS_ENTITIES,
     # Defaults
+    DEFAULT_LOCAL_EID_RESOLUTION_ENABLED,
     DEFAULT_LOCATION_POLL_INTERVAL,
     DEFAULT_MAP_VIEW_ENABLED,
     DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
@@ -155,6 +156,7 @@ from .const import (
     OPT_ENABLE_STATS_ENTITIES,
     OPT_IGNORED_DEVICES,
     # Options (non-secret runtime settings)
+    OPT_LOCAL_EID_RESOLUTION_ENABLED,
     OPT_LOCATION_POLL_INTERVAL,
     OPT_MAP_VIEW_ENABLED,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
@@ -9237,6 +9239,10 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
                 OPT_MAP_VIEW_TOKEN_EXPIRATION, DEFAULT_MAP_VIEW_TOKEN_EXPIRATION
             ),
             OPT_MAP_VIEW_ENABLED: _get(OPT_MAP_VIEW_ENABLED, DEFAULT_MAP_VIEW_ENABLED),
+            OPT_LOCAL_EID_RESOLUTION_ENABLED: _get(
+                OPT_LOCAL_EID_RESOLUTION_ENABLED,
+                DEFAULT_LOCAL_EID_RESOLUTION_ENABLED,
+            ),
             OPT_DELETE_CACHES_ON_REMOVE: _get(
                 OPT_DELETE_CACHES_ON_REMOVE, DEFAULT_DELETE_CACHES_ON_REMOVE
             ),
@@ -9354,6 +9360,7 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
         )
         _register(vol.Optional(OPT_MAP_VIEW_TOKEN_EXPIRATION), bool)
         _register(vol.Optional(OPT_MAP_VIEW_ENABLED), bool)
+        _register(vol.Optional(OPT_LOCAL_EID_RESOLUTION_ENABLED), bool)
         _register(vol.Optional(OPT_DELETE_CACHES_ON_REMOVE), bool)
         if OPT_GOOGLE_HOME_FILTER_ENABLED is not None:
             _register(vol.Optional(OPT_GOOGLE_HOME_FILTER_ENABLED), bool)

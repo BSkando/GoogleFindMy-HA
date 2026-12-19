@@ -334,6 +334,7 @@
           "delete_caches_on_remove": "Exclua caches ao remover entrada",
           "map_view_token_expiration": "Ativar a expiração do token de visualização do mapa",
           "map_view_enabled": "Ativar a visualização do mapa",
+          "local_eid_resolution_enabled": "Resolução local por Bluetooth",
           "contributor_mode": "Modo de contribuidor de localização",
           "secrets_extra_watch_paths": "Caminhos de monitorização adicionais de secrets.json (um por linha)"
         },
@@ -348,6 +349,7 @@
           "delete_caches_on_remove": "Remova os tokens armazenados em cache e os metadados do dispositivo quando esta entrada for excluída.",
           "map_view_token_expiration": "Quando ativado, os tokens de visualização do mapa expiram após 1 semana. ",
           "map_view_enabled": "Ativado por predefinição. Quando desativado, os pedidos à vista de mapa são recusados como com um token inválido e as hiperligações dos dispositivos são apagadas. Não renova hiperligações existentes; se uma puder ter sido exposta, use 'Ativar a expiração do token de visualização do mapa' (até duas semanas se já estava ativada).",
+          "local_eid_resolution_enabled": "Ativada por predefinição. Associa aos seus localizadores os anúncios Bluetooth que o Home Assistant recebe. Desativá-la poupa tempo de CPU e compensa quando nenhum adaptador ou proxy Bluetooth está ao alcance dos seus localizadores. Só tem efeito quando todas as contas desta integração a tiverem desativado. As entidades Bluetooth existentes mantêm-se, mas os valores de bateria guardados são apresentados durante 7 dias, no máximo, e o Bermuda deixa de associar os seus localizadores. Os relógios recuperados continuam guardados; as associações aprendidas expiram após 90 minutos sem receção e voltam a formar-se na receção seguinte.",
           "contributor_mode": "Escolha como seu dispositivo contribui para a rede do Google (todas as áreas por padrão para relatórios de crowdsourcing ou apenas áreas de alto tráfego).",
           "secrets_extra_watch_paths": "Opcional. Caminhos absolutos adicionais para ficheiros secrets.json que a integração deve monitorizar para deteção automática, um por linha. Deixe vazio para monitorizar apenas os locais predefinidos.",
           "location_poll_interval": "Aplica-se a cada rastreador sem intervalo próprio; na página do dispositivo, pode definir um valor próprio para cada rastreador com «Intervalo de pesquisa de localização». O valor mínimo é de 5 minutos: longe do seu próprio telemóvel, um pedido mais frequente raramente traz algo novo, porque a Google limita os relatórios de dispositivos localizadores de um rastreador a um a cada 5 ou 10 minutos. Os relatórios de telemóveis de outras pessoas (a rede de localização) chegam quase só como resposta a um pedido; um intervalo longo atrasa-os até ao pedido seguinte. Nenhum intervalo é mais curto do que o definido; cada pedido pode atrasar-se pelo tempo de que esta conta precisa para os rastreadores que vencem antes dele: até 65 s por rastreador para a resposta da Google (cerca de 30 s quando não há nenhum dispositivo localizador por perto) mais o intervalo entre dispositivos. Uma atualização de localização entretanto (push ou localização manual) reinicia o intervalo. O botão «Localize agora» só fica desativado enquanto decorre um pedido de localização para este rastreador, até 5 minutos depois de o seu último pedido ter chegado à Google, e enquanto o rastreador for considerado ausente. Se a conta não conseguir atender todos os seus rastreadores, os intervalos aumentam; o atributo «Último intervalo automático» mostra o valor medido."
@@ -1122,6 +1124,9 @@
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
+    },
+    "local_eid_resolution_disabled": {
+      "message": "A resolução local por Bluetooth está desativada nas opções da integração. Ative-a em Definições > Dispositivos e serviços > Google Find My Device > Configurar; a entrada é recarregada sozinha."
     },
     "beacon_invalid_address": {
       "message": "The address is not a valid Bluetooth address."
