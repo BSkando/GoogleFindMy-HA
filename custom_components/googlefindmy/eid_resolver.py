@@ -1173,8 +1173,8 @@ class _Assembly:
     reused next time. ``full_reason`` is ``None`` for a partial assembly.
     """
 
-    lookup: dict[bytes, list[EIDMatch]]
-    metadata: dict[bytes, dict[str, Any]]
+    lookup: dict[bytes, list[EIDMatch]] = field(repr=False)
+    metadata: dict[bytes, dict[str, Any]] = field(repr=False)
     state: _BuildState | None
     full_reason: str | None
     changed_units: int
@@ -1200,7 +1200,7 @@ def _assemble_lookup(
     """
     keys = [key for key, _ in units]
     unique = len(set(keys)) == len(keys)
-    known = previous.fragments if previous is not None and unique else {}
+    known = previous.fragments if previous is not None else {}
 
     fragments: list[_UnitFragment] = []
     changed: list[_UnitFragment] = []
@@ -3653,7 +3653,12 @@ class GoogleFindMyEIDResolver:
         *,
         memo: DerivationMemo,
     ) -> tuple[_Registration, ...]:
-        """Generate the EIDs of one work item, in the order they register."""
+        """Generate the EIDs of one work item, in the order they register.
+
+        A derivation that fails leaves its EID or mask out. The result is kept
+        until the work item changes, so after a passing failure (out of memory,
+        for example) the gap closes with the next window roll at the latest.
+        """
         registrations: list[_Registration] = []
         # Always the EIK, also for component series: the finder finds
         # the identity by this fingerprint and derives the series key.

@@ -9,8 +9,9 @@ Two digests per point in time keep a wanted change apart from a break:
   wins depends on the offset). It must not change: the same EIDs, the same
   devices in the same order, the same variant, mask and fingerprint.
 
-To get the literals again, empty ``GOLDEN`` and copy the dictionary from the
-assertion message. ``projection`` values stay as they are.
+To get the literals again, print what ``_measure`` returns. A new ``projection``
+value is right only if the trackers or points of the test changed, and then the
+code before the change under test has to give the same value.
 """
 
 from __future__ import annotations

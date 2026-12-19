@@ -216,6 +216,16 @@ def test_unchanged_units_are_not_generated_again() -> None:
     assert asked == [2]
 
 
+def test_nothing_is_reused_after_a_duplicate_key() -> None:
+    """One of two units with the same key leaves; its EIDs must leave too."""
+    twin = replace(A, first_window=5)
+    state = assemble(None, [A, twin, B]).state
+    after = [twin, B]
+    assert assemble(state, after).lookup == assemble(None, after).lookup
+    state = assemble(None, [twin, A, B]).state
+    assert assemble(state, after).lookup == assemble(None, after).lookup
+
+
 # --- Layer 2: the real resolver -------------------------------------------
 
 PLAIN = tracker(
@@ -395,6 +405,23 @@ async def test_shared_tracker_loses_one_account(
     assert {
         tuple(match.device_id for match in bench.tables()[0][eid]) for eid in shared
     } == {("shared-b",)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["registry_id", "canonical_id", "config_entry_id"])
+async def test_changed_identity_field_reaches_the_table(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    """These fields change no window, but they are part of every match."""
+    bench = BuildBench(install_clock(monkeypatch), [PLAIN, SHARED_A])
+    await bench.refresh()
+    bench.identities[0] = replace(PLAIN, **{field: "renamed"})
+    await bench.refresh()
+    name = {"registry_id": "device_id"}.get(field, field)
+    found = {
+        getattr(match, name) for found in bench.tables()[0].values() for match in found
+    }
+    assert found == {"renamed", getattr(SHARED_A, field)}
 
 
 @pytest.mark.asyncio
