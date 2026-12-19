@@ -9959,8 +9959,9 @@ async def _async_save_secrets_data(
                 await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, None)
                 _LOGGER.debug(
                     "Account %s: removed bundle field owner_key_versions; "
-                    "the imported bundle has no versions and the shared_key in "
-                    "the cache opens none of the stored ones",
+                    "the imported bundle has no versions, and the stored field "
+                    "is empty or malformed, or the shared_key in the cache opens "
+                    "none of its versions",
                     log_label,
                 )
             elif await cache.async_get_cached_value(OWNER_KEY_VERSIONS_FIELD):
