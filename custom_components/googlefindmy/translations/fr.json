@@ -1034,12 +1034,18 @@
           "confirm": {
             "title": "Rechercher à nouveau l'horloge de balise de {device}",
             "description": "La recherche complète a comparé aux clés de **{device}** les annonces Bluetooth entendues près d'un scanner (-70 dBm ou plus fort) qui ne correspondaient à aucun appareil, et n'a trouvé aucune horloge correspondante. On ne sait pas quel traceur a émis ces annonces : un autre traceur proche du scanner déclenche aussi la recherche. Ce n'est que si **{device}** se trouvait en permanence juste à côté du scanner que sa clé ou son horloge peut ne pas correspondre à ce que Google signale pour lui. Annonces comparées : {targets}.\n\nS'il n'était pas près d'un scanner, placez-le à côté et sélectionnez **Valider** pour relancer la recherche complète. Elle peut charger un cœur de processeur environ {hours} h sur ce système et n'envoie rien au traceur.\n\nCette réparation se ferme lorsque l'horloge est trouvée."
+          },
+          "stop": {
+            "title": "Arrêter la recherche de l'horloge de balise de {device}",
+            "description": "La recherche complète pour **{device}** a été demandée. Elle démarre environ 20 minutes après la confirmation, dès qu'une annonce ne correspondant à aucun appareil a été entendue à proximité depuis, ou elle est déjà en cours. Elle peut charger un cœur de processeur environ {hours} h sur ce système et n'envoie rien au traceur.\n\nSélectionnez **Valider** pour l'arrêter. Cette réparation indiquera de nouveau ce qu'elle indiquait avant la demande, et vous pourrez y redemander la recherche complète.\n\nCette réparation se ferme lorsque l'horloge est trouvée."
           }
         },
         "abort": {
           "search_requested": "La recherche complète a été demandée. Laissez le traceur à côté du scanner : la recherche démarre dans environ 20 minutes, dès qu'une annonce ne correspondant à aucun appareil a été entendue à proximité depuis votre validation, et en attend une pendant 48 heures au maximum. Cette réparation reste ouverte jusqu'à ce que l'horloge soit trouvée.",
           "integration_not_loaded": "L'intégration n'est pas chargée ou est encore en cours de démarrage ; aucune recherche ne peut donc être demandée. Chargez-la, patientez un instant et réessayez.",
-          "automatic_search_off": "La recherche automatique de l'horloge de balise est désactivée pour ce compte ; aucune recherche n'a donc été demandée et cette réparation a été fermée. L'action googlefindmy.recover_beacon_clock effectue toujours une recherche sur demande."
+          "automatic_search_off": "La recherche automatique de l'horloge de balise est désactivée pour ce compte ; aucune recherche n'a donc été demandée et cette réparation a été fermée. L'action googlefindmy.recover_beacon_clock effectue toujours une recherche sur demande.",
+          "search_stopped": "La recherche complète a été arrêtée. Cette réparation indique de nouveau ce qu'elle indiquait avant la demande ; rouvrez-la pour redemander la recherche.",
+          "search_not_running": "Aucune recherche complète demandée n'est plus en attente ni en cours. Rouvrez cette réparation pour voir ce qu'elle indique maintenant."
         }
       }
     },
@@ -1050,12 +1056,40 @@
           "confirm": {
             "title": "Rechercher l'horloge de balise de {device}",
             "description": "**{device}** a été appairé à nouveau (Google signale une nouvelle date d'appairage) et n'est plus attribué par Bluetooth depuis. Une courte recherche automatique, à partir de l'horloge attendue et des horloges apprises pour d'autres traceurs, n'a trouvé aucune horloge correspondante, alors qu'un rapport de position récent place le traceur à la maison. Cela ne signifie pas à lui seul qu'il y a un problème : le plus souvent, le traceur était simplement hors de portée de tous les scanners Bluetooth de Home Assistant.\n\nPlacez le traceur juste à côté d'un scanner Bluetooth et sélectionnez **Valider**. Laissez-le à cet endroit : la recherche complète démarre environ 20 minutes plus tard, dès qu'une annonce ne correspondant à aucun appareil a été entendue à proximité (-70 dBm ou plus fort) depuis votre validation. Elle ne compare que ces annonces, peut charger un cœur de processeur environ {hours} h sur ce système et n'envoie rien au traceur.\n\nCette réparation se ferme lorsque l'horloge est trouvée, y compris lorsque le traceur est attribué sans recherche, et d'elle-même 30 jours après la date d'appairage."
+          },
+          "stop": {
+            "title": "Arrêter la recherche de l'horloge de balise de {device}",
+            "description": "La recherche complète pour **{device}** a été demandée. Elle démarre environ 20 minutes après la confirmation, dès qu'une annonce ne correspondant à aucun appareil a été entendue à proximité depuis, ou elle est déjà en cours. Elle peut charger un cœur de processeur environ {hours} h sur ce système et n'envoie rien au traceur.\n\nSélectionnez **Valider** pour l'arrêter. Cette réparation indiquera de nouveau ce qu'elle indiquait avant la demande, et vous pourrez y redemander la recherche complète.\n\nCette réparation se ferme lorsque l'horloge est trouvée."
           }
         },
         "abort": {
           "search_requested": "La recherche complète a été demandée. Laissez le traceur à côté du scanner : la recherche démarre dans environ 20 minutes, dès qu'une annonce ne correspondant à aucun appareil a été entendue à proximité depuis votre validation, et en attend une pendant 48 heures au maximum. Cette réparation reste ouverte jusqu'à ce que l'horloge soit trouvée.",
           "integration_not_loaded": "L'intégration n'est pas chargée ou est encore en cours de démarrage ; aucune recherche ne peut donc être demandée. Chargez-la, patientez un instant et réessayez.",
-          "automatic_search_off": "La recherche automatique de l'horloge de balise est désactivée pour ce compte ; aucune recherche n'a donc été demandée et cette réparation a été fermée. L'action googlefindmy.recover_beacon_clock effectue toujours une recherche sur demande."
+          "automatic_search_off": "La recherche automatique de l'horloge de balise est désactivée pour ce compte ; aucune recherche n'a donc été demandée et cette réparation a été fermée. L'action googlefindmy.recover_beacon_clock effectue toujours une recherche sur demande.",
+          "search_stopped": "La recherche complète a été arrêtée. Cette réparation indique de nouveau ce qu'elle indiquait avant la demande ; rouvrez-la pour redemander la recherche.",
+          "search_not_running": "Aucune recherche complète demandée n'est plus en attente ni en cours. Rouvrez cette réparation pour voir ce qu'elle indique maintenant."
+        }
+      }
+    },
+    "beacon_clock_searching": {
+      "title": "Recherche de l'horloge de balise de {device} demandée",
+      "fix_flow": {
+        "step": {
+          "stop": {
+            "title": "Arrêter la recherche de l'horloge de balise de {device}",
+            "description": "La recherche complète pour **{device}** a été demandée. Elle démarre environ 20 minutes après la confirmation, dès qu'une annonce ne correspondant à aucun appareil a été entendue à proximité depuis, ou elle est déjà en cours. Elle peut charger un cœur de processeur environ {hours} h sur ce système et n'envoie rien au traceur.\n\nSélectionnez **Valider** pour l'arrêter. Cette réparation indiquera de nouveau ce qu'elle indiquait avant la demande, et vous pourrez y redemander la recherche complète.\n\nCette réparation se ferme lorsque l'horloge est trouvée."
+          },
+          "confirm": {
+            "title": "Rechercher l'horloge de balise de {device}",
+            "description": "Placez **{device}** juste à côté d'un scanner Bluetooth et sélectionnez **Valider** pour demander la recherche complète. Elle peut charger un cœur de processeur environ {hours} h sur ce système et n'envoie rien au traceur."
+          }
+        },
+        "abort": {
+          "search_requested": "La recherche complète a été demandée. Laissez le traceur à côté du scanner : la recherche démarre dans environ 20 minutes, dès qu'une annonce ne correspondant à aucun appareil a été entendue à proximité depuis votre validation, et en attend une pendant 48 heures au maximum. Cette réparation reste ouverte jusqu'à ce que l'horloge soit trouvée.",
+          "integration_not_loaded": "L'intégration n'est pas chargée ou est encore en cours de démarrage ; aucune recherche ne peut donc être demandée. Chargez-la, patientez un instant et réessayez.",
+          "automatic_search_off": "La recherche automatique de l'horloge de balise est désactivée pour ce compte ; aucune recherche n'a donc été demandée et cette réparation a été fermée. L'action googlefindmy.recover_beacon_clock effectue toujours une recherche sur demande.",
+          "search_stopped": "La recherche complète a été arrêtée. Cette réparation indique de nouveau ce qu'elle indiquait avant la demande ; rouvrez-la pour redemander la recherche.",
+          "search_not_running": "Aucune recherche complète demandée n'est plus en attente ni en cours. Rouvrez cette réparation pour voir ce qu'elle indique maintenant."
         }
       }
     },

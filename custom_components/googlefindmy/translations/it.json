@@ -1034,12 +1034,18 @@
           "confirm": {
             "title": "Cerca di nuovo l'orologio beacon di {device}",
             "description": "La ricerca completa ha confrontato con le chiavi di **{device}** gli annunci Bluetooth sentiti vicino a uno scanner (-70 dBm o più forte) che non corrispondevano a nessun dispositivo e non ha trovato nessun orologio corrispondente. Non si sa quale tracker abbia inviato quegli annunci: anche un altro tracker vicino allo scanner avvia la ricerca. Solo se **{device}** è stato sempre proprio accanto allo scanner, la sua chiave o il suo orologio potrebbe non corrispondere a ciò che Google segnala per esso. Annunci confrontati: {targets}.\n\nSe non era vicino a uno scanner, mettilo lì e seleziona **Invia** per eseguire di nuovo la ricerca completa. Può caricare un core della CPU per circa {hours} h su questo sistema e non invia nulla al tracker.\n\nQuesta riparazione si chiude quando l'orologio viene trovato."
+          },
+          "stop": {
+            "title": "Interrompi la ricerca dell'orologio del beacon di {device}",
+            "description": "La ricerca completa per **{device}** è stata richiesta. Inizia circa 20 minuti dopo la conferma, non appena da allora è stato sentito nelle vicinanze un annuncio che non corrisponde a nessun dispositivo, oppure è già in corso. Può caricare un core della CPU per circa {hours} h su questo sistema e non invia nulla al tracker.\n\nSeleziona **Invia** per interromperla. Questa riparazione dirà di nuovo ciò che diceva prima della richiesta, e da lì potrai richiedere di nuovo la ricerca completa.\n\nQuesta riparazione si chiude quando l'orologio viene trovato."
           }
         },
         "abort": {
           "search_requested": "La ricerca completa è stata richiesta. Lascia il tracker accanto allo scanner: la ricerca inizia tra circa 20 minuti, non appena dall'invio è stato sentito nelle vicinanze un annuncio che non corrisponde a nessun dispositivo, e ne attende uno per al massimo 48 ore. Questa riparazione resta aperta finché l'orologio non viene trovato.",
           "integration_not_loaded": "L'integrazione non è caricata o è ancora in fase di avvio, quindi non è possibile richiedere alcuna ricerca. Caricala, attendi un momento e riprova.",
-          "automatic_search_off": "La ricerca automatica dell'orologio beacon è disattivata per questo account, quindi non è stata richiesta alcuna ricerca e questa riparazione è stata chiusa. L'azione googlefindmy.recover_beacon_clock continua a cercare su richiesta."
+          "automatic_search_off": "La ricerca automatica dell'orologio beacon è disattivata per questo account, quindi non è stata richiesta alcuna ricerca e questa riparazione è stata chiusa. L'azione googlefindmy.recover_beacon_clock continua a cercare su richiesta.",
+          "search_stopped": "La ricerca completa è stata interrotta. Questa riparazione dice di nuovo ciò che diceva prima della richiesta; riaprila per richiedere di nuovo la ricerca.",
+          "search_not_running": "Nessuna ricerca completa richiesta è più in attesa o in corso. Riapri questa riparazione per vedere cosa dice ora."
         }
       }
     },
@@ -1050,12 +1056,40 @@
           "confirm": {
             "title": "Cerca l'orologio beacon di {device}",
             "description": "**{device}** è stato accoppiato di nuovo (Google segnala una nuova data di accoppiamento) e da allora non viene attribuito tramite Bluetooth. Una breve ricerca automatica, partendo dall'orologio atteso e dagli orologi appresi per altri tracker, non ha trovato nessun orologio corrispondente, mentre un rapporto di posizione recente colloca il tracker a casa. Questo da solo non significa che qualcosa non vada: più spesso il tracker era semplicemente fuori portata di tutti gli scanner Bluetooth di Home Assistant.\n\nMetti il tracker proprio accanto a uno scanner Bluetooth e seleziona **Invia**. Lascialo lì: la ricerca completa inizia circa 20 minuti dopo, non appena dall'invio è stato sentito nelle vicinanze (-70 dBm o più forte) un annuncio che non corrisponde a nessun dispositivo. Confronta solo tali annunci, può caricare un core della CPU per circa {hours} h su questo sistema e non invia nulla al tracker.\n\nQuesta riparazione si chiude quando l'orologio viene trovato, anche quando il tracker viene attribuito senza una ricerca, e da sola 30 giorni dopo la data di accoppiamento."
+          },
+          "stop": {
+            "title": "Interrompi la ricerca dell'orologio del beacon di {device}",
+            "description": "La ricerca completa per **{device}** è stata richiesta. Inizia circa 20 minuti dopo la conferma, non appena da allora è stato sentito nelle vicinanze un annuncio che non corrisponde a nessun dispositivo, oppure è già in corso. Può caricare un core della CPU per circa {hours} h su questo sistema e non invia nulla al tracker.\n\nSeleziona **Invia** per interromperla. Questa riparazione dirà di nuovo ciò che diceva prima della richiesta, e da lì potrai richiedere di nuovo la ricerca completa.\n\nQuesta riparazione si chiude quando l'orologio viene trovato."
           }
         },
         "abort": {
           "search_requested": "La ricerca completa è stata richiesta. Lascia il tracker accanto allo scanner: la ricerca inizia tra circa 20 minuti, non appena dall'invio è stato sentito nelle vicinanze un annuncio che non corrisponde a nessun dispositivo, e ne attende uno per al massimo 48 ore. Questa riparazione resta aperta finché l'orologio non viene trovato.",
           "integration_not_loaded": "L'integrazione non è caricata o è ancora in fase di avvio, quindi non è possibile richiedere alcuna ricerca. Caricala, attendi un momento e riprova.",
-          "automatic_search_off": "La ricerca automatica dell'orologio beacon è disattivata per questo account, quindi non è stata richiesta alcuna ricerca e questa riparazione è stata chiusa. L'azione googlefindmy.recover_beacon_clock continua a cercare su richiesta."
+          "automatic_search_off": "La ricerca automatica dell'orologio beacon è disattivata per questo account, quindi non è stata richiesta alcuna ricerca e questa riparazione è stata chiusa. L'azione googlefindmy.recover_beacon_clock continua a cercare su richiesta.",
+          "search_stopped": "La ricerca completa è stata interrotta. Questa riparazione dice di nuovo ciò che diceva prima della richiesta; riaprila per richiedere di nuovo la ricerca.",
+          "search_not_running": "Nessuna ricerca completa richiesta è più in attesa o in corso. Riapri questa riparazione per vedere cosa dice ora."
+        }
+      }
+    },
+    "beacon_clock_searching": {
+      "title": "Ricerca dell'orologio del beacon di {device} richiesta",
+      "fix_flow": {
+        "step": {
+          "stop": {
+            "title": "Interrompi la ricerca dell'orologio del beacon di {device}",
+            "description": "La ricerca completa per **{device}** è stata richiesta. Inizia circa 20 minuti dopo la conferma, non appena da allora è stato sentito nelle vicinanze un annuncio che non corrisponde a nessun dispositivo, oppure è già in corso. Può caricare un core della CPU per circa {hours} h su questo sistema e non invia nulla al tracker.\n\nSeleziona **Invia** per interromperla. Questa riparazione dirà di nuovo ciò che diceva prima della richiesta, e da lì potrai richiedere di nuovo la ricerca completa.\n\nQuesta riparazione si chiude quando l'orologio viene trovato."
+          },
+          "confirm": {
+            "title": "Cerca l'orologio beacon di {device}",
+            "description": "Metti **{device}** proprio accanto a uno scanner Bluetooth e seleziona **Invia** per richiedere la ricerca completa. Può caricare un core della CPU per circa {hours} h su questo sistema e non invia nulla al tracker."
+          }
+        },
+        "abort": {
+          "search_requested": "La ricerca completa è stata richiesta. Lascia il tracker accanto allo scanner: la ricerca inizia tra circa 20 minuti, non appena dall'invio è stato sentito nelle vicinanze un annuncio che non corrisponde a nessun dispositivo, e ne attende uno per al massimo 48 ore. Questa riparazione resta aperta finché l'orologio non viene trovato.",
+          "integration_not_loaded": "L'integrazione non è caricata o è ancora in fase di avvio, quindi non è possibile richiedere alcuna ricerca. Caricala, attendi un momento e riprova.",
+          "automatic_search_off": "La ricerca automatica dell'orologio beacon è disattivata per questo account, quindi non è stata richiesta alcuna ricerca e questa riparazione è stata chiusa. L'azione googlefindmy.recover_beacon_clock continua a cercare su richiesta.",
+          "search_stopped": "La ricerca completa è stata interrotta. Questa riparazione dice di nuovo ciò che diceva prima della richiesta; riaprila per richiedere di nuovo la ricerca.",
+          "search_not_running": "Nessuna ricerca completa richiesta è più in attesa o in corso. Riapri questa riparazione per vedere cosa dice ora."
         }
       }
     },

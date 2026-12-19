@@ -1406,10 +1406,13 @@ ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY: str = "automatic_polling_default_off"
 # Repair issue of an automatic beacon clock search that found nothing; one per
 # device, fixable: the fix flow requests the full search (``repairs.py``). The
 # translation key is ISSUE_BEACON_CLOCK_NEAR_SCANNER_KEY after the short
-# search (a request to place the tracker next to a scanner) and this one after
-# the full search (a finding); the issue id always starts with this one.
+# search (a request to place the tracker next to a scanner), this one after
+# the full search (a finding), and ISSUE_BEACON_CLOCK_SEARCHING_KEY while a
+# requested full search waits or runs (its fix flow stops it); the issue id
+# always starts with this one.
 ISSUE_BEACON_CLOCK_NOT_FOUND_KEY: str = "beacon_clock_not_found"
 ISSUE_BEACON_CLOCK_NEAR_SCANNER_KEY: str = "beacon_clock_near_scanner"
+ISSUE_BEACON_CLOCK_SEARCHING_KEY: str = "beacon_clock_searching"
 
 
 def automatic_polling_notice_issue_id(entry_id: str) -> str:
@@ -1726,6 +1729,7 @@ __all__ = [
     "ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY",
     "ISSUE_BEACON_CLOCK_NOT_FOUND_KEY",
     "ISSUE_BEACON_CLOCK_NEAR_SCANNER_KEY",
+    "ISSUE_BEACON_CLOCK_SEARCHING_KEY",
     "automatic_polling_notice_issue_id",
     "sound_buttons_removed_signal",
     "device_type_translation_key",

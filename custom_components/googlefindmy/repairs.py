@@ -14,6 +14,8 @@ from homeassistant.helpers import issue_registry as ir
 
 from ._reauth_reason import ReauthReasonCode
 from .clock_auto_search import (
+    CANCEL_NOTHING_RUNNING,
+    CANCEL_STOPPED,
     RETRY_NOT_LOADED,
     RETRY_REQUESTED,
     RETRY_SWITCHED_OFF,
@@ -35,6 +37,14 @@ _LOGGER = logging.getLogger(__name__)
 # any other result means nothing is left to repair.
 _RETRY_ABORT_REASONS: dict[str, str] = {
     RETRY_REQUESTED: "search_requested",
+    RETRY_NOT_LOADED: "integration_not_loaded",
+    RETRY_SWITCHED_OFF: "automatic_search_off",
+}
+
+# The results of ``async_cancel_request`` that keep the issue, by abort reason.
+_CANCEL_ABORT_REASONS: dict[str, str] = {
+    CANCEL_STOPPED: "search_stopped",
+    CANCEL_NOTHING_RUNNING: "search_not_running",
     RETRY_NOT_LOADED: "integration_not_loaded",
     RETRY_SWITCHED_OFF: "automatic_search_off",
 }
@@ -176,24 +186,35 @@ class FcmReauthRepairFlow(RepairsFlow):  # type: ignore[misc]
 
 
 class BeaconClockSearchRepairFlow(RepairsFlow):  # type: ignore[misc]
-    """Request the full beacon clock search from ``beacon_clock_not_found``.
+    """Request or stop the full beacon clock search from ``beacon_clock_not_found``.
 
     The issue is raised when an automatic search found no clock for a
     device (``clock_auto_search.py``): after the short search as a request to
     place the tracker next to a scanner, after the full one as a finding.
     Confirming requests exactly one full search; it starts when an
     advertisement that matched no device is heard close by and no other
-    search runs.
+    search runs. While that search waits or runs, the flow offers to stop
+    it instead.
     """
 
     def __init__(self, device_id: str | None) -> None:
         """Store the device registry id forwarded via the issue ``data``."""
         self._device_id = device_id
 
+    def _manager(self) -> BeaconClockAutoSearch | None:
+        """Return the automatic search, ``None`` while it is not loaded."""
+        manager = (self.hass.data.get(DOMAIN) or {}).get(DATA_CLOCK_AUTO_SEARCH)
+        return manager if isinstance(manager, BeaconClockAutoSearch) else None
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Entry point: show the confirmation step."""
+        """Entry point: the stop step while a requested search waits or runs."""
+        manager = self._manager()
+        if manager is not None and self._device_id:
+            event = manager.event_for(self._device_id)
+            if event is not None and event.retry:
+                return await self.async_step_stop()
         return await self.async_step_confirm()
 
     async def async_step_confirm(
@@ -213,8 +234,8 @@ class BeaconClockSearchRepairFlow(RepairsFlow):  # type: ignore[misc]
         device has no failed search any more.
         """
         if user_input is not None:
-            manager = (self.hass.data.get(DOMAIN) or {}).get(DATA_CLOCK_AUTO_SEARCH)
-            if not isinstance(manager, BeaconClockAutoSearch):
+            manager = self._manager()
+            if manager is None:
                 return self.async_abort(reason="integration_not_loaded")
             if not self._device_id:
                 return self.async_create_entry(data={})
@@ -223,7 +244,33 @@ class BeaconClockSearchRepairFlow(RepairsFlow):  # type: ignore[misc]
             if reason is not None:
                 return self.async_abort(reason=reason)
             return self.async_create_entry(data={})
+        return self._show_form("confirm")
 
+    async def async_step_stop(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Stop the requested full search, and keep the issue open.
+
+        The issue goes back to what it was before the request, a request or
+        a finding (``async_cancel_request``), so the flow ends with
+        ``async_abort``. A search that ended meanwhile is reported as such;
+        the issue is dismissed only when nothing is left to repair.
+        """
+        if user_input is not None:
+            manager = self._manager()
+            if manager is None:
+                return self.async_abort(reason="integration_not_loaded")
+            if not self._device_id:
+                return self.async_create_entry(data={})
+            result = await manager.async_cancel_request(self._device_id)
+            reason = _CANCEL_ABORT_REASONS.get(result)
+            if reason is not None:
+                return self.async_abort(reason=reason)
+            return self.async_create_entry(data={})
+        return self._show_form("stop")
+
+    def _show_form(self, step_id: str) -> FlowResult:
+        """Show a step with the device's name and the issue's placeholders."""
         label = device_label(self.hass, self._device_id) if self._device_id else ""
         # The step text uses the issue's placeholders (``hours``, ``targets``)
         # as well; passed here, as Home Assistant's ``ConfirmRepairFlow`` does,
@@ -237,7 +284,7 @@ class BeaconClockSearchRepairFlow(RepairsFlow):  # type: ignore[misc]
                 placeholders.update(issue.translation_placeholders)
         placeholders["device"] = label
         return self.async_show_form(
-            step_id="confirm",
+            step_id=step_id,
             data_schema=vol.Schema({}),
             description_placeholders=placeholders,
         )

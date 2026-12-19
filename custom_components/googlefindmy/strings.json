@@ -1034,12 +1034,18 @@
           "confirm": {
             "title": "Search the beacon clock of {device} again",
             "description": "The full search compared the Bluetooth advertisements heard close to a scanner (-70 dBm or stronger) that matched no device with the keys of **{device}** and found no clock that fits. Which tracker sent those advertisements is not known: another tracker close to the scanner starts the search too. Only if **{device}** lay right next to the scanner the whole time may its key or its clock not fit what Google reports for it. Advertisements compared: {targets}.\n\nIf it was not close to a scanner, place it there and select **Submit** to run the full search once more. It may load one CPU core for about {hours} h on this system and sends nothing to the tracker.\n\nThis repair closes when the clock is found."
+          },
+          "stop": {
+            "title": "Stop the beacon clock search of {device}",
+            "description": "The full search for **{device}** was requested. It starts about 20 minutes after the confirmation, once an advertisement that matches no device has been heard close by since then, or it runs already. It may load one CPU core for about {hours} h on this system and sends nothing to the tracker.\n\nSelect **Submit** to stop it. This repair then says again what it said before the request, and you can request the full search once more from there.\n\nThis repair closes when the clock is found."
           }
         },
         "abort": {
           "search_requested": "The full search was requested. Leave the tracker next to the scanner: the search starts about 20 minutes from now, once an advertisement that matches no device has been heard close by since you submitted, and waits for one for at most 48 hours. This repair stays open until the clock is found.",
           "integration_not_loaded": "The integration is not loaded or is still starting, so no search can be requested. Load it, wait a moment and try again.",
-          "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search was requested and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request."
+          "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search was requested and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request.",
+          "search_stopped": "The full search was stopped. This repair says again what it said before the request; open it again to request the search once more.",
+          "search_not_running": "No requested full search waits or runs any more. Open this repair again to see what it says now."
         }
       }
     },
@@ -1050,12 +1056,40 @@
           "confirm": {
             "title": "Search the beacon clock of {device}",
             "description": "**{device}** was paired again (Google reports a new pairing date) and is not attributed over Bluetooth since. A short automatic search, starting at the expected clock and at the clocks learned for other trackers, found no clock that fits, while a recent location report places the tracker at home. That alone means nothing is wrong: most often the tracker was simply out of range of every Bluetooth scanner of Home Assistant.\n\nPlace the tracker right next to a Bluetooth scanner and select **Submit**. Leave it there: the full search starts about 20 minutes later, once an advertisement that matches no device has been heard close by (-70 dBm or stronger) since you submitted. It compares only such advertisements, may load one CPU core for about {hours} h on this system and sends nothing to the tracker.\n\nThis repair closes when the clock is found, also when the tracker is attributed without a search, and on its own 30 days after the pairing date."
+          },
+          "stop": {
+            "title": "Stop the beacon clock search of {device}",
+            "description": "The full search for **{device}** was requested. It starts about 20 minutes after the confirmation, once an advertisement that matches no device has been heard close by since then, or it runs already. It may load one CPU core for about {hours} h on this system and sends nothing to the tracker.\n\nSelect **Submit** to stop it. This repair then says again what it said before the request, and you can request the full search once more from there.\n\nThis repair closes when the clock is found."
           }
         },
         "abort": {
           "search_requested": "The full search was requested. Leave the tracker next to the scanner: the search starts about 20 minutes from now, once an advertisement that matches no device has been heard close by since you submitted, and waits for one for at most 48 hours. This repair stays open until the clock is found.",
           "integration_not_loaded": "The integration is not loaded or is still starting, so no search can be requested. Load it, wait a moment and try again.",
-          "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search was requested and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request."
+          "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search was requested and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request.",
+          "search_stopped": "The full search was stopped. This repair says again what it said before the request; open it again to request the search once more.",
+          "search_not_running": "No requested full search waits or runs any more. Open this repair again to see what it says now."
+        }
+      }
+    },
+    "beacon_clock_searching": {
+      "title": "Beacon clock search for {device} requested",
+      "fix_flow": {
+        "step": {
+          "stop": {
+            "title": "Stop the beacon clock search of {device}",
+            "description": "The full search for **{device}** was requested. It starts about 20 minutes after the confirmation, once an advertisement that matches no device has been heard close by since then, or it runs already. It may load one CPU core for about {hours} h on this system and sends nothing to the tracker.\n\nSelect **Submit** to stop it. This repair then says again what it said before the request, and you can request the full search once more from there.\n\nThis repair closes when the clock is found."
+          },
+          "confirm": {
+            "title": "Search the beacon clock of {device}",
+            "description": "Place **{device}** right next to a Bluetooth scanner and select **Submit** to request the full search. It may load one CPU core for about {hours} h on this system and sends nothing to the tracker."
+          }
+        },
+        "abort": {
+          "search_requested": "The full search was requested. Leave the tracker next to the scanner: the search starts about 20 minutes from now, once an advertisement that matches no device has been heard close by since you submitted, and waits for one for at most 48 hours. This repair stays open until the clock is found.",
+          "integration_not_loaded": "The integration is not loaded or is still starting, so no search can be requested. Load it, wait a moment and try again.",
+          "automatic_search_off": "The automatic beacon clock search is switched off for this account, so no search was requested and this repair was closed. The action googlefindmy.recover_beacon_clock still searches on request.",
+          "search_stopped": "The full search was stopped. This repair says again what it said before the request; open it again to request the search once more.",
+          "search_not_running": "No requested full search waits or runs any more. Open this repair again to see what it says now."
         }
       }
     },

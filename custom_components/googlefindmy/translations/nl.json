@@ -1034,12 +1034,18 @@
           "confirm": {
             "title": "De beaconklok van {device} opnieuw zoeken",
             "description": "De volledige zoekactie vergeleek de Bluetooth-advertenties die dicht bij een scanner (-70 dBm of sterker) werden gehoord en bij geen enkel apparaat pasten met de sleutels van **{device}** en vond geen passende klok. Welke tracker die advertenties verzond, is niet bekend: ook een andere tracker dicht bij de scanner start de zoekactie. Alleen als **{device}** de hele tijd direct naast de scanner lag, past zijn sleutel of klok mogelijk niet bij wat Google voor hem meldt. Vergeleken advertenties: {targets}.\n\nAls hij niet dicht bij een scanner lag, leg hem daar neer en selecteer **Verzenden** om de volledige zoekactie nogmaals uit te voeren. Het kan één CPU-kern ongeveer {hours} h op dit systeem belasten en er wordt niets naar de tracker verzonden.\n\nDeze reparatie wordt gesloten als de klok is gevonden."
+          },
+          "stop": {
+            "title": "Zoekactie naar de bakenklok van {device} stoppen",
+            "description": "De volledige zoekactie voor **{device}** is aangevraagd. Ze begint ongeveer 20 minuten na de bevestiging, zodra er sindsdien in de buurt een advertentie is gehoord die bij geen enkel apparaat past, of ze loopt al. Ze kan één CPU-kern ongeveer {hours} h op dit systeem belasten en er wordt niets naar de tracker verzonden.\n\nSelecteer **Verzenden** om haar te stoppen. Deze reparatie zegt dan weer wat ze vóór de aanvraag zei, en van daaruit kun je de volledige zoekactie opnieuw aanvragen.\n\nDeze reparatie sluit wanneer de klok is gevonden."
           }
         },
         "abort": {
           "search_requested": "De volledige zoekactie is aangevraagd. Laat de tracker naast de scanner liggen: de zoekactie begint over ongeveer 20 minuten, zodra er sinds het verzenden in de buurt een advertentie is gehoord die bij geen enkel apparaat past, en wacht daar maximaal 48 uur op. Deze reparatie blijft open totdat de klok is gevonden.",
           "integration_not_loaded": "De integratie is niet geladen of start nog, dus er kan geen zoekactie worden aangevraagd. Laad haar, wacht even en probeer het opnieuw.",
-          "automatic_search_off": "Het automatisch zoeken naar de beaconklok is voor dit account uitgeschakeld, dus er is geen zoekactie aangevraagd en deze reparatie is gesloten. De actie googlefindmy.recover_beacon_clock zoekt nog steeds op verzoek."
+          "automatic_search_off": "Het automatisch zoeken naar de beaconklok is voor dit account uitgeschakeld, dus er is geen zoekactie aangevraagd en deze reparatie is gesloten. De actie googlefindmy.recover_beacon_clock zoekt nog steeds op verzoek.",
+          "search_stopped": "De volledige zoekactie is gestopt. Deze reparatie zegt weer wat ze vóór de aanvraag zei; open haar opnieuw om de zoekactie nog eens aan te vragen.",
+          "search_not_running": "Er wacht of loopt geen aangevraagde volledige zoekactie meer. Open deze reparatie opnieuw om te zien wat ze nu zegt."
         }
       }
     },
@@ -1050,12 +1056,40 @@
           "confirm": {
             "title": "De beaconklok van {device} zoeken",
             "description": "**{device}** is opnieuw gekoppeld (Google meldt een nieuwe koppelingsdatum) en wordt sindsdien niet meer via Bluetooth toegewezen. Een korte automatische zoekactie, uitgaand van de verwachte klok en van de klokken die voor andere trackers zijn geleerd, vond geen passende klok, terwijl een recent locatierapport de tracker thuis plaatst. Dat betekent op zich niet dat er iets mis is: meestal was de tracker gewoon buiten bereik van alle Bluetooth-scanners van Home Assistant.\n\nLeg de tracker direct naast een Bluetooth-scanner en selecteer **Verzenden**. Laat hem daar liggen: de volledige zoekactie begint ongeveer 20 minuten later, zodra er sinds het verzenden in de buurt (-70 dBm of sterker) een advertentie is gehoord die bij geen enkel apparaat past. Alleen die advertenties worden vergeleken, het kan één CPU-kern ongeveer {hours} h op dit systeem belasten en er wordt niets naar de tracker verzonden.\n\nDeze reparatie wordt gesloten als de klok is gevonden, ook als de tracker zonder zoekactie wordt toegewezen, en vanzelf 30 dagen na de koppelingsdatum."
+          },
+          "stop": {
+            "title": "Zoekactie naar de bakenklok van {device} stoppen",
+            "description": "De volledige zoekactie voor **{device}** is aangevraagd. Ze begint ongeveer 20 minuten na de bevestiging, zodra er sindsdien in de buurt een advertentie is gehoord die bij geen enkel apparaat past, of ze loopt al. Ze kan één CPU-kern ongeveer {hours} h op dit systeem belasten en er wordt niets naar de tracker verzonden.\n\nSelecteer **Verzenden** om haar te stoppen. Deze reparatie zegt dan weer wat ze vóór de aanvraag zei, en van daaruit kun je de volledige zoekactie opnieuw aanvragen.\n\nDeze reparatie sluit wanneer de klok is gevonden."
           }
         },
         "abort": {
           "search_requested": "De volledige zoekactie is aangevraagd. Laat de tracker naast de scanner liggen: de zoekactie begint over ongeveer 20 minuten, zodra er sinds het verzenden in de buurt een advertentie is gehoord die bij geen enkel apparaat past, en wacht daar maximaal 48 uur op. Deze reparatie blijft open totdat de klok is gevonden.",
           "integration_not_loaded": "De integratie is niet geladen of start nog, dus er kan geen zoekactie worden aangevraagd. Laad haar, wacht even en probeer het opnieuw.",
-          "automatic_search_off": "Het automatisch zoeken naar de beaconklok is voor dit account uitgeschakeld, dus er is geen zoekactie aangevraagd en deze reparatie is gesloten. De actie googlefindmy.recover_beacon_clock zoekt nog steeds op verzoek."
+          "automatic_search_off": "Het automatisch zoeken naar de beaconklok is voor dit account uitgeschakeld, dus er is geen zoekactie aangevraagd en deze reparatie is gesloten. De actie googlefindmy.recover_beacon_clock zoekt nog steeds op verzoek.",
+          "search_stopped": "De volledige zoekactie is gestopt. Deze reparatie zegt weer wat ze vóór de aanvraag zei; open haar opnieuw om de zoekactie nog eens aan te vragen.",
+          "search_not_running": "Er wacht of loopt geen aangevraagde volledige zoekactie meer. Open deze reparatie opnieuw om te zien wat ze nu zegt."
+        }
+      }
+    },
+    "beacon_clock_searching": {
+      "title": "Zoekactie naar de bakenklok van {device} aangevraagd",
+      "fix_flow": {
+        "step": {
+          "stop": {
+            "title": "Zoekactie naar de bakenklok van {device} stoppen",
+            "description": "De volledige zoekactie voor **{device}** is aangevraagd. Ze begint ongeveer 20 minuten na de bevestiging, zodra er sindsdien in de buurt een advertentie is gehoord die bij geen enkel apparaat past, of ze loopt al. Ze kan één CPU-kern ongeveer {hours} h op dit systeem belasten en er wordt niets naar de tracker verzonden.\n\nSelecteer **Verzenden** om haar te stoppen. Deze reparatie zegt dan weer wat ze vóór de aanvraag zei, en van daaruit kun je de volledige zoekactie opnieuw aanvragen.\n\nDeze reparatie sluit wanneer de klok is gevonden."
+          },
+          "confirm": {
+            "title": "De beaconklok van {device} zoeken",
+            "description": "Leg **{device}** direct naast een Bluetooth-scanner en selecteer **Verzenden** om de volledige zoekactie aan te vragen. Ze kan één CPU-kern ongeveer {hours} h op dit systeem belasten en er wordt niets naar de tracker verzonden."
+          }
+        },
+        "abort": {
+          "search_requested": "De volledige zoekactie is aangevraagd. Laat de tracker naast de scanner liggen: de zoekactie begint over ongeveer 20 minuten, zodra er sinds het verzenden in de buurt een advertentie is gehoord die bij geen enkel apparaat past, en wacht daar maximaal 48 uur op. Deze reparatie blijft open totdat de klok is gevonden.",
+          "integration_not_loaded": "De integratie is niet geladen of start nog, dus er kan geen zoekactie worden aangevraagd. Laad haar, wacht even en probeer het opnieuw.",
+          "automatic_search_off": "Het automatisch zoeken naar de beaconklok is voor dit account uitgeschakeld, dus er is geen zoekactie aangevraagd en deze reparatie is gesloten. De actie googlefindmy.recover_beacon_clock zoekt nog steeds op verzoek.",
+          "search_stopped": "De volledige zoekactie is gestopt. Deze reparatie zegt weer wat ze vóór de aanvraag zei; open haar opnieuw om de zoekactie nog eens aan te vragen.",
+          "search_not_running": "Er wacht of loopt geen aangevraagde volledige zoekactie meer. Open deze reparatie opnieuw om te zien wat ze nu zegt."
         }
       }
     },

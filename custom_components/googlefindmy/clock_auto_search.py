@@ -75,7 +75,10 @@ placed drop out. It starts ``AUTO_SEARCH_FULL_WAIT_S`` (one rotation) after
 the confirmation at the earliest, once such an advertisement is heard, and
 waits for one for ``AUTO_SEARCH_WAIT_LIMIT_S``;
 one that cannot start in time falls back to the request, with the issue
-still open. Which tracker sent that advertisement is not known: another
+still open. While the requested search waits or runs, the issue says so
+(translation key ``beacon_clock_searching``), and its fix flow stops it
+(``async_cancel_request``): the issue goes back to what it was, a request or
+a finding, and a new confirmation requests the search again. Which tracker sent that advertisement is not known: another
 tracker near the scanner starts the search as well. A full search that
 covered the whole counter and found nothing is therefore a finding with a
 caveat: the issue says that no clock fits the advertisements heard close to
@@ -169,6 +172,7 @@ from .const import (
     DOMAIN,
     ISSUE_BEACON_CLOCK_NEAR_SCANNER_KEY,
     ISSUE_BEACON_CLOCK_NOT_FOUND_KEY,
+    ISSUE_BEACON_CLOCK_SEARCHING_KEY,
     OPT_AUTOMATIC_CLOCK_SEARCH,
 )
 from .eid_clock_recovery import (
@@ -369,6 +373,10 @@ RETRY_NOTHING_TO_REPAIR: Final = "nothing_to_repair"
 RETRY_SWITCHED_OFF: Final = "switched_off"
 RETRY_NOT_LOADED: Final = "not_loaded"
 
+# What ``async_cancel_request`` did besides the results above.
+CANCEL_STOPPED: Final = "stopped"
+CANCEL_NOTHING_RUNNING: Final = "nothing_running"
+
 
 class _Sighting(Protocol):
     """The part of ``ConfirmedSighting`` this module reads."""
@@ -432,6 +440,9 @@ class SearchEvent:
         rate: Rotation windows per second the last search of the event
             measured, all key series together; the full search is estimated
             from it (``full_search_seconds``).
+        targets: Advertisements the last search without a match compared;
+            the finding names them, also when its issue is raised again
+            after a requested search ended without a result.
     """
 
     trigger: str
@@ -442,6 +453,7 @@ class SearchEvent:
     full: bool = False
     short_done: bool = False
     rate: float | None = None
+    targets: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """Return the stored form."""
@@ -454,6 +466,7 @@ class SearchEvent:
             "full": self.full,
             "short_done": self.short_done,
             "rate": self.rate,
+            "targets": self.targets,
         }
 
 
@@ -528,6 +541,7 @@ def _event_from_stored(raw: object) -> SearchEvent | None:
         full=raw.get("full") is True,
         short_done=raw.get("short_done") is True,
         rate=_positive_float(raw.get("rate")),
+        targets=_positive_int(raw.get("targets")),
     )
 
 
@@ -692,13 +706,12 @@ class BeaconClockAutoSearch:
                     )
                     stored = None
                 self._records = records_from_stored(stored)
-                for record in self._records.values():
+                for registry_id, record in self._records.items():
                     if record.event is not None and record.event.retry:
                         # A requested full search does not outlast a reload
                         # or restart: the request stands again, and a new
                         # confirmation starts it (as after an unload).
-                        record.event.state = STATE_NOT_FOUND
-                        record.event.retry = False
+                        self._end_request(registry_id, record.event)
                 self._loaded = True
         if self._stopped:
             return
@@ -719,6 +732,17 @@ class BeaconClockAutoSearch:
         if self._unsub is not None:
             self._unsub()
             self._unsub = None
+        # Nothing waits or runs any more: a requested search's issue says
+        # again what it said before the request. The stored event keeps the
+        # request; the next instance turns it back as well (``async_start``).
+        for registry_id, record in self._records.items():
+            if record.event is not None and record.event.retry:
+                self._raise_issue(
+                    registry_id,
+                    full=record.event.full,
+                    targets=record.event.targets,
+                    event=record.event,
+                )
         task = self._search_task
         if task is not None and not task.done():
             # Cancelled here, awaited later (AGENTS.md 11.3): ``stop`` is
@@ -965,8 +989,7 @@ class BeaconClockAutoSearch:
             changed = True
             if reason == _REASON_RETRY_EXPIRED:
                 # The requested search could not run: as before the request.
-                event.state = STATE_NOT_FOUND
-                event.retry = False
+                self._end_request(registry_id, event)
                 _LOGGER.debug(
                     "Automatic clock search: request for device %s lapsed (%s)",
                     registry_id,
@@ -1056,8 +1079,7 @@ class BeaconClockAutoSearch:
             return False
         task.cancel()
         if event.retry:
-            event.state = STATE_NOT_FOUND
-            event.retry = False
+            self._end_request(registry_id, event)
         _LOGGER.debug(
             "Automatic clock search for device %s cancelled: its config entry "
             "is not loaded",
@@ -1510,10 +1532,12 @@ class BeaconClockAutoSearch:
         finding = full and (result == RESULT_NO_MATCH or event.full)
         event.state = STATE_NOT_FOUND
         event.retry = False
+        if result == RESULT_NO_MATCH or event.targets is None:
+            # The finding names what its own search compared; a search out
+            # of time after a finding keeps the finding's number.
+            event.targets = _positive_int(report.get("targets")) or 0
         event.full = finding
-        self._raise_issue(
-            registry_id, full=finding, targets=report.get("targets"), event=event
-        )
+        self._raise_issue(registry_id, full=finding, targets=event.targets, event=event)
         await self._async_save()
         _LOGGER.info(
             "Automatic beacon clock search found no clock for device %s "
@@ -1575,6 +1599,11 @@ class BeaconClockAutoSearch:
             event.retry = True
             # ``AUTO_SEARCH_WAIT_LIMIT_S`` counts from the request.
             event.created = int(time.time() if now is None else now)
+            # A backoff of an earlier search does not hold up this one.
+            self._deferrals.pop(registry_id, None)
+            # The issue says that the search waits or runs, and its fix flow
+            # stops it (``async_cancel_request``).
+            self._raise_issue(registry_id, searching=True, event=event)
             await self._async_save()
             _LOGGER.debug(
                 "Automatic clock search: one more search requested for device %s",
@@ -1590,6 +1619,65 @@ class BeaconClockAutoSearch:
             return RETRY_NOTHING_TO_REPAIR
         return RETRY_REQUESTED
 
+    async def async_cancel_request(self, registry_id: str) -> str:
+        """Stop the full search the user requested for a device.
+
+        Called by the fix flow of the repair issue while the requested
+        search waits or runs. In this order: the event goes back to what it
+        was before the request (a request or a finding, with its issue
+        text), the running search is cancelled, and the state is saved.
+        Setting the resolver's stop flag alone would not do: its
+        ``cancelled`` report defers the event, and the search would start
+        again after the backoff.
+
+        Returns:
+            ``CANCEL_STOPPED`` if the request was ended;
+            ``CANCEL_NOTHING_RUNNING`` if no requested search waits or runs
+            (any more), and nothing changed; ``RETRY_NOT_LOADED``,
+            ``RETRY_SWITCHED_OFF`` and ``RETRY_NOTHING_TO_REPAIR`` as for
+            :meth:`async_request_retry`.
+        """
+        if self._stopped or not self._loaded:
+            return RETRY_NOT_LOADED
+        event = self.event_for(registry_id)
+        if event is None:
+            return RETRY_NOTHING_TO_REPAIR
+        device_identities = self._resolver.clock_search_identities().get(registry_id)
+        if device_identities and not self._entry_enabled(
+            getattr(device_identities[0], "config_entry_id", None)
+        ):
+            # As the confirmation does: nothing would search, the event and
+            # its issue go, and the date is forgotten.
+            self._drop_event(registry_id, _REASON_SWITCHED_OFF)
+            self._forget_switched_off_dates({registry_id: device_identities})
+            await self._async_save()
+            return RETRY_SWITCHED_OFF
+        if not event.retry:
+            return CANCEL_NOTHING_RUNNING
+        self._end_request(registry_id, event)
+        self._deferrals.pop(registry_id, None)
+        self._cancel_search_of(registry_id)
+        await self._async_save()
+        _LOGGER.debug(
+            "Automatic clock search: requested search of device %s stopped",
+            registry_id,
+        )
+        return CANCEL_STOPPED
+
+    def _end_request(self, registry_id: str, event: SearchEvent) -> None:
+        """Turn a requested full search back into what it was before the request.
+
+        The event is a request or a finding again, and so is its issue text,
+        with the advertisements the finding compared. Used wherever a
+        request ends without a result: stopped by the user, lapsed, its
+        entry unloaded, a restart.
+        """
+        event.state = STATE_NOT_FOUND
+        event.retry = False
+        self._raise_issue(
+            registry_id, full=event.full, targets=event.targets, event=event
+        )
+
     def _raise_issue(
         self,
         registry_id: str,
@@ -1597,12 +1685,15 @@ class BeaconClockAutoSearch:
         full: bool = False,
         targets: object = None,
         event: SearchEvent | None = None,
+        searching: bool = False,
     ) -> None:
         """Create the repair issue of a device whose clock was not found.
 
         After the short search the issue is a request (place the tracker next
-        to a scanner, then confirm), after the full one a finding. Both use
-        the same issue id and fix flow. ``targets`` is the number of
+        to a scanner, then confirm), after the full one a finding, and while a
+        requested full search waits or runs (``searching``) a notice that it
+        can be stopped there. All use the same issue id and fix flow.
+        ``targets`` is the number of
         advertisements the search compared; the finding names it, so that a
         reader can tell one stray advertisement from many. Both name the
         hours a full search is expected to take on this machine
@@ -1622,7 +1713,9 @@ class BeaconClockAutoSearch:
                 # The lowest severity there is, for the request as well.
                 severity=ir.IssueSeverity.WARNING,
                 translation_key=(
-                    ISSUE_BEACON_CLOCK_NOT_FOUND_KEY
+                    ISSUE_BEACON_CLOCK_SEARCHING_KEY
+                    if searching
+                    else ISSUE_BEACON_CLOCK_NOT_FOUND_KEY
                     if full
                     else ISSUE_BEACON_CLOCK_NEAR_SCANNER_KEY
                 ),

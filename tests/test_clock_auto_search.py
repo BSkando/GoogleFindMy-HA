@@ -73,6 +73,20 @@ MODULE_LOGGER = "custom_components.googlefindmy.clock_auto_search"
 # What ``_Harness.finish`` reports for a search that was cancelled.
 CANCELLED: Final = "cancelled"
 
+# The translation keys of the repair issue, and the abort reasons its fix
+# flow can end with under each of them: the key may change while a dialog
+# is open, and the frontend reads the texts under the key it opened with.
+NEAR_KEY: Final = "beacon_clock_near_scanner"
+FOUND_KEY: Final = "beacon_clock_not_found"
+SEARCHING_KEY: Final = "beacon_clock_searching"
+ABORT_REASONS: Final = {
+    "search_requested",
+    "search_stopped",
+    "search_not_running",
+    "integration_not_loaded",
+    "automatic_search_off",
+}
+
 
 def _identity(registry_id: str = DEVICE, **overrides: Any) -> DeviceIdentity:
     fields: dict[str, Any] = {
@@ -423,6 +437,7 @@ async def test_a_new_pairing_date_raises_one_event_and_is_remembered(
                     "full": False,
                     "short_done": False,
                     "rate": None,
+                    "targets": None,
                 },
             }
         }
@@ -1568,16 +1583,17 @@ async def test_the_issue_texts_exist_in_english_and_german() -> None:
     base = Path(clock_auto_search.__file__).parent
     for name in ("strings.json", "translations/en.json", "translations/de.json"):
         issues = json.loads((base / name).read_text(encoding="utf-8"))["issues"]
-        for key in ("beacon_clock_not_found", "beacon_clock_near_scanner"):
+        for key in (
+            "beacon_clock_not_found",
+            "beacon_clock_near_scanner",
+            "beacon_clock_searching",
+        ):
             issue = issues[key]
             assert "{device}" in issue["title"]
             flow = issue["fix_flow"]
             assert "{device}" in flow["step"]["confirm"]["description"]
-            assert set(flow["abort"]) == {
-                "search_requested",
-                "integration_not_loaded",
-                "automatic_search_off",
-            }
+            assert "{device}" in flow["step"]["stop"]["description"]
+            assert set(flow["abort"]) == ABORT_REASONS
     english = json.loads((base / "strings.json").read_text(encoding="utf-8"))
     german = json.loads((base / "translations/de.json").read_text(encoding="utf-8"))
     assert (
@@ -3426,3 +3442,255 @@ async def test_the_short_search_counts_without_a_time_filter(
     await harness.not_found()
     assert harness.resolver.target_since == [None]
     assert harness.resolver.calls[0][1]["heard_since"] is None
+
+
+# C1: a requested full search can be stopped where it was requested.
+
+
+async def _requested(harness: _Harness) -> int:
+    """Let the short search fail, request the full one; return the request time."""
+    failed_at = await harness.not_found()
+    requested = failed_at + 60
+    retry = await harness.search.async_request_retry(DEVICE, now=requested)
+    assert retry == RETRY_REQUESTED
+    return requested
+
+
+@pytest.mark.asyncio
+async def test_a_request_turns_the_issue_into_a_notice_that_it_can_be_stopped(
+    harness: _Harness,
+) -> None:
+    await _requested(harness)
+    issue = harness.issues[ISSUE_ID]
+    assert issue["translation_key"] == SEARCHING_KEY
+    assert set(issue["translation_placeholders"]) == {"device", "targets", "hours"}
+
+    form = await harness.flow().async_step_init()
+    assert form["type"] == "form" and form["step_id"] == "stop"
+    assert form["description_placeholders"]["device"] == "Keys"
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_running_search_cancels_it_for_good(
+    harness: _Harness,
+) -> None:
+    failed_at, _task = await _requested_full_search(harness)
+    done = await harness.flow().async_step_stop({})
+    assert done["type"] == "abort" and done["reason"] == "search_stopped"
+    assert await harness.finish() == [CANCELLED]
+
+    event = harness.search.event_for(DEVICE)
+    assert event is not None
+    assert (event.state, event.retry) == (STATE_NOT_FOUND, False)
+    assert harness.issues[ISSUE_ID]["translation_key"] == NEAR_KEY
+    assert _Store.payload["devices"][DEVICE]["event"]["retry"] is False
+    # No search starts again, also not after the backoff of a deferral.
+    harness.resolver.gate = None
+    calls = len(harness.resolver.calls)
+    started = failed_at + 60 + AUTO_SEARCH_FULL_WAIT_S
+    for later in (60, 120, 3600, 2 * 3600):
+        await harness.tick(started + later)
+        await harness.finish()
+    assert len(harness.resolver.calls) == calls
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_waiting_search_starts_nothing(harness: _Harness) -> None:
+    requested = await _requested(harness)
+    assert harness.search.search_task is None
+
+    stopped = await harness.search.async_cancel_request(DEVICE)
+    assert stopped == clock_auto_search.CANCEL_STOPPED
+    event = harness.search.event_for(DEVICE)
+    assert event is not None
+    assert (event.state, event.retry) == (STATE_NOT_FOUND, False)
+    assert harness.issues[ISSUE_ID]["translation_key"] == NEAR_KEY
+    await harness.after_wait(requested)
+    await harness.finish()
+    assert len(harness.resolver.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stop_after_the_search_ended_says_so(harness: _Harness) -> None:
+    failed_at = await harness.not_found()
+    await harness.search.async_request_retry(DEVICE, now=failed_at + 60)
+    flow = harness.flow()
+    form = await flow.async_step_init()
+    assert form["step_id"] == "stop"
+    # The full search ends with a finding while the dialog is open.
+    await harness.after_wait(failed_at + 60)
+    assert await harness.finish() == [clock_auto_search.OUTCOME_NOT_FOUND]
+
+    done = await flow.async_step_stop({})
+    assert done["type"] == "abort" and done["reason"] == "search_not_running"
+    assert harness.issues[ISSUE_ID]["translation_key"] == FOUND_KEY
+
+
+@pytest.mark.asyncio
+async def test_a_stop_with_nothing_left_to_repair_dismisses_the_issue(
+    harness: _Harness,
+) -> None:
+    await harness.search.async_start()
+    done = await harness.flow().async_step_stop({})
+    assert done["type"] == "create_entry"
+    done = await harness.flow(None).async_step_stop({})
+    assert done["type"] == "create_entry"
+
+
+@pytest.mark.asyncio
+async def test_a_new_confirmation_after_a_stop_starts_a_search(
+    harness: _Harness,
+) -> None:
+    requested = await _requested(harness)
+    await harness.search.async_cancel_request(DEVICE)
+    form = await harness.flow().async_step_init()
+    assert form["step_id"] == "confirm"
+
+    again = requested + 300
+    assert await harness.search.async_request_retry(DEVICE, now=again) == (
+        RETRY_REQUESTED
+    )
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.created == again
+    await harness.tick(again + AUTO_SEARCH_FULL_WAIT_S - 1)
+    await harness.finish()
+    assert len(harness.resolver.calls) == 1
+    await harness.after_wait(again)
+    await harness.finish()
+    assert len(harness.resolver.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_stop_changes_nothing_without_a_requested_search(
+    harness: _Harness,
+) -> None:
+    await harness.raised()
+    event = harness.search.event_for(DEVICE)
+    saves = _Store.saves
+    stopped = await harness.search.async_cancel_request(DEVICE)
+    assert stopped == clock_auto_search.CANCEL_NOTHING_RUNNING
+    assert harness.search.event_for(DEVICE) is event
+    assert event is not None and event.state == STATE_PENDING
+    assert _Store.saves == saves
+    assert harness.issues == {}
+    assert await harness.search.async_cancel_request(OTHER) == (
+        clock_auto_search.RETRY_NOTHING_TO_REPAIR
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_stop_needs_the_integration_loaded(harness: _Harness) -> None:
+    # Not started yet: nothing is known.
+    assert await harness.search.async_cancel_request(DEVICE) == RETRY_NOT_LOADED
+    # Started, then stopped: the issue says what it said before the request.
+    await _requested(harness)
+    harness.search.stop()
+    assert harness.issues[ISSUE_ID]["translation_key"] == NEAR_KEY
+    assert await harness.search.async_cancel_request(DEVICE) == RETRY_NOT_LOADED
+    done = await harness.flow().async_step_stop({})
+    assert done["type"] == "abort" and done["reason"] == "integration_not_loaded"
+    # Without the instance: the confirmation step, which says so on submit.
+    del harness.hass.data[DOMAIN][DATA_CLOCK_AUTO_SEARCH]
+    form = await harness.flow().async_step_init()
+    assert form["step_id"] == "confirm"
+    done = await harness.flow().async_step_stop({})
+    assert done["type"] == "abort" and done["reason"] == "integration_not_loaded"
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_switched_off_drops_the_event_and_forgets_the_date(
+    harness: _Harness,
+) -> None:
+    await _requested(harness)
+    harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = False
+    done = await harness.flow().async_step_stop({})
+    assert done["type"] == "abort" and done["reason"] == "automatic_search_off"
+    assert harness.issues == {}
+    assert _Store.payload["devices"][DEVICE] == {"pair_date": None, "event": None}
+
+
+@pytest.mark.asyncio
+async def test_a_stop_after_a_finding_keeps_the_finding(harness: _Harness) -> None:
+    start = await harness.not_found()
+    harness.resolver.report = {"result": RESULT_NO_MATCH, "targets": 3}
+    await harness.search.async_request_retry(DEVICE, now=start + 60)
+    await harness.after_wait(start + 60)
+    await harness.finish()
+    await harness.search.async_request_retry(DEVICE, now=start + 7200)
+    assert harness.issues[ISSUE_ID]["translation_key"] == SEARCHING_KEY
+
+    await harness.search.async_cancel_request(DEVICE)
+    issue = harness.issues[ISSUE_ID]
+    assert issue["translation_key"] == FOUND_KEY
+    assert issue["translation_placeholders"]["targets"] == "3"
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.full
+
+
+@pytest.mark.asyncio
+async def test_a_stop_clears_the_backoff(harness: _Harness) -> None:
+    requested = await _requested(harness)
+    event = harness.search.event_for(DEVICE)
+    assert event is not None
+    harness.search._deferrals[DEVICE] = clock_auto_search._Deferral(
+        event=event, attempts=5, not_before=requested + 3600
+    )
+    await harness.search.async_cancel_request(DEVICE)
+    assert DEVICE not in harness.search._deferrals
+
+
+@pytest.mark.asyncio
+async def test_a_request_is_not_held_up_by_an_old_backoff(harness: _Harness) -> None:
+    failed_at = await harness.not_found()
+    event = harness.search.event_for(DEVICE)
+    assert event is not None
+    harness.search._deferrals[DEVICE] = clock_auto_search._Deferral(
+        event=event, attempts=7, not_before=failed_at + 3 * 3600
+    )
+    await harness.search.async_request_retry(DEVICE, now=failed_at + 60)
+    await harness.after_wait(failed_at + 60)
+    await harness.finish()
+    assert len(harness.resolver.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_stale_confirmation_while_the_search_waits_changes_nothing(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requested = await _requested(harness)
+    monkeypatch.setattr(clock_auto_search.time, "time", lambda: float(requested + 60))
+    event = harness.search.event_for(DEVICE)
+    done = await harness.flow().async_step_confirm({})
+    assert done["type"] == "abort" and done["reason"] == "search_requested"
+    assert event is not None and (event.created, event.retry) == (requested, True)
+    assert harness.issues[ISSUE_ID]["translation_key"] == SEARCHING_KEY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("way", ["lapsed", "restart", "unloaded", "stop"])
+async def test_the_issue_says_again_what_it_said_when_a_request_ends(
+    harness: _Harness, way: str
+) -> None:
+    harness.resolver.near_targets = 0
+    requested = await _requested(harness)
+    assert harness.issues[ISSUE_ID]["translation_key"] == SEARCHING_KEY
+    if way == "lapsed":
+        await harness.tick(requested + AUTO_SEARCH_WAIT_LIMIT_S + 1)
+    elif way == "restart":
+        harness.search = BeaconClockAutoSearch(harness.hass, harness.resolver)
+        await harness.search.async_start()
+    elif way == "unloaded":
+        harness.resolver.near_targets = None
+        harness.resolver.gate = asyncio.Event()
+        await harness.after_wait(requested)
+        await asyncio.sleep(0)
+        assert harness.search.search_task is not None
+        harness.entries[ENTRY].state = ConfigEntryState.NOT_LOADED
+        await harness.tick(requested + AUTO_SEARCH_FULL_WAIT_S + 60)
+        assert await harness.finish() == [CANCELLED]
+    else:
+        harness.search.stop()
+    assert harness.issues[ISSUE_ID]["translation_key"] == NEAR_KEY
+    if way != "stop":
+        event = harness.search.event_for(DEVICE)
+        assert event is not None and event.retry is False

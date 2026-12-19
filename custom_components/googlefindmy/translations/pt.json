@@ -1034,12 +1034,18 @@
           "confirm": {
             "title": "Procurar novamente o relógio do beacon de {device}",
             "description": "A pesquisa completa comparou com as chaves de **{device}** os anúncios Bluetooth ouvidos perto de um scanner (-70 dBm ou mais forte) que não correspondiam a nenhum dispositivo e não encontrou nenhum relógio correspondente. Não se sabe qual localizador enviou esses anúncios: outro localizador perto do scanner também inicia a pesquisa. Só se **{device}** esteve mesmo junto ao scanner o tempo todo, a sua chave ou o seu relógio pode não corresponder ao que a Google indica para ele. Anúncios comparados: {targets}.\n\nSe não estava perto de um scanner, coloque-o lá e selecione **Enviar** para executar a pesquisa completa mais uma vez. Pode sobrecarregar um núcleo do CPU cerca de {hours} h neste sistema e não envia nada ao localizador.\n\nEsta reparação é fechada quando o relógio é encontrado."
+          },
+          "stop": {
+            "title": "Parar a pesquisa do relógio do beacon de {device}",
+            "description": "A pesquisa completa de **{device}** foi pedida. Começa cerca de 20 minutos após a confirmação, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde então, ou já está em curso. Pode sobrecarregar um núcleo do CPU cerca de {hours} h neste sistema e não envia nada ao localizador.\n\nSelecione **Enviar** para a parar. Esta reparação voltará a dizer o que dizia antes do pedido, e a partir dela poderá pedir de novo a pesquisa completa.\n\nEsta reparação fecha-se quando o relógio for encontrado."
           }
         },
         "abort": {
           "search_requested": "A pesquisa completa foi pedida. Deixe o localizador junto ao scanner: a pesquisa começa dentro de cerca de 20 minutos, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde o envio, e espera por um durante no máximo 48 horas. Esta reparação permanece aberta até que o relógio seja encontrado.",
           "integration_not_loaded": "A integração não está carregada ou ainda está a iniciar, por isso não é possível pedir nenhuma pesquisa. Carregue-a, aguarde um momento e tente novamente.",
-          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não foi pedida nenhuma pesquisa e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido."
+          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não foi pedida nenhuma pesquisa e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido.",
+          "search_stopped": "A pesquisa completa foi parada. Esta reparação volta a dizer o que dizia antes do pedido; abra-a de novo para pedir a pesquisa mais uma vez.",
+          "search_not_running": "Já não há nenhuma pesquisa completa pedida em espera ou em curso. Abra esta reparação de novo para ver o que diz agora."
         }
       }
     },
@@ -1050,12 +1056,40 @@
           "confirm": {
             "title": "Procurar o relógio do beacon de {device}",
             "description": "**{device}** foi emparelhado novamente (a Google indica uma nova data de emparelhamento) e desde então não é atribuído por Bluetooth. Uma breve pesquisa automática, a partir do relógio esperado e dos relógios aprendidos para outros localizadores, não encontrou nenhum relógio correspondente, enquanto um relatório de localização recente situa o localizador em casa. Só isto não significa que algo esteja errado: na maioria das vezes o localizador estava simplesmente fora do alcance de todos os scanners Bluetooth do Home Assistant.\n\nColoque o localizador mesmo junto a um scanner Bluetooth e selecione **Enviar**. Deixe-o lá: a pesquisa completa começa cerca de 20 minutos depois, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades (-70 dBm ou mais forte) desde o envio. Compara apenas esses anúncios, pode sobrecarregar um núcleo do CPU cerca de {hours} h neste sistema e não envia nada ao localizador.\n\nEsta reparação é fechada quando o relógio é encontrado, também quando o localizador é atribuído sem uma pesquisa, e por si só 30 dias após a data de emparelhamento."
+          },
+          "stop": {
+            "title": "Parar a pesquisa do relógio do beacon de {device}",
+            "description": "A pesquisa completa de **{device}** foi pedida. Começa cerca de 20 minutos após a confirmação, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde então, ou já está em curso. Pode sobrecarregar um núcleo do CPU cerca de {hours} h neste sistema e não envia nada ao localizador.\n\nSelecione **Enviar** para a parar. Esta reparação voltará a dizer o que dizia antes do pedido, e a partir dela poderá pedir de novo a pesquisa completa.\n\nEsta reparação fecha-se quando o relógio for encontrado."
           }
         },
         "abort": {
           "search_requested": "A pesquisa completa foi pedida. Deixe o localizador junto ao scanner: a pesquisa começa dentro de cerca de 20 minutos, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde o envio, e espera por um durante no máximo 48 horas. Esta reparação permanece aberta até que o relógio seja encontrado.",
           "integration_not_loaded": "A integração não está carregada ou ainda está a iniciar, por isso não é possível pedir nenhuma pesquisa. Carregue-a, aguarde um momento e tente novamente.",
-          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não foi pedida nenhuma pesquisa e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido."
+          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não foi pedida nenhuma pesquisa e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido.",
+          "search_stopped": "A pesquisa completa foi parada. Esta reparação volta a dizer o que dizia antes do pedido; abra-a de novo para pedir a pesquisa mais uma vez.",
+          "search_not_running": "Já não há nenhuma pesquisa completa pedida em espera ou em curso. Abra esta reparação de novo para ver o que diz agora."
+        }
+      }
+    },
+    "beacon_clock_searching": {
+      "title": "Pesquisa do relógio do beacon de {device} pedida",
+      "fix_flow": {
+        "step": {
+          "stop": {
+            "title": "Parar a pesquisa do relógio do beacon de {device}",
+            "description": "A pesquisa completa de **{device}** foi pedida. Começa cerca de 20 minutos após a confirmação, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde então, ou já está em curso. Pode sobrecarregar um núcleo do CPU cerca de {hours} h neste sistema e não envia nada ao localizador.\n\nSelecione **Enviar** para a parar. Esta reparação voltará a dizer o que dizia antes do pedido, e a partir dela poderá pedir de novo a pesquisa completa.\n\nEsta reparação fecha-se quando o relógio for encontrado."
+          },
+          "confirm": {
+            "title": "Procurar o relógio do beacon de {device}",
+            "description": "Coloque **{device}** mesmo junto a um scanner Bluetooth e selecione **Enviar** para pedir a pesquisa completa. Pode sobrecarregar um núcleo do CPU cerca de {hours} h neste sistema e não envia nada ao localizador."
+          }
+        },
+        "abort": {
+          "search_requested": "A pesquisa completa foi pedida. Deixe o localizador junto ao scanner: a pesquisa começa dentro de cerca de 20 minutos, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde o envio, e espera por um durante no máximo 48 horas. Esta reparação permanece aberta até que o relógio seja encontrado.",
+          "integration_not_loaded": "A integração não está carregada ou ainda está a iniciar, por isso não é possível pedir nenhuma pesquisa. Carregue-a, aguarde um momento e tente novamente.",
+          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não foi pedida nenhuma pesquisa e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido.",
+          "search_stopped": "A pesquisa completa foi parada. Esta reparação volta a dizer o que dizia antes do pedido; abra-a de novo para pedir a pesquisa mais uma vez.",
+          "search_not_running": "Já não há nenhuma pesquisa completa pedida em espera ou em curso. Abra esta reparação de novo para ver o que diz agora."
         }
       }
     },
