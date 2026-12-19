@@ -84,7 +84,7 @@ def test_build_calls_the_prf_once_per_key_and_window(
 
         monkeypatch.setattr(eid_generator, "_memo_aes_encrypt", _counting_memo_encrypt)
 
-    lookup, _metadata, _ids = resolver._build_lookup_sync(items, NOW, params)
+    lookup, _metadata, _state = resolver._build_lookup_sync(items, NOW, params)
 
     assert lookup
     assert len(set(calls)) == len(planned)
@@ -113,7 +113,7 @@ def test_build_sets_up_one_aes_context_per_key(
 
     monkeypatch.setattr(eid_generator, "get_cipher_class", _counting_cipher_class)
 
-    lookup, _metadata, _ids = resolver._build_lookup_sync(items, NOW, params)
+    lookup, _metadata, _state = resolver._build_lookup_sync(items, NOW, params)
 
     assert lookup
     assert keys == [EIK], f"{len(keys)} AES contexts for one key"
@@ -141,7 +141,7 @@ def test_build_creates_the_prf_input_once_per_counter(
 
     monkeypatch.setattr(eid_generator, "build_table10_prf_input", _counting_input)
 
-    lookup, _metadata, _ids = resolver._build_lookup_sync(items, NOW, params)
+    lookup, _metadata, _state = resolver._build_lookup_sync(items, NOW, params)
 
     assert lookup
     assert sorted(calls) == sorted(counters), (

@@ -229,7 +229,7 @@ def test_build_memo_is_cleared_and_not_retained(
     monkeypatch.setattr(CacheBuilder, "register_eid", _register)
     resolver, items, params = _resolver_and_items()
 
-    lookup, _metadata, _ids = resolver._build_lookup_sync(items, _NOW, params)
+    lookup, _metadata, _state = resolver._build_lookup_sync(items, _NOW, params)
 
     assert lookup
     assert len(recorder.memos) == 1
@@ -259,7 +259,7 @@ def test_build_with_memo_equals_build_without_memo(
 ) -> None:
     """T3e (Fable F-9): lookup and metadata, masks included, do not change."""
     resolver, items, params = _resolver_and_items()
-    lookup, metadata, _ids = resolver._build_lookup_sync(items, _NOW, params)
+    lookup, metadata, _state = resolver._build_lookup_sync(items, _NOW, params)
 
     passed: list[object] = []
     real_variant = GoogleFindMyEIDResolver._generate_variant
@@ -276,7 +276,7 @@ def test_build_with_memo_equals_build_without_memo(
     monkeypatch.setattr(GoogleFindMyEIDResolver, "_generate_variant", _variant)
     monkeypatch.setattr(GoogleFindMyEIDResolver, "_compute_flags_xor_mask", _mask)
     reference, items, params = _resolver_and_items()
-    ref_lookup, ref_metadata, _ids = reference._build_lookup_sync(items, _NOW, params)
+    ref_lookup, ref_metadata, _state = reference._build_lookup_sync(items, _NOW, params)
 
     assert passed
     assert all(isinstance(memo, DerivationMemo) for memo in passed)

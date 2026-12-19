@@ -482,7 +482,7 @@ async def test_stop_during_executor_build_keeps_the_table_empty() -> None:
     async def _executor(func: Callable[..., Any], *args: Any) -> Any:
         started.set()
         await gate.wait()
-        return "signature", ({b"x": []}, {b"x": {}}, [])
+        return "signature", ({b"x": []}, {b"x": {}}, None, [])
 
     resolver = _build_resolver()
     resolver.__class__ = _Resolver
@@ -639,7 +639,7 @@ async def test_refresh_cache_after_stop_builds_nothing() -> None:
 
     async def _executor(func: Callable[..., Any], *args: Any) -> Any:
         called.append("executor")
-        return "signature", ({b"x": []}, {b"x": {}}, [])
+        return "signature", ({b"x": []}, {b"x": {}}, None, [])
 
     resolver = _build_resolver()
     resolver.__class__ = _Resolver
