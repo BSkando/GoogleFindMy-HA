@@ -32,6 +32,11 @@ T0 = 1_797_310_000
 DAY = 86_400
 
 
+def drop_task(coro: Any, *_args: Any, **_kwargs: Any) -> None:
+    """Stand in for ``hass.async_create_task``; nothing runs later."""
+    coro.close()
+
+
 async def run_inline(func: Any, *args: Any) -> Any:
     """Stand in for ``hass.async_add_executor_job``."""
     return func(*args)
@@ -95,7 +100,7 @@ class BuildBench:
     def __post_init__(self) -> None:
         resolver = GoogleFindMyEIDResolver.__new__(GoogleFindMyEIDResolver)
         resolver.hass = SimpleNamespace(
-            async_create_task=asyncio.create_task,
+            async_create_task=drop_task,
             async_add_executor_job=run_inline,
             data={},
         )

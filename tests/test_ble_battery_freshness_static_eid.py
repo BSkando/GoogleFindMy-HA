@@ -106,7 +106,7 @@ def _new_resolver() -> GoogleFindMyEIDResolver:
     resolver._ensure_cache_defaults()
     resolver.hass = SimpleNamespace(data={})
     items = resolver._collect_work_items([_identity()], now_unix=NOW)
-    lookup, metadata, _invalid = resolver._build_lookup_sync(
+    lookup, metadata, _state = resolver._build_lookup_sync(
         items, NOW, resolver._build_rotation_params()
     )
     resolver._lookup = lookup
