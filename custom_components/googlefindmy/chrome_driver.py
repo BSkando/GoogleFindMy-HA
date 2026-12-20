@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 import contextlib
 import importlib
 import logging
@@ -10,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -87,6 +89,75 @@ _sleep = time.sleep
 # (priority: CLI argument > environment variable > auto-detection).
 _ENV_CHROME_PATH = "GOOGLEFINDMY_CHROME_PATH"
 _ENV_CHROME_VERSION = "GOOGLEFINDMY_CHROME_VERSION"
+
+# undetected-chromedriver (measured against 3.5.5) names its download
+# "linux64" on every Linux, whatever the CPU. On an ARM host that x86-64
+# ChromeDriver cannot run: the service exits at once ("Status code was: -5" in
+# an arm64 container under Docker Desktop on Apple Silicon) and every strategy
+# fails the same way. Chrome for Testing publishes no Linux ARM driver either,
+# so there is nothing better to download; the driver that matches the installed
+# browser is the one the distribution or the container image ships.
+_ARM_MACHINES: Final = frozenset({"aarch64", "arm64", "armv7l", "armv8l"})
+_SYSTEM_CHROMEDRIVER_PATHS: Final = (
+    "/usr/bin/chromedriver",
+    "/usr/lib/chromium/chromedriver",
+    "/usr/lib/chromium-browser/chromedriver",
+)
+# One private copy per source path for the life of the process, so the
+# strategies that follow each other reuse it.
+_driver_copies: dict[str, str] = {}
+
+
+def _system_chromedriver() -> str | None:
+    """Return the ChromeDriver installed on a Linux ARM system, if any.
+
+    ``None`` everywhere else, which leaves the download to
+    undetected-chromedriver as before.
+    """
+    if platform.system() != "Linux" or platform.machine().lower() not in _ARM_MACHINES:
+        return None
+    found = shutil.which("chromedriver")
+    if found:
+        return found
+    for candidate in _SYSTEM_CHROMEDRIVER_PATHS:
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _driver_executable_kwargs() -> dict[str, str]:
+    """Keyword arguments that point undetected-chromedriver at a native driver.
+
+    Empty unless :func:`_system_chromedriver` finds one. undetected-chromedriver
+    patches the driver file in place, and the installed one usually belongs to
+    root, so it gets a copy in a private temporary directory that is removed
+    when the process ends.
+    """
+    source = _system_chromedriver()
+    if source is None:
+        return {}
+    copy = _driver_copies.get(source)
+    if copy is None or not os.path.isfile(copy):
+        try:
+            directory = tempfile.mkdtemp(prefix="googlefindmy-chromedriver-")
+            atexit.register(shutil.rmtree, directory, ignore_errors=True)
+            copy = shutil.copy2(source, os.path.join(directory, "chromedriver"))
+        except OSError as err:
+            LOGGER.warning(
+                "Could not copy the system ChromeDriver %s (%s); "
+                "undetected-chromedriver will download its own, which does not "
+                "run on this ARM system.",
+                source,
+                err,
+            )
+            return {}
+        _driver_copies[source] = copy
+        LOGGER.info(
+            "ARM Linux detected: using the system ChromeDriver %s instead of the "
+            "x86-64 download.",
+            source,
+        )
+    return {"driver_executable_path": copy}
 
 
 def _load_uc() -> Any:
@@ -851,7 +922,11 @@ def get_driver(
 
     return cast(
         WebDriver,
-        _get_uc_module().Chrome(options=options, version_main=resolved_version),
+        _get_uc_module().Chrome(
+            options=options,
+            version_main=resolved_version,
+            **_driver_executable_kwargs(),
+        ),
     )
 
 
@@ -1398,7 +1473,11 @@ def _try_strategy_default(
             options.binary_location = resolved_path
         driver = cast(
             WebDriver,
-            _get_uc_module().Chrome(options=options, version_main=version_main),
+            _get_uc_module().Chrome(
+                options=options,
+                version_main=version_main,
+                **_driver_executable_kwargs(),
+            ),
         )
         LOGGER.debug("ChromeDriver started successfully.")
         return driver, None
@@ -1424,6 +1503,7 @@ def _try_strategy_explicit_path(
                 options=options,
                 version_main=version_main,
                 browser_executable_path=resolved_path,
+                **_driver_executable_kwargs(),
             ),
         )
         LOGGER.debug("ChromeDriver started with browser_executable_path.")
@@ -1447,7 +1527,10 @@ def _try_strategy_no_version(
         if resolved_path:
             options.binary_location = resolved_path
         driver = cast(
-            WebDriver, _get_uc_module().Chrome(options=options, version_main=None)
+            WebDriver,
+            _get_uc_module().Chrome(
+                options=options, version_main=None, **_driver_executable_kwargs()
+            ),
         )
         LOGGER.debug("ChromeDriver started without explicit version.")
         return driver, None
@@ -1473,7 +1556,9 @@ def _try_strategy_headless(
         driver = cast(
             WebDriver,
             _get_uc_module().Chrome(
-                options=headless_options, version_main=version_main
+                options=headless_options,
+                version_main=version_main,
+                **_driver_executable_kwargs(),
             ),
         )
         LOGGER.debug("ChromeDriver started in headless mode.")
