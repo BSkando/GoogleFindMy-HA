@@ -29,6 +29,10 @@ the container bundles Chrome + a virtual display + a **noVNC** browser viewer.
 You log in through a browser tab that shows Chrome running inside the container;
 no local Python or Chrome is needed, and it works on ARM Linux too.
 
+On ARM, which includes Docker Desktop on Apple Silicon, the login starts the
+ChromeDriver that ships in the image: undetected-chromedriver only downloads an
+x86-64 driver, and that one cannot run there.
+
 ## Run it on the Docker host, not inside Home Assistant
 
 `docker compose` must run **where the Docker daemon runs** (your NAS, your
