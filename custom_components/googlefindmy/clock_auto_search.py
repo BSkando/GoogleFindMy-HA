@@ -72,10 +72,9 @@ counter (``AUTO_SEARCH_COUNTER_WINDOWS``), compared only with advertisements
 heard at ``AUTO_SEARCH_NEAR_MIN_RSSI`` or stronger since the confirmation,
 so that trackers in other rooms and what was heard before the tracker was
 placed drop out. It starts ``AUTO_SEARCH_FULL_WAIT_S`` (one rotation and its
-jitter) after the confirmation at the earliest, once such an advertisement is heard, and
-waits for one for ``AUTO_SEARCH_WAIT_LIMIT_S``;
-one that cannot start in time falls back to the request, with the issue
-still open. While the requested search waits or runs, the issue says so
+jitter) after the confirmation at the earliest, once such an advertisement
+is heard, and waits for one for ``AUTO_SEARCH_WAIT_LIMIT_S``; one that
+cannot start in time falls back to the request, with the issue still open. While the requested search waits or runs, the issue says so
 (translation key ``beacon_clock_searching``), and its fix flow stops it
 (``async_cancel_request``): the issue goes back to what it was, a request or
 a finding, and a new confirmation requests the search again. Which tracker sent that advertisement is not known: another
@@ -86,6 +85,14 @@ a scanner, and that the key or the clock may not fit only if the tracker lay
 there; its fix flow offers one more full search. One that ran out of time is
 none: the issue stays as it was, a request or a finding. Nothing
 repeats a search on its own.
+
+The search needs local Bluetooth resolution (``local_eid_resolution.py``):
+an instance exists only beside the resolver it calls. While no loaded
+account has resolution on, the end of every setup deletes the issues
+(``delete_clock_issues``) and keeps the events; the next instance raises
+the issue again of each request or finding that still stands
+(``_show_missing_issues``). A fix flow opened meanwhile names the option and
+closes its issue (``local_resolution_off``).
 
 How long a full search takes depends on the CPU and on the key series the
 resolver derives per window: every candidate identity key and, for a device
