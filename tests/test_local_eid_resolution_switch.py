@@ -627,3 +627,40 @@ async def test_leftover_released_by_disabled_setup(world: _World) -> None:
     assert world.running == (True, True)
     await world.start(world.add("a", **{KEY: False}))
     assert world.running == (False, False)
+
+
+async def test_no_search_is_left_by_an_unload_during_the_refresh(
+    world: _World,
+) -> None:
+    """The enabled account goes while the disabled one waits for the refresh.
+
+    The setup of the disabled account finds no resolver after its refresh and
+    creates no automatic clock search: it would hold a timer on a stopped
+    resolver.
+    """
+    a, b = world.add("a", **{KEY: False}), world.add("b")
+    await world.start(b)
+    assert world.mod.DATA_CLOCK_AUTO_SEARCH in world.bucket
+    world.hold["refresh"] = asyncio.Event()
+    pending = asyncio.ensure_future(world.start(a))
+    await world.settle()
+    await world.hass.config_entries.async_unload(b.entry_id)
+    world.hold["refresh"].set()
+    await pending
+    assert world.mod.DATA_CLOCK_AUTO_SEARCH not in world.bucket
+    assert DATA_EID_RESOLVER not in world.bucket
+
+
+async def test_the_search_stops_with_the_last_enabled_account(
+    world: _World,
+) -> None:
+    """Two accounts, one already off: unloading the other stops the search."""
+    a, b = world.add("a"), world.add("b", **{KEY: False})
+    await world.start(a)
+    await world.start(b)
+    search = world.bucket[world.mod.DATA_CLOCK_AUTO_SEARCH]
+    assert search._unsub is not None
+    await world.hass.config_entries.async_unload(a.entry_id)
+    assert world.mod.DATA_CLOCK_AUTO_SEARCH not in world.bucket
+    assert search._unsub is None
+    assert search._stopped is True

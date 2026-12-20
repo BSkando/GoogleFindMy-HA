@@ -10544,7 +10544,8 @@ async def _async_ensure_shared_eid_resolver(
     It then creates or reuses the domain-wide automatic clock search
     (``clock_auto_search.py``), bound to the resolver in the bucket, and
     starts it; the search is created whatever its option says, because the
-    option is read per config entry on every look.
+    option is read per config entry on every look, and only while the bucket
+    holds a resolver after the refresh.
     """
     resolver = domain_bucket.get(DATA_EID_RESOLVER)
     if not isinstance(resolver, GoogleFindMyEIDResolver):
@@ -10558,10 +10559,14 @@ async def _async_ensure_shared_eid_resolver(
     # The automatic clock search lives and dies with the resolver it calls.
     # The refresh above yields: a release may have replaced the resolver in
     # the bucket meanwhile, so bind to the one that is there now, and replace
-    # an instance that is bound to another one.
+    # an instance that is bound to another one. A release that left no
+    # resolver leaves no search either: the end of a setup that wants the
+    # resolver puts both back (``_async_restore_shared_singletons``), and an
+    # account with local EID resolution off does not.
     current = domain_bucket.get(DATA_EID_RESOLVER)
-    if isinstance(current, GoogleFindMyEIDResolver):
-        resolver = current
+    if not isinstance(current, GoogleFindMyEIDResolver):
+        return
+    resolver = current
     auto_search = domain_bucket.get(DATA_CLOCK_AUTO_SEARCH)
     if (
         isinstance(auto_search, BeaconClockAutoSearch)
