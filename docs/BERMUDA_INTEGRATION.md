@@ -9,7 +9,8 @@ Two independent capabilities are described:
 
 1. **EID Resolver API** — Bermuda detects FMDN BLE advertisements locally and
    asks GoogleFindMy to map them to the trackers you already own. This path is
-   read-only on the Find My side and is always available.
+   read-only on the Find My side and is on by default (see
+   [Switching off local Bluetooth resolution](../README.md#switching-off-local-bluetooth-resolution)).
 2. **FMDN Finder uploads** — When Bermuda decides that a tracker has moved to a
    new area, GoogleFindMy is wired up to push that semantic location to
    Google's Find Hub network as if your Home Assistant were a regular Finder.
@@ -113,7 +114,10 @@ GoogleFindMy `device_tracker` entity to read the canonical
 If your trackers are not being matched, check that both entities really sit
 under the same HA device, not two separate ones.
 
-## Capability 1 — EID Resolver API (always on)
+## Capability 1 — EID Resolver API (on by default)
+
+The option *Local Bluetooth resolution* switches it off once all accounts have it
+off; see [Switching off local Bluetooth resolution](../README.md#switching-off-local-bluetooth-resolution).
 
 The EID resolver is a stable service interface other integrations can call to
 translate an ephemeral identifier emitted over the air into the

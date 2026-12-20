@@ -334,6 +334,7 @@
           "delete_caches_on_remove": "Usuń pamięć podręczną podczas usuwania wpisu",
           "map_view_token_expiration": "Włącz wygasanie tokenu widoku mapy",
           "map_view_enabled": "Włącz widok mapy",
+          "local_eid_resolution_enabled": "Lokalne rozpoznawanie Bluetooth",
           "contributor_mode": "Tryb raportowania lokalizacji",
           "secrets_extra_watch_paths": "Dodatkowe ścieżki obserwowania secrets.json (po jednej w wierszu)"
         },
@@ -348,6 +349,7 @@
           "delete_caches_on_remove": "Usuwa buforowane tokeny i metadane urządzeń podczas usuwania tego wpisu.",
           "map_view_token_expiration": "Po włączeniu tokeny widoku mapy wygasają po 1 tygodniu. Po wyłączeniu (domyślnie) nie wygasają.",
           "map_view_enabled": "Domyślnie włączone. Po wyłączeniu żądania widoku mapy są odrzucane jak przy nieprawidłowym tokenie, a linki urządzeń są usuwane. Nie unieważnia istniejących linków; jeśli link mógł wyciec, użyj 'Włącz wygasanie tokenu widoku mapy' (do dwóch tygodni, jeśli było już włączone).",
+          "local_eid_resolution_enabled": "Domyślnie włączone. Przypisuje reklamy Bluetooth odbierane przez Home Assistant do Twoich trackerów. Wyłączenie oszczędza czas procesora i opłaca się, gdy w zasięgu trackerów nie ma adaptera ani proxy Bluetooth. Działa dopiero wtedy, gdy wyłączą je wszystkie konta tej integracji. Istniejące encje Bluetooth pozostają, ale zapisane wartości baterii są pokazywane najwyżej przez 7 dni, a Bermuda nie przypisuje już Twoich trackerów. Odzyskane zegary pozostają zapisane; wyuczone przypisania wygasają po 90 minutach bez odbioru i tworzą się ponownie przy następnym odbiorze.",
           "contributor_mode": "Wybierz, jak urządzenie współpracuje z siecią Google (domyślnie Wszystkie obszary w trybie crowdsourcingu lub tylko obszary o dużym ruchu).",
           "secrets_extra_watch_paths": "Opcjonalne. Dodatkowe bezwzględne ścieżki do plików secrets.json, które integracja powinna obserwować w celu automatycznego wczytywania, po jednej w wierszu. Pozostaw puste, aby obserwować tylko domyślne lokalizacje.",
           "location_poll_interval": "Dotyczy każdego lokalizatora bez własnego interwału; na stronie urządzenia możesz ustawić własną wartość dla każdego lokalizatora za pomocą encji „Interwał odpytywania lokalizacji”. Najmniejsza wartość to 5 minut: z dala od twojego telefonu częstsze zapytanie rzadko przynosi coś nowego, ponieważ Google ogranicza raporty urządzeń wyszukujących dla lokalizatora do jednego co 5 lub 10 minut. Raporty z telefonów innych osób (sieć wyszukiwania) przychodzą niemal wyłącznie jako odpowiedź na zapytanie; długi interwał opóźnia je do następnego zapytania. Żaden interwał nie jest krótszy niż ustawiony; każde zapytanie może się opóźnić o czas, którego to konto potrzebuje na lokalizatory przypadające przed nim: do 65 s na lokalizator na odpowiedź Google (około 30 s, gdy w pobliżu nie ma urządzenia wyszukującego) plus opóźnienie między urządzeniami. Aktualizacja lokalizacji w międzyczasie (push lub ręczna lokalizacja) uruchamia interwał od nowa. Przycisk „Zlokalizuj teraz” jest wyszarzony tylko wtedy, gdy trwa zapytanie o lokalizację tego lokalizatora, do 5 minut po tym, jak jego ostatnie zapytanie dotarło do Google, oraz gdy lokalizator jest uznawany za nieobecny. Jeśli konto nie jest w stanie obsłużyć wszystkich swoich lokalizatorów, interwały się wydłużają; atrybut „Ostatni automatyczny interwał” pokazuje zmierzoną wartość."
@@ -525,6 +527,54 @@
         "derivation_windows": {
           "name": "Okno wyszukiwania wyprowadzeń (opcjonalnie)",
           "description": "Okna rotacji po 1024 s przeszukiwane po obu stronach zegara trackera, z próbą innych form klucza i bloku względem szukanych EID. 0 wyłącza. Działa po zamknięciu połączenia, dodaje do 5 minut i w tym czasie obciąża procesor."
+        }
+      }
+    },
+    "check_device_keys": {
+      "name": "Check Device Keys",
+      "description": "Compares the key material held for one tracker: what the integration has in memory, what the last device list carried and, on request, what Google lists right now. For a tracker that is heard over Bluetooth but never matched it shows whether the identity key used for the matching is the one Google stores, and whether Google lists newer, rotated keys for it. Encrypted keys are decrypted with the account keys already stored for this entry; none is fetched or renewed. The response holds truth values, counts, dates and four-character fingerprints, never a key. It reads only: nothing is sent to the tracker and no device data or key is stored. Administrators only.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Select a Google Find My device (or pass a canonical ID via Developer Tools)."
+        },
+        "refresh": {
+          "name": "Fetch the device list (optional)",
+          "description": "Also fetch the device list from Google for this check and compare the registration it carries, including rotated identity keys. The request is the one a regular update sends and is handled the same way: like any update, it can obtain or renew the access token and send the request again. Without this option the check sends no request. The answer is used for the response only."
+        }
+      }
+    },
+    "recover_beacon_clock": {
+      "name": "Odzyskaj zegar trackera",
+      "description": "Znajduje zegar trackera, który jest słyszany przez Bluetooth, ale nigdy nie zostaje dopasowany, ponieważ jego zegar się cofnął (wymiana baterii) albo wyprzedza datę parowania. Porównuje reklamy, które nie pasowały do żadnego urządzenia, z kluczami tego trackera, a po trafieniu zapamiętuje zegar, aby lokalne przypisywanie przez Bluetooth znów działało. Nie wysyła niczego do trackera, działa tylko po wywołaniu i obciąża procesor do 15 minut, jeśli nie ustawisz innego budżetu czasu; naraz działa tylko jedno wyszukiwanie, a kończy się ono, gdy ostatni wpis integracji z włączonym lokalnym rozpoznawaniem Bluetooth zostanie przeładowany, usunięty lub wyłączony, albo gdy Home Assistant się zatrzyma; tylko dla administratorów.",
+      "fields": {
+        "device_id": {
+          "name": "Urządzenie",
+          "description": "Wybierz urządzenie Google Find My (lub przekaż kanoniczny identyfikator przez Narzędzia deweloperskie)."
+        },
+        "listen_seconds": {
+          "name": "Najpierw nasłuchuj (opcjonalnie)",
+          "description": "Sekundy oczekiwania przed wyszukiwaniem, od 0 do 600, aby reklamy usłyszane w międzyczasie liczyły się jako cele. Przydatne krótko po uruchomieniu, gdy usłyszano jeszcze niewiele."
+        },
+        "ahead_days": {
+          "name": "Szukaj do przodu (opcjonalnie)",
+          "description": "O ile dni poza oczekiwany zegar sięga wyszukiwanie, od 0 do 49711. Wstecz wyszukiwanie zawsze sięga do zera. Wokół wskazówki licznika i wokół każdego zegara zapisanego dla innego trackera sięga tylu dni na obie strony. Domyślne 1095 dni (trzy lata) obejmuje tracker, który zachował zegar po ponownym sparowaniu; 49711 obejmuje każdy możliwy zegar i trwa najdłużej."
+        },
+        "counter_hint": {
+          "name": "Wskazówka licznika (opcjonalnie)",
+          "description": "Licznik, od którego wyszukiwanie również zaczyna, od 0 do 4294967295: wartość `counter` z wcześniejszego trafienia, na przykład innego trackera tego samego modelu. Bez wskazówki wyszukiwanie zaczyna już od oczekiwanego zegara i od zegarów zapisanych dla innych trackerów; wskazówka dodaje jedno miejsce i jest sprawdzana jako pierwsza. Pozostaw puste, aby szukać bez wskazówki."
+        },
+        "time_budget_seconds": {
+          "name": "Budżet czasu (opcjonalnie)",
+          "description": "Sekundy, przez które może trwać wyszukiwanie, od 10 do 86400. Najpierw sprawdza zegary najbliższe każdemu miejscu początkowemu, więc wyszukiwanie, któremu skończy się czas, objęło już prawdopodobną część."
+        },
+        "min_rssi": {
+          "name": "Minimalna siła sygnału (opcjonalnie)",
+          "description": "Wyszukiwane są tylko reklamy usłyszane z tą siłą sygnału lub większą, od -127 do 0 dBm. Przyłóż tracker do skanera Bluetooth i ustaw około -50, aby pominąć inne trackery. Pozostaw puste, aby szukać wszystkiego, co usłyszano."
+        },
+        "include_matched": {
+          "name": "Uwzględnij dopasowane reklamy (opcjonalnie)",
+          "description": "Szuka także wśród reklam, które zostały dopasowane do urządzenia. Sprawdzenie samego wyszukiwania: dla trackera dopasowywanego normalnie wynikiem jest trafienie z przesunięciem bliskim zera i nic nie jest zapisywane."
         }
       }
     },
@@ -1075,6 +1125,9 @@
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
     },
+    "local_eid_resolution_disabled": {
+      "message": "Lokalne rozpoznawanie Bluetooth jest wyłączone w opcjach integracji. Włącz je w Ustawienia > Urządzenia oraz usługi > Google Find My Device > Konfiguruj > Zmień ustawienia; wpis przeładuje się sam."
+    },
     "beacon_invalid_address": {
       "message": "The address is not a valid Bluetooth address."
     },
@@ -1086,6 +1139,15 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "beacon_clock_recovery_busy": {
+      "message": "Trwa już inne wyszukiwanie zegara trackera. Spróbuj ponownie po jego zakończeniu."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "To urządzenie nie ma daty parowania z przeszłości, od której można zacząć wyszukiwanie."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "Wyszukiwanie zegara trackera zostało anulowane przed rozpoczęciem: Home Assistant lub integracja jest zatrzymywana."
     },
     "poll_interval_not_whole_minutes": {
       "message": "Interwał odpytywania lokalizacji musi być całkowitą liczbą minut; {value} nią nie jest."

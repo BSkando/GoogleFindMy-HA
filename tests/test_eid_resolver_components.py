@@ -45,9 +45,10 @@ KNOWN_EIDS = {
     255: "79b8497c94159e0121d470fc6df88911de63ac77",
 }
 
-# Measured on commit d2ea140c with the same computation as _golden().
-GOLDEN_NO_LOCK = "7cbf36f0a862017a1e4c532f357aabbc6e37d8f18094c13399b8305fbe48e7ec"
-GOLDEN_LOCKED = "5460395d2f234f1c8d7259acc791fe19f0b25f45fc27b678c1498e40bf0beb7b"
+# Measured on commit d2ea140c with the same computation as _golden(), and again
+# when the relative offsets became whole rotation periods; nothing else changed.
+GOLDEN_NO_LOCK = "1bbb3d8c24f468923a4c805bdb73a1da82f79cef297ce1bf0474284eb67eeb07"
+GOLDEN_LOCKED = "780718a60ee908f91713cfe082f0c1989ba0bb2d1ec100afd7589b40ea7f77fb"
 
 
 def _new_resolver() -> GoogleFindMyEIDResolver:
@@ -77,7 +78,7 @@ def _build_into(
     resolver: GoogleFindMyEIDResolver, identities: list[DeviceIdentity]
 ) -> None:
     items = resolver._collect_work_items(identities, now_unix=NOW)
-    lookup, metadata, _invalid = resolver._build_lookup_sync(
+    lookup, metadata, _state = resolver._build_lookup_sync(
         items, NOW, resolver._build_rotation_params()
     )
     resolver._lookup = lookup
@@ -134,7 +135,8 @@ def _golden(trackable: dict[str, Any], *, locked: bool) -> tuple[str, int]:
         )
     items = resolver._collect_work_items(identities, now_unix=NOW)
     params = resolver._build_rotation_params()
-    lookup, meta, invalid = resolver._build_lookup_sync(items, NOW, params)
+    plan = resolver._plan_build(items, now_unix=NOW, params=params)
+    lookup, meta, _state = resolver._build_lookup_sync(items, NOW, params, plan=plan)
     canon = sorted(
         (
             eid.hex(),
@@ -152,7 +154,7 @@ def _golden(trackable: dict[str, Any], *, locked: bool) -> tuple[str, int]:
         for eid, matches in lookup.items()
     )
     signature = resolver._build_signature(items, now_unix=NOW, params=params)
-    digest = json.dumps([canon, invalid, signature], default=str).encode()
+    digest = json.dumps([canon, plan.invalid_hint_ids, signature], default=str).encode()
     assert all(
         match.component is None for matches in lookup.values() for match in matches
     )

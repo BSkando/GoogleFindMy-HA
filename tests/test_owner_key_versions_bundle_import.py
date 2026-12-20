@@ -3,9 +3,12 @@
 
 ``_async_save_secrets_data`` stores every field a bundle carries, so the field
 reaches the ``TokenCache`` without a dedicated branch. What the import adds
-is the removal: a bundle that carries a ``shared_key`` and no
-versions drops versions an earlier import left in the cache; a bundle without a
-``shared_key`` leaves them alone.
+is the removal: after a bundle that carries a ``shared_key`` and no versions,
+versions an earlier import left in the cache go if the shared key now in the
+cache opens none of them, or if the field is empty or has a foreign shape. They
+stay if one version opens, or if reading, parsing or decrypting fails for a
+reason other than a wrong key. A bundle without a ``shared_key`` leaves them
+alone.
 
 The cache is a real ``TokenCache`` on the Store stub of ``tests/conftest.py``, so
 "the same bytes in the cache" is read back from the class the integration uses.
@@ -27,6 +30,12 @@ from custom_components.googlefindmy.KeyBackup.vault_web_api import (
     VaultEntry,
     from_bundle_field,
     to_bundle_field,
+)
+from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices import (
+    get_owner_key,
+)
+from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices.get_owner_key import (
+    async_get_vault_owner_key,
 )
 from tests.helpers import owner_key_vault_fixtures as fixtures
 from tests.helpers.owner_key_vault_fixtures import VaultWorld, make_vault_world
@@ -58,6 +67,19 @@ def _leaked_windows(text: str, world: VaultWorld) -> list[str]:
                 hits.append(window)
                 break
     return hits
+
+
+def _assert_clean_log(text: str, *worlds: VaultWorld) -> None:
+    for world in worlds:
+        assert _leaked_windows(text, world) == []
+    assert "user@example.com" not in text
+
+
+@pytest.fixture
+def debug_log(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
+    """Capture the whole integration at DEBUG, helper modules included."""
+    caplog.set_level(logging.DEBUG, logger="custom_components.googlefindmy")
+    return caplog
 
 
 def test_the_fixture_and_the_module_name_the_same_field() -> None:
@@ -225,28 +247,39 @@ async def test_bundle_without_shared_key_keeps_field(shared_key: str | None) -> 
 class _RemovalFailsCache:
     """Holds the field and rejects its removal, as a closed or broken cache would."""
 
-    def __init__(self, field: dict[str, Any]) -> None:
+    def __init__(self, field: dict[str, Any], error: Exception | None = None) -> None:
         self.entry_id = "entry-okv"
+        self.error = error or OSError("store unavailable")
         self.values: dict[str, Any] = {OWNER_KEY_VERSIONS_FIELD: field}
 
-    async def async_get_cached_value(self, name: str) -> Any:
+    async def get(self, name: str) -> Any:
         return self.values.get(name)
+
+    async def async_get_cached_value(self, name: str) -> Any:
+        return await self.get(name)
 
     async def async_set_cached_value(self, name: str, value: Any) -> None:
         if name == OWNER_KEY_VERSIONS_FIELD and value is None:
-            raise OSError("store unavailable")
+            raise self.error
         self.values[name] = value
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(OSError("store unavailable"), id="store_error"),
+        pytest.param(RuntimeError("TokenCache is closed"), id="closed_during_check"),
+    ],
+)
 async def test_a_failed_removal_is_logged_and_does_not_raise(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, error: Exception
 ) -> None:
     """The import goes on; the warning names the field and no secret."""
 
     old_world = make_vault_world(versions=(1, 2), spot_version=2)
     new_world = make_vault_world(versions=(1,), spot_version=1)
-    cache = _RemovalFailsCache(old_world.bundle_field)
+    cache = _RemovalFailsCache(old_world.bundle_field, error)
 
     with caplog.at_level(logging.DEBUG, logger=integration_init._LOGGER.name):
         await integration_init._async_save_secrets_data(
@@ -264,3 +297,248 @@ async def test_a_failed_removal_is_logged_and_does_not_raise(
     assert "entry entry-okv" in warnings[0]
     assert _leaked_windows(caplog.text, old_world) == []
     assert _leaked_windows(caplog.text, new_world) == []
+
+
+@pytest.mark.asyncio
+async def test_same_shared_key_keeps_versions(
+    debug_log: pytest.LogCaptureFixture,
+) -> None:
+    """A login run whose vault fetch failed must not cost the stored versions.
+
+    Imported repeatedly, because every start saves the entry's bundle again.
+    """
+
+    world = make_vault_world(versions=(1, 2), spot_version=1)
+    cache = await _new_cache()
+    await integration_init._async_save_secrets_data(
+        cache, _bundle(world, **{OWNER_KEY_VERSIONS_FIELD: world.bundle_field})
+    )
+
+    for _ in range(3):
+        await integration_init._async_save_secrets_data(cache, _bundle(world))
+
+    stored = await cache.async_get_cached_value(OWNER_KEY_VERSIONS_FIELD)
+    assert stored == world.bundle_field
+    lookup = await async_get_vault_owner_key(cache=cache, version=2)
+    assert lookup.key == world.owner_keys[2]
+    assert "kept bundle field owner_key_versions" in debug_log.text
+    _assert_clean_log(debug_log.text, world)
+
+
+@pytest.mark.asyncio
+async def test_one_damaged_version_does_not_cost_the_others() -> None:
+    """One version that opens proves the key; the rest of the field stays too."""
+
+    world = make_vault_world(versions=(1, 2), spot_version=1)
+    other = make_vault_world(versions=(1,), spot_version=1)
+    field = {**world.bundle_field, "1": other.bundle_field["1"]}
+    cache = await _new_cache()
+    await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, field)
+
+    await integration_init._async_save_secrets_data(cache, _bundle(world))
+
+    assert await cache.async_get_cached_value(OWNER_KEY_VERSIONS_FIELD) == field
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field",
+    [
+        pytest.param({}, id="empty"),
+        pytest.param({"1": {"version": 1}}, id="foreign"),
+    ],
+)
+@pytest.mark.parametrize(
+    "shared_key", [None, "not a key"], ids=["usable", "unreadable"]
+)
+async def test_unusable_shape_is_removed(
+    field: dict[str, Any],
+    shared_key: str | None,
+    debug_log: pytest.LogCaptureFixture,
+) -> None:
+    """A field no lookup can use goes, whatever the shared key is.
+
+    The log line must not blame the shared key alone: here it was never tried.
+    """
+
+    world = make_vault_world()
+    cache = await _new_cache()
+    await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, field)
+    bundle = _bundle(world)
+    if shared_key is not None:
+        bundle["shared_key"] = shared_key
+
+    await integration_init._async_save_secrets_data(cache, bundle)
+
+    assert OWNER_KEY_VERSIONS_FIELD not in await cache.all()
+    removal = [
+        record.getMessage()
+        for record in debug_log.records
+        if "removed bundle field owner_key_versions" in record.getMessage()
+    ]
+    assert len(removal) == 1
+    assert "the stored field is empty or malformed, or" in removal[0]
+    assert "opens none of its versions" in removal[0]
+    _assert_clean_log(debug_log.text, world)
+
+
+@pytest.mark.asyncio
+async def test_failed_parse_keeps_versions(
+    monkeypatch: pytest.MonkeyPatch, debug_log: pytest.LogCaptureFixture
+) -> None:
+    """The parser rejects a foreign shape with ``None``; an exception is no verdict."""
+
+    world = make_vault_world(versions=(1, 2), spot_version=2)
+    cache = await _new_cache()
+    await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, world.bundle_field)
+
+    def _fail(_value: object) -> None:
+        raise MemoryError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(get_owner_key, "from_bundle_field", _fail)
+        await integration_init._async_save_secrets_data(cache, _bundle(world))
+
+    stored = await cache.async_get_cached_value(OWNER_KEY_VERSIONS_FIELD)
+    assert stored == world.bundle_field
+    assert "field read or parse failed (MemoryError)" in debug_log.text
+    _assert_clean_log(debug_log.text, world)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unreadable", [OWNER_KEY_VERSIONS_FIELD, "shared_key"])
+async def test_unreadable_cache_value_keeps_versions(
+    unreadable: str,
+    monkeypatch: pytest.MonkeyPatch,
+    debug_log: pytest.LogCaptureFixture,
+) -> None:
+    """A read error proves nothing about the versions, so nothing is removed."""
+
+    old_world = make_vault_world(versions=(1, 2), spot_version=2)
+    new_world = make_vault_world(versions=(1,), spot_version=1)
+    cache = await _new_cache()
+    await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, old_world.bundle_field)
+    real_get = cache.get
+
+    async def _get(name: str) -> Any:
+        if name == unreadable:
+            raise OSError("store unavailable")
+        return await real_get(name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cache, "get", _get)
+        await integration_init._async_save_secrets_data(cache, _bundle(new_world))
+
+    stored = await cache.async_get_cached_value(OWNER_KEY_VERSIONS_FIELD)
+    assert stored == old_world.bundle_field
+    _assert_clean_log(debug_log.text, old_world, new_world)
+
+
+@pytest.mark.asyncio
+async def test_unreadable_shared_key_text_keeps_versions() -> None:
+    """A shared key that is neither hex nor Base64 cannot judge the versions."""
+
+    world = make_vault_world(versions=(1, 2), spot_version=2)
+    cache = await _new_cache()
+    await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, world.bundle_field)
+
+    await integration_init._async_save_secrets_data(
+        cache, _bundle(world, shared_key="not a key")
+    )
+
+    stored = await cache.async_get_cached_value(OWNER_KEY_VERSIONS_FIELD)
+    assert stored == world.bundle_field
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(RuntimeError("cannot schedule new futures"), id="executor"),
+        pytest.param(ValueError("unsupported key"), id="value"),
+    ],
+)
+async def test_failed_decryption_without_verdict_keeps_versions(
+    error: Exception,
+    monkeypatch: pytest.MonkeyPatch,
+    debug_log: pytest.LogCaptureFixture,
+) -> None:
+    """Only ``InvalidTag`` proves a wrong key; any other failure keeps the field."""
+
+    world = make_vault_world(versions=(1, 2), spot_version=2)
+    cache = await _new_cache()
+    await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, world.bundle_field)
+
+    async def _fail(*_args: Any) -> bytes:
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(get_owner_key, "_run_in_executor", _fail)
+        await integration_init._async_save_secrets_data(cache, _bundle(world))
+
+    stored = await cache.async_get_cached_value(OWNER_KEY_VERSIONS_FIELD)
+    assert stored == world.bundle_field
+    assert f"check failed ({type(error).__name__})" in debug_log.text
+    _assert_clean_log(debug_log.text, world)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared_key", ["", "  ", None])
+async def test_lookup_without_a_usable_shared_key_is_field_missing(
+    shared_key: str | None,
+) -> None:
+    """Reading a missing or empty shared key raises, as the docstring says."""
+
+    world = make_vault_world(versions=(1,), spot_version=1)
+    cache = await _new_cache()
+    await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, world.bundle_field)
+    await cache.async_set_cached_value("shared_key", shared_key)
+
+    lookup = await async_get_vault_owner_key(cache=cache, version=1)
+    assert lookup.status == "field_missing"
+
+
+@pytest.mark.asyncio
+async def test_shared_key_save_fails_keeps_versions_of_the_old_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The versions are checked against the key in the cache, not the bundle's."""
+
+    old_world = make_vault_world(versions=(1, 2), spot_version=2)
+    new_world = make_vault_world(versions=(1,), spot_version=1)
+    cache = await _new_cache()
+    await cache.async_set_cached_value("shared_key", old_world.shared_key.hex())
+    await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, old_world.bundle_field)
+    real_set = cache.set
+
+    async def _set(name: str, value: Any) -> None:
+        if name == "shared_key":
+            raise OSError("store unavailable")
+        await real_set(name, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cache, "set", _set)
+        await integration_init._async_save_secrets_data(cache, _bundle(new_world))
+
+    stored = await cache.async_get_cached_value(OWNER_KEY_VERSIONS_FIELD)
+    assert stored == old_world.bundle_field
+    lookup = await async_get_vault_owner_key(cache=cache, version=2)
+    assert lookup.key == old_world.owner_keys[2]
+
+
+@pytest.mark.asyncio
+async def test_gap_after_import_reports_a_missing_version() -> None:
+    """A tracker newer than the kept versions gets the vault remedy.
+
+    ``version_missing`` refers to the last vault read that was imported, not to
+    the login run of the latest bundle.
+    """
+
+    world = make_vault_world(versions=(1, 2), spot_version=1)
+    cache = await _new_cache()
+    await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, world.bundle_field)
+
+    await integration_init._async_save_secrets_data(cache, _bundle(world))
+
+    lookup = await async_get_vault_owner_key(cache=cache, version=3)
+    assert (lookup.status, lookup.versions) == ("version_missing", (1, 2))

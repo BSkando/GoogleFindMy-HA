@@ -35,6 +35,7 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.helpers.service import async_register_admin_service
 
@@ -77,7 +78,28 @@ from .coordinator.helpers.registry import (
     read_device_ownership,
     resolve_device_by_identifiers,
 )
-from .eid_resolver import _normalize_encrypted_blob
+from .eid_clock_recovery import (
+    RESULT_CANCELLED,
+    SEARCH_AHEAD_DEFAULT_DAYS,
+    SEARCH_AHEAD_MAX_DAYS,
+    SEARCH_COUNTER_MAX,
+    SEARCH_TIME_BUDGET_MAX_S,
+    SEARCH_TIME_BUDGET_S,
+)
+from .eid_resolver import (
+    CLOCK_RECOVERY_BUSY,
+    CLOCK_RECOVERY_MAX_LISTEN_S,
+    CLOCK_RECOVERY_NO_EIK,
+    CLOCK_RECOVERY_NO_PAIR_DATE,
+    _normalize_encrypted_blob,
+)
+from .key_check import (
+    ReadOnlyKeyDecryptor,
+    async_check_device_keys,
+    async_fetch_device_list,
+    async_resolver_identities,
+)
+from .local_eid_resolution import _local_eid_resolution_active
 from .map_view import _is_map_view_enabled_for_entry
 
 _LOGGER = logging.getLogger(__name__)
@@ -114,6 +136,8 @@ def _service_validation_error(
 
 SERVICE_REBUILD_DEVICE_REGISTRY: str = "rebuild_device_registry"
 SERVICE_READ_BEACON_STATE: str = "read_beacon_state"
+SERVICE_CHECK_DEVICE_KEYS: str = "check_device_keys"
+SERVICE_RECOVER_BEACON_CLOCK: str = "recover_beacon_clock"
 
 _BLE_ADDRESS_PATTERN = re.compile(r"^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$")
 _EID_HEX_PATTERN = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -138,6 +162,54 @@ _READ_BEACON_STATE_SCHEMA = vol.Schema(
             vol.Coerce(float),
             vol.Range(min=0, max=DERIVATION_WINDOWS_MAX),
             vol.Coerce(int),
+        ),
+    }
+)
+
+# Time limit for deriving the keys the resolver would use in
+# ``check_device_keys``; the decryption there reads cached keys only.
+_CHECK_DEVICE_KEYS_RESOLVER_TIMEOUT_S = 45.0
+_CHECK_DEVICE_KEYS_SCHEMA = vol.Schema(
+    {
+        vol.Required("device_id"): str,
+        vol.Optional("refresh", default=False): vol.Boolean(),
+    }
+)
+
+# Time limit for obtaining the identity key before a beacon clock search;
+# the same default ``read_beacon_state`` uses for its key lookup.
+_CLOCK_RECOVERY_KEY_TIMEOUT_S = 45.0
+# Shortest search budget the action accepts, and the weakest signal strength
+# a Bluetooth controller reports (dBm).
+_CLOCK_RECOVERY_MIN_BUDGET_S = 10
+_RSSI_MIN_DBM = -127
+_RECOVER_BEACON_CLOCK_SCHEMA = vol.Schema(
+    {
+        vol.Required("device_id"): str,
+        # A fraction is accepted and cut to whole seconds.
+        vol.Optional("listen_seconds", default=0): vol.All(
+            vol.Coerce(float),
+            vol.Range(min=0, max=CLOCK_RECOVERY_MAX_LISTEN_S),
+            vol.Coerce(int),
+        ),
+        # How far past the expected counter the search reaches; the maximum
+        # covers the whole 32-bit counter.
+        vol.Optional("ahead_days", default=SEARCH_AHEAD_DEFAULT_DAYS): vol.All(
+            vol.Coerce(int), vol.Range(min=0, max=SEARCH_AHEAD_MAX_DAYS)
+        ),
+        vol.Optional("time_budget_seconds", default=int(SEARCH_TIME_BUDGET_S)): vol.All(
+            vol.Coerce(int),
+            vol.Range(min=_CLOCK_RECOVERY_MIN_BUDGET_S, max=SEARCH_TIME_BUDGET_MAX_S),
+        ),
+        # No default: without it every heard advertisement is a target.
+        vol.Optional("min_rssi"): vol.All(
+            vol.Coerce(int), vol.Range(min=_RSSI_MIN_DBM, max=0)
+        ),
+        vol.Optional("include_matched", default=False): vol.Boolean(),
+        # No default: without it the search starts at the expectation and
+        # at the stored anchors only.
+        vol.Optional("counter_hint"): vol.All(
+            vol.Coerce(int), vol.Range(min=0, max=SEARCH_COUNTER_MAX)
         ),
     }
 )
@@ -878,11 +950,48 @@ async def _async_authorize_device_call(
         raise Unauthorized(context=call.context, permission=POLICY_CONTROL)
 
 
+def _active_device_identities(coordinator: Any, canonical_id: str) -> list[Any]:
+    """Return the coordinator's identity records of one device.
+
+    One record per candidate identity key, so a device can have several.
+    Compared by the last segment of the canonical id, because a caller may
+    hold the id with or without its account prefix.
+    """
+    wanted = canonical_id.rsplit(":", 1)[-1]
+    return [
+        item
+        for item in coordinator.get_active_device_identities()
+        if str(item.canonical_id).rsplit(":", 1)[-1] == wanted
+    ]
+
+
+def _active_device_identity(coordinator: Any, canonical_id: str) -> Any | None:
+    """Return the first identity record of one device, or ``None``."""
+    identities = _active_device_identities(coordinator, canonical_id)
+    return identities[0] if identities else None
+
+
 def _decrypt_account_key(owner_key: bytes, blob: bytes) -> bytes:
     """Decrypt an account key; the crypto import and the work stay off the loop."""
     from .KeyBackup.cloud_key_decryptor import decrypt_account_key  # noqa: PLC0415
 
     return bytes(decrypt_account_key(owner_key, blob))
+
+
+def _shared_eid_resolver(hass: HomeAssistant) -> Any | None:
+    """Return the shared resolver, or ``None`` when it is missing.
+
+    Raises when it is missing because local EID resolution is switched off, so
+    that the action names the option and not a missing key. Both conditions are
+    needed: between saving the option and the reload the resolver still works.
+    """
+    resolver = hass.data.get(DOMAIN, {}).get(DATA_EID_RESOLVER)
+    if resolver is None and not _local_eid_resolution_active(hass):
+        raise _service_validation_error(
+            "Local Bluetooth resolution is switched off in the integration options.",
+            translation_key="local_eid_resolution_disabled",
+        )
+    return resolver
 
 
 async def _async_beacon_keys(
@@ -898,18 +1007,10 @@ async def _async_beacon_keys(
         translation_key="beacon_keys_unavailable",
     )
     coordinator = getattr(runtime, "coordinator", None)
-    resolver = hass.data.get(DOMAIN, {}).get(DATA_EID_RESOLVER)
+    resolver = _shared_eid_resolver(hass)
     if coordinator is None or resolver is None:
         raise unavailable
-    identity = next(
-        (
-            item
-            for item in coordinator.get_active_device_identities()
-            if str(item.canonical_id).rsplit(":", 1)[-1]
-            == canonical_id.rsplit(":", 1)[-1]
-        ),
-        None,
-    )
+    identity = _active_device_identity(coordinator, canonical_id)
     if identity is None:
         raise unavailable
 
@@ -1882,6 +1983,161 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
                 derivation_windows=call.data["derivation_windows"],
             )
 
+    async def async_check_device_keys_service(call: ServiceCall) -> dict[str, Any]:
+        """Compare the key material held for one tracker across its sources.
+
+        The comparison and the report are ``key_check``'s; this handler
+        resolves the device, derives the keys the resolver would use from the
+        coordinator's identities and supplies the decryption and, with
+        ``refresh``, the one request: the device list once more. The
+        decryption reads the owner key, the shared key and, for a tracker
+        that needs a newer owner key, the bundle field ``owner_key_versions``
+        from the entry's token cache and sends nothing; the resolver's own key path is not
+        run, because it may fetch or refresh the owner key. Reads only: no
+        device data or key is stored, and nothing is sent to the tracker
+        (``docs/FMDN.md``, section S14).
+        """
+        await _async_authorize_device_call(hass, call, call.data.get("device_id"), ctx)
+        device_id = str(call.data["device_id"])
+        runtime, canonical_id = await _resolve_runtime_for_device_id(device_id)
+        coordinator = getattr(runtime, "coordinator", None)
+        if coordinator is None:
+            raise _service_validation_error(
+                "No key material is available for this device.",
+                translation_key="beacon_keys_unavailable",
+            )
+        cache = getattr(coordinator, "cache", None)
+        decryptor = ReadOnlyKeyDecryptor(cache)
+
+        # The keys the resolver would use. Having none is a finding of the
+        # check, not an error: the sources are compared all the same.
+        resolver = hass.data.get(DOMAIN, {}).get(DATA_EID_RESOLVER)
+        resolver_identities: list[Any] = []
+        resolver_not_decrypted: list[str] = []
+        resolver_error: str | None = None
+        if resolver is not None:
+            try:
+                async with asyncio.timeout(_CHECK_DEVICE_KEYS_RESOLVER_TIMEOUT_S):
+                    derivation = await async_resolver_identities(
+                        _active_device_identities(coordinator, canonical_id),
+                        decryptor,
+                    )
+                resolver_identities = derivation.identities
+                resolver_not_decrypted = derivation.not_decrypted
+            except Exception as err:  # noqa: BLE001 - the class is the finding
+                resolver_error = type(err).__name__
+
+        # The envelope form is bound to the Google id; a caller may hold it
+        # with an account prefix, which the id in a location response lacks.
+        envelope_aad = canonical_id.rsplit(":", 1)[-1]
+
+        async def _decrypt(blob: bytes, owner_key_version: int | None) -> list[bytes]:
+            return await decryptor.decrypt(
+                blob, owner_key_version, envelope_aad=envelope_aad
+            )
+
+        async def _fetch() -> Any:
+            return await async_fetch_device_list(
+                session=async_get_clientsession(hass), cache=cache
+            )
+
+        report: dict[str, Any] = await async_check_device_keys(
+            coordinator,
+            canonical_id=canonical_id,
+            # The id the caller gave: a Home Assistant device id is one of
+            # the ids the coordinator's record may be filed under, and a
+            # Google id given instead only repeats ``canonical_id``.
+            registry_id=device_id,
+            resolver_identities=resolver_identities,
+            decrypt=_decrypt,
+            fetch_device_list=_fetch if call.data["refresh"] else None,
+            resolver_error=resolver_error,
+            resolver_not_decrypted=resolver_not_decrypted,
+        )
+        # Says why the resolver part may be empty: switched off by option.
+        report["resolver"]["local_eid_resolution_active"] = (
+            _local_eid_resolution_active(hass)
+        )
+        return report
+
+    async def async_recover_beacon_clock_service(call: ServiceCall) -> dict[str, Any]:
+        """Search a tracker's beacon clock among the unmatched advertisements.
+
+        The work and the report are the resolver's
+        (``GoogleFindMyEIDResolver.async_recover_beacon_clock``); this handler
+        resolves the device, obtains its identity keys through the resolver's
+        own key path (every candidate key the device carries, as the resolver
+        builds its lookup from all of them) and turns the four outcomes that
+        carry no report into translated errors: no key, no pairing date in the past,
+        another search running, and a stop before the search started. In
+        each of them nothing was searched. Every other outcome is the report:
+        those of a search that ran, a ``cancelled`` one included, and
+        ``no_targets``, where nothing heard was left to search for. Nothing is
+        sent to the tracker or to Google.
+        """
+        await _async_authorize_device_call(hass, call, call.data.get("device_id"), ctx)
+        runtime, canonical_id = await _resolve_runtime_for_device_id(
+            str(call.data["device_id"])
+        )
+        unavailable = _service_validation_error(
+            "No key material is available for this device.",
+            translation_key="beacon_keys_unavailable",
+        )
+        coordinator = getattr(runtime, "coordinator", None)
+        resolver = _shared_eid_resolver(hass)
+        if coordinator is None or resolver is None:
+            raise unavailable
+        identities = _active_device_identities(coordinator, canonical_id)
+        if not identities:
+            raise unavailable
+        # Whatever the crypto or network layer raises stays out of the
+        # response and the log; only its class is recorded.
+        try:
+            async with asyncio.timeout(_CLOCK_RECOVERY_KEY_TIMEOUT_S):
+                normalized = await resolver._normalize_identities(
+                    identities, cache=getattr(coordinator, "cache", None)
+                )
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("EIK not usable: %s", type(err).__name__)
+            raise unavailable from None
+        if not normalized:
+            raise unavailable
+
+        # The call returns when the search ends, after up to
+        # ``listen_seconds`` plus ``time_budget_seconds``; a cancelled call
+        # stops the search thread as well.
+        report: dict[str, Any] = await resolver.async_recover_beacon_clock(
+            normalized,
+            listen_seconds=call.data["listen_seconds"],
+            ahead_days=call.data["ahead_days"],
+            time_budget_seconds=call.data["time_budget_seconds"],
+            min_rssi=call.data.get("min_rssi"),
+            include_matched=call.data["include_matched"],
+            counter_hint=call.data.get("counter_hint"),
+        )
+        outcome = report.get("result")
+        if outcome == CLOCK_RECOVERY_NO_EIK:
+            raise unavailable
+        if outcome == CLOCK_RECOVERY_BUSY:
+            raise _service_validation_error(
+                "Another beacon clock search is running. "
+                "Try again when it has finished.",
+                translation_key="beacon_clock_recovery_busy",
+            )
+        if outcome == CLOCK_RECOVERY_NO_PAIR_DATE:
+            raise _service_validation_error(
+                "This device has no pairing date in the past to search from.",
+                translation_key="beacon_clock_no_pair_date",
+            )
+        if outcome == RESULT_CANCELLED and len(report) == 1:
+            # Home Assistant or the resolver stopped before the search began.
+            raise HomeAssistantError(
+                "The beacon clock search was cancelled before it started.",
+                translation_domain=DOMAIN,
+                translation_key="beacon_clock_recovery_cancelled",
+            )
+        return report
+
     # ---- Actual service registrations (global; visible even without entries) ----
     # NOTE: Field validation lives in the handlers; services.yaml only
     # describes the fields for the UI. The maintenance actions pass
@@ -1922,5 +2178,21 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         SERVICE_READ_BEACON_STATE,
         async_read_beacon_state_service,
         _READ_BEACON_STATE_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_CHECK_DEVICE_KEYS,
+        async_check_device_keys_service,
+        _CHECK_DEVICE_KEYS_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_RECOVER_BEACON_CLOCK,
+        async_recover_beacon_clock_service,
+        _RECOVER_BEACON_CLOCK_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )

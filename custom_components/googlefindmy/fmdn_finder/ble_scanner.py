@@ -138,8 +138,13 @@ async def async_setup_ble_scanner(
         # address (up to 15 minutes old for non-connectable sources), and it
         # restores that history across restarts. Without the timestamp the
         # resolver would date every replayed sighting "now".
+        # The signal strength is only remembered with the heard EID, for the
+        # report of a beacon clock recovery.
         match = resolver.resolve_eid(
-            payload, ble_address=ble_address, observed_at=service_info.time
+            payload,
+            ble_address=ble_address,
+            observed_at=service_info.time,
+            rssi=rssi,
         )
 
         if match is not None:

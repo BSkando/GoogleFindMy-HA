@@ -185,6 +185,114 @@ async def test_newest_wins_across_paths(
     await watcher.async_stop()
 
 
+@pytest.mark.parametrize("token_key", ["oauth_token", "aas_token"])
+async def test_read_secrets_bundle_requires_a_token(
+    tmp_path: Path, token_key: str
+) -> None:
+    """A bundle that names an account but carries no token is no bundle.
+
+    The login add-on of versions up to 0.1.3 writes ``{"username": ...}`` before
+    the sign-in starts. Such a file cannot be imported, so the shared reader
+    skips it: it must not be offered in the setup dialog nor hide an older,
+    usable bundle of the same account.
+    """
+
+    path = tmp_path / "secrets.json"
+    path.write_text(json.dumps({"username": "user@example.com"}), encoding="utf-8")
+    assert discovery.read_secrets_bundle(path) is None
+
+    # A token without any account name is no bundle either.
+    path.write_text(json.dumps({token_key: "aas_et/T"}), encoding="utf-8")
+    assert discovery.read_secrets_bundle(path) is None
+
+    path.write_text(
+        json.dumps({"username": "user@example.com", token_key: "aas_et/T"}),
+        encoding="utf-8",
+    )
+    result = discovery.read_secrets_bundle(path)
+    assert result is not None
+    assert result.email == "user@example.com"
+    assert result.token == "aas_et/T"
+
+
+@pytest.mark.parametrize(
+    "bundle_extra",
+    [
+        {"access_token": "oauth2_4/alias-key-fixture-0001"},
+        {"oauthToken": "oauth2_4/alias-key-fixture-0001"},
+        {"fcm_credentials": {"installation": {"token": "eyJhbGciOi.example.sig"}}},
+        # The importer normalizes first; a padded value must not be skipped.
+        {"access_token": "oauth2_4/alias-key-fixture-0001 "},
+    ],
+    ids=["access_token", "oauthToken", "fcm_installation", "access_token_padded"],
+)
+async def test_a_token_under_an_importer_alias_key_is_still_read(
+    tmp_path: Path, bundle_extra: dict[str, Any]
+) -> None:
+    """The skip rule follows the importer, not a shorter list of its keys.
+
+    ``config_flow._extract_oauth_candidates_from_secrets`` also accepts alias
+    keys. A bundle that only uses one of them was importable before the skip
+    rule existed and must stay readable.
+    """
+
+    path = tmp_path / "secrets.json"
+    path.write_text(
+        json.dumps({"username": "user@example.com", **bundle_extra}),
+        encoding="utf-8",
+    )
+    result = discovery.read_secrets_bundle(path)
+    assert result is not None
+    assert result.email == "user@example.com"
+
+
+async def test_bundle_without_token_starts_no_flow(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A watched file with an account but no token triggers no discovery."""
+
+    hass = _FakeHass()
+    triggered: list[dict[str, Any]] = []
+    _patch_discovery(monkeypatch, triggered)
+
+    prefilled = tmp_path / "share" / "secrets.json"
+    _write_secrets(prefilled, "user@example.com")
+
+    watcher = discovery.SecretsJSONWatcher(hass, paths=[prefilled])
+    await watcher.async_start()
+    await asyncio.sleep(0)
+
+    assert triggered == []
+
+    await watcher.async_stop()
+
+
+async def test_newer_bundle_without_token_does_not_hide_an_older_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A newer token-less file of an account leaves its older bundle in charge."""
+
+    hass = _FakeHass()
+    triggered: list[dict[str, Any]] = []
+    _patch_discovery(monkeypatch, triggered)
+
+    usable = tmp_path / "data" / "secrets.json"
+    prefilled = tmp_path / "share" / "secrets.json"
+    _write_secrets(usable, "user@example.com", token="aas_et/USABLE")
+    _write_secrets(prefilled, "user@example.com")
+    os.utime(usable, (1_000, 1_000))
+    os.utime(prefilled, (2_000, 2_000))
+
+    watcher = discovery.SecretsJSONWatcher(hass, paths=[usable, prefilled])
+    await watcher.async_start()
+    await asyncio.sleep(0)
+
+    assert len(triggered) == 1
+    assert triggered[0]["token"] == "aas_et/USABLE"
+
+    await watcher.async_stop()
+
+
 def _stable_key_for(email: str, token: str | None = None) -> str:
     """Return the account stable-key the delete hook compares against."""
 
@@ -642,6 +750,77 @@ async def test_default_watch_paths_include_container_data_default() -> None:
     assert integration_dir in auth_default.parents
 
 
+async def test_default_watch_paths_include_the_login_add_on_output() -> None:
+    """The login add-on's output is watched without any option.
+
+    The add-on ``googlefindmy_login`` writes ``/share/googlefindmy/secrets.json``;
+    Home Assistant OS maps ``/share`` into Home Assistant at the same path.
+    Declared ``async`` for the module-level asyncio mark, like the test above.
+    """
+
+    defaults = discovery._default_watch_paths()
+
+    assert Path("/share/googlefindmy/secrets.json") in defaults
+    assert discovery._default_addon_share_path() == Path(
+        "/share/googlefindmy/secrets.json"
+    )
+    # The bundled and container defaults keep their places in front.
+    assert defaults[:2] == [
+        discovery._default_secrets_path(),
+        discovery._default_container_data_path(),
+    ]
+
+
+async def test_delete_after_import_clears_the_login_add_on_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The imported bundle in ``/share`` is removed by default, no option needed.
+
+    ``/share`` is replaced by a temporary directory; the delete hook sees the
+    zero-config watch set exactly as ``_default_watch_paths`` returns it, so the
+    test fails as soon as the add-on output leaves that set.
+    """
+
+    share_secret = tmp_path / "share" / "googlefindmy" / "secrets.json"
+    monkeypatch.setattr(discovery, "ADDON_SHARE_SECRETS_PATH", share_secret)
+    _write_secrets(share_secret, "user@example.com", token="aas_et/ADDON")
+
+    hass = _FakeHass()
+    manager = SimpleNamespace(watch_paths=tuple(discovery._default_watch_paths()))
+    hass.data[DOMAIN] = {"discovery_manager": manager}
+
+    await config_flow._async_delete_watched_secrets(
+        hass,
+        imported_stable_key=_stable_key_for("user@example.com"),
+        imported_digest=_digest_for("user@example.com", "aas_et/ADDON"),
+    )
+
+    assert not share_secret.exists()
+
+
+async def test_extra_path_equal_to_the_add_on_default_is_watched_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The extra watch path the add-on docs used to recommend adds no duplicate.
+
+    Users who followed the old ``DOCS.md`` advice have
+    ``/share/googlefindmy/secrets.json`` as an extra watch path; it now equals a
+    default and must be observed exactly once.
+    """
+
+    triggered: list[dict[str, Any]] = []
+    _patch_discovery(monkeypatch, triggered)
+
+    hass = _FakeHass(extra_watch_paths=["/share/googlefindmy/secrets.json"])
+    manager = discovery.DiscoveryManager(hass)
+    await manager.async_start()
+
+    paths = list(manager.watch_paths)
+    assert paths.count(Path("/share/googlefindmy/secrets.json")) == 1
+
+    await manager.async_stop()
+
+
 async def test_manager_watches_container_data_default_zero_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -670,6 +849,7 @@ async def test_manager_watches_container_data_default_zero_config(
     paths = captured["paths"]
     assert discovery._default_secrets_path() in paths
     assert discovery._default_container_data_path() in paths
+    assert discovery._default_addon_share_path() in paths
 
 
 async def test_delete_clears_container_data_default_same_account(

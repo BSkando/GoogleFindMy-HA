@@ -11,6 +11,7 @@ This note summarizes the refactored `_refresh_cache` pipeline inside `custom_com
 3. **Time window computation** — `_compute_time_windows` derives rotation-aligned timestamps per strategy:
    - `lock_tracking` windows (±2 rotations from the persisted lock) when a valid rotation timestamp exists.
    - Relative (`pair_date`, `secrets_creation_date`) windows on every build, plus absolute (`unix`) windows when no lock windows exist; next to lock windows the relative ones are narrower (`LOCK_FALLBACK_RELATIVE_WINDOW_SIZE`) and serve as fallback discovery.
+   - Relative `clock_anchor` windows for a device whose beacon clock was recovered: the counter is `now - ClockAnchor.epoch` instead of `now - pair_date`, with the same window size. The anchor comes from the action `googlefindmy.recover_beacon_clock`, is stored per device and applies to the work item of the identity key it was learned under. A refresh whose work items lack that key, or that reports an earlier or no pairing date, keeps it; a later pairing date (a new provisioning) takes it out of the lookup but keeps it as a search centre, and the removal of the device drops it (`_valid_clock_anchor_epoch`, `_prune_clock_anchors`); of the anchors learned under one key, by any device sharing the tracker, the one learned last applies; see `docs/FMDN.md` S3.3.1.
    - One fixed counter-0 window (`mcu_static`, `_compute_mcu_static_windows`) for DIY microcontroller trackers (`is_mcu_tracker`), with or without a lock. It is not an anchor basis. Whether the battery sighting of such a tracker stays fresh depends on the feeder (`docs/BLE_BATTERY_SENSOR.md`, section 4, "What keeps the sighting fresh").
    - Drift allowances are derived from device “age” with configurable window sizes via `RotationParams`.
    - Stale time-basis hints that no longer match supported bases are dropped to avoid empty strategy sets.
@@ -19,6 +20,13 @@ This note summarizes the refactored `_refresh_cache` pipeline inside `custom_com
    - On a miss of the per-resolver caches, one `DerivationMemo` per build shares the Table 10 PRF input and output and the curve point among the variants and flags masks of a key and window, and keeps one AES context per key. `_build_lookup_sync` creates it and clears it when the build ends, so it holds no key-derived material beyond the build.
 6. **Registration** — `CacheBuilder.register_eid` enforces collision policy (lowest absolute semantic offset wins), merges `timestamp_bases`, and writes metadata only after the lookup entry, so lookup/metadata coherence holds by construction. In debug mode (no `-O`) it checks only the touched key, in O(1); the full key-set comparison runs once per build in `finalize`.
 7. **Finalization** — `CacheBuilder.finalize` validates invariants (`lookup` keys == `metadata` keys), patches discrepancies defensively, and hands the finalized dictionaries back to the resolver.
+
+### What a refresh builds again
+
+- `_plan_build` runs stages 3 and 4 for every work item and folds the result into a signature. Offsets count whole rotation periods, so the signature changes only when a window rolls or when a key, lock, learned offset, anchor or identity field changes. With an unchanged signature the refresh keeps the published table.
+- Otherwise stage 5 runs only for the work items whose own signature changed. `_BuildState` keeps what every work item registered; `_assemble_lookup` replays the registrations of all work items for the EIDs a changed or removed one has or had, and takes every other entry from the published table. The result equals a full build.
+- A full replay happens without a previous state (`no_state`), when every work item changed (`all_changed`), when their order changed (`order_changed`) and when two have the same registry id, config entry and key (`duplicate_unit`).
+- Published tables are never modified, also not by `stop()`, which binds new empty ones.
 
 ## Refresh passes and the setup wait
 
@@ -38,7 +46,7 @@ This note summarizes the refactored `_refresh_cache` pipeline inside `custom_com
 
 ## Observability
 
-- Debug-level markers trace refresh stages: start, work-item count, per-device window groups, finalize counts, and overall cache size.
+- Debug-level markers trace refresh stages: start, work-item count, per-device window groups, finalize counts, and overall cache size. `build signature unchanged`, `partial build (x of y units, …)` or `full build (reason=…)` says what a refresh did.
 - Lock persistence scheduling warns when no task is created, avoiding silent failures.
 - EID generation errors are logged at debug level with variant, basis, and timestamp context.
 

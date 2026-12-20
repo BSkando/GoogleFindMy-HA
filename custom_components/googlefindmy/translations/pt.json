@@ -334,6 +334,7 @@
           "delete_caches_on_remove": "Exclua caches ao remover entrada",
           "map_view_token_expiration": "Ativar a expiração do token de visualização do mapa",
           "map_view_enabled": "Ativar a visualização do mapa",
+          "local_eid_resolution_enabled": "Resolução local por Bluetooth",
           "contributor_mode": "Modo de contribuidor de localização",
           "secrets_extra_watch_paths": "Caminhos de monitorização adicionais de secrets.json (um por linha)"
         },
@@ -348,6 +349,7 @@
           "delete_caches_on_remove": "Remova os tokens armazenados em cache e os metadados do dispositivo quando esta entrada for excluída.",
           "map_view_token_expiration": "Quando ativado, os tokens de visualização do mapa expiram após 1 semana. ",
           "map_view_enabled": "Ativado por predefinição. Quando desativado, os pedidos à vista de mapa são recusados como com um token inválido e as hiperligações dos dispositivos são apagadas. Não renova hiperligações existentes; se uma puder ter sido exposta, use 'Ativar a expiração do token de visualização do mapa' (até duas semanas se já estava ativada).",
+          "local_eid_resolution_enabled": "Ativada por predefinição. Associa aos seus localizadores os anúncios Bluetooth que o Home Assistant recebe. Desativá-la poupa tempo de CPU e compensa quando nenhum adaptador ou proxy Bluetooth está ao alcance dos seus localizadores. Só tem efeito quando todas as contas desta integração a tiverem desativado. As entidades Bluetooth existentes mantêm-se, mas os valores de bateria guardados são apresentados durante 7 dias, no máximo, e o Bermuda deixa de associar os seus localizadores. Os relógios recuperados continuam guardados; as associações aprendidas expiram após 90 minutos sem receção e voltam a formar-se na receção seguinte.",
           "contributor_mode": "Escolha como seu dispositivo contribui para a rede do Google (todas as áreas por padrão para relatórios de crowdsourcing ou apenas áreas de alto tráfego).",
           "secrets_extra_watch_paths": "Opcional. Caminhos absolutos adicionais para ficheiros secrets.json que a integração deve monitorizar para deteção automática, um por linha. Deixe vazio para monitorizar apenas os locais predefinidos.",
           "location_poll_interval": "Aplica-se a cada rastreador sem intervalo próprio; na página do dispositivo, pode definir um valor próprio para cada rastreador com «Intervalo de pesquisa de localização». O valor mínimo é de 5 minutos: longe do seu próprio telemóvel, um pedido mais frequente raramente traz algo novo, porque a Google limita os relatórios de dispositivos localizadores de um rastreador a um a cada 5 ou 10 minutos. Os relatórios de telemóveis de outras pessoas (a rede de localização) chegam quase só como resposta a um pedido; um intervalo longo atrasa-os até ao pedido seguinte. Nenhum intervalo é mais curto do que o definido; cada pedido pode atrasar-se pelo tempo de que esta conta precisa para os rastreadores que vencem antes dele: até 65 s por rastreador para a resposta da Google (cerca de 30 s quando não há nenhum dispositivo localizador por perto) mais o intervalo entre dispositivos. Uma atualização de localização entretanto (push ou localização manual) reinicia o intervalo. O botão «Localize agora» só fica desativado enquanto decorre um pedido de localização para este rastreador, até 5 minutos depois de o seu último pedido ter chegado à Google, e enquanto o rastreador for considerado ausente. Se a conta não conseguir atender todos os seus rastreadores, os intervalos aumentam; o atributo «Último intervalo automático» mostra o valor medido."
@@ -525,6 +527,54 @@
         "derivation_windows": {
           "name": "Janela de pesquisa de derivações (opcional)",
           "description": "Janelas de rotação de 1024 s a pesquisar de cada lado do relógio do localizador, experimentando outras formas de chave e de bloco contra os EID procurados. 0 desativa. Corre depois de fechar a ligação, acrescenta até 5 minutos e entretanto carrega a CPU."
+        }
+      }
+    },
+    "check_device_keys": {
+      "name": "Check Device Keys",
+      "description": "Compares the key material held for one tracker: what the integration has in memory, what the last device list carried and, on request, what Google lists right now. For a tracker that is heard over Bluetooth but never matched it shows whether the identity key used for the matching is the one Google stores, and whether Google lists newer, rotated keys for it. Encrypted keys are decrypted with the account keys already stored for this entry; none is fetched or renewed. The response holds truth values, counts, dates and four-character fingerprints, never a key. It reads only: nothing is sent to the tracker and no device data or key is stored. Administrators only.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Select a Google Find My device (or pass a canonical ID via Developer Tools)."
+        },
+        "refresh": {
+          "name": "Fetch the device list (optional)",
+          "description": "Also fetch the device list from Google for this check and compare the registration it carries, including rotated identity keys. The request is the one a regular update sends and is handled the same way: like any update, it can obtain or renew the access token and send the request again. Without this option the check sends no request. The answer is used for the response only."
+        }
+      }
+    },
+    "recover_beacon_clock": {
+      "name": "Recuperar relógio do localizador",
+      "description": "Encontra o relógio de um localizador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de emparelhamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste localizador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao localizador, só corre quando chamada e carrega a CPU até 15 minutos se não definir outro orçamento de tempo; só corre uma pesquisa de cada vez, e termina quando a última entrada da integração com a resolução local por Bluetooth ativada é recarregada, removida ou desativada, ou quando o Home Assistant para; apenas para administradores.",
+      "fields": {
+        "device_id": {
+          "name": "Dispositivo",
+          "description": "Selecione um dispositivo Encontre Meu Google (ou passe um ID canônico por meio das Ferramentas do Desenvolvedor)."
+        },
+        "listen_seconds": {
+          "name": "Ouvir primeiro (opcional)",
+          "description": "Segundos de espera antes da pesquisa, de 0 a 600, para que os anúncios ouvidos entretanto contem como alvos. Útil logo após um arranque, quando ainda se ouviu pouco."
+        },
+        "ahead_days": {
+          "name": "Pesquisar em frente (opcional)",
+          "description": "Quantos dias além do relógio esperado a pesquisa alcança, de 0 a 49711. Para trás, a pesquisa chega sempre até zero. Em torno de uma dica de contador e de cada relógio guardado para outro localizador, alcança esse número de dias para os dois lados. O valor predefinido de 1095 dias (três anos) cobre um localizador que manteve o relógio ao ser emparelhado de novo; 49711 cobre todos os relógios possíveis e demora mais."
+        },
+        "counter_hint": {
+          "name": "Dica de contador (opcional)",
+          "description": "Um contador em que a pesquisa também começa, de 0 a 4294967295: o `counter` de uma correspondência anterior, por exemplo de outro localizador do mesmo modelo. Sem dica, a pesquisa já começa no relógio esperado e nos relógios guardados para outros localizadores; uma dica acrescenta mais um ponto e é experimentada primeiro. Deixe vazio para pesquisar sem dica."
+        },
+        "time_budget_seconds": {
+          "name": "Orçamento de tempo (opcional)",
+          "description": "Segundos que a pesquisa pode durar, de 10 a 86400. Experimenta primeiro os relógios mais próximos de cada ponto de partida, pelo que uma pesquisa que fique sem tempo já cobriu a parte provável."
+        },
+        "min_rssi": {
+          "name": "Intensidade mínima do sinal (opcional)",
+          "description": "Só são pesquisados os anúncios ouvidos com esta intensidade de sinal ou mais forte, de -127 a 0 dBm. Segure o localizador junto de um scanner Bluetooth e defina cerca de -50 para deixar de fora outros localizadores. Deixe vazio para pesquisar tudo o que foi ouvido."
+        },
+        "include_matched": {
+          "name": "Incluir anúncios associados (opcional)",
+          "description": "Pesquisa também entre os anúncios que foram associados a um dispositivo. Uma verificação da própria pesquisa: para um localizador associado normalmente, o resultado é uma correspondência com um desvio próximo de zero, e nada é guardado."
         }
       }
     },
@@ -1075,6 +1125,9 @@
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
     },
+    "local_eid_resolution_disabled": {
+      "message": "A resolução local por Bluetooth está desativada nas opções da integração. Ative-a em Definições > Dispositivos e serviços > Google Find My Device > Configurar > Modificar configurações; a entrada é recarregada sozinha."
+    },
     "beacon_invalid_address": {
       "message": "The address is not a valid Bluetooth address."
     },
@@ -1086,6 +1139,15 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "beacon_clock_recovery_busy": {
+      "message": "Está a decorrer outra pesquisa do relógio de um localizador. Tente novamente quando terminar."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "Este dispositivo não tem uma data de emparelhamento no passado a partir da qual pesquisar."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "A pesquisa do relógio do localizador foi cancelada antes de começar: o Home Assistant ou a integração está a parar."
     },
     "poll_interval_not_whole_minutes": {
       "message": "O intervalo de pesquisa de localização deve ser um número inteiro de minutos; {value} não é."

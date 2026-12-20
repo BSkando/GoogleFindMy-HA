@@ -147,6 +147,8 @@ class TestRegistration:
             services.SERVICE_REBUILD_DEVICE_REGISTRY,
             services.SERVICE_REBUILD_REGISTRY,
             services.SERVICE_READ_BEACON_STATE,
+            services.SERVICE_CHECK_DEVICE_KEYS,
+            services.SERVICE_RECOVER_BEACON_CLOCK,
         }
 
 
@@ -801,16 +803,21 @@ class TestAdminRegistration:
             (domain, services.SERVICE_REBUILD_DEVICE_REGISTRY),
             (domain, services.SERVICE_REBUILD_REGISTRY),
         }
-        # The diagnostic is admin too, but validates its own fields.
+        # The diagnostic, the key check and the clock recovery are admin too,
+        # but validate their own fields.
         diagnostic = (domain, services.SERVICE_READ_BEACON_STATE)
-        assert registry.admin_services == admin | {diagnostic}
+        key_check = (domain, services.SERVICE_CHECK_DEVICE_KEYS)
+        recovery = (domain, services.SERVICE_RECOVER_BEACON_CLOCK)
+        assert registry.admin_services == admin | {diagnostic, key_check, recovery}
         assert registry.schemas[diagnostic]({"device_id": "d"})["timeout"] == 45
+        assert registry.schemas[key_check]({"device_id": "d"})["refresh"] is False
+        assert registry.schemas[recovery]({"device_id": "d"})["listen_seconds"] == 0
         payload = {"mode": "migrate", "entry_id": ["a"], "device_ids": ["d"]}
         for key in admin:
             schema = registry.schemas[key]
             assert schema is not None
             assert schema(dict(payload)) == payload
-        for key in set(registry.handlers) - admin - {diagnostic}:
+        for key in set(registry.handlers) - admin - {diagnostic, key_check, recovery}:
             assert registry.schemas[key] is None
 
 
@@ -905,10 +912,18 @@ _DEVICE_HANDLERS = (
     "async_stop_sound_service",
     "async_locate_external_service",
     "async_read_beacon_state_service",
+    "async_check_device_keys_service",
+    "async_recover_beacon_clock_service",
 )
-# Device handlers with no coordinator call: the registry state only has to hold from
-# the permission check to the resolver, so the span ends there.
-_RESOLVER_ONLY_HANDLERS = ("async_read_beacon_state_service",)
+# Device handlers whose registry span ends at the resolver: the diagnostic and the
+# clock recovery make no coordinator call, and the key check only reads (a device
+# removed while it runs yields a report on what was held, never a command), so the
+# registry state only has to hold from the permission check to the resolver.
+_RESOLVER_ONLY_HANDLERS = (
+    "async_read_beacon_state_service",
+    "async_check_device_keys_service",
+    "async_recover_beacon_clock_service",
+)
 _SYNC_RESOLVERS = ("_resolve_runtime_for_device_id", "_iter_runtimes")
 _SUSPENDING = (ast.Await, ast.AsyncFor, ast.AsyncWith)
 

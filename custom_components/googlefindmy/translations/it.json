@@ -334,6 +334,7 @@
           "delete_caches_on_remove": "Elimina cache alla rimozione dell’elemento",
           "map_view_token_expiration": "Abilita scadenza dei token della vista mappa",
           "map_view_enabled": "Abilita la vista mappa",
+          "local_eid_resolution_enabled": "Risoluzione Bluetooth locale",
           "contributor_mode": "Modalità di contributo posizione",
           "secrets_extra_watch_paths": "Percorsi aggiuntivi da monitorare per secrets.json (uno per riga)"
         },
@@ -348,6 +349,7 @@
           "delete_caches_on_remove": "Elimina i token memorizzati in cache e i metadati dei dispositivi quando questa voce viene rimossa.",
           "map_view_token_expiration": "Se abilitato, i token della vista mappa scadono dopo 1 settimana. Se disabilitato (predefinito), non scadono.",
           "map_view_enabled": "Abilitata per impostazione predefinita. Se disabilitata, le richieste alla vista mappa vengono rifiutate come con un token non valido e i link dei dispositivi vengono cancellati. Non ruota i link esistenti; se un link potrebbe essere trapelato, usare 'Abilita scadenza dei token della vista mappa' (fino a due settimane se già abilitata).",
+          "local_eid_resolution_enabled": "Abilitata per impostazione predefinita. Associa ai tuoi tracker gli annunci Bluetooth ricevuti da Home Assistant. Disattivarla fa risparmiare tempo di CPU e conviene quando nessun adattatore o proxy Bluetooth è nel raggio dei tuoi tracker. Ha effetto solo quando tutti gli account di questa integrazione l'hanno disattivata. Le entità Bluetooth esistenti restano, ma i valori della batteria salvati vengono mostrati per 7 giorni al massimo e Bermuda non associa più i tuoi tracker. Gli orologi recuperati restano salvati; le associazioni apprese scadono dopo 90 minuti senza ricezione e si riformano alla ricezione successiva.",
           "contributor_mode": "Scegli come il dispositivo contribuisce alla rete di Google (per impostazione predefinita Tutte le aree per un contributo collaborativo oppure solo Aree ad alto traffico).",
           "secrets_extra_watch_paths": "Facoltativo. Percorsi assoluti aggiuntivi ai file secrets.json che l'integrazione deve monitorare per l'importazione automatica, uno per riga. Lascia vuoto per monitorare solo le posizioni predefinite.",
           "location_poll_interval": "Vale per ogni tracker senza un intervallo proprio; nella pagina del dispositivo puoi impostare un valore proprio per ciascun tracker con «Intervallo di polling della posizione». Il valore minimo è 5 minuti: lontano dal tuo telefono, una richiesta più frequente porta raramente qualcosa di nuovo, perché Google limita i rapporti dei dispositivi di ricerca per un tracker a uno ogni 5 o 10 minuti. I rapporti dei telefoni di altre persone (la rete di ricerca) arrivano quasi solo come risposta a una richiesta; un intervallo lungo li ritarda fino alla richiesta successiva. Nessun intervallo è più breve di quello impostato; ogni richiesta può ritardare del tempo che questo account impiega per i tracker in scadenza prima di essa: fino a 65 s per tracker per la risposta di Google (circa 30 s se non c’è nessun dispositivo di ricerca nelle vicinanze) più il ritardo tra i dispositivi. Un aggiornamento della posizione nel frattempo (push o localizzazione manuale) fa ripartire l’intervallo. Il pulsante «Localizza ora» è disattivato solo mentre è in corso una richiesta di posizione per questo tracker, fino a 5 minuti dopo che la sua ultima richiesta ha raggiunto Google e finché il tracker è considerato assente. Se l’account non riesce a gestire tutti i suoi tracker, gli intervalli si allungano; l’attributo «Ultimo intervallo automatico» mostra il valore misurato."
@@ -525,6 +527,54 @@
         "derivation_windows": {
           "name": "Finestra di ricerca delle derivazioni (facoltativo)",
           "description": "Finestre di rotazione da 1024 s da cercare su ciascun lato dell'orologio del tracker, provando altre forme di chiave e di blocco sugli EID cercati. 0 la disattiva. Viene eseguita dopo la chiusura della connessione, aggiunge fino a 5 minuti e nel frattempo carica la CPU."
+        }
+      }
+    },
+    "check_device_keys": {
+      "name": "Check Device Keys",
+      "description": "Compares the key material held for one tracker: what the integration has in memory, what the last device list carried and, on request, what Google lists right now. For a tracker that is heard over Bluetooth but never matched it shows whether the identity key used for the matching is the one Google stores, and whether Google lists newer, rotated keys for it. Encrypted keys are decrypted with the account keys already stored for this entry; none is fetched or renewed. The response holds truth values, counts, dates and four-character fingerprints, never a key. It reads only: nothing is sent to the tracker and no device data or key is stored. Administrators only.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Select a Google Find My device (or pass a canonical ID via Developer Tools)."
+        },
+        "refresh": {
+          "name": "Fetch the device list (optional)",
+          "description": "Also fetch the device list from Google for this check and compare the registration it carries, including rotated identity keys. The request is the one a regular update sends and is handled the same way: like any update, it can obtain or renew the access token and send the request again. Without this option the check sends no request. The answer is used for the response only."
+        }
+      }
+    },
+    "recover_beacon_clock": {
+      "name": "Recupera orologio del tracker",
+      "description": "Trova l'orologio di un tracker che viene sentito via Bluetooth ma mai associato, perché il suo orologio è rimasto indietro (cambio della batteria) o è in anticipo rispetto alla data di abbinamento. Confronta gli annunci che non corrispondevano a nessun dispositivo con le chiavi di questo tracker e, se trova una corrispondenza, memorizza l'orologio in modo che l'attribuzione Bluetooth locale funzioni di nuovo. Non invia nulla al tracker, viene eseguita solo quando richiamata e carica la CPU fino a 15 minuti se non imposti un altro budget di tempo; è in esecuzione una sola ricerca alla volta e termina quando l'ultima voce dell'integrazione con la risoluzione Bluetooth locale attiva viene ricaricata, rimossa o disattivata, oppure quando Home Assistant si arresta; solo per amministratori.",
+      "fields": {
+        "device_id": {
+          "name": "Dispositivo",
+          "description": "Seleziona un dispositivo Google Find My (oppure passa un ID canonico tramite Strumenti per sviluppatori)."
+        },
+        "listen_seconds": {
+          "name": "Ascolta prima (facoltativo)",
+          "description": "Secondi di attesa prima della ricerca, da 0 a 600, in modo che gli annunci sentiti nel frattempo contino come obiettivi. Utile poco dopo un avvio, quando è stato sentito ancora poco."
+        },
+        "ahead_days": {
+          "name": "Cerca in avanti (facoltativo)",
+          "description": "Quanti giorni oltre l'orologio previsto arriva la ricerca, da 0 a 49711. All'indietro la ricerca arriva sempre fino a zero. Attorno a un suggerimento del contatore e a ogni orologio memorizzato per un altro tracker arriva a questo numero di giorni su entrambi i lati. Il valore predefinito di 1095 giorni (tre anni) copre un tracker che ha mantenuto il suo orologio quando è stato abbinato di nuovo; 49711 copre ogni orologio possibile e richiede più tempo."
+        },
+        "counter_hint": {
+          "name": "Suggerimento contatore (facoltativo)",
+          "description": "Un contatore da cui la ricerca parte anch'essa, da 0 a 4294967295: il `counter` di una corrispondenza precedente, ad esempio di un altro tracker dello stesso modello. Senza suggerimento la ricerca parte già dall'orologio previsto e dagli orologi memorizzati per altri tracker; un suggerimento aggiunge un punto in più e viene provato per primo. Lascia vuoto per cercare senza suggerimento."
+        },
+        "time_budget_seconds": {
+          "name": "Budget di tempo (facoltativo)",
+          "description": "Secondi per cui la ricerca può durare, da 10 a 86400. Prova per primi gli orologi più vicini a ogni punto di partenza, quindi una ricerca che esaurisce il tempo ha già coperto la parte probabile."
+        },
+        "min_rssi": {
+          "name": "Intensità del segnale minima (facoltativo)",
+          "description": "Vengono cercati solo gli annunci sentiti con questa intensità del segnale o superiore, da -127 a 0 dBm. Tieni il tracker accanto a uno scanner Bluetooth e imposta circa -50 per escludere gli altri tracker. Lascia vuoto per cercare tutto ciò che è stato sentito."
+        },
+        "include_matched": {
+          "name": "Includi annunci associati (facoltativo)",
+          "description": "Cerca anche tra gli annunci che sono stati associati a un dispositivo. Un controllo della ricerca stessa: per un tracker normalmente associato il risultato è una corrispondenza con uno scarto vicino a zero e non viene memorizzato nulla."
         }
       }
     },
@@ -1075,6 +1125,9 @@
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
     },
+    "local_eid_resolution_disabled": {
+      "message": "La risoluzione Bluetooth locale è disattivata nelle opzioni dell'integrazione. Attivala in Impostazioni > Dispositivi e servizi > Google Find My Device > Configura > Modifica impostazioni; la voce si ricarica da sola."
+    },
     "beacon_invalid_address": {
       "message": "The address is not a valid Bluetooth address."
     },
@@ -1086,6 +1139,15 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Another beacon diagnostic is running. Try again when it has finished."
+    },
+    "beacon_clock_recovery_busy": {
+      "message": "È in corso un'altra ricerca dell'orologio di un tracker. Riprova al termine."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "Questo dispositivo non ha una data di abbinamento nel passato da cui cercare."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "La ricerca dell'orologio del tracker è stata annullata prima di iniziare: Home Assistant o l'integrazione si stanno arrestando."
     },
     "poll_interval_not_whole_minutes": {
       "message": "L’intervallo di polling della posizione deve essere un numero intero di minuti; {value} non lo è."

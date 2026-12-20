@@ -275,7 +275,10 @@ async def test_callback_resolves_match_with_ble_address(
 
     payload = _payload(frame=MODERN_FRAME_TYPE, length=21)
     info = _service_info(
-        {FEAA_SERVICE_UUID: payload}, address="11:22:33:44:55:66", time=98765.25
+        {FEAA_SERVICE_UUID: payload},
+        address="11:22:33:44:55:66",
+        rssi=-63,
+        time=98765.25,
     )
     callback(info, None)
 
@@ -284,6 +287,8 @@ async def test_callback_resolves_match_with_ble_address(
     assert args[0] == payload
     assert kwargs["ble_address"] == "11:22:33:44:55:66"
     assert kwargs["observed_at"] == info.time
+    # The heard-EID buffer keeps the strength for ``min_rssi`` of a recovery.
+    assert kwargs["rssi"] == -63
 
 
 @pytest.mark.asyncio

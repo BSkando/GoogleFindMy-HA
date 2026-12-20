@@ -475,7 +475,7 @@ def test_build_flags_mask_follows_each_variant_derivation(
     )
     resolver._cached_identities = [identity]
     work_items = resolver._collect_work_items([identity], now_unix=1024)
-    _lookup, metadata, _ids = resolver._build_lookup_sync(
+    _lookup, metadata, _state = resolver._build_lookup_sync(
         work_items, 1024, resolver._build_rotation_params()
     )
 

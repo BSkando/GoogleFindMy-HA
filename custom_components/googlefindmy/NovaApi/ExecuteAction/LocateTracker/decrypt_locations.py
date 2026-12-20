@@ -1005,8 +1005,9 @@ def _owner_key_gap_remedy(
 ) -> OwnerKeyRemedy:
     """Map the vault outcome of a version gap to its remedy.
 
-    ``vault`` only when the vault did not hold the version at the last login;
-    every other outcome is ``login``. Known limit: if the vault entry opened
+    ``vault`` only when the vault did not hold the version at the last vault read
+    that was imported (a later login may have failed to read it); every other
+    outcome is ``login``. Known limit: if the vault entry opened
     (``vault_key_used``) but the identity key still does not decrypt with it, a
     new login reads the same entry again and cannot help; there is no remedy
     text for that case yet. The first branch states this case explicitly; it

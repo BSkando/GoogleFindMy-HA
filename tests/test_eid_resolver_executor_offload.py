@@ -197,7 +197,7 @@ async def test_offloaded_build_is_bit_identical_to_reference(
         reference._cached_identities = list(identities)
         work_items = reference._collect_work_items(identities, now_unix=now_unix)
         rotation_params = reference._build_rotation_params()
-        ref_lookup, ref_metadata, _ids = reference._build_lookup_sync(
+        ref_lookup, ref_metadata, _state = reference._build_lookup_sync(
             work_items, now_unix, rotation_params
         )
 
@@ -511,7 +511,7 @@ def test_skipped_variant_logs_a_log_safe_summary(
     params = resolver._build_rotation_params()
 
     with caplog.at_level(logging.DEBUG, logger=resolver_mod.__name__):
-        lookup, _metadata, _ids = resolver._build_lookup_sync(
+        lookup, _metadata, _state = resolver._build_lookup_sync(
             items, 1_780_000_000, params
         )
 

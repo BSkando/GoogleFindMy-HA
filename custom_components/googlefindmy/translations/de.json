@@ -334,6 +334,7 @@
           "delete_caches_on_remove": "Caches beim Entfernen löschen",
           "map_view_token_expiration": "Ablauf von Kartenansicht-Tokens aktivieren",
           "map_view_enabled": "Kartenansicht aktivieren",
+          "local_eid_resolution_enabled": "Lokale Bluetooth-Auflösung",
           "contributor_mode": "Modus für Standortmeldungen",
           "secrets_extra_watch_paths": "Zusätzliche secrets.json-Überwachungspfade (einer pro Zeile)"
         },
@@ -348,6 +349,7 @@
           "delete_caches_on_remove": "Löscht zwischengespeicherte Tokens und Gerätemetadaten, wenn dieser Eintrag entfernt wird.",
           "map_view_token_expiration": "Wenn aktiviert, laufen die Token für die Kartenansicht nach 1 Woche ab. Wenn deaktiviert (Standard), laufen die Token nicht ab.",
           "map_view_enabled": "Standardmäßig aktiviert. Wenn deaktiviert, werden Kartenansicht-Anfragen wie mit einem ungültigen Token abgelehnt und Geräte-Links gelöscht. Bestehende Freigabelinks werden nicht erneuert; könnte ein Link geleakt sein, nutze 'Ablauf von Kartenansicht-Tokens aktivieren' (bis zu zwei Wochen, falls bereits aktiviert).",
+          "local_eid_resolution_enabled": "Standardmäßig aktiviert. Ordnet Bluetooth-Signale, die Home Assistant empfängt, deinen Trackern zu. Ausschalten spart Rechenzeit und lohnt sich, wenn kein Bluetooth-Adapter oder Proxy in Reichweite deiner Tracker ist. Es wirkt erst, wenn alle Konten dieser Integration die Auflösung ausgeschaltet haben. Vorhandene Bluetooth-Entitäten bleiben bestehen, gespeicherte Akkuwerte werden aber höchstens 7 Tage angezeigt, und Bermuda ordnet deine Tracker nicht mehr zu. Wiedergefundene Uhren bleiben gespeichert; gelernte Zuordnungen verfallen nach 90 Minuten ohne Empfang und bilden sich beim nächsten Empfang neu.",
           "contributor_mode": "Lege fest, wie dein Gerät zum Google-Netzwerk beiträgt (standardmäßig Alle Bereiche für Crowdsourcing oder nur stark frequentierte Bereiche).",
           "secrets_extra_watch_paths": "Optional. Zusätzliche absolute Pfade zu secrets.json-Dateien, die die Integration zur automatischen Übernahme überwachen soll, einer pro Zeile. Leer lassen, um nur die Standardorte zu überwachen.",
           "location_poll_interval": "Gilt für jeden Tracker ohne eigenes Intervall; auf der Geräteseite kannst du je Tracker mit „Standort-Abfrageintervall“ einen eigenen Wert setzen. Der kleinste Wert ist 5 Minuten: Fern vom eigenen Telefon bringt eine häufigere Anfrage selten Neues, weil Google die Berichte von Findern für einen Tracker auf einen alle 5 oder 10 Minuten drosselt. Berichte fremder Telefone (Finder-Netzwerk) kommen fast nur als Antwort auf eine Anfrage; ein langes Intervall verzögert sie bis zur nächsten Anfrage. Kein Abstand ist kürzer als eingestellt; jede Abfrage kann sich um die Zeit verspäten, die das Konto für die vor ihr fälligen Tracker braucht: je Tracker bis zu 65 s für die Antwort von Google (rund 30 s, wenn kein Finder in der Nähe ist) plus den Geräteabstand. Eine Standortmeldung zwischendurch (Push oder manuelle Ortung) startet den Abstand neu. Der Knopf „Jetzt orten“ ist nur gesperrt, solange für diesen Tracker eine Anfrage läuft, bis zu 5 Minuten, nachdem seine letzte Anfrage Google erreicht hat, und solange der Tracker als abwesend gilt. Bringt das Konto nicht alle Tracker unter, werden die Abstände länger; das Attribut „Letzter automatischer Abstand“ zeigt den gemessenen Wert."
@@ -525,6 +527,54 @@
         "derivation_windows": {
           "name": "Fenster der Ableitungssuche (optional)",
           "description": "Rotationsfenster von je 1024 s, die auf jeder Seite der Tracker-Uhr durchsucht werden; dabei werden andere Schlüssel- und Blockformen gegen die Ziel-EIDs probiert. 0 schaltet sie aus. Die Suche läuft nach dem Trennen der Verbindung, dauert bis zu 5 Minuten länger und belastet währenddessen die CPU."
+        }
+      }
+    },
+    "check_device_keys": {
+      "name": "Geräteschlüssel prüfen",
+      "description": "Vergleicht das Schlüsselmaterial zu einem Tracker: was die Integration im Speicher hält, was die letzte Geräteliste enthielt und, auf Wunsch, was Google gerade jetzt führt. Bei einem Tracker, der per Bluetooth gehört, aber nie zugeordnet wird, zeigt das, ob der für die Zuordnung verwendete Identitätsschlüssel der ist, den Google gespeichert hat, und ob Google neuere, rotierte Schlüssel für ihn führt. Verschlüsselte Schlüssel werden mit den Kontoschlüsseln entschlüsselt, die für diesen Eintrag bereits gespeichert sind; keiner wird abgerufen oder erneuert. Die Antwort enthält Wahrheitswerte, Anzahlen, Datumsangaben und vierstellige Fingerabdrücke, nie einen Schlüssel. Es wird nur gelesen: Nichts geht an den Tracker, und weder Gerätedaten noch Schlüssel werden gespeichert; nur für Administratoren.",
+      "fields": {
+        "device_id": {
+          "name": "Gerät",
+          "description": "Wähle ein Gerät aus (oder übergib eine kanonische ID über die Entwicklerwerkzeuge)."
+        },
+        "refresh": {
+          "name": "Geräteliste abrufen (optional)",
+          "description": "Ruft für diese Prüfung zusätzlich die Geräteliste bei Google ab und vergleicht die darin enthaltene Registrierung, einschließlich rotierter Identitätsschlüssel. Die Anfrage ist dieselbe, die eine normale Aktualisierung sendet, und wird genauso behandelt: Wie jede Aktualisierung kann sie das Zugriffstoken holen oder erneuern und die Anfrage erneut senden. Ohne diese Option sendet die Prüfung keine Anfrage. Die Antwort wird nur für das Ergebnis verwendet."
+        }
+      }
+    },
+    "recover_beacon_clock": {
+      "name": "Beacon-Uhr wiederfinden",
+      "description": "Findet die Uhr eines Trackers, der per Bluetooth gehört, aber nie zugeordnet wird, weil seine Uhr zurückgefallen ist (Batteriewechsel) oder seinem Kopplungsdatum vorausläuft. Vergleicht die Anzeigen, die zu keinem Gerät gepasst haben, mit den Schlüsseln dieses Trackers und merkt sich bei einem Treffer die Uhr, damit die lokale Bluetooth-Zuordnung wieder funktioniert. Sendet nichts an den Tracker, läuft nur bei Aufruf und belastet die CPU bis zu 15 Minuten, wenn du kein anderes Zeitbudget setzt; es läuft immer nur eine Suche, und sie endet, wenn der letzte Eintrag der Integration mit eingeschalteter lokaler Bluetooth-Auflösung neu geladen, entfernt oder ausgeschaltet wird oder Home Assistant stoppt; nur für Administratoren.",
+      "fields": {
+        "device_id": {
+          "name": "Gerät",
+          "description": "Wähle ein Gerät aus (oder übergib eine kanonische ID über die Entwicklerwerkzeuge)."
+        },
+        "listen_seconds": {
+          "name": "Erst zuhören (optional)",
+          "description": "Sekunden, die vor der Suche gewartet wird, 0 bis 600, damit in dieser Zeit gehörte Anzeigen als Ziele zählen. Nützlich kurz nach einem Start, wenn noch wenig gehört wurde."
+        },
+        "ahead_days": {
+          "name": "Voraus suchen (optional)",
+          "description": "Wie viele Tage über die erwartete Uhr hinaus gesucht wird, 0 bis 49711. Rückwärts reicht die Suche immer bis null. Um einen Zähler-Hinweis und um jede Uhr, die für einen anderen Tracker gespeichert ist, reicht sie so viele Tage nach beiden Seiten. Die Vorgabe von 1095 Tagen (drei Jahre) deckt einen Tracker ab, der seine Uhr beim erneuten Koppeln behalten hat; 49711 deckt jede mögliche Uhr ab und dauert am längsten."
+        },
+        "counter_hint": {
+          "name": "Zähler-Hinweis (optional)",
+          "description": "Ein Zähler, bei dem die Suche zusätzlich beginnt, 0 bis 4294967295: der Wert `counter` eines früheren Treffers, zum Beispiel eines anderen Trackers desselben Modells. Ohne Hinweis beginnt die Suche schon bei der erwarteten Uhr und bei den Uhren, die für andere Tracker gespeichert sind; ein Hinweis fügt eine weitere Stelle hinzu und wird zuerst probiert. Leer lassen, um ohne Hinweis zu suchen."
+        },
+        "time_budget_seconds": {
+          "name": "Zeitbudget (optional)",
+          "description": "Sekunden, die die Suche laufen darf, 10 bis 86400. Zuerst werden die Uhren probiert, die den Stellen am nächsten liegen, an denen die Suche beginnt; läuft die Zeit ab, ist der wahrscheinliche Teil schon durchsucht."
+        },
+        "min_rssi": {
+          "name": "Mindest-Signalstärke (optional)",
+          "description": "Nur Anzeigen, die mindestens mit dieser Signalstärke gehört wurden, werden gesucht, -127 bis 0 dBm. Halte den Tracker direkt an einen Bluetooth-Scanner und setze etwa -50, um andere Tracker auszuschließen. Leer lassen, um nach allem Gehörten zu suchen."
+        },
+        "include_matched": {
+          "name": "Zugeordnete Anzeigen einbeziehen (optional)",
+          "description": "Sucht auch unter den Anzeigen, die einem Gerät zugeordnet wurden. Eine Probe der Suche selbst: Für einen Tracker, der normal zugeordnet wird, ist das Ergebnis ein Treffer mit einem Versatz nahe null, und es wird nichts gespeichert."
         }
       }
     },
@@ -1075,6 +1125,9 @@
     "beacon_keys_unavailable": {
       "message": "Für dieses Gerät ist kein Schlüsselmaterial verfügbar."
     },
+    "local_eid_resolution_disabled": {
+      "message": "Die lokale Bluetooth-Auflösung ist in den Optionen der Integration ausgeschaltet. Schalte sie unter Einstellungen > Geräte & Dienste > Google Find My Device > Konfigurieren > Einstellungen ändern ein; der Eintrag lädt sich danach selbst neu."
+    },
     "beacon_invalid_address": {
       "message": "Die Adresse ist keine gültige Bluetooth-Adresse."
     },
@@ -1086,6 +1139,15 @@
     },
     "beacon_diagnostic_busy": {
       "message": "Eine andere Beacon-Diagnose läuft bereits. Bitte nach ihrem Ende erneut versuchen."
+    },
+    "beacon_clock_recovery_busy": {
+      "message": "Eine andere Suche nach einer Beacon-Uhr läuft bereits. Bitte nach ihrem Ende erneut versuchen."
+    },
+    "beacon_clock_no_pair_date": {
+      "message": "Für dieses Gerät gibt es kein Kopplungsdatum in der Vergangenheit, von dem aus gesucht werden kann."
+    },
+    "beacon_clock_recovery_cancelled": {
+      "message": "Die Suche nach der Beacon-Uhr wurde vor ihrem Start abgebrochen: Home Assistant oder die Integration wird beendet."
     },
     "poll_interval_not_whole_minutes": {
       "message": "Das Standort-Abfrageintervall muss eine ganze Zahl von Minuten sein; {value} ist es nicht."
