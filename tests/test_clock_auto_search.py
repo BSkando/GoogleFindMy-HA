@@ -3942,3 +3942,58 @@ async def test_a_stop_while_the_search_is_released_says_not_loaded(
     store.async_save = _save_and_release
     result = await harness.search.async_cancel_request(DEVICE)
     assert result == clock_auto_search.RETRY_NOT_LOADED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["confirm", "stop"])
+async def test_a_release_during_the_call_names_the_switch(
+    harness: _Harness, step: str
+) -> None:
+    # Resolution goes off for the last account while the dialog's call saves:
+    # the dialog names the switch and closes its issue.
+    failed_at = await harness.not_found()
+    if step == "stop":
+        await harness.search.async_request_retry(DEVICE, now=failed_at + 60)
+    flow = harness.flow()
+    store = harness.search._store
+    save = store.async_save
+
+    async def _save_and_release(payload: Any) -> None:
+        await save(payload)
+        _resolution_off(harness)
+
+    store.async_save = _save_and_release
+    if step == "confirm":
+        done = await flow.async_step_confirm({})
+    else:
+        done = await flow.async_step_stop({})
+    assert (done["type"], done["reason"]) == ("abort", "local_resolution_off")
+    assert ISSUE_ID not in harness.issues
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_exists_keeps_the_not_loaded_answer(
+    harness: _Harness,
+) -> None:
+    # Resolution off for every account, but a search is still in the bucket
+    # and has not read its store yet: the dialog keeps the issue.
+    await harness.not_found()
+    flow = harness.flow()
+    harness.options[OPT_LOCAL_EID_RESOLUTION_ENABLED] = False
+    harness.search._loaded = False
+    done = await flow.async_step_confirm({})
+    assert (done["type"], done["reason"]) == ("abort", "integration_not_loaded")
+    assert ISSUE_ID in harness.issues
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_request_without_its_issue_shows_as_waiting(
+    harness: _Harness,
+) -> None:
+    # A requested search that still waits, whose issue went missing (a create
+    # that failed): the next look raises it with the text of a waiting search.
+    failed_at = await harness.not_found()
+    await harness.search.async_request_retry(DEVICE, now=failed_at + 60)
+    harness.issues.pop(ISSUE_ID)
+    await harness.tick(failed_at + 120)
+    assert harness.issues[ISSUE_ID]["translation_key"] == SEARCHING_KEY

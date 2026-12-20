@@ -74,10 +74,12 @@ so that trackers in other rooms and what was heard before the tracker was
 placed drop out. It starts ``AUTO_SEARCH_FULL_WAIT_S`` (one rotation and its
 jitter) after the confirmation at the earliest, once such an advertisement
 is heard, and waits for one for ``AUTO_SEARCH_WAIT_LIMIT_S``; one that
-cannot start in time falls back to the request, with the issue still open. While the requested search waits or runs, the issue says so
-(translation key ``beacon_clock_searching``), and its fix flow stops it
+cannot start in time falls back to the request, with the issue still open.
+While the requested search waits or runs, the issue says so (translation
+key ``beacon_clock_searching``), and its fix flow stops it
 (``async_cancel_request``): the issue goes back to what it was, a request or
-a finding, and a new confirmation requests the search again. Which tracker sent that advertisement is not known: another
+a finding, and a new confirmation requests the search again. Which tracker
+sent that advertisement is not known: another
 tracker near the scanner starts the search as well. A full search that
 covered the whole counter and found nothing is therefore a finding with a
 caveat: the issue says that no clock fits the advertisements heard close to
@@ -261,9 +263,9 @@ AUTO_SEARCH_NEAR_MIN_RSSI: Final = -70
 # was heard before the tracker was placed may not come from it, and by then
 # the placed tracker has advertised under at least one EID of its own. A
 # tracker rotates 1 to ``AUTO_SEARCH_ROTATION_JITTER_S`` after the calculated
-# boundary (``docs/FMDN.md`` S3.2), so two rotations can lie one period and
-# the jitter apart; one period alone would miss the tracker's next EID for
-# about 3 % of confirmations. Home Assistant
+# boundary (``docs/FMDN.md`` S3.2), so two rotations can lie up to one period
+# and 203 s apart, less than this wait; one period alone would miss the
+# tracker's next EID for about 3 % of confirmations. Home Assistant
 # passes an unchanged advertisement on only once, so an EID is in general
 # noted when it is first heard: the filter keeps the EIDs that appeared after
 # the confirmation, and the EID the tracker sent at that moment does not
