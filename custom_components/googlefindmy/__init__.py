@@ -245,6 +245,10 @@ from .entry_self_write import (
 )
 from .ha_typing import CloudDiscoveryRuntime, callback
 from .KeyBackup.vault_web_api import OWNER_KEY_VERSIONS_FIELD
+from .local_eid_resolution import (
+    _is_local_eid_resolution_enabled_for_entry,
+    _local_eid_resolution_active,
+)
 from .phone_identity import is_phone_id
 from .SpotApi.spot_grpc_transport import SPOT_GRPC_TRANSPORT
 
@@ -346,6 +350,7 @@ from .eid_resolver import (  # noqa: E402
     async_remove_clock_anchors,
 )
 from .SpotApi.GetEidInfoForE2eeDevices.get_owner_key import (  # noqa: E402
+    async_stored_owner_key_versions_are_stale,
     forget_owner_key_refresh_state,
 )
 
@@ -9736,13 +9741,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyConfigEntry) -> bool:
 
     _register_instance(entry.entry_id, cache)
 
-    await _async_ensure_shared_eid_resolver(hass, domain_bucket)
-
-    # ---- BLE Scanner: optional HA-Bluetooth FMDN advertisement listener ----
-    # Always attempted (independent of FEATURE_FMDN_FINDER_ENABLED).
-    # Collects MAC addresses and frame types for future BLE ringing (Phase 2).
-    # Skipped when the bluetooth integration is not loaded.
-    await _async_setup_shared_ble_scanner(hass)
+    # ---- EID resolver and BLE scanner (HA-Bluetooth FMDN advertisements) ----
+    # Independent of FEATURE_FMDN_FINDER_ENABLED. The scanner collects MAC
+    # addresses and frame types for future BLE ringing (Phase 2) and is skipped
+    # when the bluetooth integration is not loaded. The option
+    # ``local_eid_resolution_enabled`` can switch both off.
+    await _async_start_ble_singletons(hass, domain_bucket, entry)
 
     # ---- FMDN Finder: Bermuda listener for location uploads ----
     # Disabled by default via FEATURE_FMDN_FINDER_ENABLED in const.py.
@@ -9851,7 +9855,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyConfigEntry) -> bool:
     # shared singletons. No await follows the final check in this helper, and
     # Home Assistant marks the entry LOADED without yielding after this
     # coroutine returns, so a later unload sees this entry as LOADED.
-    await _async_restore_shared_singletons(hass, domain_bucket)
+    await _async_restore_shared_singletons(hass, domain_bucket, entry)
 
     return True
 
@@ -9952,23 +9956,34 @@ async def _async_save_secrets_data(
 
     # The loop above only sets the fields the bundle carries. A bundle with a
     # shared_key but without owner-key versions was written by a login run whose
-    # vault fetch failed or by an older login tool; versions kept from an earlier
-    # import belong to an older shared_key and would only produce wrong
-    # diagnoses, so they go. A bundle without a shared_key leaves them alone:
-    # it says nothing about which shared_key they belong to.
+    # vault fetch failed or by an older login tool. Versions kept from an earlier
+    # import still decrypt trackers if they belong to the shared_key now in the
+    # cache, so they go only when that key opens none of them (or the field is
+    # unusable); versions of another shared_key would only produce wrong
+    # diagnoses. A bundle without a shared_key leaves them alone: it says nothing
+    # about which shared_key they belong to.
     if secrets_data.get("shared_key") and OWNER_KEY_VERSIONS_FIELD not in secrets_data:
         try:
-            if await cache.async_get_cached_value(OWNER_KEY_VERSIONS_FIELD) is not None:
+            if await async_stored_owner_key_versions_are_stale(cache=cache):
                 await cache.async_set_cached_value(OWNER_KEY_VERSIONS_FIELD, None)
                 _LOGGER.debug(
                     "Account %s: removed bundle field owner_key_versions; "
-                    "the imported bundle has a shared_key and no versions",
+                    "the imported bundle has no versions, and the stored field "
+                    "is empty or malformed, or the shared_key in the cache opens "
+                    "none of its versions",
                     log_label,
                 )
-        except (OSError, TypeError) as err:
+            elif await cache.async_get_cached_value(OWNER_KEY_VERSIONS_FIELD):
+                _LOGGER.debug(
+                    "Account %s: kept bundle field owner_key_versions from an "
+                    "earlier import; the imported bundle has no versions",
+                    log_label,
+                )
+        # RuntimeError: the cache was closed while the versions were checked.
+        except (OSError, RuntimeError, TypeError) as err:
             _LOGGER.warning(
-                "Failed to remove bundle field owner_key_versions for %s "
-                "from persistent cache: %s",
+                "Failed to check or remove bundle field owner_key_versions for %s "
+                "in persistent cache: %s",
                 log_label,
                 err,
             )
@@ -10589,107 +10604,72 @@ async def _async_setup_shared_ble_scanner(
     await async_setup_ble_scanner(hass, replace_existing=replace_existing)
 
 
-_SHARED_SINGLETON_RESTORE_ATTEMPTS = 3
-"""Restore rounds at the end of an entry setup before giving up (a setting)."""
+def _ble_singletons_wanted(
+    hass: HomeAssistant, domain_bucket: GoogleFindMyDomainData, entry: MyConfigEntry
+) -> bool:
+    """Return True when the setup of ``entry`` may run the next BLE step.
 
-
-def _missing_shared_singletons(
-    hass: HomeAssistant, domain_bucket: GoogleFindMyDomainData
-) -> set[str]:
-    """Name the shared singletons a finished entry setup expects but lacks.
-
-    Each one has its own witness: the timer flags, the resolver instance and,
-    while the bluetooth integration is loaded, a callable BLE scanner handle.
+    Only an entry with the option on creates the resolver. An entry with the
+    option off joins one that already runs for another account, so its own
+    trackers are resolved too. If it created one for an account that is still
+    setting up, a failure of that account would leave the resolver behind.
     """
-    missing: set[str] = set()
-    if not (
-        domain_bucket.get("restart_check_registered") is True
-        and domain_bucket.get("url_refresh_registered") is True
-    ):
-        missing.add("timers")
-    if not isinstance(domain_bucket.get(DATA_EID_RESOLVER), GoogleFindMyEIDResolver):
-        missing.add("resolver")
-    if _bluetooth_loaded(hass):
-        try:
-            from .fmdn_finder.ble_scanner import (  # noqa: PLC0415
-                DATA_BLE_SCANNER_UNSUB,
-            )
-        except ImportError:
-            return missing
-        if not callable(domain_bucket.get(DATA_BLE_SCANNER_UNSUB)):
-            missing.add("scanner")
-    return missing
+    return _is_local_eid_resolution_enabled_for_entry(entry) or (
+        isinstance(domain_bucket.get(DATA_EID_RESOLVER), GoogleFindMyEIDResolver)
+        and _local_eid_resolution_active(hass)
+    )
 
 
-async def _async_restore_shared_singletons(
+async def _async_start_ble_singletons(
+    hass: HomeAssistant, domain_bucket: GoogleFindMyDomainData, entry: MyConfigEntry
+) -> None:
+    """Start the shared resolver and then the BLE callback, if wanted.
+
+    The question is asked again before the second step: the first one waits for
+    a refresh, and the account that had the option on may unload meanwhile.
+    """
+    if _ble_singletons_wanted(hass, domain_bucket, entry):
+        await _async_ensure_shared_eid_resolver(hass, domain_bucket)
+    if _ble_singletons_wanted(hass, domain_bucket, entry):
+        await _async_setup_shared_ble_scanner(hass)
+        return
+    _LOGGER.debug(
+        "BLE callback not registered: local EID resolution is switched off by option"
+    )
+
+
+def _has_ble_singletons(domain_bucket: GoogleFindMyDomainData) -> bool:
+    """Return True while the bucket holds the resolver or a BLE callback."""
+    if DATA_EID_RESOLVER in domain_bucket:
+        return True
+    try:
+        from .fmdn_finder.ble_scanner import DATA_BLE_SCANNER_UNSUB  # noqa: PLC0415
+    except ImportError:
+        return False
+    return callable(domain_bucket.get(DATA_BLE_SCANNER_UNSUB))
+
+
+async def _async_release_ble_singletons(
     hass: HomeAssistant, domain_bucket: GoogleFindMyDomainData
 ) -> None:
-    """Recreate shared singletons that are missing at the end of an entry setup.
+    """Release the automatic clock search, the EID resolver and the FMDN BLE callback.
 
-    ``_async_release_shared_singletons_if_last`` releases resolver, BLE
-    scanner and the global timers together without yielding, and it counts
-    only LOADED entries. An entry still in ``SETUP_IN_PROGRESS`` therefore
-    loses all of them when another entry unloads after this setup created
-    them. A concurrent setup may also have recreated only some of them (its
-    resolver is in the bucket before its first await, and its refresh or
-    scanner setup may still fail). So every singleton is checked on its own
-    witness and only the missing ones are recreated. The final check is not
-    followed by an await, and Home Assistant sets LOADED without yielding once
-    ``async_setup_entry`` returns, so no release can slip in afterwards.
+    Never the timers. The automatic search stops first: its timer would
+    otherwise start a search on the resolver stopped next. Nothing yields
+    before the last release (the scanner unload does not suspend), so a setup
+    that checks afterwards sees all or none. Only then are the tasks awaited
+    that the search and the resolver cancelled, and their storage writes: a
+    new instance reads the same files.
     """
-    for _ in range(_SHARED_SINGLETON_RESTORE_ATTEMPTS):
-        missing = _missing_shared_singletons(hass, domain_bucket)
-        if not missing:
-            return
-        _LOGGER.debug("Shared BLE singletons missing at the end of setup; restoring")
-        if "timers" in missing:
-            await _async_ensure_restart_required_check(hass, domain_bucket)
-        if "resolver" in missing:
-            await _async_ensure_shared_eid_resolver(hass, domain_bucket)
-        if "scanner" in missing:
-            await _async_setup_shared_ble_scanner(hass, replace_existing=False)
-    if _missing_shared_singletons(hass, domain_bucket):
-        _LOGGER.debug("Shared BLE singletons still missing after restore attempts")
-
-
-async def _async_release_shared_singletons_if_last(
-    hass: HomeAssistant, bucket: GoogleFindMyDomainData, entry_id: str
-) -> bool:
-    """Release the domain-wide singletons unless another entry is still LOADED.
-
-    Released together: the automatic clock search, the EID resolver, the
-    restart watchdog, the daily URL refresh timer and the FMDN BLE callback.
-    Nothing in this function yields between the predicate and the last
-    release (the scanner unload runs last and does not suspend), so a setup
-    that checks the resolver afterwards sees either all of them or none. Only
-    then does it await the tasks the automatic search and the resolver
-    cancelled. Returns True when they were released; the caller then closes
-    the shared SPOT transport as well, unless another entry is still setting
-    up or became LOADED during that wait. While another entry stays loaded,
-    the resolver refreshes to drop this entry's devices.
-    """
-    resolver = bucket.get(DATA_EID_RESOLVER)
-    if _another_entry_loaded(hass, entry_id):
-        _LOGGER.debug("Shared BLE singletons kept; another entry is still loaded")
-        auto_search = bucket.get(DATA_CLOCK_AUTO_SEARCH)
-        if isinstance(auto_search, BeaconClockAutoSearch):
-            # Its running search, if it is for a device of this entry, ends.
-            auto_search.entry_unloaded(entry_id)
-        if isinstance(resolver, GoogleFindMyEIDResolver):
-            hass.async_create_task(resolver.async_refresh())
-        return False
     # The automatic search first: it holds the timer that would start a new
     # search on the resolver stopped next.
-    auto_search = bucket.pop(DATA_CLOCK_AUTO_SEARCH, None)
+    auto_search = domain_bucket.pop(DATA_CLOCK_AUTO_SEARCH, None)
     if isinstance(auto_search, BeaconClockAutoSearch):
         auto_search.stop()
+    resolver = domain_bucket.get(DATA_EID_RESOLVER)
     if isinstance(resolver, GoogleFindMyEIDResolver):
         resolver.stop()
-    bucket.pop(DATA_EID_RESOLVER, None)
-    # Cancel the global restart watchdog (both timers) and clear its issue,
-    # and the daily URL refresh (Codex-P1 #1/#2); setup re-arms them.
-    _teardown_restart_required_check(hass, bucket)
-    _teardown_url_refresh_timer(hass, bucket)
+    domain_bucket.pop(DATA_EID_RESOLVER, None)
     try:
         from .fmdn_finder.ble_scanner import (
             async_unload_ble_scanner,  # noqa: PLC0415
@@ -10710,6 +10690,138 @@ async def _async_release_shared_singletons_if_last(
         await auto_search.async_wait_stopped()
     if isinstance(resolver, GoogleFindMyEIDResolver):
         await resolver.async_wait_stopped()
+
+
+_SHARED_SINGLETON_RESTORE_ATTEMPTS = 3
+"""Restore rounds at the end of an entry setup before giving up (a setting)."""
+
+
+def _missing_shared_singletons(
+    hass: HomeAssistant,
+    domain_bucket: GoogleFindMyDomainData,
+    entry: MyConfigEntry | None = None,
+) -> set[str]:
+    """Name the shared singletons a finished entry setup expects but lacks.
+
+    Each one has its own witness: the timer flags, the resolver instance and,
+    while the bluetooth integration is loaded, a callable BLE scanner handle.
+    An ``entry`` with local EID resolution switched off expects only the
+    timers; without ``entry`` all of them are expected.
+    """
+    missing: set[str] = set()
+    if not (
+        domain_bucket.get("restart_check_registered") is True
+        and domain_bucket.get("url_refresh_registered") is True
+    ):
+        missing.add("timers")
+    if entry is not None and not _is_local_eid_resolution_enabled_for_entry(entry):
+        return missing
+    if not isinstance(domain_bucket.get(DATA_EID_RESOLVER), GoogleFindMyEIDResolver):
+        missing.add("resolver")
+    if _bluetooth_loaded(hass):
+        try:
+            from .fmdn_finder.ble_scanner import (  # noqa: PLC0415
+                DATA_BLE_SCANNER_UNSUB,
+            )
+        except ImportError:
+            return missing
+        if not callable(domain_bucket.get(DATA_BLE_SCANNER_UNSUB)):
+            missing.add("scanner")
+    return missing
+
+
+def _surplus_ble_singletons(
+    hass: HomeAssistant, domain_bucket: GoogleFindMyDomainData
+) -> bool:
+    """Return True when resolver or BLE callback exist but no option wants them."""
+    return not _local_eid_resolution_active(hass) and _has_ble_singletons(domain_bucket)
+
+
+async def _async_restore_shared_singletons(
+    hass: HomeAssistant,
+    domain_bucket: GoogleFindMyDomainData,
+    entry: MyConfigEntry | None = None,
+) -> None:
+    """Match the shared singletons to the options at the end of an entry setup.
+
+    This works in both directions: what ``entry`` expects but lacks is
+    recreated, and the resolver and the BLE callback are released when no
+    counted entry has local EID resolution on. The second case is how
+    switching the option off takes effect, because the reload that follows ends
+    here.
+
+    ``_async_release_shared_singletons_if_last`` releases resolver, BLE
+    scanner and the global timers together without yielding, and it counts
+    only LOADED entries. An entry still in ``SETUP_IN_PROGRESS`` therefore
+    loses all of them when another entry unloads after this setup created
+    them. A concurrent setup may also have recreated only some of them (its
+    resolver is in the bucket before its first await, and its refresh or
+    scanner setup may still fail). So every singleton is checked on its own
+    witness and only the missing ones are recreated. The final check is not
+    followed by an await, and Home Assistant sets LOADED without yielding once
+    ``async_setup_entry`` returns, so no release can slip in afterwards.
+    """
+    for _ in range(_SHARED_SINGLETON_RESTORE_ATTEMPTS):
+        missing = _missing_shared_singletons(hass, domain_bucket, entry)
+        surplus = _surplus_ble_singletons(hass, domain_bucket)
+        if not missing and not surplus:
+            return
+        if surplus:
+            _LOGGER.debug("Local EID resolution switched off; releasing resolver")
+            await _async_release_ble_singletons(hass, domain_bucket)
+        if missing:
+            _LOGGER.debug(
+                "Shared BLE singletons missing at the end of setup; restoring"
+            )
+        if "timers" in missing:
+            await _async_ensure_restart_required_check(hass, domain_bucket)
+        if "resolver" in missing:
+            await _async_ensure_shared_eid_resolver(hass, domain_bucket)
+        if "scanner" in missing:
+            await _async_setup_shared_ble_scanner(hass, replace_existing=False)
+    if _missing_shared_singletons(hass, domain_bucket, entry):
+        _LOGGER.debug("Shared BLE singletons still missing after restore attempts")
+
+
+async def _async_release_shared_singletons_if_last(
+    hass: HomeAssistant, bucket: GoogleFindMyDomainData, entry_id: str
+) -> bool:
+    """Release the domain-wide singletons unless another entry is still LOADED.
+
+    Released together: the automatic clock search, the EID resolver, the
+    restart watchdog, the daily URL refresh timer and the FMDN BLE callback.
+    Nothing in this function yields between the predicate and the last
+    release (the timers go first, see ``_async_release_ble_singletons`` for
+    the rest), so a setup that checks the resolver afterwards sees either all
+    of them or none. Only then does it await the tasks the search and the
+    resolver cancelled. Returns True when they were released; the caller then
+    closes the shared SPOT transport as well, unless another entry is still
+    setting up or became LOADED during that wait. While another entry stays
+    loaded, the resolver refreshes to drop this entry's devices, and a running
+    automatic search for one of them ends. If none of the entries that remain
+    has local EID resolution on, the search, the resolver and the BLE callback
+    are released although the timers stay, and the return value is still
+    False: the remaining entry uses the SPOT transport.
+    """
+    if _another_entry_loaded(hass, entry_id):
+        if not _local_eid_resolution_active(hass):
+            _LOGGER.debug("No remaining entry has local EID resolution on; releasing")
+            await _async_release_ble_singletons(hass, bucket)
+            return False
+        resolver = bucket.get(DATA_EID_RESOLVER)
+        _LOGGER.debug("Shared BLE singletons kept; another entry is still loaded")
+        auto_search = bucket.get(DATA_CLOCK_AUTO_SEARCH)
+        if isinstance(auto_search, BeaconClockAutoSearch):
+            # Its running search, if it is for a device of this entry, ends.
+            auto_search.entry_unloaded(entry_id)
+        if isinstance(resolver, GoogleFindMyEIDResolver):
+            hass.async_create_task(resolver.async_refresh())
+        return False
+    # Cancel the global restart watchdog (both timers) and clear its issue,
+    # and the daily URL refresh (Codex-P1 #1/#2); setup re-arms them.
+    _teardown_restart_required_check(hass, bucket)
+    _teardown_url_refresh_timer(hass, bucket)
+    await _async_release_ble_singletons(hass, bucket)
     return True
 
 

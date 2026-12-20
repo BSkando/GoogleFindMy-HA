@@ -133,6 +133,7 @@ from .const import (
     DEFAULT_DEVICE_POLL_DELAY,
     DEFAULT_ENABLE_STATS_ENTITIES,
     # Defaults
+    DEFAULT_LOCAL_EID_RESOLUTION_ENABLED,
     DEFAULT_LOCATION_POLL_INTERVAL,
     DEFAULT_MAP_VIEW_ENABLED,
     DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
@@ -157,6 +158,7 @@ from .const import (
     OPT_ENABLE_STATS_ENTITIES,
     OPT_IGNORED_DEVICES,
     # Options (non-secret runtime settings)
+    OPT_LOCAL_EID_RESOLUTION_ENABLED,
     OPT_LOCATION_POLL_INTERVAL,
     OPT_MAP_VIEW_ENABLED,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
@@ -9240,6 +9242,10 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
                 OPT_MAP_VIEW_TOKEN_EXPIRATION, DEFAULT_MAP_VIEW_TOKEN_EXPIRATION
             ),
             OPT_MAP_VIEW_ENABLED: _get(OPT_MAP_VIEW_ENABLED, DEFAULT_MAP_VIEW_ENABLED),
+            OPT_LOCAL_EID_RESOLUTION_ENABLED: _get(
+                OPT_LOCAL_EID_RESOLUTION_ENABLED,
+                DEFAULT_LOCAL_EID_RESOLUTION_ENABLED,
+            ),
             OPT_DELETE_CACHES_ON_REMOVE: _get(
                 OPT_DELETE_CACHES_ON_REMOVE, DEFAULT_DELETE_CACHES_ON_REMOVE
             ),
@@ -9360,6 +9366,7 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
         )
         _register(vol.Optional(OPT_MAP_VIEW_TOKEN_EXPIRATION), bool)
         _register(vol.Optional(OPT_MAP_VIEW_ENABLED), bool)
+        _register(vol.Optional(OPT_LOCAL_EID_RESOLUTION_ENABLED), bool)
         _register(vol.Optional(OPT_DELETE_CACHES_ON_REMOVE), bool)
         _register(vol.Optional(OPT_AUTOMATIC_CLOCK_SEARCH), bool)
         if OPT_GOOGLE_HOME_FILTER_ENABLED is not None:
@@ -9454,7 +9461,8 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             # credential-relevant keys changed, and this form writes none.
             # Ordering is safe for the reason spelled out in
             # ``async_step_visibility``: the unload half runs first and never
-            # reads ``entry.options``.
+            # reads ``entry.options``. For ``local_eid_resolution_enabled`` it
+            # reads the options of the OTHER entries, never those of this one.
             #
             # Only for a write that changes something, though, and that is
             # not a refinement of the inherited behaviour but a copy of it:

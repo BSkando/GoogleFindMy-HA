@@ -69,6 +69,8 @@ if isinstance(bucket, dict):
         resolver = candidate
 ```
 
+The resolver is also missing when the user switched off local Bluetooth resolution (option `local_eid_resolution_enabled`) for every account, and switching the option or reloading an entry can replace the instance. Look it up again for each use and treat `None` as "no match available".
+
 ### Resolving an EID
 
 ```python

@@ -335,6 +335,7 @@
           "automatic_clock_search": "Buscar automáticamente el reloj de baliza de un rastreador",
           "map_view_token_expiration": "Activar caducidad del token de la vista de mapa",
           "map_view_enabled": "Activar la vista de mapa",
+          "local_eid_resolution_enabled": "Resolución local por Bluetooth",
           "contributor_mode": "Modo de contribución de ubicaciones",
           "secrets_extra_watch_paths": "Rutas de vigilancia adicionales de secrets.json (una por línea)"
         },
@@ -350,6 +351,7 @@
           "automatic_clock_search": "Si está activada (desactivada de forma predeterminada), la integración realiza una búsqueda breve (unos 60 segundos) del reloj de baliza de un rastreador después de que Google informe de una nueva fecha de emparejamiento para él y de que no se atribuya por Bluetooth. Si no encuentra nada mientras un informe de ubicación reciente sitúa el rastreador en casa (para ello debe estar activado su interruptor *Sondeo automático de ubicación*), una reparación te pide que lo coloques junto a un escáner Bluetooth; solo tu confirmación inicia la búsqueda completa, que puede cargar un núcleo de CPU varias horas, según el sistema y el dispositivo; la reparación indica la estimación. Ninguna búsqueda envía nada ni se repite por sí sola. Si está desactivada, solo busca la acción googlefindmy.recover_beacon_clock. Al desactivarla también se cierran sus reparaciones abiertas.",
           "map_view_token_expiration": "Si está activado, los tokens de la vista de mapa caducan tras 1 semana. Si está desactivado (por defecto), no caducan.",
           "map_view_enabled": "Activado por defecto. Si está desactivado, las solicitudes a la vista de mapa se rechazan como con un token inválido y se borran los enlaces de dispositivo. No renueva los enlaces existentes; si uno pudo filtrarse, usa 'Activar caducidad del token de la vista de mapa' (hasta dos semanas si ya estaba activada).",
+          "local_eid_resolution_enabled": "Activada por defecto. Asocia los anuncios Bluetooth que recibe Home Assistant con tus rastreadores. Desactivarla ahorra tiempo de CPU y merece la pena si no hay ningún adaptador ni proxy Bluetooth al alcance de tus rastreadores. Solo surte efecto cuando todas las cuentas de esta integración la tienen desactivada. Las entidades Bluetooth existentes se conservan, pero los valores de batería guardados se muestran durante 7 días como máximo, y Bermuda deja de asociar tus rastreadores. Los relojes recuperados siguen guardados; las asociaciones aprendidas caducan tras 90 minutos sin recepción y se crean de nuevo con la siguiente recepción.",
           "contributor_mode": "Elige cómo contribuye tu dispositivo a la red de Google (Todas las zonas por defecto para aportes colaborativos o solo Zonas de alto tránsito).",
           "secrets_extra_watch_paths": "Opcional. Rutas absolutas adicionales a archivos secrets.json que la integración debe vigilar para recogerlos automáticamente, una por línea. Déjalo vacío para vigilar solo las ubicaciones predeterminadas.",
           "location_poll_interval": "Se aplica a cada rastreador sin intervalo propio; en la página del dispositivo puedes fijar un valor propio para cada rastreador con «Intervalo de sondeo de ubicación». El valor mínimo es 5 minutos: lejos de tu propio teléfono, una consulta más frecuente rara vez aporta algo nuevo, porque Google limita los informes de dispositivos de búsqueda de un rastreador a uno cada 5 o 10 minutos. Los informes de teléfonos de otras personas (la red de búsqueda) llegan casi solo como respuesta a una consulta; un intervalo largo los retrasa hasta la siguiente consulta. Ningún intervalo es más corto que el configurado; cada consulta puede retrasarse el tiempo que esta cuenta necesita para los rastreadores que vencen antes: hasta 65 s por rastreador para la respuesta de Google (unos 30 s si no hay ningún dispositivo de búsqueda cerca) más el retardo entre dispositivos. Una actualización de ubicación intermedia (push o localización manual) reinicia el intervalo. El botón «Localizar ahora» solo está desactivado mientras se ejecuta una consulta de ubicación para este rastreador, hasta 5 minutos después de que su última consulta llegara a Google y mientras el rastreador se considere ausente. Si la cuenta no puede atender a todos sus rastreadores, los intervalos se alargan; el atributo «Último intervalo automático» muestra el valor medido."
@@ -546,7 +548,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recuperar reloj del localizador",
-      "description": "Encuentra el reloj de un rastreador que se oye por Bluetooth pero nunca se asocia, porque su reloj se ha atrasado (cambio de batería) o va por delante de su fecha de emparejamiento. Compara los anuncios que no coincidieron con ningún dispositivo con las claves de este rastreador y, si hay una coincidencia, recuerda el reloj para que la atribución local por Bluetooth vuelva a funcionar. No envía nada al rastreador, solo se ejecuta cuando se invoca y carga la CPU hasta 15 minutos si no fijas otro presupuesto de tiempo; solo se ejecuta una búsqueda a la vez y termina cuando se recarga o se elimina la última entrada de la integración o cuando Home Assistant se detiene; solo para administradores.",
+      "description": "Encuentra el reloj de un rastreador que se oye por Bluetooth pero nunca se asocia, porque su reloj se ha atrasado (cambio de batería) o va por delante de su fecha de emparejamiento. Compara los anuncios que no coincidieron con ningún dispositivo con las claves de este rastreador y, si hay una coincidencia, recuerda el reloj para que la atribución local por Bluetooth vuelva a funcionar. No envía nada al rastreador, solo se ejecuta cuando se invoca y carga la CPU hasta 15 minutos si no fijas otro presupuesto de tiempo; solo se ejecuta una búsqueda a la vez y termina cuando se recarga, se elimina o se desactiva la última entrada de la integración con la resolución local por Bluetooth activada, o cuando Home Assistant se detiene; solo para administradores.",
       "fields": {
         "device_id": {
           "name": "Dispositivo",
@@ -1190,6 +1192,9 @@
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
+    },
+    "local_eid_resolution_disabled": {
+      "message": "La resolución local por Bluetooth está desactivada en las opciones de la integración. Actívala en Ajustes > Dispositivos y servicios > Google Find My Device > Configurar > Modificar ajustes; la entrada se recarga sola."
     },
     "beacon_invalid_address": {
       "message": "The address is not a valid Bluetooth address."

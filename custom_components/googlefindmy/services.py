@@ -99,6 +99,7 @@ from .key_check import (
     async_fetch_device_list,
     async_resolver_identities,
 )
+from .local_eid_resolution import _local_eid_resolution_active
 from .map_view import _is_map_view_enabled_for_entry
 
 _LOGGER = logging.getLogger(__name__)
@@ -977,6 +978,22 @@ def _decrypt_account_key(owner_key: bytes, blob: bytes) -> bytes:
     return bytes(decrypt_account_key(owner_key, blob))
 
 
+def _shared_eid_resolver(hass: HomeAssistant) -> Any | None:
+    """Return the shared resolver, or ``None`` when it is missing.
+
+    Raises when it is missing because local EID resolution is switched off, so
+    that the action names the option and not a missing key. Both conditions are
+    needed: between saving the option and the reload the resolver still works.
+    """
+    resolver = hass.data.get(DOMAIN, {}).get(DATA_EID_RESOLVER)
+    if resolver is None and not _local_eid_resolution_active(hass):
+        raise _service_validation_error(
+            "Local Bluetooth resolution is switched off in the integration options.",
+            translation_key="local_eid_resolution_disabled",
+        )
+    return resolver
+
+
 async def _async_beacon_keys(
     hass: HomeAssistant, runtime: Any, canonical_id: str, timeout: float = 45.0
 ) -> BeaconKeys:
@@ -990,7 +1007,7 @@ async def _async_beacon_keys(
         translation_key="beacon_keys_unavailable",
     )
     coordinator = getattr(runtime, "coordinator", None)
-    resolver = hass.data.get(DOMAIN, {}).get(DATA_EID_RESOLVER)
+    resolver = _shared_eid_resolver(hass)
     if coordinator is None or resolver is None:
         raise unavailable
     identity = _active_device_identity(coordinator, canonical_id)
@@ -2024,7 +2041,7 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
                 session=async_get_clientsession(hass), cache=cache
             )
 
-        return await async_check_device_keys(
+        report: dict[str, Any] = await async_check_device_keys(
             coordinator,
             canonical_id=canonical_id,
             # The id the caller gave: a Home Assistant device id is one of
@@ -2037,6 +2054,11 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
             resolver_error=resolver_error,
             resolver_not_decrypted=resolver_not_decrypted,
         )
+        # Says why the resolver part may be empty: switched off by option.
+        report["resolver"]["local_eid_resolution_active"] = (
+            _local_eid_resolution_active(hass)
+        )
+        return report
 
     async def async_recover_beacon_clock_service(call: ServiceCall) -> dict[str, Any]:
         """Search a tracker's beacon clock among the unmatched advertisements.
@@ -2062,7 +2084,7 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
             translation_key="beacon_keys_unavailable",
         )
         coordinator = getattr(runtime, "coordinator", None)
-        resolver = hass.data.get(DOMAIN, {}).get(DATA_EID_RESOLVER)
+        resolver = _shared_eid_resolver(hass)
         if coordinator is None or resolver is None:
             raise unavailable
         identities = _active_device_identities(coordinator, canonical_id)

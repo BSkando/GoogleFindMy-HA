@@ -2031,6 +2031,24 @@ def _stub_homeassistant() -> None:
         return lambda value: value
 
     cv_module.multi_select = _multi_select
+
+    def _boolean(value: Any) -> bool:
+        """Read a boolean with the spellings of the core's ``cv.boolean``."""
+        import voluptuous as vol
+
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            lowered = value.lower().strip()
+            if lowered in ("1", "true", "yes", "on", "enable"):
+                return True
+            if lowered in ("0", "false", "no", "off", "disable"):
+                return False
+        elif isinstance(value, (int, float)):
+            return value != 0
+        raise vol.Invalid(f"invalid boolean value {value}")
+
+    cv_module.boolean = _boolean
     sys.modules["homeassistant.helpers.config_validation"] = cv_module
     setattr(helpers_pkg, "config_validation", cv_module)
 

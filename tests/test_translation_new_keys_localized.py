@@ -56,6 +56,9 @@ NEW_KEYS: tuple[str, ...] = (
     "options.step.settings.data_description.outlier_hold_enabled",
     "options.step.settings.data.zone_snap_enabled",
     "options.step.settings.data_description.zone_snap_enabled",
+    "options.step.settings.data.local_eid_resolution_enabled",
+    "options.step.settings.data_description.local_eid_resolution_enabled",
+    "exceptions.local_eid_resolution_disabled.message",
     "entity.device_tracker.device.state_attributes.measured_latitude.name",
     "entity.device_tracker.device.state_attributes.measured_longitude.name",
     "entity.device_tracker.last_location.state_attributes.measured_latitude.name",
@@ -105,6 +108,7 @@ CHANGED_KEYS: tuple[str, ...] = (
     "options.step.settings.data.location_poll_interval",
     "config.step.device_selection.description",
     "options.step.settings.description",
+    "services.recover_beacon_clock.description",
 )
 
 # Texts that quote numbers of the code; each language must carry each number.
