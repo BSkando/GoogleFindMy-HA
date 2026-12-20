@@ -1414,7 +1414,7 @@ async def test_the_fix_flow_requests_exactly_one_more_search(
     assert len(harness.resolver.calls) == 1
 
     # Requested: the issue stays open (abort), the search starts without a
-    # grace period, one rotation later, because targets are there.
+    # grace period, a rotation and its jitter later, because targets are there.
     done = await flow.async_step_confirm({})
     assert done["type"] == "abort" and done["reason"] == "search_requested"
     assert len(harness.resolver.calls) == 1
@@ -3366,7 +3366,8 @@ async def test_switching_off_one_entry_keeps_the_dates_of_another(
 
 
 # C3: the full search compares only what was heard since the confirmation, and
-# starts no earlier than one rotation after it (``AUTO_SEARCH_FULL_WAIT_S``).
+# starts no earlier than one rotation and its jitter after it
+# (``AUTO_SEARCH_FULL_WAIT_S``).
 
 # Arbitrary 20 bytes standing for an EID that matched no device.
 HEARD_EID: Final = bytes(range(100, 120))
@@ -3402,7 +3403,7 @@ async def test_a_near_sighting_from_before_the_confirmation_starts_nothing(
 
 
 @pytest.mark.asyncio
-async def test_the_full_search_waits_one_rotation_after_the_confirmation(
+async def test_the_full_search_waits_a_rotation_and_its_jitter_after_confirming(
     harness: _Harness,
 ) -> None:
     failed_at = await harness.not_found()
@@ -3418,7 +3419,8 @@ async def test_the_full_search_waits_one_rotation_after_the_confirmation(
     await harness.tick(requested + AUTO_SEARCH_FULL_WAIT_S)
     await harness.finish()
     assert len(harness.resolver.calls) == 2
-    assert AUTO_SEARCH_FULL_WAIT_S == 1024
+    # One rotation period and the jitter of up to 204 s (docs/FMDN.md S3.2).
+    assert AUTO_SEARCH_FULL_WAIT_S == 1024 + 204
 
 
 @pytest.mark.asyncio
