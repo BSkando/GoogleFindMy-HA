@@ -344,6 +344,7 @@ def get_proto_decoders() -> Mapping[ProtoDecoderModuleName, ModuleType]:
 from .clock_auto_search import (  # noqa: E402
     BeaconClockAutoSearch,
     async_remove_clock_search_data,
+    delete_clock_issues,
 )
 from .eid_resolver import (  # noqa: E402
     GoogleFindMyEIDResolver,
@@ -10765,12 +10766,17 @@ async def _async_restore_shared_singletons(
     witness and only the missing ones are recreated. The final check is not
     followed by an await, and Home Assistant sets LOADED without yielding once
     ``async_setup_entry`` returns, so no release can slip in afterwards.
+
+    While no counted entry has local EID resolution on, the repair issues of
+    the automatic clock search are deleted at the end (``delete_clock_issues``,
+    which does not yield either); the search raises them again once
+    resolution is back.
     """
     for _ in range(_SHARED_SINGLETON_RESTORE_ATTEMPTS):
         missing = _missing_shared_singletons(hass, domain_bucket, entry)
         surplus = _surplus_ble_singletons(hass, domain_bucket)
         if not missing and not surplus:
-            return
+            break
         if surplus:
             _LOGGER.debug("Local EID resolution switched off; releasing resolver")
             await _async_release_ble_singletons(hass, domain_bucket)
@@ -10784,8 +10790,13 @@ async def _async_restore_shared_singletons(
             await _async_ensure_shared_eid_resolver(hass, domain_bucket)
         if "scanner" in missing:
             await _async_setup_shared_ble_scanner(hass, replace_existing=False)
-    if _missing_shared_singletons(hass, domain_bucket, entry):
-        _LOGGER.debug("Shared BLE singletons still missing after restore attempts")
+    else:
+        if _missing_shared_singletons(hass, domain_bucket, entry):
+            _LOGGER.debug("Shared BLE singletons still missing after restore attempts")
+    if not _local_eid_resolution_active(hass):
+        # No automatic clock search runs, so nothing would close its repair
+        # issues: they go, and their events stay for when resolution is back.
+        delete_clock_issues(hass)
 
 
 async def _async_release_shared_singletons_if_last(

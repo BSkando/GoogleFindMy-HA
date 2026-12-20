@@ -728,11 +728,16 @@ class BeaconClockAutoSearch:
                         # new confirmation starts it. Unloading one entry of
                         # several ends only a search that runs for one of its
                         # devices (``entry_unloaded``); a request that waits
-                        # stays.
-                        self._end_request(registry_id, record.event)
+                        # stays. Its issue comes back with
+                        # ``_show_missing_issues`` below, unless it is gone
+                        # for a reason that still holds.
+                        self._end_request(registry_id, record.event, create=False)
                 self._loaded = True
         if self._stopped:
             return
+        self._show_missing_issues(
+            self._resolver.clock_search_identities(), int(time.time())
+        )
         if self._unsub is None:
             self._unsub = async_track_time_interval(
                 self.hass, self._handle_tick, timedelta(seconds=AUTO_SEARCH_TICK_S)
@@ -857,6 +862,7 @@ class BeaconClockAutoSearch:
         changed = self._prune_records(identities)
         changed |= self._note_identities(identities, now_s)
         changed |= self._settle_events(identities, now_s)
+        self._show_missing_issues(identities, now_s)
         changed |= self._forget_switched_off_dates(identities)
         changed |= self._request_when_present(identities, now_s)
         changed |= self._end_search_of_unloaded_entry()
@@ -1680,22 +1686,71 @@ class BeaconClockAutoSearch:
         self._deferrals.pop(registry_id, None)
         self._cancel_search_of(registry_id)
         await self._async_save()
+        if self._stopped:
+            # Released during the write, as when local Bluetooth resolution
+            # was switched off for the last account: the fix flow says so.
+            return RETRY_NOT_LOADED
         _LOGGER.debug(
             "Automatic clock search: requested search of device %s stopped",
             registry_id,
         )
         return CANCEL_STOPPED
 
-    def _end_request(self, registry_id: str, event: SearchEvent) -> None:
+    def _issue_open(self, registry_id: str) -> bool:
+        """Return whether the repair issue of a device exists, ignored or not."""
+        try:
+            issue = ir.async_get(self.hass).async_get_issue(
+                DOMAIN, beacon_clock_not_found_issue_id(registry_id)
+            )
+        except Exception:  # noqa: BLE001 - a registry that cannot say raises nothing
+            return True
+        return issue is not None
+
+    def _show_missing_issues(
+        self, identities: Mapping[str, Sequence[DeviceIdentity]], now_s: int
+    ) -> None:
+        """Raise the issue again of each request or finding that has none.
+
+        Switching local Bluetooth resolution off for every account deletes
+        the issues of the clock searches and keeps their events
+        (``delete_clock_issues``): nothing could search, and nothing could
+        close them. Once resolution is back, the issue of an event that
+        still stands shows again, with the text it had. Only for a device
+        the resolver lists, and only if no reason ends the event
+        (``_settle_reason``): those are dropped by the next look anyway.
+        """
+        for registry_id, record in self._records.items():
+            event = record.event
+            if event is None or not (event.retry or event.state == STATE_NOT_FOUND):
+                continue
+            if not identities.get(registry_id) or self._issue_open(registry_id):
+                continue
+            if self._settle_reason(registry_id, event, identities, now_s) is not None:
+                continue
+            self._raise_issue(
+                registry_id,
+                full=event.full,
+                targets=event.targets,
+                event=event,
+                searching=event.retry,
+            )
+
+    def _end_request(
+        self, registry_id: str, event: SearchEvent, *, create: bool = True
+    ) -> None:
         """Turn a requested full search back into what it was before the request.
 
         The event is a request or a finding again, and so is its issue text,
         with the advertisements the finding compared. Used wherever a
         request ends without a result: stopped by the user, lapsed, its
-        entry unloaded, a restart.
+        entry unloaded, a restart. With ``create`` false a missing issue
+        stays missing: at the start, after local Bluetooth resolution was
+        off, ``_show_missing_issues`` decides.
         """
         event.state = STATE_NOT_FOUND
         event.retry = False
+        if not create and not self._issue_open(registry_id):
+            return
         self._raise_issue(
             registry_id, full=event.full, targets=event.targets, event=event
         )
@@ -1818,6 +1873,29 @@ class BeaconClockAutoSearch:
             )
 
 
+def delete_clock_issues(hass: HomeAssistant) -> None:
+    """Delete every repair issue of the clock searches, ignored ones too.
+
+    The stored events stay. Called when the last config entry is removed
+    (``async_remove_clock_search_data``) and at the end of every setup while
+    no counted entry has local Bluetooth resolution on: then no search runs
+    and nothing could close them. The automatic search raises them again
+    once resolution is back (``_show_missing_issues``).
+    """
+    prefix = f"{ISSUE_BEACON_CLOCK_NOT_FOUND_KEY}_"
+    try:
+        issue_ids = [
+            issue_id
+            for domain, issue_id in list(ir.async_get(hass).issues)
+            if domain == DOMAIN and issue_id.startswith(prefix)
+        ]
+    except Exception as err:  # noqa: BLE001 - best effort
+        _LOGGER.debug("Clock search issues could not be listed: %s", type(err).__name__)
+        issue_ids = []
+    for issue_id in issue_ids:
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+
+
 async def async_remove_clock_search_data(hass: HomeAssistant) -> None:
     """Delete what the clock searches keep, once the last config entry is gone.
 
@@ -1827,18 +1905,7 @@ async def async_remove_clock_search_data(hass: HomeAssistant) -> None:
     entry of the domain remains, beside ``async_remove_clock_anchors``, which
     removes the anchors the searches stored.
     """
-    prefix = f"{ISSUE_BEACON_CLOCK_NOT_FOUND_KEY}_"
-    try:
-        issue_ids = [
-            issue_id
-            for domain, issue_id in list(ir.async_get(hass).issues)
-            if domain == DOMAIN and issue_id.startswith(prefix)
-        ]
-    except Exception as err:  # noqa: BLE001 - best effort during removal
-        _LOGGER.debug("Clock search issues could not be listed: %s", type(err).__name__)
-        issue_ids = []
-    for issue_id in issue_ids:
-        ir.async_delete_issue(hass, DOMAIN, issue_id)
+    delete_clock_issues(hass)
     store: Store[dict[str, Any]] = Store(
         hass, AUTO_SEARCH_STORAGE_VERSION, AUTO_SEARCH_STORAGE_KEY
     )

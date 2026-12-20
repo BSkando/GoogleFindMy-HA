@@ -39,6 +39,7 @@ from custom_components.googlefindmy.const import (
     DATA_CLOCK_AUTO_SEARCH,
     DOMAIN,
     OPT_AUTOMATIC_CLOCK_SEARCH,
+    OPT_LOCAL_EID_RESOLUTION_ENABLED,
     PHONE_ID_PREFIX,
 )
 from custom_components.googlefindmy.coordinator.main import DeviceIdentity
@@ -85,6 +86,7 @@ ABORT_REASONS: Final = {
     "search_not_running",
     "integration_not_loaded",
     "automatic_search_off",
+    "local_resolution_off",
 }
 
 
@@ -260,7 +262,10 @@ class _Harness:
         monkeypatch.setattr(
             clock_auto_search.ir,
             "async_get",
-            lambda _hass: SimpleNamespace(async_get_issue=_get_issue),
+            lambda _hass: SimpleNamespace(
+                async_get_issue=_get_issue,
+                issues={(DOMAIN, issue_id): None for issue_id in self.issues},
+            ),
         )
         monkeypatch.setattr(
             clock_auto_search.dr,
@@ -283,7 +288,10 @@ class _Harness:
         # Config entries by id; ``second_entry`` adds one.
         self.entries: dict[str, Any] = {ENTRY: entry}
         self.hass: Any = SimpleNamespace(
-            config_entries=SimpleNamespace(async_get_entry=self.entries.get),
+            config_entries=SimpleNamespace(
+                async_get_entry=self.entries.get,
+                async_entries=lambda domain=None: list(self.entries.values()),
+            ),
             async_create_background_task=_create,
             data={DOMAIN: {"entries": {ENTRY: SimpleNamespace(coordinator=self)}}},
             states=SimpleNamespace(get=self.zones.get),
@@ -3774,3 +3782,163 @@ def test_the_issue_texts_match_across_keys_in_every_language() -> None:
         assert flows[0]["abort"] == flows[1]["abort"] == flows[2]["abort"], name
         assert flows[0]["step"]["stop"] == flows[1]["step"]["stop"], name
         assert flows[1]["step"]["stop"] == flows[2]["step"]["stop"], name
+
+
+# C7: while no account has local Bluetooth resolution on, the repair issues of
+# the clock searches go and their events stay (``delete_clock_issues``); the
+# automatic search raises them again once resolution is back.
+
+
+def _resolution_off(harness: _Harness) -> None:
+    """Switch local Bluetooth resolution off; the release pops the search."""
+    harness.options[OPT_LOCAL_EID_RESOLUTION_ENABLED] = False
+    harness.search.stop()
+    harness.hass.data[DOMAIN].pop(DATA_CLOCK_AUTO_SEARCH)
+
+
+@pytest.mark.asyncio
+async def test_a_finding_without_its_issue_shows_again_at_the_next_look(
+    harness: _Harness,
+) -> None:
+    await harness.not_found()
+    placeholders = harness.issues[ISSUE_ID]["translation_placeholders"]
+    clock_auto_search.delete_clock_issues(harness.hass)
+    assert ISSUE_ID not in harness.issues
+
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S + 60)
+    issue = harness.issues[ISSUE_ID]
+    assert issue["translation_key"] == NEAR_KEY
+    assert issue["translation_placeholders"] == placeholders
+
+
+@pytest.mark.asyncio
+async def test_a_new_instance_shows_the_missing_issue_at_its_start(
+    harness: _Harness,
+) -> None:
+    await harness.not_found()
+    harness.search.stop()
+    clock_auto_search.delete_clock_issues(harness.hass)
+
+    restarted = BeaconClockAutoSearch(harness.hass, harness.resolver)
+    await restarted.async_start()
+    assert harness.issues[ISSUE_ID]["translation_key"] == NEAR_KEY
+
+
+@pytest.mark.asyncio
+async def test_a_request_without_its_issue_shows_as_before_the_request(
+    harness: _Harness,
+) -> None:
+    # Switched off for every account while a requested search waited: the
+    # new instance turns the request back, and the issue says what it said
+    # before the confirmation, not that a search waits.
+    failed_at = await harness.not_found()
+    await harness.search.async_request_retry(DEVICE, now=failed_at + 60)
+    assert harness.issues[ISSUE_ID]["translation_key"] == SEARCHING_KEY
+    harness.search.stop()
+    clock_auto_search.delete_clock_issues(harness.hass)
+
+    restarted = BeaconClockAutoSearch(harness.hass, harness.resolver)
+    await restarted.async_start()
+    event = restarted.event_for(DEVICE)
+    assert event is not None
+    assert (event.state, event.retry) == (STATE_NOT_FOUND, False)
+    assert harness.issues[ISSUE_ID]["translation_key"] == NEAR_KEY
+
+
+@pytest.mark.asyncio
+async def test_a_missing_issue_of_an_unlisted_device_stays_missing(
+    harness: _Harness,
+) -> None:
+    await harness.not_found()
+    harness.search.stop()
+    clock_auto_search.delete_clock_issues(harness.hass)
+    harness.resolver.identities = []
+
+    restarted = BeaconClockAutoSearch(harness.hass, harness.resolver)
+    await restarted.async_start()
+    assert restarted.event_for(DEVICE) is not None
+    assert ISSUE_ID not in harness.issues
+
+
+@pytest.mark.asyncio
+async def test_a_missing_issue_of_a_switched_off_account_stays_missing(
+    harness: _Harness,
+) -> None:
+    await harness.not_found()
+    harness.search.stop()
+    clock_auto_search.delete_clock_issues(harness.hass)
+    harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = False
+
+    restarted = BeaconClockAutoSearch(harness.hass, harness.resolver)
+    await restarted.async_start()
+    assert ISSUE_ID not in harness.issues
+    # The next look drops the event, as for any account switched off.
+    await restarted.async_tick(now=NOW + AUTO_SEARCH_GRACE_S + 60)
+    assert restarted.event_for(DEVICE) is None
+
+
+@pytest.mark.asyncio
+async def test_an_issue_the_registry_cannot_report_counts_as_open(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await harness.not_found()
+    clock_auto_search.delete_clock_issues(harness.hass)
+
+    def _broken(_hass: Any) -> Any:
+        raise RuntimeError("registry not ready")
+
+    monkeypatch.setattr(clock_auto_search.ir, "async_get", _broken)
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S + 60)
+    assert ISSUE_ID not in harness.issues
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["init", "confirm", "stop"])
+async def test_the_dialog_names_the_switch_while_resolution_is_off(
+    harness: _Harness, step: str
+) -> None:
+    failed_at = await harness.not_found()
+    if step == "stop":
+        await harness.search.async_request_retry(DEVICE, now=failed_at + 60)
+    flow = harness.flow()
+    _resolution_off(harness)
+
+    if step == "init":
+        done = await flow.async_step_init()
+    elif step == "confirm":
+        done = await flow.async_step_confirm({})
+    else:
+        done = await flow.async_step_stop({})
+    assert (done["type"], done["reason"]) == ("abort", "local_resolution_off")
+    assert ISSUE_ID not in harness.issues
+
+
+@pytest.mark.asyncio
+async def test_the_dialog_without_a_device_closes_while_resolution_is_off(
+    harness: _Harness,
+) -> None:
+    await harness.not_found()
+    _resolution_off(harness)
+    done = await harness.flow(None).async_step_init()
+    assert (done["type"], done["reason"]) == ("abort", "local_resolution_off")
+    assert ISSUE_ID in harness.issues
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_the_search_is_released_says_not_loaded(
+    harness: _Harness,
+) -> None:
+    # Released during the write of the stop: the fix flow then names the
+    # switch, if that is why (see the dialog tests above).
+    failed_at = await harness.not_found()
+    await harness.search.async_request_retry(DEVICE, now=failed_at + 60)
+    store = harness.search._store
+    save = store.async_save
+
+    async def _save_and_release(payload: Any) -> None:
+        await save(payload)
+        harness.search.stop()
+
+    store.async_save = _save_and_release
+    result = await harness.search.async_cancel_request(DEVICE)
+    assert result == clock_auto_search.RETRY_NOT_LOADED
