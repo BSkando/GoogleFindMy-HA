@@ -14,7 +14,6 @@
   #note { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 12px; padding: 24px; background: Canvas; }
   #note[hidden] { display: none; }
   #note input, #note button { font: inherit; padding: 10px; }
-  #note small { max-width: 34em; opacity: .8; }
   footer { padding: 8px 16px; border-top: 1px solid #8884; font-size: 14px; text-align: center; }
   footer button { font: inherit; padding: 6px 12px; }
 </style>
@@ -25,13 +24,13 @@
   <input id="keys" aria-label="Type into Google's page" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
   <div id="note">Starting the sign-in. This takes a few seconds.</div>
 </main>
-<footer id="more" hidden>Sign in once more, on Google's Find Hub page. <button id="skip">Skip this step</button></footer>
+<footer id="more" hidden>If Google asks, sign in again with the same account. If you skip this, trackers with a newer key may stay unreadable. <button id="skip">Skip this step</button></footer>
 <script>
 const $ = id => document.getElementById(id);
 const view = $("view"), keys = $("keys"), note = $("note"), main = document.querySelector("main");
-const steps = ["Starting…", "Step 1 of 2: sign in to Google",
-               "Step 2 of 2: your phone's screen lock", "Extra step: sign in to Find Hub"];
-let fields = [], pad = null, over = false, misses = 0, size, socket, retry;
+const steps = ["Starting…", "Step 1 of 3: sign in to Google",
+               "Step 2 of 3: your phone's screen lock", "Step 3 of 3: keys for newer trackers"];
+let fields = [], pad = null, asking = false, over = false, misses = 0, size, socket, retry;
 
 const send = message => socket?.readyState === 1 && socket.send(JSON.stringify(message));
 const say = (text, ...more) => { note.replaceChildren(text, ...more); note.hidden = false; };
@@ -45,20 +44,14 @@ function resize() {
   send({size, language: navigator.language});
 }
 
+// The question stays until it is answered, whatever pictures arrive meanwhile.
 function askAddress() {
+  if (asking) return;
+  asking = true;
   const input = Object.assign(document.createElement("input"), {type: "email", placeholder: "name@gmail.com"});
   const button = Object.assign(document.createElement("button"), {textContent: "Continue"});
-  button.onclick = () => { if (input.value.includes("@")) { send({address: input.value}); note.hidden = true; } };
+  button.onclick = () => { if (input.value.includes("@")) { send({address: input.value}); asking = false; note.hidden = true; } };
   say("Which Google account did you just sign in to?", input, button);
-}
-
-// The sign-in is complete; the extra step is an offer, and no answer is a no.
-function offer() {
-  const button = (id, text, extra) => Object.assign(document.createElement("button"), {id, textContent: text,
-    onclick: () => { send({extra}); say(extra ? "Opening Google's Find Hub page…" : "Finishing…"); }});
-  const why = Object.assign(document.createElement("small"), {textContent:
-    "Rarely needed: fetch extra tracker keys only if Home Assistant reports a tracker it cannot read. It takes one more Google sign-in."});
-  say("You are signed in.", button("finish", "Finish", false), why, button("fetch", "Also fetch extra tracker keys", true));
 }
 
 function connect() {
@@ -68,16 +61,15 @@ function connect() {
     const message = JSON.parse(event.data);
     if (message.image) {
       view.src = "data:image/jpeg;base64," + message.image;
-      if (view.hidden) { view.hidden = false; note.hidden = true; }
+      if (view.hidden) { view.hidden = false; note.hidden = !asking; }
     }
     if (message.fields) ({fields, pad} = message);
     if ("step" in message) {
-      $("step").textContent = message.offer ? "Signed in" : steps[message.step];
+      $("step").textContent = steps[message.step];
       $("more").hidden = message.step !== 3;
-      if (message.offer) offer();
-      else if (!view.hidden) note.hidden = true;
+      if (message.ask_address) askAddress();
+      else { asking = false; if (!view.hidden) note.hidden = true; }
     }
-    if (message.ask_address) askAddress();
     if (message.passkey) $("step").textContent = "Passkeys and security keys aren't supported yet: try another way";
     if (message.done || message.failed) {
       over = true;
@@ -150,7 +142,7 @@ keys.oninput = event => {
 keys.addEventListener("compositionend", () => { const text = keys.value.replace(/^ /, ""); if (text) send({text}); reset(); });
 document.addEventListener("keydown", () => { if (note.hidden && document.activeElement !== keys) keys.focus({preventScroll: true}); }, true);
 
-$("skip").onclick = () => send({skip: true});
+$("skip").onclick = () => { send({skip: true}); say("Finishing without this step…"); };
 $("open").hidden = isSecureContext;
 new ResizeObserver(resize).observe(main);
 connect();

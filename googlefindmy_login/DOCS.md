@@ -35,6 +35,9 @@ runs inside the add-on; you drive it from your browser through a noVNC viewer.
   about 2.5 GB (measured on amd64). On a Raspberry Pi with an SD card this takes a long time; an SSD
   helps.
 - Supported architectures: `amd64` and `aarch64`.
+- Use only one of the two sign-in apps of this repository per sign-in: this one
+  or **Google Find My Device sign-in**. Both write the same file, and the last
+  one wins.
 
 ## Installation
 

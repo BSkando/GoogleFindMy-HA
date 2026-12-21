@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import shutil
+import socket
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +75,28 @@ def _load() -> Any:
     return module
 
 
+def _free_port() -> int:
+    """Return a port of this run alone, so no run meets the browser of another."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def _stop_heartbeats_of_closed_sockets() -> None:
+    """Cancel the ping timers aiohttp can leave behind on a closed WebSocket.
+
+    Data that arrives while the server closes the socket starts the timer again:
+    https://github.com/aio-libs/aiohttp/issues/14125. Harmless in the app, whose
+    process ends; the check for open timers after a test must not see it. Only
+    these timers: one of an open socket would be a fault of the app.
+    """
+    loop = asyncio.get_running_loop()
+    for timer in list(getattr(loop, "_scheduled", ())):
+        owner = getattr(getattr(timer, "_callback", None), "__self__", None)
+        if isinstance(owner, aiohttp_web.WebSocketResponse) and owner.closed:
+            timer.cancel()
+
+
 def _html(body: str) -> Any:
     return aiohttp_web.Response(
         text=f"<!doctype html><meta name=viewport content='width=device-width'><body style='margin:0;font:20px sans-serif'>{body}",
@@ -108,7 +131,12 @@ OTHER_PAGE_DATA = (
 
 
 def _google(
-    seen: dict[str, Any], *, pattern: bool, second_account: str, extra: str
+    seen: dict[str, Any],
+    *,
+    pattern: bool,
+    second_account: str,
+    step3: str,
+    shows_address: bool,
 ) -> Any:
     """Return an app with the pages the login visits."""
 
@@ -130,7 +158,8 @@ def _google(
 
     async def done(request: Any) -> Any:
         seen.update(await request.post())
-        answer = _html(f"<div data-email='{seen['email']}'>loading</div>")
+        shown = f" data-email='{seen['email']}'" if shows_address else ""
+        answer = _html(f"<div{shown}>loading</div>")
         # By hand: set_cookie would put quotes around the slash.
         answer.headers.add("Set-Cookie", "oauth_token=oauth2_4/once; Path=/; HttpOnly")
         return answer
@@ -190,16 +219,16 @@ def _google(
 
     # Find Hub signs in on its own: the session of step 2 does not count. After
     # that sign-in the page keeps it itself, not in a cookie, and only the page's
-    # own requests are answered. With "cookie" and "late" the stand-in behaves
-    # like a browser whose session Find Hub accepts, where anyone may ask.
-    with_cookie = extra in ("cookie", "late")
+    # own requests are answered. With "cookie" and "late" Find Hub accepts the
+    # session of step 2: nobody signs in, and anyone in the browser may ask.
+    with_cookie = step3 in ("cookie", "late")
     batch = "/android/find/_/BoqWebFindMyDeviceUi/data/batchexecute"
 
     async def find_hub(request: Any) -> Any:
         assert request.cookies.get("SID") == "signed-in"
         seen["find_hub"] = True
         token = request.query.get("access_token")
-        if token is None and "FH" not in request.cookies:
+        if token is None and not with_cookie:
             raise aiohttp_web.HTTPFound("/o/oauth2/cl")
         own_request = ""
         if token is not None:
@@ -229,16 +258,12 @@ def _google(
         form = await request.post()
         seen["find_hub_account"] = form["email"]
         whose = "own" if form["email"] == "ann@example.com" else "other"
-        if not with_cookie:
-            raise aiohttp_web.HTTPFound(
-                f"/android/find/?device=1&rs=1&access_token={whose}"
-            )
-        answer = aiohttp_web.HTTPFound("/android/find/")
-        answer.headers.add("Set-Cookie", f"FH={whose}; Path=/; HttpOnly")
-        raise answer
+        raise aiohttp_web.HTTPFound(
+            f"/android/find/?device=1&rs=1&access_token={whose}"
+        )
 
     async def vault_versions(request: Any) -> Any:
-        if extra == "refused":
+        if step3 == "refused":
             raise aiohttp_web.HTTPForbidden
         seen["asked"] = seen.get("asked", 0) + 1
         token = request.headers.get("Authorization", "").removeprefix("Bearer ")
@@ -246,10 +271,10 @@ def _google(
             form = await request.post()
             assert (form["at"], request.query["f.sid"]) == ("at:1", "-12")
             assert json.loads(form["f.req"]) == [[["FAvFKc", "[]", None, "generic"]]]
-        whose = token or request.cookies.get("FH")
+        whose = token or ("own" if with_cookie else None)
         # Refused without a sign-in; right after one the answer may be empty too.
         if (
-            whose is None or extra == "empty" or (extra == "late" and seen["asked"] < 3)  # noqa: PLR2004
+            whose is None or step3 == "empty" or (step3 == "late" and seen["asked"] < 3)  # noqa: PLR2004
         ):
             return aiohttp_web.Response(text=_vault_answer(empty=True))
         seen["told_the_page"] = bool(token)
@@ -292,12 +317,22 @@ async def _sign_in(
     with_link: bool = True,
     pattern: str = "",
     second_account: str = "Ann@Example.com",
-    extra: str = "",
+    step3: str = "",
+    address: str = "ann@example.com",
+    asks_address: bool = False,
 ) -> dict[str, Any]:
+    """Run the app and a user against the stand-in; ``step3`` names a course of it.
+
+    By default the user signs in to Find Hub there and gets the key versions.
+    """
     module = _load()
     seen: dict[str, Any] = {}
     google = _google(
-        seen, pattern=bool(pattern), second_account=second_account, extra=extra
+        seen,
+        pattern=bool(pattern),
+        second_account=second_account,
+        step3=step3,
+        shows_address=not asks_address,
     )
     runner = aiohttp_web.AppRunner(google)
     await runner.setup()
@@ -309,8 +344,8 @@ async def _sign_in(
     module.SIGNED_IN_URL = f"{module.ACCOUNTS}/myaccount"
     module.FIND_HUB_URL = f"{module.ACCOUNTS}/android/find/"
     module.NO_KEYS_RETRY_S, module.NO_KEYS_PAUSE_S = 3, 1
-    module.OFFER_LIMIT_S = 2 if extra == "unanswered" else 60
-    module.PAGE_GONE_S = 1
+    module.VERSIONS_LIMIT_S = 3 if step3 == "timeout" else 60
+    module.PORT = _free_port()
     module.exchange_token = lambda address, token, _id: (
         f"aas_et/{address}/{token}",
         address,
@@ -320,8 +355,9 @@ async def _sign_in(
 
     output = tmp_path / "out" / "secrets.json"
     login = module.Login(output=output, allowed="127.0.0.1")
+    login.browser = module.Browser(devtools_port=_free_port())
     serving = asyncio.ensure_future(module.serve(login))
-    user = module.Browser(devtools_port=9444)
+    user = module.Browser(devtools_port=_free_port())
 
     async def shot(name: str) -> None:
         if shots is not None:
@@ -390,7 +426,7 @@ async def _sign_in(
         await shot("1-sign-in")
         await user.act({"tap": [100, top + 80]})
         await asyncio.sleep(0.3)
-        for letter in "ann@example.com":
+        for letter in address:
             await user.act({"text": letter})
         await user.act({"text": "x"})
         await user.act({"key": "Backspace"})
@@ -401,6 +437,27 @@ async def _sign_in(
         await _until(lambda: user.evaluate("view.naturalWidth === 780"), "sharpness")
         await shot("2-typed")
         await user.act({"key": "Enter"})
+
+        if asks_address:
+
+            async def asked() -> bool:
+                return bool(
+                    await user.evaluate(
+                        "!view.hidden && !note.hidden && !!note.querySelector('input')"
+                    )
+                )
+
+            await _until(asked, "the question for the address")
+            await user.send("Page.reload")
+            await asyncio.sleep(1)  # the first picture used to hide the question
+            await _until(asked, "the question after a reload")
+            await asyncio.sleep(1)
+            assert await asked()
+            await shot("2-address")
+            await user.evaluate(
+                f"note.querySelector('input').value='{address}';"
+                "note.querySelector('button').click()"
+            )
 
         if second_account.casefold() != "ann@example.com":
             return {
@@ -413,7 +470,7 @@ async def _sign_in(
             await fields(1)
 
         async def second_step() -> bool:
-            return "Step 2 of 2" in await text()
+            return "Step 2 of 3" in await text()
 
         await _until(second_step, "step 2")
         if pattern == "touch":  # a page opened anew goes on where it was
@@ -449,86 +506,86 @@ async def _sign_in(
             await shot("3-pin")
             await user.act({"key": "Enter"})
 
-        # The sign-in is complete, and the extra step is offered. Nothing lies in
-        # /share until the user has answered and that step is over.
-        await _until(
-            lambda: user.evaluate("!!document.getElementById('fetch')"), "the offer"
-        )
-        page = await text()
-        assert "Signed in" in page and "You are signed in." in page
+        # Step 3 follows without a question. Nothing lies in /share until it is over.
         seen["saved_before"] = output.exists()
-        await shot("4-offer")
-        if extra == "left":  # the tab is closed without an answer
-            await user.send("Page.navigate", url="about:blank")
-        elif extra != "unanswered":
-            await user.evaluate(
-                f"document.getElementById('{'fetch' if extra else 'finish'}').click()"
-            )
-        if extra not in ("", "left", "unanswered"):
+        if step3 not in ("cookie", "late"):
 
             async def third_step() -> bool:
-                return "Extra step" in await text()
+                return "Step 3 of 3" in await text()
 
-            await _until(third_step, "the extra step")
-            seen["saved_before"] |= output.exists()
+            await _until(third_step, "step 3")
             await _until(
                 lambda: login.browser.evaluate("document.title === 'mm undefined'"),
                 "Find Hub's own sign-in page",
             )
-            await shot("5-find-hub")
-            if extra == "skip":
+            assert "Skip this step" in await text()
+            await shot("4-find-hub")
+            seen["saved_before"] |= output.exists()
+            if step3 == "stopped":
+                serving.cancel()
+                await asyncio.wait([serving], timeout=20)
+                assert serving.cancelled()
+                return {
+                    "status": 0,
+                    "seen": seen,
+                    "page": "You are signed in",
+                    "file": output,
+                    "result": json.loads(output.read_text()),
+                    "browser": login.browser,
+                }
+            if step3 == "reopened":  # away for a while, as for a prompt of Google's
+                await user.send("Page.navigate", url="about:blank")
+                await asyncio.sleep(3)
+                assert not serving.done() and not output.exists()
+                await user.send("Page.navigate", url=f"http://127.0.0.1:{module.PORT}/")
+                await _until(third_step, "step 3 again")
+            if step3 == "skip":
                 await user.evaluate("document.getElementById('skip').click()")
-            else:
+            elif step3 != "timeout":
                 await fields(2)
                 await user.act({"tap": [100, top + 80]})
                 await asyncio.sleep(0.3)
-                who = "bob@example.com" if extra == "other" else "ann@example.com"
+                who = "bob@example.com" if step3 == "other" else "ann@example.com"
                 await user.act({"text": who})
                 await user.act({"tap": [100, top + 120]})
                 await asyncio.sleep(0.3)
                 await user.act({"text": "pass word"})
                 await user.act({"key": "Enter"})
         status = await asyncio.wait_for(serving, 20)
-        await shot("6-done")
+        await shot("5-done")
         return {
             "status": status,
             "seen": seen,
-            "page": page if extra == "left" else await text(),
+            "page": await text(),
             "file": output,
             "result": json.loads(output.read_text()),
             "note": login.note,
         }
     finally:
         serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)
         await user.stop()
         await runner.cleanup()
+        _stop_heartbeats_of_closed_sockets()
 
 
 @needs_chrome
 @pytest.mark.asyncio
 async def test_whole_sign_in(tmp_path: Path, socket_enabled: None) -> None:
-    """Typing into the app's page reaches Google; its answers reach the file."""
+    """Typing into the app's page reaches Google; its answers reach the file.
+
+    Without any choice on the page the key versions are part of it. The app's own
+    request for them is refused; it reads what Find Hub's page is told.
+    """
     run = await _sign_in(tmp_path)
     _check(run)
     assert "second_sign_in" not in run["seen"]
     assert "listed" not in run["seen"]
-    assert "find_hub" not in run["seen"]
+    assert run["seen"]["told_the_page"]
+    assert run["seen"]["find_hub_account"] == "ann@example.com"
     assert not run["seen"]["saved_before"]
-    assert run["note"] == ""
-
-
-@needs_chrome
-@pytest.mark.asyncio
-@pytest.mark.parametrize("extra", ["unanswered", "left"])
-async def test_an_offer_without_an_answer_ends_the_sign_in(
-    tmp_path: Path, socket_enabled: None, extra: str
-) -> None:
-    """The extra step is only an offer: no answer, or a closed tab, is a no."""
-    run = await _sign_in(tmp_path, extra=extra)
-    _check(run)
-    assert "find_hub" not in run["seen"]
-    assert not run["seen"]["saved_before"]
-    assert run["note"] == ""
+    assert run["note"] == "The keys for newer trackers are included (versions: 2)."
+    assert run["note"] in run["page"]
 
 
 @needs_chrome
@@ -569,57 +626,75 @@ def test_accounts_of_the_browser() -> None:
 
 @needs_chrome
 @pytest.mark.asyncio
-async def test_extra_keys_after_one_more_sign_in(
-    tmp_path: Path, socket_enabled: None
+@pytest.mark.parametrize(("step3", "asked"), [("cookie", 1), ("late", 3)])
+async def test_key_versions_where_the_session_is_accepted(
+    tmp_path: Path, socket_enabled: None, step3: str, asked: int
 ) -> None:
-    """Asked for after the sign-in: Find Hub's own sign-in, then its versions.
-
-    The app's own request is refused there; it reads what the page is told.
-    """
-    run = await _sign_in(tmp_path, extra="fetch")
-    _check(run, versions=True)
-    assert run["seen"]["told_the_page"]
-    assert not run["seen"]["saved_before"]
-    assert run["seen"]["find_hub_account"] == "ann@example.com"
-    assert run["note"] == "Extra tracker keys: 2."
-    assert run["note"] in run["page"]
-
-
-@needs_chrome
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("extra", "asked"), [("cookie", 1), ("late", 3)])
-async def test_extra_keys_where_the_session_is_accepted(
-    tmp_path: Path, socket_enabled: None, extra: str, asked: int
-) -> None:
-    """Where Find Hub accepts the session, the app's own request brings them.
+    """Where Find Hub accepts the session, step 3 needs nothing from the user.
 
     An answer without keys right after the sign-in is not the last word there.
     """
-    run = await _sign_in(tmp_path, extra=extra)
-    _check(run, versions=True)
+    run = await _sign_in(tmp_path, step3=step3)
+    _check(run)
+    assert "find_hub_account" not in run["seen"]
     assert run["seen"]["asked"] == asked
 
 
 @needs_chrome
 @pytest.mark.asyncio
+async def test_step_3_goes_on_while_the_page_is_closed(
+    tmp_path: Path, socket_enabled: None
+) -> None:
+    """On a phone, Google's prompt takes the user away from the page for a while."""
+    _check(await _sign_in(tmp_path, step3="reopened"))
+
+
+@needs_chrome
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("extra", "why"),
+    ("step3", "why"),
     [
         ("skip", "the step was skipped."),
         ("refused", "Google answered 403."),
         ("empty", "Google returned none for this sign-in."),
         ("other", "Google holds none that this account's key opens."),
+        ("timeout", "the sign-in on Find Hub took too long."),
     ],
 )
-async def test_sign_in_is_complete_without_the_extra_keys(
-    tmp_path: Path, socket_enabled: None, extra: str, why: str
+async def test_sign_in_is_complete_without_the_key_versions(
+    tmp_path: Path, socket_enabled: None, step3: str, why: str
 ) -> None:
-    """The extra step can be skipped or fail, and costs nothing but its keys."""
-    run = await _sign_in(tmp_path, extra=extra)
-    _check(run)
+    """Step 3 can be skipped or fail, and costs nothing but its keys."""
+    run = await _sign_in(tmp_path, step3=step3)
+    _check(run, versions=False)
     assert not run["seen"]["saved_before"]
-    assert run["note"] == f"No extra tracker keys: {why}"
+    assert run["note"] == f"The keys for newer trackers are not included: {why}"
     assert run["note"] in run["page"]
+
+
+@needs_chrome
+@pytest.mark.asyncio
+async def test_a_stop_during_step_3_keeps_the_sign_in(
+    tmp_path: Path, socket_enabled: None
+) -> None:
+    """Stopping the app then saves the finished steps and ends the browser."""
+    run = await _sign_in(tmp_path, step3="stopped")
+    _check(run, versions=False)
+    assert not run["seen"]["saved_before"]
+    assert run["browser"]._process.returncode is not None
+
+
+@needs_chrome
+@pytest.mark.asyncio
+async def test_the_question_for_the_address_survives_a_reload(
+    tmp_path: Path, socket_enabled: None
+) -> None:
+    """Google's page may not name the account; the question stays until answered.
+
+    The ID is stored under the address in lower case, where the integration looks.
+    """
+    run = await _sign_in(tmp_path, asks_address=True, address="Ann@Example.com")
+    _check(run, address="Ann@Example.com")
 
 
 def test_key_versions_are_what_the_integration_reads() -> None:
@@ -701,14 +776,16 @@ def test_answers_without_a_usable_key() -> None:
     assert described == "{'chromesync': ['epoch', 'key']}"
 
 
-def _check(run: dict[str, Any], *, versions: bool = False) -> None:
+def _check(
+    run: dict[str, Any], *, versions: bool = True, address: str = "ann@example.com"
+) -> None:
     assert run["status"] == 0
-    assert run["seen"]["email"] == "ann@example.com"
+    assert run["seen"]["email"] == address
     assert run["seen"]["password"] == "pass word"
     assert "You are signed in" in run["page"]
     result = run["result"]
-    assert result["username"] == "ann@example.com"
-    assert result["aas_token"] == "aas_et/ann@example.com/oauth2_4/once"
+    assert result["username"] == address
+    assert result["aas_token"] == f"aas_et/{address}/oauth2_4/once"
     assert result["shared_key"] == KEY.hex()
     assert isinstance(result["android_id_ann@example.com"], int)
     assert sorted(result.get("owner_key_versions", {})) == (

@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from aiohttp import ClientSession, WSMsgType, web
+from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 
 LOG = logging.getLogger("login")
 
@@ -45,10 +45,6 @@ DEVTOOLS_PORT = 9333
 TIME_LIMIT_S = 15 * 60
 ACCOUNT_CHECK_LIMIT_S = 20
 VERSIONS_LIMIT_S = 5 * 60
-# How long the offer of the optional step waits for an answer, and how long
-# for a page that was closed to come back.
-OFFER_LIMIT_S = 90
-PAGE_GONE_S = 10
 # How long an answer without keys is asked for again, and how often.
 NO_KEYS_RETRY_S = 45
 NO_KEYS_PAUSE_S = 3
@@ -223,7 +219,11 @@ def shape(vault_keys: Any) -> str:
         return type(vault_keys).__name__
 
 
-class NoKeys(LookupError):
+class OtherAnswer(LookupError):
+    """An answer in another form; the text says so without a value and may be logged."""
+
+
+class NoKeys(OtherAnswer):
     """Google answered without a list of keys; the text outlines the answer."""
 
 
@@ -251,8 +251,8 @@ def key_versions(answer: str, shared_key: str) -> dict[str, dict[str, Any]]:
     Trackers can use a newer version than the one Google serves elsewhere. The
     result is the field ``owner_key_versions`` of the integration. A version the
     shared key does not open is left out. An answer without a list of keys
-    raises ``NoKeys``, one in another form ``LookupError``; their texts name
-    what is in the answer, never a value.
+    raises ``NoKeys``, one without our frame ``OtherAnswer``; their texts name what
+    is in the answer, never a value. Other errors can quote one.
     """
     from Cryptodome.Cipher import AES  # noqa: PLC0415
 
@@ -262,7 +262,7 @@ def key_versions(answer: str, shared_key: str) -> dict[str, dict[str, Any]]:
     frame = next((i for i in items if i[:2] == ["wrb.fr", "FAvFKc"]), None)
     if frame is None or len(frame) < 3:  # noqa: PLR2004 - tag, name, payload
         names = [str(item[0])[:12] for item in items]
-        raise LookupError(re.sub(r"[^\w.,' \[\]]", "?", f"{len(answer)} {names}")[:80])
+        raise OtherAnswer(re.sub(r"[^\w.,' \[\]]", "?", f"{len(answer)} {names}")[:80])
     if not isinstance(frame[2], str) or not frame[2]:
         raise NoKeys(outline(frame[2:])[:80])
     inner = json.loads(frame[2])
@@ -409,7 +409,10 @@ class Browser:
             env={"HOME": self._profile, "PATH": os.environ["PATH"]},
             **user,
         )
-        self._session = ClientSession()
+        # No limit for the whole connection: it lasts as long as the sign-in.
+        self._session = ClientSession(
+            timeout=ClientTimeout(total=None, sock_connect=30)
+        )
         base = f"http://127.0.0.1:{self._port}/json"
         for attempts_left in reversed(range(120)):
             try:
@@ -616,16 +619,21 @@ class Browser:
 
     async def stop(self) -> None:
         """Close Chromium and forget its profile."""
-        for task in list(self._tasks):
+        tasks = list(self._tasks)
+        for task in tasks:
             task.cancel()
-        if (process := getattr(self, "_process", None)) is not None:
-            if process.returncode is None:
-                process.kill()
-            await process.wait()
-        if (session := getattr(self, "_session", None)) is not None:
-            await session.close()
-        if (profile := getattr(self, "_profile", None)) is not None:
-            shutil.rmtree(profile, ignore_errors=True)
+        try:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if (process := getattr(self, "_process", None)) is not None:
+                if process.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
+                await process.wait()
+            if (session := getattr(self, "_session", None)) is not None:
+                await session.close()
+        finally:
+            if (profile := getattr(self, "_profile", None)) is not None:
+                shutil.rmtree(profile, ignore_errors=True)
 
 
 MOUSE = {
@@ -642,7 +650,7 @@ KEYS = {
 
 
 class Login:
-    """One sign-in: the two steps and the page that shows them."""
+    """One sign-in: the three steps and the page that shows them."""
 
     def __init__(self, *, output: Path = OUTPUT, allowed: str = INGRESS_PROXY) -> None:
         self.output = output
@@ -655,9 +663,7 @@ class Login:
         self.scale = 1.0
         self.status: dict[str, Any] = {"step": 0}
         self.address: asyncio.Future[str] = asyncio.Future()
-        # The optional third step: offered after the sign-in, answered and
-        # given up on the page.
-        self.wanted: asyncio.Future[bool] = asyncio.Future()
+        # Step 3 can be given up on the page.
         self.skipped = asyncio.Event()
         self.note = ""
 
@@ -717,11 +723,9 @@ class Login:
                 address = str(event["address"]).strip()
                 if ADDRESS.fullmatch(address) and not self.address.done():
                     self.address.set_result(address)
-            elif "extra" in event:
-                if self.status.get("offer") and not self.wanted.done():
-                    self.wanted.set_result(event["extra"] is True)
             elif "skip" in event:
-                self.skipped.set()
+                if self.status["step"] == 3:  # noqa: PLR2004 - the last step
+                    self.skipped.set()
             elif self.status["step"]:
                 await browser.act(event)
         return socket
@@ -730,14 +734,16 @@ class Login:
         """Run the sign-in once the page has been opened."""
         async with asyncio.timeout(TIME_LIMIT_S):
             result = await self._sign_in()
-        # The optional step never raises, so it cannot cost the sign-in. The file
-        # is written once, at the very end: the integration watches /share, and
-        # the result must not lie there while the user is still signing in.
-        if await self._offer() and (
-            versions := await self._extra_keys(result["shared_key"])
-        ):
-            result["owner_key_versions"] = versions
-        save(result, self.output)
+        # The file is written once, at the very end: the integration watches
+        # /share, and the result must not lie there while the user is still
+        # signing in. From here on nothing costs the sign-in any more, not even
+        # the app being stopped: then the file is written without the versions.
+        try:
+            if versions := await self._key_versions(result["shared_key"]):
+                result["owner_key_versions"] = versions
+        finally:
+            save(result, self.output)
+            LOG.info("The sign-in is saved")
 
     async def _sign_in(self) -> dict[str, Any]:
         """Steps 1 and 2: the account token and the Find Hub key."""
@@ -750,16 +756,18 @@ class Login:
         browser.spawn(self._watch_fields())
 
         await browser.send("Page.navigate", url=SIGN_IN_URL)
-        LOG.info("Step 1 of 2: waiting for the sign-in")
+        LOG.info("Step 1 of 3: waiting for the sign-in")
         while (token := await self._token()) is None:
             await asyncio.sleep(0.5)
+        # Google shows the address in the user's spelling; the integration looks the
+        # ID of the "Android device" up in lower case.
         address = await self._find_address()
         # The token works once and not for long: use it before anything else.
         android_id = secrets.randbelow(0xF000000000000000) + 0x1000000000000000
         account_token, spelled = await asyncio.to_thread(
             exchange_token, address, token, android_id
         )
-        LOG.info("Step 1 of 2 is done")
+        LOG.info("Step 1 of 3 is done")
 
         # The unlock page refuses a browser that is not signed in, and step 1
         # only signed in the "Android device".
@@ -769,9 +777,9 @@ class Login:
         )
         asked_again = link is None or not await self._signed_in(link, seconds=10)
         if asked_again:
-            LOG.info("Step 2 of 2: Google asks for a second sign-in")
+            LOG.info("Step 2 of 3: Google asks for a second sign-in")
             await self._signed_in(f"{ACCOUNTS}/")
-        LOG.info("Step 2 of 2: waiting for the screen lock")
+        LOG.info("Step 2 of 3: waiting for the screen lock")
         await browser.receive_keys()
         await browser.send("Page.navigate", url=unlock_url())
         if asked_again:
@@ -779,42 +787,21 @@ class Login:
             # another account must not end up next to the token of this one.
             await self._check_account({address.casefold(), spelled.casefold()})
         key = await browser.find_hub_key()
-        LOG.info("Step 2 of 2 is done")
+        LOG.info("Step 2 of 3 is done")
         return {
             "username": address,
             "aas_token": account_token,
-            f"android_id_{address}": android_id,
+            f"android_id_{address.lower()}": android_id,
             "shared_key": key,
         }
 
-    async def _offer(self) -> bool:
-        """Offer the optional step 3 and return whether the user wants it.
+    async def _key_versions(self, shared_key: str) -> dict[str, dict[str, Any]]:
+        """Step 3: fetch the versions of the owner key.
 
-        No answer is a no: after a while, or sooner once the page is closed and
-        stays closed. A lost connection comes back within a second.
-        """
-        await self.report(step=2, offer=True)
-        until = time.monotonic() + OFFER_LIMIT_S
-        gone_since: float | None = None
-        while not self.wanted.done() and time.monotonic() < until:
-            await asyncio.wait([self.wanted], timeout=0.5)
-            viewer = self.browser.viewer
-            if viewer is not None and not viewer.closed:
-                gone_since = None
-            elif gone_since is None:
-                gone_since = time.monotonic()
-            elif time.monotonic() - gone_since > PAGE_GONE_S:
-                break
-        wanted = self.wanted.done() and self.wanted.result()
-        LOG.info("The extra step was %s", "asked for" if wanted else "not asked for")
-        return wanted
-
-    async def _extra_keys(self, shared_key: str) -> dict[str, dict[str, Any]]:
-        """Step 3, if the user asked for it: fetch the versions of the owner key.
-
-        Google's Find Hub page signs in on its own and does not accept the
-        browser's session of step 2, so the user signs in there once more. Never
-        raises: the sign-in is complete without these keys.
+        Google's Find Hub page signs in on its own. Where it does not accept the
+        browser's session of step 2, the user signs in there once more. Fails
+        with a reason for the last page, not an error: the sign-in is complete
+        without these keys. A closed page changes nothing; it can come back.
         """
         found: dict[str, dict[str, Any]] = {}
         why = "something went wrong."
@@ -822,23 +809,25 @@ class Login:
             await self.browser.forget_keys()
             await self.browser.watch_versions()
             await self.report(step=3)
-            LOG.info("Step 3: waiting for the sign-in on Find Hub")
+            LOG.info("Step 3 of 3: waiting for Find Hub")
             async with asyncio.timeout(VERSIONS_LIMIT_S):
                 await self.browser.send("Page.navigate", url=FIND_HUB_URL)
                 found, why = await self._ask_for_versions(shared_key)
         except (LookupError, TypeError, ValueError) as err:
-            LOG.info("Step 3: an answer in another form, %s", err)
+            # Python's own texts can quote a value of the answer.
+            text = str(err) if isinstance(err, OtherAnswer) else type(err).__name__
+            LOG.info("Step 3 of 3: an answer in another form, %s", text)
             why = "Google's answer had another form than expected."
         except TimeoutError:
             why = "the sign-in on Find Hub took too long."
         except Exception as err:  # noqa: BLE001 - an extra; no text, see above
-            LOG.info("Step 3: %s", type(err).__name__)
+            LOG.info("Step 3 of 3: %s", type(err).__name__)
         self.note = (
-            f"Extra tracker keys: {len(found)}."
+            f"The keys for newer trackers are included (versions: {len(found)})."
             if found
-            else f"No extra tracker keys: {why}"
+            else f"The keys for newer trackers are not included: {why}"
         )
-        LOG.info("Step 3 is over. %s", self.note)
+        LOG.info("Step 3 of 3 is over. %s", self.note)
         return found
 
     async def _ask_for_versions(
@@ -874,9 +863,9 @@ class Login:
                 # may still bring the keys.
                 if give_up == math.inf:
                     give_up = time.monotonic() + NO_KEYS_RETRY_S
-                    LOG.info("Step 3: an answer without keys, %s; waiting", err)
+                    LOG.info("Step 3 of 3: an answer without keys, %s; waiting", err)
                 elif time.monotonic() > give_up:
-                    LOG.info("Step 3: still an answer without keys, %s", err)
+                    LOG.info("Step 3 of 3: still an answer without keys, %s", err)
                     return {}, "Google returned none for this sign-in."
                 await asyncio.sleep(NO_KEYS_PAUSE_S)
         return {}, "the step was skipped."
@@ -932,7 +921,9 @@ class Login:
                 return found.strip()
             await asyncio.sleep(0.3)
         await self.report(step=1, ask_address=True)
-        return await self.address
+        address = await self.address
+        await self.report(step=1)  # a page opened from now on need not ask again
+        return address
 
     async def _watch_fields(self) -> None:
         shown = None
@@ -946,37 +937,55 @@ class Login:
                 await self.browser.tell(**self.fields)
 
 
-async def serve(login: Login) -> int:
-    """Serve the page until the sign-in is over; return the exit status."""
-    app = web.Application()
-    app.add_routes([web.get("/", login.index), web.get("/ws", login.viewer)])
-    runner = web.AppRunner(app, access_log=None, shutdown_timeout=2)
-    await runner.setup()
-    await web.TCPSite(runner, port=PORT).start()
-    LOG.info("Ready; waiting for the page to be opened")
-    begun = time.monotonic()
-    message: dict[str, Any]
+async def _finish(login: Login) -> tuple[int, dict[str, Any]]:
+    """Run the sign-in; return the exit status and the last message to the page."""
     try:
         await login.run()
-        status, message = 0, {"done": True, "note": login.note}
+        return 0, {"done": True, "note": login.note}
     except LoginFailed as err:
-        status, message = 1, {"failed": str(err)}
+        return 1, {"failed": str(err)}
     except TimeoutError:
-        status, message = 1, {"failed": "The sign-in took too long."}
+        return 1, {"failed": "The sign-in took too long."}
     except Exception as err:  # noqa: BLE001 - its text could hold a token
         trace = err.__traceback__
         while trace is not None and trace.tb_next is not None:
             trace = trace.tb_next
         line = trace.tb_lineno if trace is not None else 0
         LOG.error("Unexpected error: %s, line %d", type(err).__name__, line)
-        status, message = 1, {"failed": "Something went wrong. Please try again."}
-    LOG.info("Ended after %d s: %s", time.monotonic() - begun, message)
-    await login.browser.tell(**message)
-    await login.browser.stop()
-    if login.browser.viewer is not None:
-        await login.browser.viewer.close()
-    await runner.cleanup()
-    return status
+        return 1, {"failed": "Something went wrong. Please try again."}
+
+
+async def _clean_up(login: Login, runner: web.AppRunner) -> None:
+    """Close the browser, the open page and the server, whatever one of them does."""
+
+    async def close_page() -> None:
+        if login.browser.viewer is not None:
+            await login.browser.viewer.close()
+
+    for step in (login.browser.stop, close_page, runner.cleanup):
+        try:
+            await step()
+        except Exception as err:  # noqa: BLE001 - the next one still has to run
+            LOG.warning("Cleaning up: %s", type(err).__name__)
+
+
+async def serve(login: Login) -> int:
+    """Serve the page until the sign-in is over; return the exit status."""
+    app = web.Application()
+    app.add_routes([web.get("/", login.index), web.get("/ws", login.viewer)])
+    runner = web.AppRunner(app, access_log=None, shutdown_timeout=2)
+    # In a ``finally``, because a stop from outside passes every ``except`` above.
+    try:
+        await runner.setup()
+        await web.TCPSite(runner, port=PORT).start()
+        LOG.info("Ready; waiting for the page to be opened")
+        begun = time.monotonic()
+        status, message = await _finish(login)
+        LOG.info("Ended after %d s: %s", time.monotonic() - begun, message)
+        await login.browser.tell(**message)
+        return status
+    finally:
+        await _clean_up(login, runner)
 
 
 async def main() -> int:

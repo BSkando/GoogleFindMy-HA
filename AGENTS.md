@@ -661,8 +661,8 @@ The second add-on ("app" in current Home Assistant) of the repository: one Chrom
 
 * **Manifest:** `tests/test_login_app_static.py` pins `config.yaml`: no `image:`, no access to the Supervisor or to Home Assistant, no privileges, no port, nothing mapped but `/share`, ingress as the only way in. A new key has to be added to that test's allow-list on purpose.
 * **Version pin:** The same test pairs the app `version` with a SHA-256 digest of the build inputs (`Dockerfile`, `app/login.py`, `app/page.html`, `config.yaml` without its `version:` line), for the reason given above. The maintainer assigns the version; the test prints the digest to pair with it.
-* **Nothing secret is logged:** no token, key, address or typed text, and no exception text that could hold one.
-* **One write, at the end:** the result goes to `/share/googlefindmy/secrets.json` once, after the last step. The integration watches that path (`discovery._default_addon_share_path`) and must not find a file while the user is still signing in.
+* **Nothing secret is logged:** no token, key, address or typed text, and no exception text that could hold one: Python's own messages quote values, so only the class name is logged, except for `OtherAnswer` and `NoKeys`, whose texts the app builds without values. `tests/test_login_app_stop.py` checks it.
+* **One write, at the end:** the result goes to `/share/googlefindmy/secrets.json` once, after the last step. When the app is stopped during step 3, a `finally` writes the finished steps 1 and 2 on the way out; a stop before the Find Hub key writes nothing. The integration watches that path (`discovery._default_addon_share_path`) and must not find a file while the user is still signing in.
 * **Stand-in:** `tests/test_login_app_browser.py` plays Google and the user, through two real browsers; it is skipped where no Chromium or Chrome is installed. A difference from Google's real pages belongs there first, then in the app.
 * **Build check:** the job `build-sign-in` of `.github/workflows/addon-build.yml` builds both architectures and runs that whole sign-in inside each image (`script/try_login_app.py`).
 
