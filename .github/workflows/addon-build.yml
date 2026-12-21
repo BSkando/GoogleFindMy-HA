@@ -109,10 +109,14 @@ jobs:
             echo "::error::the add-on did not reach the sign-in step within 180 seconds"
             exit 1
           fi
-          # Only the pre-filled account address may be in the bundle, no token.
-          keys="$(sudo python3 -c 'import json, sys; print(sorted(json.load(open(sys.argv[1]))))' "$work/share/googlefindmy/secrets.json")"
-          if [ "$keys" != "['username']" ]; then
-            echo "::error::unexpected keys in secrets.json after the smoke test: $keys"
+          # The integration watches this folder: no bundle before the sign-in.
+          # The folder itself must exist, or the second check proves nothing.
+          if ! sudo test -d "$work/share/googlefindmy"; then
+            echo "::error::the add-on did not create its output folder"
+            exit 1
+          fi
+          if sudo test -e "$work/share/googlefindmy/secrets.json"; then
+            echo "::error::secrets.json exists although nobody signed in"
             exit 1
           fi
 

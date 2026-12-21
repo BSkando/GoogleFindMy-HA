@@ -34,7 +34,7 @@ CONFIG_ENTRY_VERSION: int = 2
 # NOTE: no ": str" annotation on purpose -- semantic-release's version_variables
 # regex only matches `NAME = "x"`, not `NAME: str = "x"`. Re-adding the annotation
 # would silently skip this file on the automated version bump.
-INTEGRATION_VERSION = "1.15.50"
+INTEGRATION_VERSION = "1.15.52"
 
 # --------------------------------------------------------------------------------------
 # Sound dispatch outcome (API -> coordinator boundary)
@@ -638,6 +638,7 @@ OPT_TRACKER_POLL_INTERVALS: str = "tracker_poll_intervals"
 OPT_POLL_INTERVAL_EXACT: str = "poll_interval_exact"
 # Legacy option key - kept for reading old configurations, no longer used
 OPT_STALE_THRESHOLD_ENABLED: str = "stale_threshold_enabled"
+OPT_LOCAL_EID_RESOLUTION_ENABLED: str = "local_eid_resolution_enabled"
 
 # Canonical list of option keys supported by the integration (without tracked_devices)
 OPTION_KEYS: tuple[str, ...] = (
@@ -651,6 +652,7 @@ OPTION_KEYS: tuple[str, ...] = (
     OPT_GOOGLE_HOME_FILTER_KEYWORDS,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_MAP_VIEW_ENABLED,
+    OPT_LOCAL_EID_RESOLUTION_ENABLED,
     OPT_SEMANTIC_LOCATIONS,
     OPT_DELETE_CACHES_ON_REMOVE,
     OPT_CONTRIBUTOR_MODE,
@@ -771,6 +773,9 @@ GOOGLE_HOME_SPAM_THRESHOLD_MINUTES: int = 15  # debounce for repeated detections
 DEFAULT_MAP_VIEW_TOKEN_EXPIRATION: bool = False
 # Map View feature switch. Defaults to enabled, preserving existing behavior.
 DEFAULT_MAP_VIEW_ENABLED: bool = True
+# Matching of Bluetooth advertisements to trackers (EID resolver and BLE
+# callback). Read only through ``local_eid_resolution.py``.
+DEFAULT_LOCAL_EID_RESOLUTION_ENABLED: bool = True
 
 DEFAULT_DELETE_CACHES_ON_REMOVE: bool = True
 
@@ -883,6 +888,7 @@ DEFAULT_OPTIONS: dict[str, object] = {
     OPT_GOOGLE_HOME_FILTER_KEYWORDS: DEFAULT_GOOGLE_HOME_FILTER_KEYWORDS,
     OPT_MAP_VIEW_TOKEN_EXPIRATION: DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_MAP_VIEW_ENABLED: DEFAULT_MAP_VIEW_ENABLED,
+    OPT_LOCAL_EID_RESOLUTION_ENABLED: DEFAULT_LOCAL_EID_RESOLUTION_ENABLED,
     OPT_SEMANTIC_LOCATIONS: {},
     OPT_DELETE_CACHES_ON_REMOVE: DEFAULT_DELETE_CACHES_ON_REMOVE,
     OPT_CONTRIBUTOR_MODE: DEFAULT_CONTRIBUTOR_MODE,
@@ -1173,6 +1179,9 @@ CONFIG_FIELDS: dict[str, dict[str, object]] = {
         "type": "bool",
     },
     OPT_MAP_VIEW_ENABLED: {
+        "type": "bool",
+    },
+    OPT_LOCAL_EID_RESOLUTION_ENABLED: {
         "type": "bool",
     },
     OPT_STALE_THRESHOLD: {
@@ -1610,6 +1619,7 @@ __all__ = [
     "OPT_GOOGLE_HOME_FILTER_KEYWORDS",
     "OPT_MAP_VIEW_TOKEN_EXPIRATION",
     "OPT_MAP_VIEW_ENABLED",
+    "OPT_LOCAL_EID_RESOLUTION_ENABLED",
     "OPTION_KEYS",
     "OPT_DELETE_CACHES_ON_REMOVE",
     "OPT_STALE_THRESHOLD",
@@ -1652,6 +1662,7 @@ __all__ = [
     "GOOGLE_HOME_SPAM_THRESHOLD_MINUTES",
     "DEFAULT_MAP_VIEW_TOKEN_EXPIRATION",
     "DEFAULT_MAP_VIEW_ENABLED",
+    "DEFAULT_LOCAL_EID_RESOLUTION_ENABLED",
     "DEFAULT_DELETE_CACHES_ON_REMOVE",
     "DEFAULT_STALE_THRESHOLD",
     "DEFAULT_SHOW_LOCATION_AGE",

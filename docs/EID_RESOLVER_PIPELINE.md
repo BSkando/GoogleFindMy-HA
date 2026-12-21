@@ -21,6 +21,13 @@ This note summarizes the refactored `_refresh_cache` pipeline inside `custom_com
 6. **Registration** — `CacheBuilder.register_eid` enforces collision policy (lowest absolute semantic offset wins), merges `timestamp_bases`, and writes metadata only after the lookup entry, so lookup/metadata coherence holds by construction. In debug mode (no `-O`) it checks only the touched key, in O(1); the full key-set comparison runs once per build in `finalize`.
 7. **Finalization** — `CacheBuilder.finalize` validates invariants (`lookup` keys == `metadata` keys), patches discrepancies defensively, and hands the finalized dictionaries back to the resolver.
 
+### What a refresh builds again
+
+- `_plan_build` runs stages 3 and 4 for every work item and folds the result into a signature. Offsets count whole rotation periods, so the signature changes only when a window rolls or when a key, lock, learned offset, anchor or identity field changes. With an unchanged signature the refresh keeps the published table.
+- Otherwise stage 5 runs only for the work items whose own signature changed. `_BuildState` keeps what every work item registered; `_assemble_lookup` replays the registrations of all work items for the EIDs a changed or removed one has or had, and takes every other entry from the published table. The result equals a full build.
+- A full replay happens without a previous state (`no_state`), when every work item changed (`all_changed`), when their order changed (`order_changed`) and when two have the same registry id, config entry and key (`duplicate_unit`).
+- Published tables are never modified, also not by `stop()`, which binds new empty ones.
+
 ## Refresh passes and the setup wait
 
 - `async_refresh()` without `wait` only requests another pass while one runs (`_pending_refresh`). A holder that called without `wait` drains every requested pass; a `wait=True` holder runs one pass and leaves the rest to the background task (below).
@@ -39,7 +46,7 @@ This note summarizes the refactored `_refresh_cache` pipeline inside `custom_com
 
 ## Observability
 
-- Debug-level markers trace refresh stages: start, work-item count, per-device window groups, finalize counts, and overall cache size.
+- Debug-level markers trace refresh stages: start, work-item count, per-device window groups, finalize counts, and overall cache size. `build signature unchanged`, `partial build (x of y units, …)` or `full build (reason=…)` says what a refresh did.
 - Lock persistence scheduling warns when no task is created, avoiding silent failures.
 - EID generation errors are logged at debug level with variant, basis, and timestamp context.
 

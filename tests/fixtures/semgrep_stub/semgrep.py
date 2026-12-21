@@ -26,7 +26,7 @@ def main(argv: list[str]) -> int:
     outputs = [
         arg.removeprefix("--output=") for arg in argv if arg.startswith("--output=")
     ]
-    if content and outputs:
+    if content and outputs and outputs[-1]:
         Path(outputs[-1]).write_text(content, encoding="utf-8")
     return int(os.environ["STUB_RC"])
 

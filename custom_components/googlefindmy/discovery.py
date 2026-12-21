@@ -979,23 +979,22 @@ def _default_container_data_path() -> Path:
     return Path(__file__).resolve().parent / "docker-login" / "data" / "secrets.json"
 
 
-# Where the apps ``googlefindmy_signin`` and ``googlefindmy_login`` write their
-# bundle. Home Assistant OS and Supervised map an app's ``/share`` into Home
-# Assistant at the same path; on other installs the file simply never appears.
+# Where the login add-on ``googlefindmy_login`` writes its bundle. Home Assistant
+# OS and Supervised map the add-on's ``/share`` into Home Assistant at the same
+# path; on other installs the file simply never appears.
 ADDON_SHARE_SECRETS_PATH = Path("/share/googlefindmy/secrets.json")
 
 
 def _default_addon_share_path() -> Path:
-    """Return the output path of the Home Assistant sign-in apps.
+    """Return the output path of the Home Assistant login add-on.
 
-    Both apps (``googlefindmy_signin`` and the older ``googlefindmy_login``) run
-    the sign-in on the Home Assistant host and write
-    ``/share/googlefindmy/secrets.json``. Watching it by default makes them
-    zero-config as well: on a first install the setup form offers the bundle
-    (local-bundle preflight), later the watcher starts a discovery for a further
-    account, and the delete-after-import hook removes the imported copy from
-    ``/share``. Before, users had to copy the file's content into the form or add
-    this path as an extra watch path.
+    The add-on (``googlefindmy_login``) runs the same login on the Home
+    Assistant host and writes ``/share/googlefindmy/secrets.json``. Watching it
+    by default makes the add-on zero-config as well: on a first install the
+    setup form offers the bundle (local-bundle preflight), later the watcher
+    starts a discovery for a further account, and the delete-after-import hook
+    removes the imported copy from ``/share``. Before, users had to copy the
+    file's content into the form or add this path as an extra watch path.
     """
 
     return ADDON_SHARE_SECRETS_PATH
@@ -1005,7 +1004,7 @@ def _default_watch_paths() -> list[Path]:
     """Return the zero-config default watch paths.
 
     The bundled ``Auth/secrets.json``, the login container's ``docker-login/data``
-    output and the sign-in apps' ``/share`` output.
+    output and the login add-on's ``/share`` output.
     """
 
     return [
@@ -1060,9 +1059,17 @@ def read_secrets_bundle(path: Path) -> _SecretsScanResult | None:
     """Read, parse and identify a single secrets.json bundle.
 
     Executor-safe, watcher-independent core: a missing/unreadable/unparseable
-    file (or one without a Google account email) yields ``None`` and only debug
-    logs. Both the watcher and the delete-after-import hook share this single
-    read path so the JSON parsing and stable-key derivation live in one place.
+    file (or one without a Google account email or without any token) yields
+    ``None`` and only debug logs. A file that names
+    an account but carries no token cannot be imported (the login add-on up to
+    0.1.3 wrote one before the sign-in started); skipping it here keeps it out
+    of the setup preview and stops it from hiding an older, usable bundle of the
+    same account. A token is any non-blank ``oauth_token``, ``aas_token`` or
+    ``token``, or a candidate the importer finds under its alias keys
+    (``config_flow._extract_oauth_candidates_from_secrets``). Whether the value
+    is usable is left to the importer. Both the watcher and the
+    delete-after-import hook share this single read path so the JSON parsing and
+    stable-key derivation live in one place.
 
     The ``stat()`` for :attr:`_SecretsScanResult.mtime` is taken *after* the
     read, deliberately: if the file is rewritten in between, the returned mtime
@@ -1105,14 +1112,24 @@ def read_secrets_bundle(path: Path) -> _SecretsScanResult | None:
         return None
 
     email = _extract_bundle_email(parsed)
+    token = _extract_bundle_token(parsed)
+    skip_reason: str | None = None
     if not email:
+        skip_reason = "Google account email missing"
+    # Without one of the plain token keys, the importer's alias keys decide. The
+    # importer normalizes the bundle before it looks for candidates; so does this.
+    elif token is None and not cf._extract_oauth_candidates_from_secrets(
+        normalize_secrets_bundle(parsed)
+    ):
+        skip_reason = "no token yet"
+    if not email or skip_reason is not None:
         _LOGGER.debug(
-            "Ignoring secrets bundle: Google account email missing",
+            "Ignoring bundle file: %s",
+            skip_reason,
             extra={"bundle_path": str(path)},
         )
         return None
 
-    token = _extract_bundle_token(parsed)
     stable_key = _cloud_discovery_stable_key(email, token, parsed)
     return _SecretsScanResult(
         email=email,
@@ -1142,8 +1159,8 @@ def scan_secrets_bundles(
     candidate instead).
 
     A path that is missing, unreadable, unparseable or lacking an account email
-    is skipped, so an absent path is a strict no-op and the caller can only
-    conclude "account not determinable" for the paths that are missing from the
+    or a token is skipped, so an absent path is a strict no-op and the caller
+    can only conclude "account not determinable" for the paths that are missing from the
     result. The ordering key comes from :func:`read_secrets_bundle` (which stats
     the file it read), so the mtime and the digest of an entry always describe
     the same snapshot. Blocking file IO: call it from an executor job.
@@ -1169,7 +1186,7 @@ class SecretsJSONWatcher:
     :class:`DiscoveryManager` supplies the zero-config defaults
     (:func:`_default_watch_paths`: the bundled ``Auth/secrets.json``, the
     deterministic login-container ``docker-login/data/secrets.json`` and the
-    sign-in apps' ``/share/googlefindmy/secrets.json``), and users
+    login add-on's ``/share/googlefindmy/secrets.json``), and users
     may add further paths via the :data:`SECRETS_EXTRA_WATCH_PATHS` option (for a
     non-default container-data layout). When several candidate files exist
     simultaneously the *newest* one
@@ -1732,7 +1749,7 @@ class DiscoveryManager:
             return
 
         # Zero-config defaults (bundled Auth/secrets.json, the deterministic
-        # login-container docker-login/data/secrets.json and the sign-in apps'
+        # login-container docker-login/data/secrets.json and the login add-on's
         # /share/googlefindmy/secrets.json) plus any advanced
         # option override. SecretsJSONWatcher de-duplicates, so an override that
         # repeats a default is harmless. The container-data default is included

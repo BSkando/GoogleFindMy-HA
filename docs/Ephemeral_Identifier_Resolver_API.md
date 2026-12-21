@@ -69,6 +69,8 @@ if isinstance(bucket, dict):
         resolver = candidate
 ```
 
+The resolver is also missing when the user switched off local Bluetooth resolution (option `local_eid_resolution_enabled`) for every account, and switching the option or reloading an entry can replace the instance. Look it up again for each use and treat `None` as "no match available".
+
 ### Resolving an EID
 
 ```python
@@ -101,7 +103,7 @@ The returned `EIDMatch` carries:
 * `device_id` — Home Assistant device registry identifier.
 * `config_entry_id` — Config entry owning the device.
 * `canonical_id` — Stable device identifier within the integration.
-* `time_offset` — Seconds between the rotation timestamp used for the match and the current wall time (negative for past windows, positive for future/precomputed windows).
+* `time_offset` — Distance of the matched rotation window from the window the resolver expected when it built the table, in seconds and always a whole number of rotation periods (`0` for the expected window, negative for past windows, positive for future/precomputed windows). It does not tell how old the window is within its period.
 * `is_reversed` — `True` when the advertisement used reversed byte order; the resolver stores both forward and reversed variants.
 * `component` — The FMDN component series the EID belongs to, `None` for the EIK series.
 * `static_eid` — `True` when the hit came from the fixed counter-0 window of a DIY microcontroller tracker (`mcu_static` in the lookup metadata's `timestamp_bases`). Neither its EID nor its BLE MAC rotates, so a caller that logs either must withhold the EID and mask the MAC (root `AGENTS.md`, section 5, "Static EIDs are not class (a)"). Set on the returned match only; defaults to `False`.

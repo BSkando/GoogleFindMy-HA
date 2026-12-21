@@ -334,6 +334,7 @@
           "delete_caches_on_remove": "Usuń pamięć podręczną podczas usuwania wpisu",
           "map_view_token_expiration": "Włącz wygasanie tokenu widoku mapy",
           "map_view_enabled": "Włącz widok mapy",
+          "local_eid_resolution_enabled": "Lokalne rozpoznawanie Bluetooth",
           "contributor_mode": "Tryb raportowania lokalizacji",
           "secrets_extra_watch_paths": "Dodatkowe ścieżki obserwowania secrets.json (po jednej w wierszu)"
         },
@@ -348,6 +349,7 @@
           "delete_caches_on_remove": "Usuwa buforowane tokeny i metadane urządzeń podczas usuwania tego wpisu.",
           "map_view_token_expiration": "Po włączeniu tokeny widoku mapy wygasają po 1 tygodniu. Po wyłączeniu (domyślnie) nie wygasają.",
           "map_view_enabled": "Domyślnie włączone. Po wyłączeniu żądania widoku mapy są odrzucane jak przy nieprawidłowym tokenie, a linki urządzeń są usuwane. Nie unieważnia istniejących linków; jeśli link mógł wyciec, użyj 'Włącz wygasanie tokenu widoku mapy' (do dwóch tygodni, jeśli było już włączone).",
+          "local_eid_resolution_enabled": "Domyślnie włączone. Przypisuje reklamy Bluetooth odbierane przez Home Assistant do Twoich trackerów. Wyłączenie oszczędza czas procesora i opłaca się, gdy w zasięgu trackerów nie ma adaptera ani proxy Bluetooth. Działa dopiero wtedy, gdy wyłączą je wszystkie konta tej integracji. Istniejące encje Bluetooth pozostają, ale zapisane wartości baterii są pokazywane najwyżej przez 7 dni, a Bermuda nie przypisuje już Twoich trackerów. Odzyskane zegary pozostają zapisane; wyuczone przypisania wygasają po 90 minutach bez odbioru i tworzą się ponownie przy następnym odbiorze.",
           "contributor_mode": "Wybierz, jak urządzenie współpracuje z siecią Google (domyślnie Wszystkie obszary w trybie crowdsourcingu lub tylko obszary o dużym ruchu).",
           "secrets_extra_watch_paths": "Opcjonalne. Dodatkowe bezwzględne ścieżki do plików secrets.json, które integracja powinna obserwować w celu automatycznego wczytywania, po jednej w wierszu. Pozostaw puste, aby obserwować tylko domyślne lokalizacje.",
           "location_poll_interval": "Dotyczy każdego lokalizatora bez własnego interwału; na stronie urządzenia możesz ustawić własną wartość dla każdego lokalizatora za pomocą encji „Interwał odpytywania lokalizacji”. Najmniejsza wartość to 5 minut: z dala od twojego telefonu częstsze zapytanie rzadko przynosi coś nowego, ponieważ Google ogranicza raporty urządzeń wyszukujących dla lokalizatora do jednego co 5 lub 10 minut. Raporty z telefonów innych osób (sieć wyszukiwania) przychodzą niemal wyłącznie jako odpowiedź na zapytanie; długi interwał opóźnia je do następnego zapytania. Żaden interwał nie jest krótszy niż ustawiony; każde zapytanie może się opóźnić o czas, którego to konto potrzebuje na lokalizatory przypadające przed nim: do 65 s na lokalizator na odpowiedź Google (około 30 s, gdy w pobliżu nie ma urządzenia wyszukującego) plus opóźnienie między urządzeniami. Aktualizacja lokalizacji w międzyczasie (push lub ręczna lokalizacja) uruchamia interwał od nowa. Przycisk „Zlokalizuj teraz” jest wyszarzony tylko wtedy, gdy trwa zapytanie o lokalizację tego lokalizatora, do 5 minut po tym, jak jego ostatnie zapytanie dotarło do Google, oraz gdy lokalizator jest uznawany za nieobecny. Jeśli konto nie jest w stanie obsłużyć wszystkich swoich lokalizatorów, interwały się wydłużają; atrybut „Ostatni automatyczny interwał” pokazuje zmierzoną wartość."
@@ -544,7 +546,7 @@
     },
     "recover_beacon_clock": {
       "name": "Odzyskaj zegar trackera",
-      "description": "Znajduje zegar trackera, który jest słyszany przez Bluetooth, ale nigdy nie zostaje dopasowany, ponieważ jego zegar się cofnął (wymiana baterii) albo wyprzedza datę parowania. Porównuje reklamy, które nie pasowały do żadnego urządzenia, z kluczami tego trackera, a po trafieniu zapamiętuje zegar, aby lokalne przypisywanie przez Bluetooth znów działało. Nie wysyła niczego do trackera, działa tylko po wywołaniu i obciąża procesor do 15 minut, jeśli nie ustawisz innego budżetu czasu; naraz działa tylko jedno wyszukiwanie, a kończy się ono, gdy ostatni wpis integracji zostanie przeładowany lub usunięty albo gdy Home Assistant się zatrzyma; tylko dla administratorów.",
+      "description": "Znajduje zegar trackera, który jest słyszany przez Bluetooth, ale nigdy nie zostaje dopasowany, ponieważ jego zegar się cofnął (wymiana baterii) albo wyprzedza datę parowania. Porównuje reklamy, które nie pasowały do żadnego urządzenia, z kluczami tego trackera, a po trafieniu zapamiętuje zegar, aby lokalne przypisywanie przez Bluetooth znów działało. Nie wysyła niczego do trackera, działa tylko po wywołaniu i obciąża procesor do 15 minut, jeśli nie ustawisz innego budżetu czasu; naraz działa tylko jedno wyszukiwanie, a kończy się ono, gdy ostatni wpis integracji z włączonym lokalnym rozpoznawaniem Bluetooth zostanie przeładowany, usunięty lub wyłączony, albo gdy Home Assistant się zatrzyma; tylko dla administratorów.",
       "fields": {
         "device_id": {
           "name": "Urządzenie",
@@ -1122,6 +1124,9 @@
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
+    },
+    "local_eid_resolution_disabled": {
+      "message": "Lokalne rozpoznawanie Bluetooth jest wyłączone w opcjach integracji. Włącz je w Ustawienia > Urządzenia oraz usługi > Google Find My Device > Konfiguruj > Zmień ustawienia; wpis przeładuje się sam."
     },
     "beacon_invalid_address": {
       "message": "The address is not a valid Bluetooth address."

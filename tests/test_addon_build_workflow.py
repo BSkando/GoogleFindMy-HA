@@ -130,3 +130,18 @@ def test_the_sign_in_app_is_built_from_its_folder_and_tried() -> None:
 def test_smoke_line_matches_the_sign_in_heading() -> None:
     smoke_line = _workflow()["jobs"]["build"]["env"]["SMOKE_LINE"]
     assert f'heading="{smoke_line}"' in AUTH_FLOW.read_text(encoding="utf-8")
+
+
+def test_smoke_test_expects_no_bundle_before_the_sign_in() -> None:
+    """The add-on must not leave a file the integration would pick up."""
+    steps = _workflow()["jobs"]["build"]["steps"]
+    script = next(
+        step["run"] for step in steps if step.get("name") == "Smoke test the start"
+    )
+    folder = script.index('if ! sudo test -d "$work/share/googlefindmy"; then')
+    bundle = script.index(
+        'if sudo test -e "$work/share/googlefindmy/secrets.json"; then'
+    )
+    assert folder < bundle
+    assert "exit 1" in script[folder:bundle]
+    assert "exit 1" in script[bundle:]

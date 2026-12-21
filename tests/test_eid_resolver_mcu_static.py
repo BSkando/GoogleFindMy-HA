@@ -75,7 +75,7 @@ def _build(
     resolver: GoogleFindMyEIDResolver, identity: DeviceIdentity, *, now: int
 ) -> None:
     items = resolver._collect_work_items([identity], now_unix=now)
-    lookup, metadata, _invalid = resolver._build_lookup_sync(
+    lookup, metadata, _state = resolver._build_lookup_sync(
         items, now, resolver._build_rotation_params()
     )
     resolver._lookup = lookup

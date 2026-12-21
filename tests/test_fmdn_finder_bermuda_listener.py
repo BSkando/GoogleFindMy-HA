@@ -864,7 +864,7 @@ def _built_resolver(now: int, identity: Any = None, resolver: Any = None) -> Any
     identity = identity if identity is not None else _identity()
     resolver._cached_identities = [identity]
     work_items = resolver._collect_work_items([identity], now_unix=now)
-    lookup, metadata, _ids = resolver._build_lookup_sync(
+    lookup, metadata, _state = resolver._build_lookup_sync(
         work_items, now, resolver._build_rotation_params()
     )
     resolver._lookup, resolver._lookup_metadata = lookup, metadata

@@ -334,6 +334,7 @@
           "delete_caches_on_remove": "Caches verwijderen bij verwijderen item",
           "map_view_token_expiration": "Kaartweergave-tokenverloopdatum inschakelen",
           "map_view_enabled": "Kaartweergave inschakelen",
+          "local_eid_resolution_enabled": "Lokale Bluetooth-herkenning",
           "contributor_mode": "Locatiebijdragermodus",
           "secrets_extra_watch_paths": "Extra secrets.json-controlepaden (één per regel)"
         },
@@ -348,6 +349,7 @@
           "delete_caches_on_remove": "Verwijder gecachete tokens en apparaatmetadata wanneer dit item wordt verwijderd.",
           "map_view_token_expiration": "Indien ingeschakeld, verlopen kaartweergavetokens na 1 week. Indien uitgeschakeld (standaard), verlopen tokens niet.",
           "map_view_enabled": "Standaard ingeschakeld. Indien uitgeschakeld worden kaartweergave-verzoeken geweigerd als bij een ongeldig token en worden apparaatlinks gewist. Vernieuwt bestaande links niet; als een link mogelijk is gelekt, gebruik 'Kaartweergave-tokenverloopdatum inschakelen' (tot twee weken indien al ingeschakeld).",
+          "local_eid_resolution_enabled": "Standaard ingeschakeld. Koppelt Bluetooth-advertenties die Home Assistant ontvangt aan je trackers. Uitschakelen bespaart CPU-tijd en loont als er geen Bluetooth-adapter of -proxy binnen bereik van je trackers is. Het werkt pas als alle accounts van deze integratie de herkenning hebben uitgeschakeld. Bestaande Bluetooth-entiteiten blijven, maar opgeslagen batterijwaarden worden hooguit 7 dagen getoond en Bermuda koppelt je trackers niet meer. Teruggevonden klokken blijven opgeslagen; geleerde koppelingen vervallen na 90 minuten zonder ontvangst en ontstaan bij de volgende ontvangst opnieuw.",
           "contributor_mode": "Kies hoe je apparaat bijdraagt aan het Google-netwerk (standaard Alle gebieden voor crowdsourced rapportage, of alleen drukbezochte gebieden).",
           "secrets_extra_watch_paths": "Optioneel. Extra absolute paden naar secrets.json-bestanden die de integratie moet bewaken voor automatische overname, één per regel. Laat leeg om alleen de standaardlocaties te bewaken.",
           "location_poll_interval": "Geldt voor elke tracker zonder eigen interval; op de apparaatpagina kun je per tracker een eigen waarde instellen met \"Locatie-pollinginterval\". De kleinste waarde is 5 minuten: ver van je eigen telefoon levert een frequenter verzoek zelden iets nieuws op, omdat Google meldingen van vinders voor een tracker beperkt tot één per 5 of 10 minuten. Meldingen van telefoons van anderen (het zoeknetwerk) komen bijna alleen als antwoord op een verzoek; een lang interval vertraagt ze tot het volgende verzoek. Geen interval is korter dan ingesteld; elk verzoek kan vertraagd worden met de tijd die dit account nodig heeft voor de trackers die eerder aan de beurt zijn: tot 65 s per tracker voor het antwoord van Google (ongeveer 30 s als er geen vinder in de buurt is) plus de vertraging tussen apparaten. Een locatie-update tussendoor (push of handmatig lokaliseren) start het interval opnieuw. De knop \"Nu lokaliseren\" is alleen uitgeschakeld zolang er voor deze tracker een locatieverzoek loopt, tot 5 minuten nadat zijn laatste verzoek Google heeft bereikt, en zolang de tracker als afwezig geldt. Als het account niet al zijn trackers kan bedienen, worden de intervallen langer; het attribuut \"Laatste automatische interval\" toont de gemeten waarde."
@@ -544,7 +546,7 @@
     },
     "recover_beacon_clock": {
       "name": "Klok van tracker herstellen",
-      "description": "Zoekt de klok van een tracker die via Bluetooth wordt gehoord maar nooit wordt gekoppeld aan een apparaat, omdat zijn klok achterloopt (batterijwissel) of voorloopt op zijn koppelingsdatum. Vergelijkt de advertenties die bij geen enkel apparaat pasten met de sleutels van deze tracker en onthoudt bij een treffer de klok, zodat de lokale Bluetooth-toewijzing weer werkt. Stuurt niets naar de tracker, draait alleen wanneer aangeroepen en belast de CPU tot 15 minuten als je geen ander tijdbudget instelt; er draait telkens maar één zoekopdracht, en die stopt wanneer de laatste vermelding van de integratie opnieuw wordt geladen of verwijderd, of wanneer Home Assistant stopt; alleen voor beheerders.",
+      "description": "Zoekt de klok van een tracker die via Bluetooth wordt gehoord maar nooit wordt gekoppeld aan een apparaat, omdat zijn klok achterloopt (batterijwissel) of voorloopt op zijn koppelingsdatum. Vergelijkt de advertenties die bij geen enkel apparaat pasten met de sleutels van deze tracker en onthoudt bij een treffer de klok, zodat de lokale Bluetooth-toewijzing weer werkt. Stuurt niets naar de tracker, draait alleen wanneer aangeroepen en belast de CPU tot 15 minuten als je geen ander tijdbudget instelt; er draait telkens maar één zoekopdracht, en die stopt wanneer de laatste vermelding van de integratie met lokale Bluetooth-herkenning ingeschakeld opnieuw wordt geladen, verwijderd of uitgeschakeld, of wanneer Home Assistant stopt; alleen voor beheerders.",
       "fields": {
         "device_id": {
           "name": "Apparaat",
@@ -1122,6 +1124,9 @@
     },
     "beacon_keys_unavailable": {
       "message": "No key material is available for this device."
+    },
+    "local_eid_resolution_disabled": {
+      "message": "De lokale Bluetooth-herkenning is uitgeschakeld in de opties van de integratie. Schakel deze in via Instellingen > Apparaten en diensten > Google Find My Device > Configureren > Instellingen wijzigen; de vermelding wordt vanzelf opnieuw geladen."
     },
     "beacon_invalid_address": {
       "message": "The address is not a valid Bluetooth address."
