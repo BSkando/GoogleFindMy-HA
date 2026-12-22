@@ -48,6 +48,7 @@ VERSIONS_LIMIT_S = 5 * 60
 # How long an answer without keys is asked for again, and how often.
 NO_KEYS_RETRY_S = 45
 NO_KEYS_PAUSE_S = 3
+ASK_LIMIT_S = 15  # for one request of ours; meanwhile the page's may be answered
 OUTLINED_BELOW = 1000  # numbers an outline shows; larger ones could be ids
 KEY_BYTES = 32
 CHROMIUM = shutil.which("chromium") or "chromium"
@@ -871,6 +872,8 @@ class Login:
             why = "the sign-in on Find Hub took too long."
         except Exception as err:  # noqa: BLE001 - an extra; no text, see above
             LOG.info("Step 3 of 3: %s", type(err).__name__)
+        # Whatever ended the wait, the page may have been told in the meantime.
+        found = found or self._told_the_page(shared_key) or {}
         self.note = (
             f"The keys for newer trackers are included (versions: {len(found)})."
             if found
@@ -878,6 +881,14 @@ class Login:
         )
         LOG.info("Step 3 of 3 is over. %s", self.note)
         return found
+
+    def _told_the_page(self, shared_key: str) -> dict[str, dict[str, Any]] | None:
+        """Return the versions from an answer Google's page got, if there is one."""
+        while not self.browser.versions.empty():
+            answer = self.browser.versions.get_nowait()
+            with contextlib.suppress(LookupError, TypeError, ValueError):
+                return key_versions(answer, shared_key)
+        return None
 
     async def _ask_for_versions(
         self, shared_key: str
@@ -894,13 +905,15 @@ class Login:
         holds_none = "Google holds none that this account's key opens."
         give_up = math.inf
         while not self.skipped.is_set():
-            while not self.browser.versions.empty():
-                with contextlib.suppress(LookupError, TypeError, ValueError):
-                    return key_versions(
-                        self.browser.versions.get_nowait(), shared_key
-                    ), holds_none
+            if (found := self._told_the_page(shared_key)) is not None:
+                return found, holds_none
             # Anything but text or a number: not there yet, or just leaving.
-            answer = await self.browser.evaluate(fetch)
+            try:
+                async with asyncio.timeout(ASK_LIMIT_S):
+                    answer = await self.browser.evaluate(fetch)
+            except TimeoutError:
+                LOG.info("Step 3 of 3: no answer in time; asking again")
+                continue
             if not isinstance(answer, str | int | float):
                 give_up = math.inf  # time on a sign-in page does not count
                 await asyncio.sleep(0.5)
