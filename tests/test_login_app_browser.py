@@ -104,6 +104,7 @@ def _html(body: str) -> Any:
     )
 
 
+CTRL, META = 2, 4  # modifier keys, as Chromium's control port counts them
 DRAWN = (0, 1, 2, 4, 6)  # a Z without its last line
 # Google's page for a phone with a pattern: dots to draw over, then a button.
 PATTERN = (
@@ -263,10 +264,10 @@ def _google(
         )
 
     async def vault_versions(request: Any) -> Any:
-        if step3 == "refused":
-            raise aiohttp_web.HTTPForbidden
         seen["asked"] = seen.get("asked", 0) + 1
         token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        if step3 == "refused" or (step3 == "page only" and not token):
+            raise aiohttp_web.HTTPForbidden
         if not token:  # the app's own request
             form = await request.post()
             assert (form["at"], request.query["f.sid"]) == ("at:1", "-12")
@@ -389,6 +390,14 @@ async def _sign_in(
         else:
             await user.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
 
+    async def select_all(modifier: int) -> None:
+        """Press the shortcut on the user's keyboard."""
+        key = {"key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65}
+        for kind in ("rawKeyDown", "keyUp"):
+            await user.send(
+                "Input.dispatchKeyEvent", type=kind, modifiers=modifier, **key
+            )
+
     async def scrolled() -> bool:
         before = float(await login.browser.evaluate("scrollY"))
         await asyncio.sleep(0.5)
@@ -426,12 +435,16 @@ async def _sign_in(
         await shot("1-sign-in")
         await user.act({"tap": [100, top + 80]})
         await asyncio.sleep(0.3)
+        await user.act({"text": "wrong@example.com"})
+        await select_all(CTRL)  # what is typed next replaces it
         for letter in address:
             await user.act({"text": letter})
         await user.act({"text": "x"})
         await user.act({"key": "Backspace"})
         await user.act({"tap": [100, top + 120]})
         await asyncio.sleep(0.3)
+        await user.act({"text": "wrong"})
+        await select_all(META)
         await user.act({"text": "pass word"})  # pasted in one piece
         # The quick picture gives way to one that is sharp on this screen.
         await _until(lambda: user.evaluate("view.naturalWidth === 780"), "sharpness")
@@ -642,6 +655,17 @@ async def test_key_versions_where_the_session_is_accepted(
 
 @needs_chrome
 @pytest.mark.asyncio
+async def test_a_refused_request_of_ours_leaves_the_one_of_the_page(
+    tmp_path: Path, socket_enabled: None
+) -> None:
+    """Google may refuse the app with a 403 and still answer its own page."""
+    run = await _sign_in(tmp_path, step3="page only")
+    _check(run)
+    assert run["seen"]["told_the_page"]
+
+
+@needs_chrome
+@pytest.mark.asyncio
 async def test_step_3_goes_on_while_the_page_is_closed(
     tmp_path: Path, socket_enabled: None
 ) -> None:
@@ -733,6 +757,9 @@ def test_key_versions_are_what_the_integration_reads() -> None:
     # An answer in another form is named for the log, without anything from it.
     with pytest.raises(LookupError, match=r"^\d+ \['di', 'er'\]$"):
         module.key_versions('3\n[["di",42],["er",null,"secret"]]\n', KEY.hex())
+    # Neither is a tag that is not known to be one.
+    with pytest.raises(module.OtherAnswer, match=r"^\d+ \['text11', '7', 'di'\]$"):
+        module.key_versions('3\n[["SecretToken",42],[7],["di"]]\n', KEY.hex())
 
 
 @needs_chrome

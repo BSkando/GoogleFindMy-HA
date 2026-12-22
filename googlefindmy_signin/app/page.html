@@ -132,7 +132,13 @@ view.addEventListener("wheel", event => { send({scroll: [...point(event), event.
 const named = ["Enter", "Tab", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Delete"];
 const reset = () => { keys.value = " "; keys.setSelectionRange(1, 1); };
 keys.onfocus = reset;
-keys.onkeydown = event => { if (named.includes(event.key) && !event.isComposing) { send({key: event.key}); event.preventDefault(); } };
+// "Select all" is meant for Google's field, not for the space in this one.
+const selectsAll = event => (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "a";
+keys.onkeydown = event => {
+  if (event.isComposing) return;
+  const key = selectsAll(event) ? "SelectAll" : named.includes(event.key) && event.key;
+  if (key) { send({key}); event.preventDefault(); }
+};
 keys.oninput = event => {
   if (event.isComposing) return;
   if (keys.value === "") send({key: "Backspace"});

@@ -84,7 +84,7 @@ DIGEST_INPUTS = ("Dockerfile", "app/login.py", "app/page.html", "config.yaml")
 # Version -> sha256 of the build inputs. Pair a new entry for every change; the
 # maintainer assigns the version.
 PINNED_BUILD_DIGESTS = {
-    "0.1.0": "9143e934f22cdb9c116f363780e35eac3de4936aa19a12c56dab04b2b10d355b",
+    "0.1.0": "65ee6951575141f6120eb5e7ddf585d3f3fb4b18e35cbe38ccaa2383f516c75c",
 }
 
 

@@ -69,6 +69,12 @@ GPSOAUTH_ERROR_CODES = frozenset(
     }
 )
 
+# Names in Google's answers that may be logged; any other could be a value.
+KNOWN_NAMES = frozenset(
+    {"finder_hw", "chromesync", "hw_protected", "epoch", "key"}
+    | {"wrb.fr", "di", "af.httprm", "e", "er"}
+)
+
 # A data request of Google's pages, with the names of what it asks for.
 VERSIONS_REQUEST = re.compile(r"/batchexecute\?(?:[^#]*&)?rpcids=([\w,%]+)")
 ADDRESS = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+")
@@ -223,15 +229,23 @@ def newest_key(vault_keys: Any) -> str | None:
         return None
 
 
+def known_name(name: Any) -> str:
+    """Return a name of Google's answers for the log, or only what an unknown one is."""
+    known = isinstance(name, str) and name in KNOWN_NAMES
+    return str(name) if known else outline(name)
+
+
 def shape(vault_keys: Any) -> str:
-    """Describe an answer without a usable key for the log: names, no values."""
+    """Describe an answer without a usable key for the log: known names, no values."""
     try:
         domains = json.loads(vault_keys)
         names = {
-            domain: sorted({field for entry in entries for field in entry})
+            known_name(domain): sorted(
+                {known_name(field) for entry in entries for field in entry}
+            )
             for domain, entries in domains.items()
         }
-        return re.sub(r"[^\w {}\[\]:,']|\w{24,}", "?", str(names))[:300]
+        return str(names)[:300]
     except (AttributeError, TypeError, ValueError):
         return type(vault_keys).__name__
 
@@ -278,8 +292,8 @@ def key_versions(answer: str, shared_key: str) -> dict[str, dict[str, Any]]:
     items = [item for chunk in chunks for item in chunk if item]
     frame = next((i for i in items if i[:2] == ["wrb.fr", "FAvFKc"]), None)
     if frame is None or len(frame) < 3:  # noqa: PLR2004 - tag, name, payload
-        names = [str(item[0])[:12] for item in items]
-        raise OtherAnswer(re.sub(r"[^\w.,' \[\]]", "?", f"{len(answer)} {names}")[:80])
+        names = [known_name(item[0]) for item in items]
+        raise OtherAnswer(f"{len(answer)} {names}"[:80])
     if not isinstance(frame[2], str) or not frame[2]:
         raise NoKeys(outline(frame[2:])[:80])
     inner = json.loads(frame[2])
@@ -640,7 +654,12 @@ class Browser:
                 await self.send("Input.insertText", text=text)
             else:
                 await self._key(key=text, text=text)
-        elif (key := event.get("key")) in KEYS:
+        elif (key := event.get("key")) == "SelectAll":
+            await self._key(
+                text="", key="a", code="KeyA", windowsVirtualKeyCode=65,
+                modifiers=2, commands=["selectAll"],
+            )  # fmt: skip
+        elif key in KEYS:
             code, text = KEYS[key]
             await self._key(key=key, code=key, windowsVirtualKeyCode=code, text=text)
 
@@ -845,11 +864,6 @@ class Login:
             async with asyncio.timeout(VERSIONS_LIMIT_S):
                 await self.browser.send("Page.navigate", url=FIND_HUB_URL)
                 found, why = await self._ask_for_versions(shared_key)
-        except (LookupError, TypeError, ValueError) as err:
-            # Python's own texts can quote a value of the answer.
-            text = str(err) if isinstance(err, OtherAnswer) else type(err).__name__
-            LOG.info("Step 3 of 3: an answer in another form, %s", text)
-            why = "Google's answer had another form than expected."
         except TimeoutError:
             why = "the sign-in on Find Hub took too long."
         except Exception as err:  # noqa: BLE001 - an extra; no text, see above
@@ -870,7 +884,8 @@ class Login:
         Two sources. The page's own request, which `watch_versions` copies: the
         only one that works after Find Hub's own sign-in. And a request of ours,
         as the Docker login helper makes it, for a browser whose session Find
-        Hub accepts.
+        Hub accepts. Whatever is wrong with the answer to ours, the page's may
+        still bring the keys, so that one gets some more time.
         """
         fetch = FETCH_VERSIONS % json.dumps(FIND_HUB_URL.partition("?")[0])
         holds_none = "Google holds none that this account's key opens."
@@ -883,23 +898,30 @@ class Login:
                     ), holds_none
             # Anything but text or a number: not there yet, or just leaving.
             answer = await self.browser.evaluate(fetch)
-            if isinstance(answer, int | float):
-                return {}, f"Google answered {int(answer)}."
-            if not isinstance(answer, str):
+            if not isinstance(answer, str | int | float):
+                give_up = math.inf  # time on a sign-in page does not count
                 await asyncio.sleep(0.5)
                 continue
             try:
-                return key_versions(answer, shared_key), holds_none
+                if isinstance(answer, str):
+                    return key_versions(answer, shared_key), holds_none
+                what = f"the answer {int(answer)}"
+                why = f"Google answered {int(answer)}."
             except NoKeys as err:
-                # Refused, or the page is not ready to be asked. Its own request
-                # may still bring the keys.
-                if give_up == math.inf:
-                    give_up = time.monotonic() + NO_KEYS_RETRY_S
-                    LOG.info("Step 3 of 3: an answer without keys, %s; waiting", err)
-                elif time.monotonic() > give_up:
-                    LOG.info("Step 3 of 3: still an answer without keys, %s", err)
-                    return {}, "Google returned none for this sign-in."
-                await asyncio.sleep(NO_KEYS_PAUSE_S)
+                what = f"an answer without keys, {err}"
+                why = "Google returned none for this sign-in."
+            except (LookupError, TypeError, ValueError) as err:
+                # Python's own texts can quote a value of the answer.
+                text = str(err) if isinstance(err, OtherAnswer) else type(err).__name__
+                what = f"an answer in another form, {text}"
+                why = "Google's answer had another form than expected."
+            if give_up == math.inf:
+                give_up = time.monotonic() + NO_KEYS_RETRY_S
+                LOG.info("Step 3 of 3: %s; waiting", what)
+            elif time.monotonic() > give_up and self.browser.versions.empty():
+                LOG.info("Step 3 of 3: still %s", what)
+                return {}, why
+            await asyncio.sleep(NO_KEYS_PAUSE_S)
         return {}, "the step was skipped."
 
     async def _check_account(self, expected: set[str]) -> None:
