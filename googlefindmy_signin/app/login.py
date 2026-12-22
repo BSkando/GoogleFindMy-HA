@@ -52,6 +52,23 @@ OUTLINED_BELOW = 1000  # numbers an outline shows; larger ones could be ids
 KEY_BYTES = 32
 CHROMIUM = shutil.which("chromium") or "chromium"
 
+# The errors Google is known to answer with, the only ones that are logged. A copy
+# of the list in the integration's ``Auth/gpsoauth_loader.py``; a test compares them.
+GPSOAUTH_ERROR_CODES = frozenset(
+    {
+        "BadAuthentication",
+        "NotVerified",
+        "TermsNotAgreed",
+        "CaptchaRequired",
+        "Unknown",
+        "AccountDeleted",
+        "AccountDisabled",
+        "ServiceDisabled",
+        "ServiceUnavailable",
+        "NeedsBrowser",
+    }
+)
+
 # A data request of Google's pages, with the names of what it asks for.
 VERSIONS_REQUEST = re.compile(r"/batchexecute\?(?:[^#]*&)?rpcids=([\w,%]+)")
 ADDRESS = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+")
@@ -320,6 +337,21 @@ def exchange_token(address: str, token: str, android_id: int) -> tuple[str, str]
     return str(answer["Token"]), str(answer.get("Email", ""))
 
 
+def error_kind(value: object) -> str:
+    """Return the ``Error`` of a gpsoauth answer as something that may be logged.
+
+    A known code in its usual spelling, or only the length of any other text. The
+    same as the integration's ``classify_gpsoauth_error``.
+    """
+    text = str(value).strip() if value is not None else ""
+    if not text:
+        return ""
+    for code in GPSOAUTH_ERROR_CODES:
+        if code.lower() == text.lower():
+            return code
+    return f"UNRECOGNIZED ({len(text)} chars)"
+
+
 def signed_in_link(address: str, account_token: str, android_id: int) -> str | None:
     """Ask for a link that signs the browser in, as Android does for its browser.
 
@@ -342,8 +374,8 @@ def signed_in_link(address: str, account_token: str, android_id: int) -> str | N
     link = str(answer.get("Auth", ""))
     if link.startswith(f"{ACCOUNTS}/"):
         return link
-    reason = str(answer.get("Error", "no answer"))
-    LOG.info("No link for the browser: %s", re.sub(r"[^A-Za-z ]", "?", reason)[:40])
+    reason = error_kind(answer.get("Error")) or "no reason given"
+    LOG.info("No link for the browser: %s", reason)
     return None
 
 

@@ -15,6 +15,7 @@ import os
 import signal
 import socket
 import sys
+import types
 from pathlib import Path
 from typing import Any
 
@@ -153,6 +154,49 @@ async def test_no_value_of_an_answer_is_logged(
     assert "an answer in another form, ValueError" in caplog.text
     assert "SENTINEL-VALUE" not in caplog.text
     assert "SENTINEL-VALUE" not in login.note
+
+
+@pytest.mark.parametrize(
+    ("error", "logged"),
+    [
+        ("BadAuthentication", "BadAuthentication"),
+        (" needsbrowser ", "NeedsBrowser"),
+        ("ann@example.com", "UNRECOGNIZED (15 chars)"),
+        ("SecretTokenText", "UNRECOGNIZED (15 chars)"),
+        (["SecretTokenText"], "UNRECOGNIZED (19 chars)"),
+        (None, "no reason given"),
+        ("", "no reason given"),
+    ],
+)
+def test_only_a_known_error_of_google_is_logged(
+    error: object,
+    logged: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Without a link for the browser, no text of Google's reaches the log."""
+    google = types.ModuleType("gpsoauth")
+    answer = {} if error is None else {"Error": error}
+    google.perform_oauth = lambda *_args, **_kwargs: answer  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "gpsoauth", google)
+    caplog.set_level(logging.DEBUG)
+    assert _load().signed_in_link("ann@example.com", "t", 1) is None
+    assert [record.getMessage() for record in caplog.records] == [
+        f"No link for the browser: {logged}"
+    ]
+
+
+def test_the_known_errors_are_those_of_the_integration() -> None:
+    """The app cannot import the integration, so it holds a copy of the list."""
+    from custom_components.googlefindmy.Auth.gpsoauth_loader import (  # noqa: PLC0415
+        GPSOAUTH_ERROR_CODES,
+        classify_gpsoauth_error,
+    )
+
+    module = _load()
+    assert module.GPSOAUTH_ERROR_CODES == GPSOAUTH_ERROR_CODES
+    for value in (*GPSOAUTH_ERROR_CODES, "unknown", "ann@example.com", ["x"], "", None):
+        assert module.error_kind(value) == classify_gpsoauth_error(value)
 
 
 def test_importing_the_script_for_the_image_runs_nothing() -> None:
