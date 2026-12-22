@@ -44,14 +44,17 @@ function resize() {
   send({size, language: navigator.language});
 }
 
-// The question stays until it is answered, whatever pictures arrive meanwhile.
+// The question stays until the app has taken the answer, whatever pictures arrive
+// meanwhile.
 function askAddress() {
   if (asking) return;
   asking = true;
   const input = Object.assign(document.createElement("input"), {type: "email", placeholder: "name@gmail.com"});
   const button = Object.assign(document.createElement("button"), {textContent: "Continue"});
-  button.onclick = () => { if (input.value.includes("@")) { send({address: input.value}); asking = false; note.hidden = true; } };
-  say("Which Google account did you just sign in to?", input, button);
+  const hint = Object.assign(document.createElement("p"), {id: "hint"});
+  button.onclick = () => send({address: input.value});
+  input.onkeydown = event => { if (event.key === "Enter") button.click(); };
+  say("Which Google account did you just sign in to?", input, button, hint);
 }
 
 function connect() {
@@ -70,6 +73,7 @@ function connect() {
       if (message.ask_address) askAddress();
       else { asking = false; if (!view.hidden) note.hidden = true; }
     }
+    if (message.not_an_address && asking) $("hint").textContent = "Please enter the whole address, such as name@gmail.com.";
     if (message.passkey) $("step").textContent = "Passkeys and security keys aren't supported yet: try another way";
     if (message.done || message.failed) {
       over = true;

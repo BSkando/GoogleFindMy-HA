@@ -467,10 +467,23 @@ async def _sign_in(
             await asyncio.sleep(1)
             assert await asked()
             await shot("2-address")
-            await user.evaluate(
-                f"note.querySelector('input').value='{address}';"
-                "note.querySelector('button').click()"
+
+            async def answer(address: str) -> None:
+                await user.evaluate(
+                    f"note.querySelector('input').value='{address}';"
+                    "note.querySelector('button').click()"
+                )
+
+            async def turned_down() -> bool:
+                return await asked() and "whole address" in await text()
+
+            await answer("ann@example")
+            await _until(turned_down, "the question after half an address")
+            assert await user.evaluate("note.querySelector('input').value") == (
+                "ann@example"
             )
+            await shot("2-address-again")
+            await answer(address)
 
         if second_account.casefold() != "ann@example.com":
             return {

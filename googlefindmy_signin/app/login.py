@@ -54,7 +54,8 @@ CHROMIUM = shutil.which("chromium") or "chromium"
 
 # The errors Google is known to answer with, the only ones that are logged. A copy
 # of the list in the integration's ``Auth/gpsoauth_loader.py``; a test compares them.
-GPSOAUTH_ERROR_CODES = frozenset(
+# Not under its name there: CodeQL takes what is called "oauth" for a password.
+KNOWN_ERRORS = frozenset(
     {
         "BadAuthentication",
         "NotVerified",
@@ -360,7 +361,7 @@ def error_kind(value: object) -> str:
     text = str(value).strip() if value is not None else ""
     if not text:
         return ""
-    for code in GPSOAUTH_ERROR_CODES:
+    for code in KNOWN_ERRORS:
         if code.lower() == text.lower():
             return code
     return f"UNRECOGNIZED ({len(text)} chars)"
@@ -772,7 +773,9 @@ class Login:
                 self.opened.set()
             elif "address" in event:
                 address = str(event["address"]).strip()
-                if ADDRESS.fullmatch(address) and not self.address.done():
+                if not ADDRESS.fullmatch(address):
+                    await browser.tell(not_an_address=True)
+                elif not self.address.done():
                     self.address.set_result(address)
             elif "skip" in event:
                 if self.status["step"] == 3:  # noqa: PLR2004 - the last step

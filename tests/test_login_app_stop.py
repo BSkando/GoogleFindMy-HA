@@ -195,7 +195,7 @@ def test_the_known_errors_are_those_of_the_integration() -> None:
     )
 
     module = _load()
-    assert module.GPSOAUTH_ERROR_CODES == GPSOAUTH_ERROR_CODES
+    assert module.KNOWN_ERRORS == GPSOAUTH_ERROR_CODES
     for value in (*GPSOAUTH_ERROR_CODES, "unknown", "ann@example.com", ["x"], "", None):
         assert module.error_kind(value) == classify_gpsoauth_error(value)
 
