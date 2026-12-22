@@ -145,6 +145,11 @@ jobs:
       - name: Build the app image
         run: docker build --pull --build-arg BUILD_ARCH="$ARCH" --tag "$IMAGE" googlefindmy_signin
 
+      # The sign-in below takes login.py from the checkout and stands in for
+      # gpsoauth, so this is the only step that loads what the image itself holds.
+      - name: Check the image contents
+        run: docker run --rm "$IMAGE" python3 -c "import sys; sys.path.insert(0, '/app'); import gpsoauth, login"
+
       # The image has Chromium, so the sign-in of tests/test_login_app_browser.py
       # runs in it as it does on a Home Assistant host: as root, with the browser
       # as "nobody". The stand-in listens on 127.0.0.1; nothing reaches Google.

@@ -70,6 +70,18 @@ the condition under which it goes red.
     behind silently, which is precisely how a vendored library ages into a
     vulnerability.
 
+* `try_login_app.py`: runs the whole sign-in of `tests/test_login_app_browser.py`
+  against a stand-in for Google, without pytest, inside the image of the sign-in
+  app (`googlefindmy_signin/`).
+  * CI runs `docker run ... python3 /repo/script/try_login_app.py` in the
+    `build-sign-in` job of `addon-build.yml`, on amd64 and aarch64.
+  * It goes **red** when a sign-in does not come to its end in the image, for
+    example because Chromium does not start there or a package is missing.
+  * Fix: run the same command locally, or `pytest tests/test_login_app_browser.py`
+    where Chromium or Chrome is installed.
+  * Why it exists: the tests run with the browser of the runner; the image has its
+    own, started as another user.
+
 ## The local preflight
 
 `script/local_verify.py` has two modes. Without arguments it runs

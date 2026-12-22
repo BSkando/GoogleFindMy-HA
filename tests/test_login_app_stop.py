@@ -131,6 +131,23 @@ async def test_a_stop_closes_the_browser_and_the_server(
 
 
 @pytest.mark.asyncio
+async def test_a_command_does_not_wait_for_a_browser_that_is_gone() -> None:
+    """The command of a page that is still open would hang for a minute."""
+    browser = _load().Browser()
+
+    class Socket:
+        async def send_json(self, _message: Any) -> None:
+            """Take the command; nobody will answer it."""
+
+    browser._socket = Socket()
+    waiting = asyncio.ensure_future(browser.send("Page.enable"))
+    await asyncio.sleep(0)
+    await browser.stop()
+    done, _ = await asyncio.wait({waiting}, timeout=2)
+    assert done and waiting.cancelled()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("row", [["key", "SENTINEL-VALUE", "finder_hw", 1], ["key"]])
 async def test_no_value_of_an_answer_is_logged(
     caplog: pytest.LogCaptureFixture, row: list[Any]

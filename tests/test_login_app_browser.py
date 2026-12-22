@@ -426,7 +426,10 @@ async def _sign_in(
         await fields(2)
 
         async def passkey_hint() -> bool:
-            return "try another way" in await text()
+            # In full: what the header cuts off is the part that helps.
+            return "try another way" in await text() and bool(
+                await user.evaluate("$('step').scrollWidth <= $('step').clientWidth")
+            )
 
         await _until(passkey_hint, "passkey hint")
         assert await login.browser.evaluate("document.title") == (
@@ -565,7 +568,11 @@ async def _sign_in(
                 assert not serving.done() and not output.exists()
                 await user.send("Page.navigate", url=f"http://127.0.0.1:{module.PORT}/")
                 await _until(third_step, "step 3 again")
-            if step3 == "skip":
+            if step3 == "crashed":  # as it does where memory is short
+                login.browser.spawn(
+                    login.browser.send("Page.navigate", url="chrome://crash")
+                )
+            elif step3 == "skip":
                 await user.evaluate("document.getElementById('skip').click()")
             elif step3 != "timeout":
                 await fields(2)
@@ -696,6 +703,7 @@ async def test_step_3_goes_on_while_the_page_is_closed(
         ("empty", "Google returned none for this sign-in."),
         ("other", "Google holds none that this account's key opens."),
         ("timeout", "the sign-in on Find Hub took too long."),
+        ("crashed", "something went wrong."),
     ],
 )
 async def test_sign_in_is_complete_without_the_key_versions(

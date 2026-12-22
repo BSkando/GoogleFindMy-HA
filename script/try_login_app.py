@@ -1,3 +1,4 @@
+# script/try_login_app.py
 """Run the whole sign-in of tests/test_login_app_browser.py without pytest.
 
 For the sign-in app's own image, which has Chromium but no test tools. It takes no

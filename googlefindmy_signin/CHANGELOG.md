@@ -14,7 +14,8 @@
   trackers with a newer key may then stay unreadable.
 - A finished sign-in is kept when step 3 fails or the app is stopped during it.
 - If Google asks for another sign-in before the screen lock, it must be for the
-  same account: another account is refused, and nothing is saved.
+  same account: another account is refused, and nothing is saved. (If Google does
+  not say which accounts the browser is signed in to, the app cannot check this.)
 - Requests for a passkey or security key are declined, so that Google offers
   another way.
 - Only the person who opened the sign-in can see and use it until it is over.

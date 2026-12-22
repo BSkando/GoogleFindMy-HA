@@ -1,3 +1,4 @@
+# googlefindmy_signin/app/login.py
 """One-time Google sign-in for the Google Find My Device integration.
 
 Runs one Chromium without a screen, shows its page on our own web page (Home
@@ -260,6 +261,11 @@ class NoKeys(OtherAnswer):
     """Google answered without a list of keys; the text outlines the answer."""
 
 
+def without_values(err: Exception) -> str:
+    """Describe an error for the log; Python's own texts can quote a value."""
+    return str(err) if isinstance(err, OtherAnswer) else type(err).__name__
+
+
 def outline(value: Any) -> str:
     """Describe an answer without its values: text becomes its length.
 
@@ -339,6 +345,12 @@ def signed_in_addresses(answer: Any) -> set[str]:
     return found
 
 
+def spelling_of(address: str) -> str:
+    """Return an address without what Google ignores in its own: case and dots."""
+    name, _, domain = address.casefold().partition("@")
+    return f"{name.replace('.', '')}@{domain}"
+
+
 def exchange_token(address: str, token: str, android_id: int) -> tuple[str, str]:
     """Turn the short-lived sign-in token into the lasting account token.
 
@@ -399,9 +411,15 @@ def save(result: dict[str, Any], path: Path) -> None:
     """Write the result so that no half-written file is ever visible."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=".secrets.", suffix=".tmp")
-    with os.fdopen(handle, "w", encoding="utf-8") as file:
-        json.dump(result, file)
-    os.replace(name, path)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            json.dump(result, file)
+        os.replace(name, path)
+    except BaseException:
+        # It can hold the account token, and nothing else would ever remove it.
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+        raise
 
 
 class Browser:
@@ -515,6 +533,11 @@ class Browser:
                     self.spawn(self.tell(passkey=True))
                 else:
                     self._results.put_nowait(result)
+            elif method == "Inspector.targetCrashed":
+                # The process of the page is gone, for example for want of memory,
+                # and does not come back: the same as a lost browser.
+                LOG.warning("Google's page crashed")
+                await self._socket.close()
             elif method == "Page.javascriptDialogOpening":
                 self.spawn(self.send("Page.handleJavaScriptDialog", accept=True))
             elif method in ("Network.requestWillBeSent", "Network.loadingFinished"):
@@ -677,6 +700,9 @@ class Browser:
             task.cancel()
         try:
             await asyncio.gather(*tasks, return_exceptions=True)
+            # Nobody reads the answers any more; do not let a command wait for one.
+            for answer in self._answers.values():
+                answer.cancel()
             if (process := getattr(self, "_process", None)) is not None:
                 if process.returncode is None:
                     with contextlib.suppress(ProcessLookupError):
@@ -756,6 +782,10 @@ class Login:
         browser = self.browser
         before, browser.viewer = browser.viewer, socket
         if before is not None:
+            # Without a word it would connect again and push this one out. A close
+            # code does not get through the proxies in between.
+            with contextlib.suppress(ConnectionError):
+                await before.send_json({"elsewhere": True})
             await before.close()
         await socket.send_json({**self.status, **self.fields})
         async for message in socket:
@@ -822,6 +852,9 @@ class Login:
         account_token, spelled = await asyncio.to_thread(
             exchange_token, address, token, android_id
         )
+        # The token belongs to the account Google names. What was typed can be
+        # another spelling of it, or another account.
+        typed, address = address, spelled or address
         LOG.info("Step 1 of 3 is done")
 
         # The unlock page refuses a browser that is not signed in, and step 1
@@ -839,8 +872,12 @@ class Login:
         await browser.send("Page.navigate", url=unlock_url())
         if asked_again:
             # Google's page let the user choose the account anew, and the key of
-            # another account must not end up next to the token of this one.
-            await self._check_account({address.casefold(), spelled.casefold()})
+            # another account must not end up next to the token of this one. Its
+            # list may have the account in either spelling.
+            same = {address.casefold()}
+            if spelling_of(typed) == spelling_of(address):
+                same.add(typed.casefold())
+            await self._check_account(same)
         key = await browser.find_hub_key()
         LOG.info("Step 2 of 3 is done")
         return {
@@ -886,8 +923,13 @@ class Login:
         """Return the versions from an answer Google's page got, if there is one."""
         while not self.browser.versions.empty():
             answer = self.browser.versions.get_nowait()
-            with contextlib.suppress(LookupError, TypeError, ValueError):
+            try:
                 return key_versions(answer, shared_key)
+            except (LookupError, TypeError, ValueError) as err:
+                LOG.info(
+                    "Step 3 of 3: an answer to Google's page was not usable, %s",
+                    without_values(err),
+                )
         return None
 
     async def _ask_for_versions(
@@ -927,9 +969,7 @@ class Login:
                 what = f"an answer without keys, {err}"
                 why = "Google returned none for this sign-in."
             except (LookupError, TypeError, ValueError) as err:
-                # Python's own texts can quote a value of the answer.
-                text = str(err) if isinstance(err, OtherAnswer) else type(err).__name__
-                what = f"an answer in another form, {text}"
+                what = f"an answer in another form, {without_values(err)}"
                 why = "Google's answer had another form than expected."
             if give_up == math.inf:
                 give_up = time.monotonic() + NO_KEYS_RETRY_S

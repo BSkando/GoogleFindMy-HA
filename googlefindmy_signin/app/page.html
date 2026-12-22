@@ -36,6 +36,7 @@ const send = message => socket?.readyState === 1 && socket.send(JSON.stringify(m
 const say = (text, ...more) => { note.replaceChildren(text, ...more); note.hidden = false; };
 
 function resize() {
+  if (over) return;
   // An opening keyboard makes the window lower; the page keeps its size then.
   const width = Math.min(main.clientWidth, 600), height = main.clientHeight;
   if (size && size[0] === width && document.activeElement === keys) return;
@@ -57,6 +58,16 @@ function askAddress() {
   say("Which Google account did you just sign in to?", input, button, hint);
 }
 
+// The footer takes its height from Google's page, which has to hear of it even
+// while the keyboard's field has the focus.
+function showFooter(shown) {
+  if ($("more").hidden === !shown) return;
+  $("more").hidden = !shown;
+  keys.blur();
+  size = null;
+  resize();
+}
+
 function connect() {
   socket = new WebSocket(new URL("ws", location.href.replace(/^http/, "ws")));
   socket.onopen = () => { misses = 0; size = null; resize(); };
@@ -69,16 +80,22 @@ function connect() {
     if (message.fields) ({fields, pad} = message);
     if ("step" in message) {
       $("step").textContent = steps[message.step];
-      $("more").hidden = message.step !== 3;
+      showFooter(message.step === 3);
       if (message.ask_address) askAddress();
       else { asking = false; if (!view.hidden) note.hidden = true; }
     }
     if (message.not_an_address && asking) $("hint").textContent = "Please enter the whole address, such as name@gmail.com.";
-    if (message.passkey) $("step").textContent = "Passkeys and security keys aren't supported yet: try another way";
+    if (message.passkey) $("step").textContent = "No passkeys yet: try another way";
+    if (message.elsewhere) {
+      over = true;
+      $("step").textContent = "Open elsewhere";
+      showFooter(false);
+      say("This sign-in is now open on another page. To go on here, reload this page.");
+    }
     if (message.done || message.failed) {
       over = true;
       $("step").textContent = message.done ? "Signed in" : "Not signed in";
-      $("more").hidden = true;
+      showFooter(false);
       say(message.done ? "You are signed in. " + (message.note ? message.note + " " : "") + "You can close this tab and go back to Home Assistant."
                        : message.failed + " Close this tab and go back to Home Assistant.");
     }
@@ -87,7 +104,7 @@ function connect() {
     if (over) return;
     if (++misses > 20) {
       $("step").textContent = "Not connected";
-      say("This sign-in has ended. Close this tab and go back to Home Assistant.");
+      say("The connection was lost. If the sign-in was not finished yet, reload this page to go on.");
       return;
     }
     clearTimeout(retry);

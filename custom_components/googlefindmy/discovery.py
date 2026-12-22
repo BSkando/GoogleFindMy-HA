@@ -986,11 +986,11 @@ ADDON_SHARE_SECRETS_PATH = Path("/share/googlefindmy/secrets.json")
 
 
 def _default_addon_share_path() -> Path:
-    """Return the output path of the Home Assistant login add-on.
+    """Return the output path of the two Home Assistant login add-ons.
 
-    The add-on (``googlefindmy_login``) runs the same login on the Home
-    Assistant host and writes ``/share/googlefindmy/secrets.json``. Watching it
-    by default makes the add-on zero-config as well: on a first install the
+    Both (``googlefindmy_login`` and ``googlefindmy_signin``) run the login on
+    the Home Assistant host and write ``/share/googlefindmy/secrets.json``.
+    Watching it by default makes them zero-config as well: on a first install the
     setup form offers the bundle (local-bundle preflight), later the watcher
     starts a discovery for a further account, and the delete-after-import hook
     removes the imported copy from ``/share``. Before, users had to copy the
