@@ -197,7 +197,7 @@ NO_PASSKEYS = """(() => {
 
 
 class LoginFailed(Exception):
-    """The sign-in ended without a result; the text is shown to the user."""
+    """The sign-in ended without a result, for a reason the page has a text for."""
 
 
 def unlock_url() -> str:
@@ -361,7 +361,7 @@ def exchange_token(address: str, token: str, android_id: int) -> tuple[str, str]
 
     answer = gpsoauth.exchange_token(address, token, android_id)
     if not answer.get("Token"):
-        raise LoginFailed("Google did not accept the sign-in. Please try again.")
+        raise LoginFailed("refused")
     return str(answer["Token"]), str(answer.get("Email", ""))
 
 
@@ -489,7 +489,7 @@ class Browser:
                 break
             except (OSError, StopIteration):
                 if not attempts_left or self._process.returncode is not None:
-                    raise LoginFailed("The browser did not start.") from None
+                    raise LoginFailed("not_started") from None
                 await asyncio.sleep(0.5)
         self._socket = await self._session.ws_connect(
             page["webSocketDebuggerUrl"], max_msg_size=0
@@ -542,7 +542,7 @@ class Browser:
                 self.spawn(self.send("Page.handleJavaScriptDialog", accept=True))
             elif method in ("Network.requestWillBeSent", "Network.loadingFinished"):
                 self._note_request(method, data["params"])
-        lost = LoginFailed("The browser closed unexpectedly. Please try again.")
+        lost = LoginFailed("browser_closed")
         for answer in self._answers.values():
             if not answer.done():
                 answer.set_exception(lost)
@@ -597,9 +597,9 @@ class Browser:
         while True:
             result = await self._results.get()
             if result.get("lost"):
-                raise LoginFailed("The browser closed unexpectedly. Please try again.")
+                raise LoginFailed("browser_closed")
             if result.get("closed"):
-                raise LoginFailed("The sign-in was cancelled on Google's page.")
+                raise LoginFailed("cancelled")
             if (key := newest_key(result.get("keys"))) is not None:
                 return key
             LOG.info("An answer without a Find Hub key: %s", shape(result.get("keys")))
@@ -613,7 +613,7 @@ class Browser:
                 {"id": number, "method": method, "params": params}
             )
         except ConnectionError:
-            raise LoginFailed("The browser closed unexpectedly.") from None
+            raise LoginFailed("browser_closed") from None
         return await asyncio.wait_for(answer, 60)
 
     async def evaluate(self, script: str) -> Any:
@@ -744,7 +744,7 @@ class Login:
         self.address: asyncio.Future[str] = asyncio.Future()
         # Step 3 can be given up on the page.
         self.skipped = asyncio.Event()
-        self.note = ""
+        self.note: dict[str, Any] = {}  # about step 3, for the last page
 
     async def report(self, **status: Any) -> None:
         """Remember and show where the sign-in is."""
@@ -772,7 +772,10 @@ class Login:
         if self.user is None:
             self.user = user
         elif self.user != user:
-            raise web.HTTPForbidden(text="Someone else is signing in right now.")
+            # The page has the text for it, and does not connect then.
+            page = PAGE.read_text(encoding="utf-8")
+            page = page.replace("<html", '<html data-failed="in_use"', 1)
+            raise web.HTTPForbidden(text=page, content_type="text/html")
 
     async def viewer(self, request: web.Request) -> web.WebSocketResponse:
         """Connect one open page; the newest one wins."""
@@ -896,7 +899,7 @@ class Login:
         without these keys. A closed page changes nothing; it can come back.
         """
         found: dict[str, dict[str, Any]] = {}
-        why = "something went wrong."
+        why: str | int = "unexpected"
         try:
             await self.browser.forget_keys()
             await self.browser.watch_versions()
@@ -906,17 +909,13 @@ class Login:
                 await self.browser.send("Page.navigate", url=FIND_HUB_URL)
                 found, why = await self._ask_for_versions(shared_key)
         except TimeoutError:
-            why = "the sign-in on Find Hub took too long."
+            why = "too_long"
         except Exception as err:  # noqa: BLE001 - an extra; no text, see above
             LOG.info("Step 3 of 3: %s", type(err).__name__)
         # Whatever ended the wait, the page may have been told in the meantime.
         found = found or self._told_the_page(shared_key) or {}
-        self.note = (
-            f"The keys for newer trackers are included (versions: {len(found)})."
-            if found
-            else f"The keys for newer trackers are not included: {why}"
-        )
-        LOG.info("Step 3 of 3 is over. %s", self.note)
+        self.note = {"versions": len(found)} if found else {"no_versions": why}
+        LOG.info("Step 3 of 3 is over: %s", self.note)
         return found
 
     def _told_the_page(self, shared_key: str) -> dict[str, dict[str, Any]] | None:
@@ -934,8 +933,10 @@ class Login:
 
     async def _ask_for_versions(
         self, shared_key: str
-    ) -> tuple[dict[str, dict[str, Any]], str]:
+    ) -> tuple[dict[str, dict[str, Any]], str | int]:
         """Return the versions of the owner key, or the reason there are none.
+
+        A number as the reason is the status Google answered with.
 
         Two sources. The page's own request, which `watch_versions` copies: the
         only one that works after Find Hub's own sign-in. And a request of ours,
@@ -944,11 +945,11 @@ class Login:
         still bring the keys, so that one gets some more time.
         """
         fetch = FETCH_VERSIONS % json.dumps(FIND_HUB_URL.partition("?")[0])
-        holds_none = "Google holds none that this account's key opens."
+        why: str | int
         give_up = math.inf
         while not self.skipped.is_set():
             if (found := self._told_the_page(shared_key)) is not None:
-                return found, holds_none
+                return found, "none_opened"
             # Anything but text or a number: not there yet, or just leaving.
             try:
                 async with asyncio.timeout(ASK_LIMIT_S):
@@ -962,15 +963,15 @@ class Login:
                 continue
             try:
                 if isinstance(answer, str):
-                    return key_versions(answer, shared_key), holds_none
+                    return key_versions(answer, shared_key), "none_opened"
                 what = f"the answer {int(answer)}"
-                why = f"Google answered {int(answer)}."
+                why = int(answer)
             except NoKeys as err:
                 what = f"an answer without keys, {err}"
-                why = "Google returned none for this sign-in."
+                why = "none_returned"
             except (LookupError, TypeError, ValueError) as err:
                 what = f"an answer in another form, {without_values(err)}"
-                why = "Google's answer had another form than expected."
+                why = "other_form"
             if give_up == math.inf:
                 give_up = time.monotonic() + NO_KEYS_RETRY_S
                 LOG.info("Step 3 of 3: %s; waiting", what)
@@ -978,7 +979,7 @@ class Login:
                 LOG.info("Step 3 of 3: still %s", what)
                 return {}, why
             await asyncio.sleep(NO_KEYS_PAUSE_S)
-        return {}, "the step was skipped."
+        return {}, "skipped"
 
     async def _check_account(self, expected: set[str]) -> None:
         """End the sign-in if the browser is signed in to another account.
@@ -1000,10 +1001,7 @@ class Login:
             pass
         if found and not found & expected:
             LOG.info("The second sign-in was for another account")
-            raise LoginFailed(
-                "The second sign-in was for another Google account. "
-                "Please try again and use the same account both times."
-            )
+            raise LoginFailed("other_account")
         LOG.info("Account of the second sign-in: %s", "same" if found else "not read")
 
     async def _signed_in(self, url: str, seconds: float = math.inf) -> bool:
@@ -1051,18 +1049,18 @@ async def _finish(login: Login) -> tuple[int, dict[str, Any]]:
     """Run the sign-in; return the exit status and the last message to the page."""
     try:
         await login.run()
-        return 0, {"done": True, "note": login.note}
+        return 0, {"done": True, **login.note}
     except LoginFailed as err:
         return 1, {"failed": str(err)}
     except TimeoutError:
-        return 1, {"failed": "The sign-in took too long."}
+        return 1, {"failed": "too_long"}
     except Exception as err:  # noqa: BLE001 - its text could hold a token
         trace = err.__traceback__
         while trace is not None and trace.tb_next is not None:
             trace = trace.tb_next
         line = trace.tb_lineno if trace is not None else 0
         LOG.error("Unexpected error: %s, line %d", type(err).__name__, line)
-        return 1, {"failed": "Something went wrong. Please try again."}
+        return 1, {"failed": "unexpected"}
 
 
 async def _clean_up(login: Login, runner: web.AppRunner) -> None:

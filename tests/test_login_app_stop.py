@@ -171,7 +171,7 @@ async def test_no_value_of_an_answer_is_logged(
         assert await login._key_versions(RESULT["shared_key"]) == {}
     assert "an answer in another form, ValueError" in caplog.text
     assert "SENTINEL-VALUE" not in caplog.text
-    assert "SENTINEL-VALUE" not in login.note
+    assert login.note == {"no_versions": "other_form"}
 
 
 @pytest.mark.parametrize(
@@ -271,7 +271,7 @@ async def test_an_answer_of_the_page_is_never_left_unread(end: str) -> None:
     async with asyncio.timeout(5):
         found = await login._key_versions(RESULT["shared_key"])
     assert found == {"2": {"version": 2}}
-    assert "are included" in login.note
+    assert login.note == {"versions": 1}
 
 
 @pytest.mark.asyncio

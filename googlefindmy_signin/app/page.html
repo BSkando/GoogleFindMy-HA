@@ -30,6 +30,25 @@ const $ = id => document.getElementById(id);
 const view = $("view"), keys = $("keys"), note = $("note"), main = document.querySelector("main");
 const steps = ["Starting…", "Step 1 of 3: sign in to Google",
                "Step 2 of 3: your phone's screen lock", "Step 3 of 3: keys for newer trackers"];
+// login.py names a reason; the texts are all here.
+const failures = {
+  refused: "Google did not accept the sign-in. Please try again.",
+  not_started: "The browser did not start.",
+  browser_closed: "The browser closed unexpectedly. Please try again.",
+  cancelled: "The sign-in was cancelled on Google's page.",
+  other_account: "The second sign-in was for another Google account. Please try again and use the same account both times.",
+  too_long: "The sign-in took too long.",
+  unexpected: "Something went wrong. Please try again.",
+  in_use: "Someone else is signing in right now.",
+};
+const withoutVersions = {
+  skipped: "the step was skipped.",
+  too_long: "the sign-in on Find Hub took too long.",
+  none_opened: "Google holds none that this account's key opens.",
+  none_returned: "Google returned none for this sign-in.",
+  other_form: "Google's answer had another form than expected.",
+  unexpected: "something went wrong.",
+};
 let fields = [], pad = null, asking = false, over = false, misses = 0, size, socket, retry;
 
 const send = message => socket?.readyState === 1 && socket.send(JSON.stringify(message));
@@ -68,6 +87,18 @@ function showFooter(shown) {
   resize();
 }
 
+function finish({failed, versions, no_versions: why}) {
+  over = true;
+  $("step").textContent = failed ? "Not signed in" : "Signed in";
+  showFooter(false);
+  const reason = typeof why === "number" ? `Google answered ${why}.` : withoutVersions[why];
+  const text = failed ? failures[failed]
+    : versions ? `You are signed in. The keys for newer trackers are included (versions: ${versions}).`
+    : reason ? `You are signed in. The keys for newer trackers are not included: ${reason}`
+    : "You are signed in.";
+  say(`${text} ${failed ? "Close" : "You can close"} this tab and go back to Home Assistant.`);
+}
+
 function connect() {
   socket = new WebSocket(new URL("ws", location.href.replace(/^http/, "ws")));
   socket.onopen = () => { misses = 0; size = null; resize(); };
@@ -92,13 +123,7 @@ function connect() {
       showFooter(false);
       say("This sign-in is now open on another page. To go on here, reload this page.");
     }
-    if (message.done || message.failed) {
-      over = true;
-      $("step").textContent = message.done ? "Signed in" : "Not signed in";
-      showFooter(false);
-      say(message.done ? "You are signed in. " + (message.note ? message.note + " " : "") + "You can close this tab and go back to Home Assistant."
-                       : message.failed + " Close this tab and go back to Home Assistant.");
-    }
+    if (message.done || message.failed) finish(message);
   };
   socket.onclose = () => {
     if (over) return;
@@ -172,6 +197,8 @@ document.addEventListener("keydown", () => { if (note.hidden && document.activeE
 $("skip").onclick = () => { send({skip: true}); say("Finishing without this step…"); };
 $("open").hidden = isSecureContext;
 new ResizeObserver(resize).observe(main);
-connect();
+const {failed} = document.documentElement.dataset;
+if (failed) finish({failed});
+else connect();
 </script>
 </html>

@@ -617,8 +617,8 @@ async def test_whole_sign_in(tmp_path: Path, socket_enabled: None) -> None:
     assert run["seen"]["told_the_page"]
     assert run["seen"]["find_hub_account"] == "ann@example.com"
     assert not run["seen"]["saved_before"]
-    assert run["note"] == "The keys for newer trackers are included (versions: 2)."
-    assert run["note"] in run["page"]
+    assert run["note"] == {"versions": 2}
+    assert "The keys for newer trackers are included (versions: 2)." in run["page"]
 
 
 @needs_chrome
@@ -713,8 +713,7 @@ async def test_sign_in_is_complete_without_the_key_versions(
     run = await _sign_in(tmp_path, step3=step3)
     _check(run, versions=False)
     assert not run["seen"]["saved_before"]
-    assert run["note"] == f"The keys for newer trackers are not included: {why}"
-    assert run["note"] in run["page"]
+    assert f"The keys for newer trackers are not included: {why}" in run["page"]
 
 
 @needs_chrome
@@ -798,18 +797,26 @@ async def test_only_the_person_who_started_is_admitted(socket_enabled: None) -> 
     module = _load()
     login = module.Login(allowed="127.0.0.1")
     app = aiohttp_web.Application()
-    app.add_routes([aiohttp_web.get("/", login.index)])
+    app.add_routes(
+        [aiohttp_web.get("/", login.index), aiohttp_web.get("/ws", login.viewer)]
+    )
     async with test_utils.TestClient(test_utils.TestServer(app)) as client:
 
-        async def status(user: str) -> int:
-            answer = await client.get("/", headers={"X-Remote-User-Id": user})
+        async def status(user: str, path: str = "/") -> int:
+            answer = await client.get(path, headers={"X-Remote-User-Id": user})
+            told = 'data-failed="in_use"' in await answer.text()
+            assert told is (user == "bob")
             return int(answer.status)
 
         assert await status("ann") == 200
         assert await status("bob") == 403
+        assert await status("bob", "/ws") == 403
+        assert login.browser.viewer is None
         assert await status("ann") == 200
+        assert await status("ann", "/ws") == 400  # let in, but no WebSocket
         login.allowed = module.INGRESS_PROXY
         assert await status("ann") == 403
+        assert await status("ann", "/ws") == 403
 
 
 def test_answers_without_a_usable_key() -> None:

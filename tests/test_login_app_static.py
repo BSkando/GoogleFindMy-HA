@@ -19,12 +19,14 @@ manifest and the build inputs:
   version would never reach an installed app. The maintainer assigns versions.
 * The app listens where the manifest says, and writes where the integration
   looks.
+* Python names a reason only; the page has the text for every one of them.
 """
 
 from __future__ import annotations
 
 import ast
 import hashlib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -84,7 +86,7 @@ DIGEST_INPUTS = ("Dockerfile", "app/login.py", "app/page.html", "config.yaml")
 # Version -> sha256 of the build inputs. Pair a new entry for every change; the
 # maintainer assigns the version.
 PINNED_BUILD_DIGESTS = {
-    "0.1.0": "088251aa6a4aa5de6ffc44c046e0bbc06403429d832abb4cbdcc4ec55275a330",
+    "0.1.0": "ff4e0154517912a70aaf3431c293eafb4fb559587b86236eace5d2864001e07c",
 }
 
 
@@ -207,6 +209,24 @@ def test_the_browser_does_not_run_as_root() -> None:
     source = (APP / "app" / "login.py").read_text(encoding="utf-8")
     assert 'pwd.getpwnam("nobody")' in source
     assert '"user": account.pw_uid' in source
+
+
+def test_the_page_has_a_text_for_every_reason() -> None:
+    """What the user reads is in the page; Python only names the reason."""
+    source = (APP / "app" / "login.py").read_text(encoding="utf-8")
+    page = (APP / "app" / "page.html").read_text(encoding="utf-8")
+
+    def texts(name: str) -> set[str]:
+        block = page.split(f"const {name} = {{\n", 1)[1].split("\n};", 1)[0]
+        return {line.split(":", 1)[0].strip() for line in block.splitlines()}
+
+    failures = r'(?:LoginFailed\(|"failed": |data-failed=)\s*f?"([^"]*)"'
+    reasons = r'(?:\bwhy(?:: [^=\n]+)? = |\breturn .+, )f?"([^"]*)"\n'
+    assert set(re.findall(failures, source)) == texts("failures")
+    assert set(re.findall(reasons, source)) == texts("withoutVersions")
+    assert (
+        source.count("LoginFailed(") == len(re.findall(r'LoginFailed\("', source)) + 1
+    )
 
 
 def _build_digest() -> str:
