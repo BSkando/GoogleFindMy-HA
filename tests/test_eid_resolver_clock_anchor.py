@@ -60,6 +60,9 @@ from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
     derive_component_key,
     generate_eid_variant,
 )
+from tests.test_identity_pair_date_fallback import (
+    _identities as _coordinator_identities,
+)
 
 # Synthetic keys, no relation to any real tracker.
 EIK = hashlib.sha256(b"googlefindmy-test-clock-anchor-eik").digest()
@@ -2933,3 +2936,68 @@ async def test_a_search_without_a_time_does_not_report_one(at: Any) -> None:
     await resolver.async_refresh(wait=True)
     report = await _recover(resolver, [_identity()])
     assert "heard_since" not in report
+
+
+@pytest.mark.parametrize("holder", [REGISTRY_ID, "reg-b"], ids=["own", "shared"])
+def test_a_fallback_date_after_the_sighting_keeps_the_anchor(holder: str) -> None:
+    """A substitute date is no provisioning (``pair_date_is_fallback``).
+
+    The coordinator puts the anchor date of the device's secrets in place of
+    a missing pairing date. That date can change without the tracker being
+    provisioned again, so it does not take the anchor out; a reported date
+    after the sighting still does.
+    """
+    resolver = _new_resolver()
+    resolver._clock_anchors[holder] = _anchor(device_id=holder)
+    later = _anchor().learned_at + DAY
+
+    fallback = _work_item(
+        resolver, _identity(pair_date=later, pair_date_is_fallback=True)
+    )
+    reported = _work_item(resolver, _identity(pair_date=later))
+
+    assert fallback.clock_anchor_epoch == _anchor().epoch
+    assert reported.clock_anchor_epoch is None
+    assert set(resolver._clock_anchors) == {holder}
+    assert resolver.hass.pending == []  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_new_secrets_date_does_not_lose_a_recovered_tracker(
+    at: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From the coordinator's identities to the match, across a restart.
+
+    The device reports no pairing date, so the coordinator puts the date of its
+    secrets in place. After the recovery that date moves past the sighting; the
+    tracker itself is unchanged and must still be matched.
+    """
+    with monkeypatch.context() as patcher:
+        before = _coordinator_identities(
+            patcher, identity_key=EIK, secrets_creation_date=PAIR_DATE
+        )
+        after = _coordinator_identities(
+            patcher, identity_key=EIK, secrets_creation_date=NOW + DAY
+        )
+    assert [(i.pair_date, i.pair_date_is_fallback) for i in after] == [
+        (NOW + DAY, True)
+    ]
+    store = _Store()
+    first = _new_resolver(identities=before, anchor_store=store)
+    await first.async_refresh(wait=True)
+    assert _hear(first, _tracker_eid(NOW)) is None
+    report = await _recover(first, before)
+    assert report["result"] == RESULT_MATCH
+    await first.hass.drain()  # type: ignore[attr-defined]
+    first.stop()
+
+    at(NOW + 5 * DAY)
+    second = _new_resolver(identities=after, anchor_store=store)
+    await second._async_load_clock_anchors()
+    await second.async_refresh(wait=True)
+
+    match = _hear(second, _tracker_eid(NOW + 5 * DAY))
+
+    assert match is not None
+    assert match.device_id == after[0].registry_id
+    assert second._locks[match.device_id].time_basis == CLOCK_ANCHOR_TIME_BASIS

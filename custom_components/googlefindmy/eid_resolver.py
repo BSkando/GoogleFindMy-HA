@@ -2764,8 +2764,11 @@ class GoogleFindMyEIDResolver:
         missing pairing date, an earlier one or one between the date the
         anchor was learned under and the sighting is no such evidence: the
         coordinator merges several sources (``IdentityOperations``) that can
-        disagree for a while, after a restart for example, and may hand over
-        a substitute date, so the date may flip and flip back. The anchor
+        disagree for a while, after a restart for example, so the date may
+        flip and flip back. Nor is the substitute date the coordinator puts
+        in place of a missing one (``DeviceIdentity.pair_date_is_fallback``,
+        the anchor date of the device's secrets), whatever it says: it can
+        change without the tracker being provisioned again. The anchor
         keeps the date it was learned under; nothing about it grows.
 
         A device can carry several candidate identity keys, one work item
@@ -2794,7 +2797,13 @@ class GoogleFindMyEIDResolver:
         if not anchors:
             return None
 
-        pair_date = _plain_positive_int(getattr(identity, "pair_date", None))
+        # A substitute date (``pair_date_is_fallback``) is no provisioning:
+        # it says nothing about the clock.
+        pair_date = (
+            None
+            if getattr(identity, "pair_date_is_fallback", False)
+            else _plain_positive_int(getattr(identity, "pair_date", None))
+        )
         fingerprint = _anchor_fingerprint(key_bytes)
 
         def paired_after(anchor: ClockAnchor) -> bool:

@@ -1,8 +1,9 @@
 # tests/test_identity_pair_date_fallback.py
 """An anchor date that stands in for a missing pairing date is marked as such.
 
-The automatic clock search must not take it for a new provisioning
-(``clock_auto_search.py``, ``DeviceIdentity.pair_date_is_fallback``).
+Neither the automatic clock search (``clock_auto_search.py``) nor the check of
+a stored clock anchor (``GoogleFindMyEIDResolver._valid_clock_anchor_epoch``)
+must take it for a new provisioning (``DeviceIdentity.pair_date_is_fallback``).
 """
 
 from __future__ import annotations

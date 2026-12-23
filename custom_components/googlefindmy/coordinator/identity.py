@@ -887,8 +887,9 @@ class IdentityOperations(_MixinBase):
                 )
                 pair_date = anchor_date
                 pair_date_source = f"fallback:{anchor_source or 'secrets'}"
-                # Carried on the identity: the automatic clock search must not
-                # take this date for a new provisioning.
+                # Carried on the identity: neither the automatic clock search nor
+                # the check of a stored clock anchor must take this date for a
+                # new provisioning.
                 pair_date_is_fallback = True
 
             anchors_debug = _lookup_prio(
