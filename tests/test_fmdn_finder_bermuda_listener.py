@@ -22,6 +22,7 @@ from custom_components.googlefindmy.fmdn_finder.bermuda_listener import (
     async_setup_bermuda_listener,
     async_unload_bermuda_listener,
 )
+from tests.helpers import run_in_worker
 
 
 @pytest.mark.asyncio
@@ -674,6 +675,7 @@ def _hass_with_sighting(sighting: Any, *, resolver: bool = True) -> MagicMock:
     )
     hass = MagicMock()
     hass.data = {DOMAIN: {"eid_resolver": stub} if resolver else {}}
+    hass.async_add_executor_job = run_in_worker
     return hass
 
 
@@ -906,6 +908,7 @@ async def _finder_upload_at(
 
     hass = MagicMock()
     hass.data = {DOMAIN: {"eid_resolver": resolver}}
+    hass.async_add_executor_job = run_in_worker
     with patch.object(bermuda_listener.time, "time", return_value=at):
         return await bermuda_listener._async_get_device_eid(
             hass, _coordinator_with_identity(identity_key=identity_key), "dev-1"
@@ -1261,6 +1264,7 @@ async def test_finder_uses_the_candidate_key_the_sighting_was_matched_under(
     ]
     hass = MagicMock()
     hass.data = {DOMAIN: {"eid_resolver": resolver}}
+    hass.async_add_executor_job = run_in_worker
     with patch.object(bermuda_listener.time, "time", return_value=_LOCK_NOW + 30):
         upload = await bermuda_listener._async_get_device_eid(
             hass, coordinator, "dev-1"
@@ -1332,6 +1336,7 @@ async def test_finder_matches_only_identities_of_the_device(
     ]
     hass = MagicMock()
     hass.data = {DOMAIN: {"eid_resolver": resolver}}
+    hass.async_add_executor_job = run_in_worker
     with patch.object(bermuda_listener.time, "time", return_value=_LOCK_NOW + 30):
         upload = await bermuda_listener._async_get_device_eid(
             hass, coordinator, "dev-1"
