@@ -46,7 +46,9 @@ def main() -> None:
         login.opened.set()
         print((await app._finish(login))[1], login._check_account.await_count)
 
-    asyncio.run(sign_in())
+    # A process of its own, so there is no event loop of the tests to use.
+    with asyncio.Runner() as runner:
+        runner.run(sign_in())
     ended.set()
     for thread in threading.enumerate():
         if thread is not threading.current_thread():
