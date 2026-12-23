@@ -437,6 +437,38 @@ async def test_only_googles_pages_can_hand_over_keys(socket_enabled: None) -> No
 
 @needs_chrome
 @pytest.mark.asyncio
+async def test_a_key_counts_only_from_google_and_only_when_awaited(
+    socket_enabled: None,
+) -> None:
+    """A page can call the binding behind ``window.mm`` itself, whatever its origin."""
+
+    async def hand_over(url: str, keys: str) -> None:
+        await _open(browser, url)
+        await browser.evaluate(f'gfmyResult(\'{{"keys": "{keys}"}}\')')
+
+    async with _page_of_google() as (module, browser, port):
+        module.ACCOUNTS = f"http://127.0.0.1:{port}"
+        google, company = f"{module.ACCOUNTS}/", f"http://localhost:{port}/"
+        await hand_over(google, "too early")  # it would wait in the queue
+        await browser.receive_keys()
+        await hand_over(company, "another origin")
+        await _open(browser, google)
+        # A frame of another origin inside a page of Google's.
+        await browser.evaluate(
+            "new Promise(done => { const frame = document.createElement('iframe');"
+            "frame.sandbox = 'allow-scripts'; frame.onload = done; frame.srcdoc ="
+            "`<script>gfmyResult('{\"keys\": \"a frame\"}')</` + 'script>';"
+            "document.body.append(frame); })"
+        )
+        await hand_over(google, "the one")
+        await browser.forget_keys()
+        await hand_over(google, "too late")
+        assert browser._results.get_nowait() == {"keys": "the one"}
+        assert browser._results.empty()
+
+
+@needs_chrome
+@pytest.mark.asyncio
 async def test_google_sees_an_ordinary_browser(socket_enabled: None) -> None:
     """Google turns away a browser that says it has no screen."""
     async with _page_of_google() as (_module, browser, port):

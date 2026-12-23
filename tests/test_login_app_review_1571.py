@@ -608,6 +608,10 @@ async def test_a_crash_ends_the_question_for_the_address() -> None:
     assert login.status == {"step": 1, "ask_address": True}
 
 
+def _event(method: str, **params: Any) -> Any:
+    return types.SimpleNamespace(data=json.dumps({"method": method, "params": params}))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload", ["1", "null", '"passkey"', "[broken", "[" * 200_000]
@@ -617,11 +621,13 @@ async def test_a_page_cannot_end_the_connection_with_nonsense(payload: str) -> N
     browser = _load().Browser()
 
     async def messages() -> AsyncIterator[Any]:
+        context = {"id": 7, "origin": "https://accounts.google.com"}
+        yield _event("Runtime.executionContextCreated", context=context)
         for given in (payload, '{"closed": true}'):
-            call = {"method": "Runtime.bindingCalled", "params": {"payload": given}}
-            yield types.SimpleNamespace(data=json.dumps(call))
+            yield _event("Runtime.bindingCalled", payload=given, executionContextId=7)
 
     browser._socket = messages()
+    browser._receiver = "1"
     await browser._read()
     assert browser._results.get_nowait() == {"closed": True}
 

@@ -504,6 +504,7 @@ class Browser:
         self.viewer: web.WebSocketResponse | None = None
         self.size = (420, 720)
         self._receiver: str | None = None
+        self._origins: dict[int, str] = {}  # of the pages' scripts, by context
         # Step 3: the answers Google's page gets to its own requests for the keys.
         self.versions: asyncio.Queue[str] = asyncio.Queue()
         self._versions_asked: set[str] = set()
@@ -599,7 +600,12 @@ class Browser:
             elif (method := data.get("method")) == "Page.screencastFrame":
                 self.spawn(self._show(data["params"]))
             elif method == "Runtime.bindingCalled":
-                self._take_result(data["params"]["payload"])
+                self._take_result(data["params"])
+            elif method == "Runtime.executionContextCreated":
+                context = data["params"]["context"]
+                self._origins[context["id"]] = context["origin"]
+            elif method == "Runtime.executionContextsCleared":
+                self._origins.clear()
             elif method == "Inspector.targetCrashed":
                 # The process of the page is gone, for example for want of memory,
                 # and does not come back: the same as a lost browser.
@@ -615,16 +621,26 @@ class Browser:
                 answer.set_exception(lost)
         self._results.put_nowait({"lost": True})
 
-    def _take_result(self, payload: str) -> None:
-        """Take what a page hands over; any page can call this, with anything."""
+    def _take_result(self, params: dict[str, Any]) -> None:
+        """Take what a page hands over.
+
+        Any page can call this with anything, past ``window.mm`` and its check, for
+        example the sign-in page of a company. So a key only counts from Google's
+        own pages, and only while the unlock page is awaited.
+        """
         try:
-            result = json.loads(payload)
+            result = json.loads(params["payload"])
         except (RecursionError, ValueError):
             result = None
         if not isinstance(result, dict):
             LOG.info("A page handed over something else than a result")
         elif "passkey" in result:
             self.spawn(self.tell(passkey=True))
+        elif (
+            self._receiver is None
+            or self._origins.get(params.get("executionContextId", 0)) != ACCOUNTS
+        ):
+            LOG.warning("A result from another page than Google's unlock page")
         else:
             self._results.put_nowait(result)
 
