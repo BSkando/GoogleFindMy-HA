@@ -319,6 +319,9 @@ exclude = ["*.md"]
 addopts =["--cov", "--cov-report=term", "--dist=loadfile", "-p", "no:respx"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+# Every async fixture of this suite has function scope. Unset, pytest-asyncio
+# warns at every start (once per xdist worker) that its default will change.
+asyncio_default_fixture_loop_scope = "function"
 filterwarnings = [
     # Upstream issue in Home Assistant Core: HA inherits from aiohttp.web.Application
     # which aiohttp has deprecated. This cannot be fixed in this project.
