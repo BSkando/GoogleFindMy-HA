@@ -467,11 +467,15 @@ def test_spelling_findings_are_matched_against_repository_paths(
     monkeypatch.setattr(
         local_verify, "_branch_paths", lambda _base: {"script/diff_coverage.py"}
     )
+    monkeypatch.setattr(
+        local_verify, "_locked_version", {"codespell": "9.8.7"}.__getitem__
+    )
 
     result = local_verify._stage_spelling("/a/python", "origin/main")
 
     assert result.status == local_verify.STATUS_NOTE
     assert "1 findings, 1 of them" in result.detail
+    assert "(lock 9.8.7)" in result.detail
 
 
 def test_patch_coverage_without_a_measurable_diff_is_not_checked(
@@ -781,20 +785,59 @@ def test_an_empty_pytest_args_is_rejected_too() -> None:
         local_verify.main(["--all", "--skip-pytest", "--pytest-args"])
 
 
-def test_the_pin_is_printed_in_the_tools_own_format(
-    monkeypatch: pytest.MonkeyPatch,
+def _write_lock(path: Path, text: str) -> Path:
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_the_locked_version_is_printed_next_to_the_local_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A "v" on one side and not the other hides a mismatch the line promises to show.
+    """A local tool that differs from the lock must be visible in the report."""
 
-    The pin is read from the module, so a version bump does not touch this test;
-    the tool answers without the "v" that the hook rev carries.
-    """
-
-    assert local_verify.RUFF_PIN.startswith("v")
-    version = local_verify.RUFF_PIN.removeprefix("v")
-    monkeypatch.setattr(local_verify, "_tool_version", lambda _i, _m: f"ruff {version}")
+    lock = _write_lock(
+        tmp_path / "poetry.lock",
+        '[[package]]\nname = "mypy"\nversion = "1.0"\n\n'
+        '[[package]]\nname = "ruff"\nversion = "0.2.0"\n',
+    )
+    monkeypatch.setattr(local_verify, "LOCK_PATH", lock)
+    monkeypatch.setattr(local_verify, "_tool_version", lambda _i, _m: "ruff 0.1.0")
     monkeypatch.setattr(local_verify, "_run_command", lambda _command: 0)
 
     result = local_verify._stage_static("S2", "lint", "/a/python", ["/a"], "ruff")
 
-    assert f"ruff {version} (pin {version})" == result.detail
+    assert result.detail == "ruff 0.1.0 (lock 0.2.0)"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        None,
+        "not = [valid",
+        "",
+        '[[package]]\nname = "mypy"\nversion = "1.0"\n',
+        '[[package]]\nname = "ruff"\n',
+        'package = "ruff"\n',
+        'package = ["ruff"]\n',
+    ],
+    ids=[
+        "missing",
+        "invalid",
+        "empty",
+        "other-package",
+        "no-version",
+        "not-a-list",
+        "not-tables",
+    ],
+)
+def test_an_unusable_lock_does_not_end_the_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str | None
+) -> None:
+    """The version only annotates the report, so the stages still have to run."""
+
+    path = tmp_path / "poetry.lock"
+    if text is not None:
+        _write_lock(path, text)
+    monkeypatch.setattr(local_verify, "LOCK_PATH", path)
+
+    assert local_verify._locked_version("ruff") == local_verify.UNKNOWN_VERSION
