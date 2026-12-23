@@ -119,6 +119,13 @@ def get_point_class() -> type:
     return ecdsa.ellipticcurve.Point  # type: ignore[no-any-return]
 
 
+@lru_cache(maxsize=1)
+def get_point_jacobi_class() -> Any:
+    """Lazily load and cache the PointJacobi class from ecdsa."""
+    ecdsa = get_ecdsa_module()
+    return ecdsa.ellipticcurve.PointJacobi
+
+
 # -----------------------------------------------------------------------------
 # Cryptodome library lazy loaders
 # -----------------------------------------------------------------------------

@@ -51,6 +51,7 @@ from custom_components.googlefindmy.FMDNCrypto._ecdsa_shim import (
     CurveFpProtocol,
     load_curve,
     load_point_class,
+    load_point_jacobi_class,
 )
 from custom_components.googlefindmy.FMDNCrypto._lazy_crypto import (
     get_ec_module,
@@ -331,7 +332,10 @@ class _Secp160r1Backend:
         return secp160r1_table().point_x(scalar)
 
     def ecdh_x(self, scalar: int, peer_x: int) -> int:
-        product = scalar * self._peer_point(peer_x)
+        # ``Point`` checked the curve equation; Jacobian coordinates save the
+        # modular inversion the affine class spends on every step.
+        peer = load_point_jacobi_class().from_affine(self._peer_point(peer_x))
+        product = scalar * peer
         shared_x: int = int(product.x())
         return shared_x
 

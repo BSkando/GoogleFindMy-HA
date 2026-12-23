@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import pytest
-from ecdsa import SECP160r1
+from ecdsa import SECP160r1, ellipticcurve
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
@@ -68,3 +68,18 @@ def test_point_x_does_not_use_the_library_multiplication(
     monkeypatch.setattr(type(SECP160r1.generator), "__mul__", _fail)
     assert SECP160R1.point_x(scalar) == expected
     assert eid_generator._serialize_legacy_x(scalar) == expected
+
+
+def test_ecdh_does_not_use_the_affine_multiplication(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    peer_scalar, scalar = 12345, 67890
+    peer_x = _reference_x(peer_scalar)
+    expected = _reference_x(peer_scalar * scalar)
+
+    def _fail(*_args: object) -> None:
+        raise AssertionError("peer point multiplied in affine coordinates")
+
+    monkeypatch.setattr(ellipticcurve.Point, "__rmul__", _fail)
+    monkeypatch.setattr(ellipticcurve.Point, "__mul__", _fail)
+    assert SECP160R1.ecdh_x(scalar, peer_x) == expected
