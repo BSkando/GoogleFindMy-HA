@@ -7,6 +7,7 @@ import asyncio
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from typing import Any
 
 # Bound for joining the default executor. ``asyncio.run()`` allows 300 s; a
 # test helper fails faster, so a stuck executor job surfaces as a warning and a
@@ -39,6 +40,16 @@ def drain_loop(loop: asyncio.AbstractEventLoop) -> None:
         loop.shutdown_default_executor(timeout=EXECUTOR_JOIN_TIMEOUT_S)
     )
     loop.close()
+
+
+async def run_in_worker(target: Callable[..., Any], *args: Any) -> Any:
+    """Stand in for ``hass.async_add_executor_job`` with a real worker thread.
+
+    Takes positional arguments only, like Home Assistant, so a keyword passed
+    by mistake fails here as it would there.
+    """
+
+    return await asyncio.to_thread(target, *args)
 
 
 def run_loop_until(

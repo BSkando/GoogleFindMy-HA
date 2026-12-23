@@ -737,20 +737,21 @@ What that means in practice:
 - **Manual refresh:** Call the `googlefindmy.locate_device` action to request fresh data outside the scheduled polling cycle.  The integration debounces requests to avoid repeated queries that would exceed the appropriate polling guidance.
 - **Repair flows:** When authentication expires or Google invalidates API tokens, the integration raises a [Home Assistant repair issue](https://developers.home-assistant.io/docs/core/platform/repairs/) that guides you through reauthentication without removing the config entry.
 
-### Optional: faster legacy-tracker EID computation (advanced)
+### Optional: `gmpy2` for reports on SECP160r1 (advanced)
 
-FMDN trackers on SECP160r1, the common case, exercise a pure-Python
-elliptic-curve path when computing rotating EIDs. Trackers that use P-256 (observed as
-rare, see [`docs/FMDN.md`](docs/FMDN.md)) run on a path that is already C-backed (`cryptography`), so they are unaffected. For the legacy path,
-`python-ecdsa` automatically uses `gmpy2` (preferred) or `gmpy` for its modular
-arithmetic **if either is importable**, with no configuration. If neither is
-present, it falls back to pure Python.
+Rotating EIDs of FMDN trackers on SECP160r1, the common case, are computed from
+a table of precomputed points that the integration builds once per start, on
+first use. `gmpy2` plays no part in that. It still helps in one place: the key
+agreement that decrypts a single report from another finder on SECP160r1 runs in
+`python-ecdsa`, which automatically uses `gmpy2` (preferred) or `gmpy` for its
+modular arithmetic **if either is importable**, with no configuration. If
+neither is present, it falls back to pure Python. Trackers that use P-256 (observed as rare, see
+[`docs/FMDN.md`](docs/FMDN.md)) run on a path that is already C-backed
+(`cryptography`), so they are unaffected.
 
-This is purely optional and the effect is small. After the polling/refresh
-optimizations in #1140 the legacy path runs rarely, and the measured speedup is
-modest: roughly **~1.15x on x86_64** for this small curve (not the "~3x" the
-library advertises for large operands). On weaker ARM CPUs it may be somewhat
-higher, but this is not quantified.
+This is purely optional and the effect is small: the key agreement took roughly
+0.6 ms instead of 0.8 ms per report on an x86_64 desktop CPU (**~1.4x**). ARM
+CPUs were not measured.
 
 You can verify which backend would be used (and which accelerator versions are
 installed) from the integration's diagnostics download (`crypto.ecdsa_acceleration`
@@ -759,16 +760,16 @@ that this reports *import availability and installed version*, not guaranteed
 runtime acceleration: a broken `gmpy2` install would still appear installed
 while `python-ecdsa` silently falls back to pure Python.
 
-| Platform | gmpy2 wheel? | Effect on legacy path |
+| Platform | gmpy2 wheel? | Effect on the key agreement |
 |---|---|---|
-| x86_64 / aarch64 (glibc) | yes | small speedup (~1.15x x86_64), used automatically |
+| x86_64 / aarch64 (glibc) | yes | small speedup (~1.4x x86_64), used automatically |
 | aarch64 (musl) | yes (>= 2.3.1) | small speedup, used automatically |
 | armv6 / armv7 (32-bit) | no | not installable, no effect |
 
 On **32-bit ARM (armv6/armv7)** there is no `gmpy2` wheel and a source build
-fails, so it cannot be used there. Because the effect is already small after the
-#1140 optimizations and only touches legacy trackers, installing `gmpy2` is a
-minor, optional tweak rather than a recommended step.
+fails, so it cannot be used there. Because it only affects single reports, and
+saved less than a millisecond per report on the desktop CPU above, installing
+`gmpy2` is a minor, optional tweak rather than a recommended step.
 
 ## Map View localization
 

@@ -797,7 +797,9 @@ async def _async_get_device_eid(  # noqa: PLR0911, PLR0912
             eid_key = derive_component_key(identity_key, sighting.component)
 
         # encrypt() picks the curve from the EID's length.
-        eid = _encryptable_eid(eid_key, sighting.window_counter, sighting.variant)
+        eid = await hass.async_add_executor_job(
+            _encryptable_eid, eid_key, sighting.window_counter, sighting.variant
+        )
 
         _LOGGER.debug(
             "Reporting the sighting of device %s from %s s ago: counter=%s, "

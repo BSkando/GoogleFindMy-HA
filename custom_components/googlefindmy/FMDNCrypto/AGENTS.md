@@ -11,6 +11,7 @@ This guidance applies to every file under `custom_components/googlefindmy/FMDNCr
 - Cache curve constants (`p`, `a`, `b`, `order`) as `int` locals before any arithmetic so repeated `int()` conversions do not appear inside expressions.
 - When reducing coordinates or scalars modulo the curve prime/order, store the normalized value in a named variable (for example, `Rx_mod: int`) and reuse it for all subsequent calculations.
 - Preserve deterministic "even Y" selection for point decompression: if a modular square root is odd, flip it by `p - y` before returning and store the final value in an `int` variable named `Ry` or `y_even`.
+- `k * G` on SECP160R1 is computed only through `FmdnCurve.point_x`, which uses the table in `fixed_base.py`; do not multiply the `ecdsa` generator elsewhere. The first call in a process builds the table, so new code that runs in the event loop calls it through `hass.async_add_executor_job`. One caller stays in the loop: the memoized heuristic path in `eid_resolver.py` (`_heuristic_resolve`) computes a few EIDs on a cache miss and builds the table there if no executor job has done so before.
 - Docstring style: when citing FHN behavior, explicitly reference the relevant section (for example, "FHN Accessory Specification v1.3 — Authentication section" or "Table 10: Construction of a pseudorandom number") and summarize how the implementation satisfies that clause. Keep the citation concise and scoped to the helper being described.
 
 ## Testing

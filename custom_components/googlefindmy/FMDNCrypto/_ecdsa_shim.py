@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from typing import Any, Protocol, cast
 
-from ._lazy_crypto import get_curve_fp_class, get_point_class, get_secp160r1_curve
+from ._lazy_crypto import (
+    get_curve_fp_class,
+    get_point_class,
+    get_point_jacobi_class,
+    get_secp160r1_curve,
+)
 
 
 class CurveFpProtocol(Protocol):
@@ -47,3 +52,9 @@ def load_point_class() -> type:
     """Return the ``Point`` class from ``ecdsa.ellipticcurve``."""
 
     return get_point_class()
+
+
+def load_point_jacobi_class() -> Any:
+    """Return the ``PointJacobi`` class from ``ecdsa.ellipticcurve``."""
+
+    return get_point_jacobi_class()

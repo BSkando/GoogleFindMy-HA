@@ -27,9 +27,10 @@ This module is the single place that knows those facts:
 * ``rx_to_ry`` recovers the even Y coordinate for curves whose prime satisfies
   ``p = 3 (mod 4)``; both supported curves do.
 
-Each ``FmdnCurve`` hides its arithmetic backend: SECP160R1 runs on the
-``ecdsa`` package through ``_ecdsa_shim``, SECP256R1 on ``cryptography``. Both
-libraries are imported lazily on first use.
+Each ``FmdnCurve`` hides its arithmetic backend: SECP160R1 takes ``k * G`` from
+the table in ``fixed_base`` and everything else from the ``ecdsa`` package
+through ``_ecdsa_shim``, SECP256R1 runs on ``cryptography``. Both libraries are
+imported lazily on first use.
 
 References:
     - Find Hub Network Accessory Specification, sections "Curve selection" and
@@ -51,11 +52,13 @@ from custom_components.googlefindmy.FMDNCrypto._ecdsa_shim import (
     CurveFpProtocol,
     load_curve,
     load_point_class,
+    load_point_jacobi_class,
 )
 from custom_components.googlefindmy.FMDNCrypto._lazy_crypto import (
     get_ec_module,
     get_p256_curve,
 )
+from custom_components.googlefindmy.FMDNCrypto.fixed_base import secp160r1_table
 from custom_components.googlefindmy.FMDNCrypto.foreign_report_errors import (
     ForeignReportStructureError,
     UnsupportedCurveError,
@@ -306,7 +309,7 @@ class _PointBackend(Protocol):
 
 
 class _Secp160r1Backend:
-    """SECP160R1 arithmetic on the ``ecdsa`` package (via ``_ecdsa_shim``)."""
+    """SECP160R1 arithmetic: ``fixed_base`` for ``k * G``, ``ecdsa`` for the rest."""
 
     def _peer_point(self, peer_x: int) -> Any:
         curve = load_curve()
@@ -327,12 +330,13 @@ class _Secp160r1Backend:
         self._peer_point(peer_x)
 
     def point_x(self, scalar: int) -> int:
-        product = scalar * load_curve().generator
-        x_int: int = int(product.x())
-        return x_int
+        return secp160r1_table().point_x(scalar)
 
     def ecdh_x(self, scalar: int, peer_x: int) -> int:
-        product = scalar * self._peer_point(peer_x)
+        # ``Point`` checked the curve equation; Jacobian coordinates save the
+        # modular inversion the affine class spends on every step.
+        peer = load_point_jacobi_class().from_affine(self._peer_point(peer_x))
+        product = scalar * peer
         shared_x: int = int(product.x())
         return shared_x
 

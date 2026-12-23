@@ -488,12 +488,7 @@ def _variant_scalar(r_dash: bytes, variant: EidVariant) -> int:
 def _serialize_legacy_x(scalar_r: int) -> bytes:
     """Return the big-endian x-coordinate for ``R = r * G`` on secp160r1."""
 
-    curve = _get_curve()
-    generator = curve.generator
-    R = scalar_r * generator
-
-    x_int: int = int(R.x())
-    return x_int.to_bytes(LEGACY_EID_LENGTH, byteorder="big")
+    return SECP160R1.point_x(scalar_r)
 
 
 def _serialize_p256_x(scalar_r: int) -> bytes:

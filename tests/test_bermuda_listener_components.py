@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
@@ -25,6 +26,7 @@ from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
 from custom_components.googlefindmy.FMDNCrypto.foreign_report_errors import (
     ForeignReportAuthError,
 )
+from tests.helpers import run_in_worker
 
 EIK = bytes(range(32))
 COUNTER = 150528
@@ -54,6 +56,7 @@ async def _upload(sighting: ConfirmedSighting | None) -> object:
     resolver.last_confirmed_sighting.side_effect = lambda _registry_id: sighting
     hass = MagicMock()
     hass.data = {DOMAIN: {"eid_resolver": resolver}}
+    hass.async_add_executor_job = run_in_worker
     coordinator = MagicMock()
     coordinator.get_active_device_identities.return_value = [
         MagicMock(canonical_id="entry:dev-1", identity_key=EIK, registry_id="reg-1")
@@ -132,3 +135,19 @@ async def test_debug_line_names_the_component_without_key_material(
     assert "component=2" in caplog.text
     assert derive_component_key(EIK, 2).hex() not in caplog.text
     assert EIK.hex() not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_eid_is_computed_outside_the_event_loop() -> None:
+    threads: list[int] = []
+    compute = bermuda_listener._encryptable_eid
+
+    def _recorded(*args: object) -> bytes:
+        threads.append(threading.get_ident())
+        return compute(*args)  # type: ignore[arg-type]
+
+    with patch.object(bermuda_listener, "_encryptable_eid", _recorded):
+        assert await _upload(_sighting()) is not None
+
+    assert len(threads) == 1
+    assert threads[0] != threading.get_ident()
