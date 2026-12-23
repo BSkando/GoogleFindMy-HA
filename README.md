@@ -742,11 +742,10 @@ What that means in practice:
 Rotating EIDs of FMDN trackers on SECP160r1, the common case, are computed from
 a table of precomputed points that the integration builds once per start, on
 first use. `gmpy2` plays no part in that. It still helps in one place: the key
-agreement for a single report on SECP160r1, that is decrypting a report from
-another finder and encrypting one of your own, runs in `python-ecdsa`, which
-automatically uses `gmpy2` (preferred) or `gmpy` for its modular arithmetic
-**if either is importable**, with no configuration. If neither is present, it
-falls back to pure Python. Trackers that use P-256 (observed as rare, see
+agreement that decrypts a single report from another finder on SECP160r1 runs in
+`python-ecdsa`, which automatically uses `gmpy2` (preferred) or `gmpy` for its
+modular arithmetic **if either is importable**, with no configuration. If
+neither is present, it falls back to pure Python. Trackers that use P-256 (observed as rare, see
 [`docs/FMDN.md`](docs/FMDN.md)) run on a path that is already C-backed
 (`cryptography`), so they are unaffected.
 
@@ -768,9 +767,9 @@ while `python-ecdsa` silently falls back to pure Python.
 | armv6 / armv7 (32-bit) | no | not installable, no effect |
 
 On **32-bit ARM (armv6/armv7)** there is no `gmpy2` wheel and a source build
-fails, so it cannot be used there. Because the effect is less than a millisecond
-per report, installing `gmpy2` is a minor, optional tweak rather than a
-recommended step.
+fails, so it cannot be used there. Because it only affects single reports, and
+saved less than a millisecond per report on the desktop CPU above, installing
+`gmpy2` is a minor, optional tweak rather than a recommended step.
 
 ## Map View localization
 

@@ -25,7 +25,8 @@ from typing import Final
 from ._ecdsa_shim import load_curve
 
 # Eight bits make 5101 points, about 800 KB on 64-bit CPython. Six bits would
-# take a third of that, but the counter search runs 9 to 20 % faster with eight.
+# take a third of that, but the counter search ran 4 to 20 % faster with eight
+# on x86-64.
 WINDOW_BITS: Final = 8
 
 type _Affine = tuple[int, int]

@@ -27,9 +27,10 @@ This module is the single place that knows those facts:
 * ``rx_to_ry`` recovers the even Y coordinate for curves whose prime satisfies
   ``p = 3 (mod 4)``; both supported curves do.
 
-Each ``FmdnCurve`` hides its arithmetic backend: SECP160R1 runs on the
-``ecdsa`` package through ``_ecdsa_shim``, SECP256R1 on ``cryptography``. Both
-libraries are imported lazily on first use.
+Each ``FmdnCurve`` hides its arithmetic backend: SECP160R1 takes ``k * G`` from
+the table in ``fixed_base`` and everything else from the ``ecdsa`` package
+through ``_ecdsa_shim``, SECP256R1 runs on ``cryptography``. Both libraries are
+imported lazily on first use.
 
 References:
     - Find Hub Network Accessory Specification, sections "Curve selection" and
@@ -308,7 +309,7 @@ class _PointBackend(Protocol):
 
 
 class _Secp160r1Backend:
-    """SECP160R1 arithmetic on the ``ecdsa`` package (via ``_ecdsa_shim``)."""
+    """SECP160R1 arithmetic: ``fixed_base`` for ``k * G``, ``ecdsa`` for the rest."""
 
     def _peer_point(self, peer_x: int) -> Any:
         curve = load_curve()
