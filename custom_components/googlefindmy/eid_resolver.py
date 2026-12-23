@@ -1763,6 +1763,25 @@ async def async_remove_clock_anchors(hass: HomeAssistant) -> None:
         )
 
 
+def _clock_search_target(
+    sighting: HeardEid, min_rssi: int | None, heard_since: float | None
+) -> bool:
+    """Return whether a heard EID is a target of a clock search with these filters.
+
+    ``min_rssi`` compares the strongest signal of all sightings and
+    ``heard_since`` the newest sighting (``HeardEid``): an EID heard strongly
+    before ``heard_since`` and weakly after it still counts as near. Home
+    Assistant passes an unchanged advertisement on only once, so an EID is in
+    general noted once, when it is first heard; it is noted again only when
+    something hands it over a second time (the history replayed when an
+    entry loads, another caller of ``resolve_eid``). ``heard_since`` thus in
+    general selects the EIDs that appeared since then.
+    """
+    if min_rssi is not None and (sighting.rssi is None or sighting.rssi < min_rssi):
+        return False
+    return heard_since is None or sighting.observed_at >= heard_since
+
+
 @dataclass(slots=True)
 class GoogleFindMyEIDResolver:
     """Resolver that precalculates rotating EIDs for known trackers.
@@ -4003,6 +4022,7 @@ class GoogleFindMyEIDResolver:
                     trackable_components=normalize_component_count(
                         identity.get("trackable_components")
                     ),
+                    pair_date_is_fallback=identity.get("pair_date_is_fallback") is True,
                 )
             elif isinstance(identity, DeviceIdentity):
                 target_identity = identity
@@ -6089,6 +6109,7 @@ class GoogleFindMyEIDResolver:
         min_rssi: int | None = None,
         include_matched: bool = False,
         counter_hint: int | None = None,
+        heard_since: float | None = None,
     ) -> dict[str, Any]:
         """Search the beacon clock of one tracker and remember it on a match.
 
@@ -6152,6 +6173,12 @@ class GoogleFindMyEIDResolver:
                 a clock by one rotation window per 1024 s, which the walk
                 outwards covers in as many steps. The search goes
                 ``ahead_days`` to either side of the hint.
+            heard_since: If set, only advertisements whose newest sighting
+                is at or after this wall-clock time are targets. The
+                automatic full search passes the time the user confirmed
+                that the tracker lies next to a scanner, so that what was
+                heard before does not start or feed it. Not an option of
+                the action; the report echoes it only when set.
 
         Returns:
             A report without EIDs, addresses or key material. ``result`` is
@@ -6229,6 +6256,7 @@ class GoogleFindMyEIDResolver:
                     min_rssi=min_rssi,
                     include_matched=include_matched,
                     counter_hint=counter_hint,
+                    heard_since=heard_since,
                 )
             finally:
                 self._clock_search_stop = None
@@ -6292,6 +6320,7 @@ class GoogleFindMyEIDResolver:
         min_rssi: int | None,
         include_matched: bool,
         counter_hint: int | None,
+        heard_since: float | None = None,
     ) -> dict[str, Any]:
         """Run one recovery; ``_clock_search_lock`` is held.
 
@@ -6348,8 +6377,7 @@ class GoogleFindMyEIDResolver:
         targets = {
             eid
             for eid, (sighting, _source) in heard.items()
-            if min_rssi is None
-            or (sighting.rssi is not None and sighting.rssi >= min_rssi)
+            if _clock_search_target(sighting, min_rssi, heard_since)
         }
         report: dict[str, Any] = {
             "result": RESULT_NO_TARGETS,
@@ -6368,6 +6396,8 @@ class GoogleFindMyEIDResolver:
             "expected_counter": expected_now - expected_now % ROTATION_PERIOD,
             "expected_zero_date": counter_zero_date(provisioned_at),
         }
+        if heard_since is not None:
+            report["heard_since"] = heard_since
         if not targets:
             return report
 
@@ -6743,6 +6773,45 @@ class GoogleFindMyEIDResolver:
             start or its lock state was cleared.
         """
         return self._confirmed_sightings.get(registry_id)
+
+    def clock_search_identities(self) -> dict[str, list[DeviceIdentity]]:
+        """Return the identities of the last refresh, grouped by registry id.
+
+        One device carries one identity per candidate identity key. This is
+        what ``async_recover_beacon_clock`` takes for a device; the automatic
+        search (``clock_auto_search.py``) reads it instead of asking the
+        coordinators again.
+        """
+        self._ensure_cache_defaults()
+        grouped: dict[str, list[DeviceIdentity]] = {}
+        for identity in self._cached_identities:
+            grouped.setdefault(identity.registry_id, []).append(identity)
+        return grouped
+
+    def clock_search_target_count(
+        self, min_rssi: int | None = None, heard_since: float | None = None
+    ) -> int:
+        """Return how many heard EIDs matched no device and are still fresh.
+
+        Args:
+            min_rssi: If set, count only those heard at this signal strength
+                (dBm) or stronger, as the search with the same filter does.
+            heard_since: If set, count only those whose newest sighting is at
+                or after this wall-clock time, as the search does.
+        """
+        self._ensure_cache_defaults()
+        targets = self._unresolved_eids.targets(time.time())
+        return sum(
+            1
+            for heard in targets.values()
+            if _clock_search_target(heard, min_rssi, heard_since)
+        )
+
+    @property
+    def clock_search_running(self) -> bool:
+        """Return whether a beacon clock search runs right now."""
+        self._ensure_cache_defaults()
+        return self._clock_search_lock.locked()
 
     async def async_wait_stopped(self) -> None:
         """Wait until the cancelled tasks and running storage writes have ended.

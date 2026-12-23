@@ -96,6 +96,7 @@ def _expected_settings_keys() -> set[str]:
         config_flow.OPT_MAP_VIEW_ENABLED,
         config_flow.OPT_LOCAL_EID_RESOLUTION_ENABLED,
         config_flow.OPT_DELETE_CACHES_ON_REMOVE,
+        config_flow.OPT_AUTOMATIC_CLOCK_SEARCH,
         config_flow.OPT_CONTRIBUTOR_MODE,
         config_flow.OPT_STALE_THRESHOLD,
         config_flow.OPT_SHOW_LOCATION_AGE,
@@ -416,6 +417,7 @@ async def test_credentials_success_does_not_touch_any_subentry(
 # locale files; spelled out so a fix that drops the whole block fails here.
 _SETTINGS_DESCRIPTIONS = {
     "accuracy_gate_enabled",
+    "automatic_clock_search",
     "contributor_mode",
     "delete_caches_on_remove",
     "local_eid_resolution_enabled",

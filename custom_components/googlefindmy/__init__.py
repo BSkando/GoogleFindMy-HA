@@ -167,6 +167,7 @@ from .const import (
     CONTRIBUTOR_MODE_IN_ALL_AREAS,
     DATA_AAS_TOKEN,
     DATA_AUTH_METHOD,
+    DATA_CLOCK_AUTO_SEARCH,
     DATA_EID_RESOLVER,
     DATA_SECRET_BUNDLE,
     DEFAULT_CONTRIBUTOR_MODE,
@@ -340,6 +341,11 @@ def get_proto_decoders() -> Mapping[ProtoDecoderModuleName, ModuleType]:
     return _PROTO_DECODER_CACHE_PROXY
 
 
+from .clock_auto_search import (  # noqa: E402
+    BeaconClockAutoSearch,
+    async_remove_clock_search_data,
+    delete_clock_issues,
+)
 from .eid_resolver import (  # noqa: E402
     GoogleFindMyEIDResolver,
     async_remove_clock_anchors,
@@ -3096,6 +3102,7 @@ class GoogleFindMyDomainData(TypedDict, total=False):
     ecdsa_acceleration_info: dict[str, str | None]
     entries: dict[str, RuntimeData]
     eid_resolver: GoogleFindMyEIDResolver
+    clock_auto_search: BeaconClockAutoSearch
     discovery_manager: DiscoveryManager
     fcm_lock: asyncio.Lock
     fcm_receiver: FcmReceiverHAType
@@ -10534,6 +10541,12 @@ async def _async_ensure_shared_eid_resolver(
     ``replace_existing=False``. Keys that arrive during the pass resolve only
     from the next advertisement change, because the replay runs once per
     registration (checked on Home Assistant 2026.9.3).
+
+    It then creates or reuses the domain-wide automatic clock search
+    (``clock_auto_search.py``), bound to the resolver in the bucket, and
+    starts it; the search is created whatever its option says, because the
+    option is read per config entry on every look, and only while the bucket
+    holds a resolver after the refresh.
     """
     resolver = domain_bucket.get(DATA_EID_RESOLVER)
     if not isinstance(resolver, GoogleFindMyEIDResolver):
@@ -10544,6 +10557,28 @@ async def _async_ensure_shared_eid_resolver(
     # Immediate refresh keeps BLE resolution available before the first
     # boundary-aligned timer fires after startup/reload.
     await resolver.async_refresh(wait=True)
+    # The automatic clock search lives and dies with the resolver it calls.
+    # The refresh above yields: a release may have replaced the resolver in
+    # the bucket meanwhile, so bind to the one that is there now, and replace
+    # an instance that is bound to another one. A release that left no
+    # resolver leaves no search either: the end of a setup that wants the
+    # resolver puts both back (``_async_restore_shared_singletons``), and an
+    # account with local EID resolution off does not.
+    current = domain_bucket.get(DATA_EID_RESOLVER)
+    if not isinstance(current, GoogleFindMyEIDResolver):
+        return
+    resolver = current
+    auto_search = domain_bucket.get(DATA_CLOCK_AUTO_SEARCH)
+    if (
+        isinstance(auto_search, BeaconClockAutoSearch)
+        and auto_search.resolver is not resolver
+    ):
+        auto_search.stop()
+        auto_search = None
+    if not isinstance(auto_search, BeaconClockAutoSearch):
+        auto_search = BeaconClockAutoSearch(hass, resolver)
+        domain_bucket[DATA_CLOCK_AUTO_SEARCH] = auto_search
+    await auto_search.async_start()
 
 
 def _bluetooth_loaded(hass: HomeAssistant) -> bool:
@@ -10623,13 +10658,20 @@ def _has_ble_singletons(domain_bucket: GoogleFindMyDomainData) -> bool:
 async def _async_release_ble_singletons(
     hass: HomeAssistant, domain_bucket: GoogleFindMyDomainData
 ) -> None:
-    """Release the EID resolver and the FMDN BLE callback, never the timers.
+    """Release the automatic clock search, the EID resolver and the FMDN BLE callback.
 
-    Nothing yields before the last release (the scanner unload does not
-    suspend), so a setup that checks afterwards sees both or none. Only then
-    are the tasks awaited that the resolver cancelled, and its storage writes:
-    a new instance reads the same files.
+    Never the timers. The automatic search stops first: its timer would
+    otherwise start a search on the resolver stopped next. Nothing yields
+    before the last release (the scanner unload does not suspend), so a setup
+    that checks afterwards sees all or none. Only then are the tasks awaited
+    that the search and the resolver cancelled, and their storage writes: a
+    new instance reads the same files.
     """
+    # The automatic search first: it holds the timer that would start a new
+    # search on the resolver stopped next.
+    auto_search = domain_bucket.pop(DATA_CLOCK_AUTO_SEARCH, None)
+    if isinstance(auto_search, BeaconClockAutoSearch):
+        auto_search.stop()
     resolver = domain_bucket.get(DATA_EID_RESOLVER)
     if isinstance(resolver, GoogleFindMyEIDResolver):
         resolver.stop()
@@ -10650,6 +10692,8 @@ async def _async_release_ble_singletons(
         _LOGGER.debug("BLE scanner handle was already removed")
     # After the last release: awaiting here cannot let a setup see a
     # partial release (AGENTS.md 11.3, cancel and then await).
+    if isinstance(auto_search, BeaconClockAutoSearch):
+        await auto_search.async_wait_stopped()
     if isinstance(resolver, GoogleFindMyEIDResolver):
         await resolver.async_wait_stopped()
 
@@ -10722,12 +10766,17 @@ async def _async_restore_shared_singletons(
     witness and only the missing ones are recreated. The final check is not
     followed by an await, and Home Assistant sets LOADED without yielding once
     ``async_setup_entry`` returns, so no release can slip in afterwards.
+
+    While no counted entry has local EID resolution on, the repair issues of
+    the automatic clock search are deleted at the end (``delete_clock_issues``,
+    which does not yield either); the search raises them again once
+    resolution is back.
     """
     for _ in range(_SHARED_SINGLETON_RESTORE_ATTEMPTS):
         missing = _missing_shared_singletons(hass, domain_bucket, entry)
         surplus = _surplus_ble_singletons(hass, domain_bucket)
         if not missing and not surplus:
-            return
+            break
         if surplus:
             _LOGGER.debug("Local EID resolution switched off; releasing resolver")
             await _async_release_ble_singletons(hass, domain_bucket)
@@ -10741,8 +10790,13 @@ async def _async_restore_shared_singletons(
             await _async_ensure_shared_eid_resolver(hass, domain_bucket)
         if "scanner" in missing:
             await _async_setup_shared_ble_scanner(hass, replace_existing=False)
-    if _missing_shared_singletons(hass, domain_bucket, entry):
-        _LOGGER.debug("Shared BLE singletons still missing after restore attempts")
+    else:
+        if _missing_shared_singletons(hass, domain_bucket, entry):
+            _LOGGER.debug("Shared BLE singletons still missing after restore attempts")
+    if not _local_eid_resolution_active(hass):
+        # No automatic clock search runs, so nothing would close its repair
+        # issues: they go, and their events stay for when resolution is back.
+        delete_clock_issues(hass)
 
 
 async def _async_release_shared_singletons_if_last(
@@ -10750,18 +10804,20 @@ async def _async_release_shared_singletons_if_last(
 ) -> bool:
     """Release the domain-wide singletons unless another entry is still LOADED.
 
-    Released together: the EID resolver, the restart watchdog, the daily URL
-    refresh timer and the FMDN BLE callback. Nothing in this function yields
-    between the predicate and the last release (the timers go first, see
-    ``_async_release_ble_singletons`` for the rest), so a setup that checks
-    the resolver afterwards sees either all of them or none. Only then does it
-    await the tasks the resolver cancelled. Returns True when they were released;
-    the caller then closes the shared SPOT transport as well, unless another
-    entry is still setting up or became LOADED during that wait. While another
-    entry stays loaded, the resolver refreshes to drop this entry's devices.
-    If none of the entries that remain has local EID resolution on, resolver
-    and BLE callback are released although the timers stay, and the return
-    value is still False: the remaining entry uses the SPOT transport.
+    Released together: the automatic clock search, the EID resolver, the
+    restart watchdog, the daily URL refresh timer and the FMDN BLE callback.
+    Nothing in this function yields between the predicate and the last
+    release (the timers go first, see ``_async_release_ble_singletons`` for
+    the rest), so a setup that checks the resolver afterwards sees either all
+    of them or none. Only then does it await the tasks the search and the
+    resolver cancelled. Returns True when they were released; the caller then
+    closes the shared SPOT transport as well, unless another entry is still
+    setting up or became LOADED during that wait. While another entry stays
+    loaded, the resolver refreshes to drop this entry's devices, and a running
+    automatic search for one of them ends. If none of the entries that remain
+    has local EID resolution on, the search, the resolver and the BLE callback
+    are released although the timers stay, and the return value is still
+    False: the remaining entry uses the SPOT transport.
     """
     if _another_entry_loaded(hass, entry_id):
         if not _local_eid_resolution_active(hass):
@@ -10770,6 +10826,10 @@ async def _async_release_shared_singletons_if_last(
             return False
         resolver = bucket.get(DATA_EID_RESOLVER)
         _LOGGER.debug("Shared BLE singletons kept; another entry is still loaded")
+        auto_search = bucket.get(DATA_CLOCK_AUTO_SEARCH)
+        if isinstance(auto_search, BeaconClockAutoSearch):
+            # Its running search, if it is for a device of this entry, ends.
+            auto_search.entry_unloaded(entry_id)
         if isinstance(resolver, GoogleFindMyEIDResolver):
             hass.async_create_task(resolver.async_refresh())
         return False
@@ -11448,10 +11508,11 @@ async def async_remove_entry(hass: HomeAssistant, entry: MyConfigEntry) -> None:
         hass, DOMAIN, automatic_polling_notice_issue_id(entry.entry_id)
     )
 
-    # The beacon clock anchors are kept per domain, not per entry: they go
-    # with the last entry. The entry being removed may still be listed here,
-    # so it is left out by id. An ignored entry is listed too but holds no
-    # devices, so it keeps nothing. It is filtered here by its source
+    # The beacon clock anchors and the clock search issues and stores are
+    # kept per domain, not per entry: they go with the last entry. The entry
+    # being removed may still be listed here, so it is left out by id. An
+    # ignored entry is listed too but holds no devices, so it keeps nothing.
+    # It is filtered here by its source
     # (``homeassistant.config_entries.SOURCE_IGNORE``), the test
     # ``include_ignore=False`` applies, so that callers and test doubles of
     # ``async_entries`` without that keyword keep working.
@@ -11461,6 +11522,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: MyConfigEntry) -> None:
         for other in hass.config_entries.async_entries(DOMAIN)
     ):
         await async_remove_clock_anchors(hass)
+        await async_remove_clock_search_data(hass)
 
     # Owner-key version issues (issue #246) carry entry and version in their id;
     # no poll or push will run again to retire them.

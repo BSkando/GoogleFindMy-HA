@@ -22,6 +22,8 @@ from typing import Final, Literal
 DOMAIN: str = "googlefindmy"
 # Shared hass.data key for the global EID resolver instance
 DATA_EID_RESOLVER: Final[Literal["eid_resolver"]] = "eid_resolver"
+# Shared hass.data key for the automatic beacon clock search beside it.
+DATA_CLOCK_AUTO_SEARCH: Final[Literal["clock_auto_search"]] = "clock_auto_search"
 # Latest config entry schema version handled by this integration.
 CONFIG_ENTRY_VERSION: int = 2
 # Integration version. MUST be bumped together with manifest.json "version" and
@@ -607,6 +609,10 @@ OPT_SEMANTIC_LOCATIONS: str = "semantic_locations"
 OPT_CONTRIBUTOR_MODE: str = "contributor_mode"
 OPT_IGNORED_DEVICES: str = "ignored_devices"
 OPT_DELETE_CACHES_ON_REMOVE: str = "delete_caches_on_remove"
+# Whether a tracker with a new, recent pairing date gets a short beacon clock
+# search without a call, and a repair issue that offers the full search
+# (``clock_auto_search.py``).
+OPT_AUTOMATIC_CLOCK_SEARCH: str = "automatic_clock_search"
 OPT_STALE_THRESHOLD: str = "stale_threshold"
 OPT_SHOW_LOCATION_AGE: str = "show_location_age"
 OPT_SPEED_GATE_ENABLED: str = "speed_gate_enabled"
@@ -655,6 +661,7 @@ OPTION_KEYS: tuple[str, ...] = (
     OPT_LOCAL_EID_RESOLUTION_ENABLED,
     OPT_SEMANTIC_LOCATIONS,
     OPT_DELETE_CACHES_ON_REMOVE,
+    OPT_AUTOMATIC_CLOCK_SEARCH,
     OPT_CONTRIBUTOR_MODE,
     OPT_STALE_THRESHOLD,
     OPT_SHOW_LOCATION_AGE,
@@ -778,6 +785,7 @@ DEFAULT_MAP_VIEW_ENABLED: bool = True
 DEFAULT_LOCAL_EID_RESOLUTION_ENABLED: bool = True
 
 DEFAULT_DELETE_CACHES_ON_REMOVE: bool = True
+DEFAULT_AUTOMATIC_CLOCK_SEARCH: bool = False
 
 # Stale threshold: After this many seconds without a location update,
 # the tracker state becomes "unknown". This is always enabled.
@@ -891,6 +899,7 @@ DEFAULT_OPTIONS: dict[str, object] = {
     OPT_LOCAL_EID_RESOLUTION_ENABLED: DEFAULT_LOCAL_EID_RESOLUTION_ENABLED,
     OPT_SEMANTIC_LOCATIONS: {},
     OPT_DELETE_CACHES_ON_REMOVE: DEFAULT_DELETE_CACHES_ON_REMOVE,
+    OPT_AUTOMATIC_CLOCK_SEARCH: DEFAULT_AUTOMATIC_CLOCK_SEARCH,
     OPT_CONTRIBUTOR_MODE: DEFAULT_CONTRIBUTOR_MODE,
     OPT_STALE_THRESHOLD: DEFAULT_STALE_THRESHOLD,
     OPT_SHOW_LOCATION_AGE: DEFAULT_SHOW_LOCATION_AGE,
@@ -1403,6 +1412,16 @@ def frozen_attributes_issue_id(entry_id: str) -> str:
 # update that turned automatic location polling off for trackers without a
 # stored choice. It stays until the user confirms it or the entry goes away.
 ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY: str = "automatic_polling_default_off"
+# Repair issue of an automatic beacon clock search that found nothing; one per
+# device, fixable: the fix flow requests the full search (``repairs.py``). The
+# translation key is ISSUE_BEACON_CLOCK_NEAR_SCANNER_KEY after the short
+# search (a request to place the tracker next to a scanner), this one after
+# the full search (a finding), and ISSUE_BEACON_CLOCK_SEARCHING_KEY while a
+# requested full search waits or runs (its fix flow stops it); the issue id
+# always starts with this one.
+ISSUE_BEACON_CLOCK_NOT_FOUND_KEY: str = "beacon_clock_not_found"
+ISSUE_BEACON_CLOCK_NEAR_SCANNER_KEY: str = "beacon_clock_near_scanner"
+ISSUE_BEACON_CLOCK_SEARCHING_KEY: str = "beacon_clock_searching"
 
 
 def automatic_polling_notice_issue_id(entry_id: str) -> str:
@@ -1622,6 +1641,7 @@ __all__ = [
     "OPT_LOCAL_EID_RESOLUTION_ENABLED",
     "OPTION_KEYS",
     "OPT_DELETE_CACHES_ON_REMOVE",
+    "OPT_AUTOMATIC_CLOCK_SEARCH",
     "OPT_STALE_THRESHOLD",
     "OPT_SHOW_LOCATION_AGE",
     "OPT_SPEED_GATE_ENABLED",
@@ -1664,6 +1684,7 @@ __all__ = [
     "DEFAULT_MAP_VIEW_ENABLED",
     "DEFAULT_LOCAL_EID_RESOLUTION_ENABLED",
     "DEFAULT_DELETE_CACHES_ON_REMOVE",
+    "DEFAULT_AUTOMATIC_CLOCK_SEARCH",
     "DEFAULT_STALE_THRESHOLD",
     "DEFAULT_SHOW_LOCATION_AGE",
     "DEFAULT_OPTIONS",
@@ -1717,6 +1738,9 @@ __all__ = [
     "is_owner_key_version_issue_for",
     "frozen_attributes_issue_id",
     "ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY",
+    "ISSUE_BEACON_CLOCK_NOT_FOUND_KEY",
+    "ISSUE_BEACON_CLOCK_NEAR_SCANNER_KEY",
+    "ISSUE_BEACON_CLOCK_SEARCHING_KEY",
     "automatic_polling_notice_issue_id",
     "sound_buttons_removed_signal",
     "device_type_translation_key",

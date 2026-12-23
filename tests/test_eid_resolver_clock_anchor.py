@@ -35,6 +35,7 @@ from custom_components.googlefindmy.eid_clock_recovery import (
     ClockAnchor,
     HeardEid,
     anchor_epoch,
+    search_clock_counter,
 )
 from custom_components.googlefindmy.eid_resolver import (
     CLOCK_ANCHOR_TIME_BASIS,
@@ -192,6 +193,17 @@ def _anchor(**overrides: Any) -> ClockAnchor:
     }
     fields.update(overrides)
     return ClockAnchor(**fields)
+
+
+@pytest.fixture(autouse=True)
+def _no_rests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the searches without their rests, which would double their time.
+
+    The rests are covered in ``tests/test_eid_clock_recovery.py``.
+    """
+    defaults = search_clock_counter.__kwdefaults__
+    assert defaults is not None
+    monkeypatch.setitem(defaults, "pause", None)
 
 
 @pytest.fixture
@@ -2301,6 +2313,47 @@ def test_a_stale_own_anchor_gives_way_to_a_shared_one() -> None:
     assert set(resolver._clock_anchors) == {"reg-b", REGISTRY_ID}
 
 
+# --- What the automatic search reads ------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_automatic_search_reads_identities_targets_and_the_lock(
+    at: Any,
+) -> None:
+    resolver = _new_resolver(
+        identities=[
+            _identity(),
+            _identity(identity_key=OTHER_EIK),
+            _identity(registry_id=OTHER_REGISTRY_ID, canonical_id="can-other"),
+        ]
+    )
+    assert resolver.clock_search_identities() == {}
+    await resolver.async_refresh(wait=True)
+
+    grouped = resolver.clock_search_identities()
+    assert {key: len(value) for key, value in grouped.items()} == {
+        REGISTRY_ID: 2,
+        OTHER_REGISTRY_ID: 1,
+    }
+
+    assert resolver.clock_search_target_count() == 0
+    _hear(resolver, _tracker_eid(NOW, lag=-500 * DAY))
+    assert resolver.clock_search_target_count() == 1
+    # Without a signal strength it is no near target.
+    assert resolver.clock_search_target_count(min_rssi=-70) == 0
+    _hear(resolver, _tracker_eid(NOW, lag=-600 * DAY), rssi=-83)
+    _hear(resolver, _tracker_eid(NOW, lag=-700 * DAY), rssi=-70)
+    assert resolver.clock_search_target_count() == 3
+    assert resolver.clock_search_target_count(min_rssi=-70) == 1
+    # Too old to be a target: gone from the count as well.
+    at(NOW + 46 * 60)
+    assert resolver.clock_search_target_count() == 0
+
+    assert resolver.clock_search_running is False
+    async with resolver._clock_search_lock:
+        assert resolver.clock_search_running is True
+
+
 # --- Review round with Fable (2026-12-14) ------------------------------------
 
 
@@ -2833,3 +2886,50 @@ def test_pairing_date_windows_below_zero_are_still_dropped() -> None:
     # Some windows fell below zero and were dropped, none came back wrapped.
     assert len(timestamps) < len(far_from_zero["pair_date"].windows)
     assert all(0 <= ts < FHNA_COUNTER_MASK // 2 for ts in timestamps)
+
+
+# --- Review round of the maintainer (2026-12-19) ------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_target_count_leaves_out_what_was_heard_before_a_time(
+    at: Any,
+) -> None:
+    resolver = _new_resolver()
+    await resolver.async_refresh(wait=True)
+    at(NOW - 120)
+    _hear(resolver, _tracker_eid(NOW, lag=-500 * DAY), rssi=-60)
+    at(NOW)
+    _hear(resolver, _tracker_eid(NOW, lag=-600 * DAY), rssi=-60)
+
+    assert resolver.clock_search_target_count(-70) == 2
+    assert resolver.clock_search_target_count(-70, heard_since=NOW - 120) == 2
+    assert resolver.clock_search_target_count(-70, heard_since=NOW - 119) == 1
+    assert resolver.clock_search_target_count(heard_since=NOW + 1) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_search_since_a_time_compares_only_what_was_heard_since(
+    at: Any,
+) -> None:
+    resolver = _new_resolver()
+    await resolver.async_refresh(wait=True)
+    at(NOW - 300)
+    _hear(resolver, _tracker_eid(NOW - 300))
+    at(NOW)
+
+    report = await _recover(resolver, [_identity()], heard_since=NOW - 299)
+    assert report["result"] == RESULT_NO_TARGETS
+    assert (report["targets"], report["heard_total"]) == (0, 1)
+    assert report["heard_since"] == NOW - 299
+
+    report = await _recover(resolver, [_identity()], heard_since=NOW - 300)
+    assert report["result"] == RESULT_MATCH
+
+
+@pytest.mark.asyncio
+async def test_a_search_without_a_time_does_not_report_one(at: Any) -> None:
+    resolver = _new_resolver()
+    await resolver.async_refresh(wait=True)
+    report = await _recover(resolver, [_identity()])
+    assert "heard_since" not in report
