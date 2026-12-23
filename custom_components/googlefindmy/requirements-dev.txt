@@ -5,6 +5,7 @@ bandit>=1.7
 homeassistant>=2025.9.1
 certifi>=2024.7.4
 cmarkgfm>=2025.10.22
+codespell>=2.2.6
 defusedxml>=0.7.1
 ecdsa>=0.19.2
 gpsoauth>=2.0.0

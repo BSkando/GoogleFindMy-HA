@@ -82,7 +82,8 @@ of the six have no occurrence here today and are listed to close the family. The
 ``unparseable``, ``addressings`` and hyphenated ``re-use`` families sit on the list for
 the same reason. For a single mention the sharper tool is the line-scoped directive;
 the 2.2.6 build the hook used to pin knew neither that directive nor more than
-``pre-empt`` of the family, which is why the hook rev now follows ``poetry.lock``.
+``pre-empt`` of the family, which is why the hook now runs the codespell of
+``poetry.lock``.
 
 Note this paragraph cannot name those typo pairs: this guard reads its own docstring, so
 writing the German half of such a pair here turns the file red. The same reflex applies
