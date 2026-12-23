@@ -523,6 +523,14 @@ on the old module objects. It re-applies those that keep tests off the network
 (`_NETWORK_SESSION_PATCHES`); a new fixture that purges modules must do the
 same.
 
+Whatever outlives the fixture and refers to such a module keeps its whole
+generation in memory, about 10 MB per test, until the CI runner gives up. On
+teardown `_release_generation` cuts the known references (`lru_cache` helpers,
+PyYAML handlers, caches of `typing`), and repeated imports share their code
+objects, because coverage on Python 3.14 never releases one.
+`tests/test_conftest_release_generation.py` runs the fixture once and fails when
+that generation stays alive.
+
 ### Async setup entry harness expectations
 
 The shared ``AsyncSetupEntryHarness`` in
