@@ -226,14 +226,14 @@ def test_only_a_link_to_google_is_opened(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("listed", [ADDRESS, "a.n.n@example.com"])
+@pytest.mark.parametrize("listed", ["name@gmail.com", "na.me@googlemail.com"])
 async def test_a_second_sign_in_may_use_either_spelling(
     monkeypatch: pytest.MonkeyPatch, listed: str
 ) -> None:
     """Google's list can name the account as typed or as Google spells it."""
     module = _load()
     login = _login_past_google(
-        module, monkeypatch, spelled="A.N.N@example.com", link=None
+        module, monkeypatch, spelled="Na.Me@gmail.com", link=None
     )
     login.browser.evaluate.return_value = _accounts(listed)
     assert (await login._sign_in())["shared_key"] == SHARED_KEY
@@ -245,10 +245,10 @@ async def test_an_unreadable_account_list_does_not_end_the_sign_in() -> None:
     module = _load()
     login = module.Login()
     login.browser.evaluate = AsyncMock(return_value="")  # what a refusal gives
-    await login._check_account({ADDRESS})
+    await login._check_account(ADDRESS)
     login.browser.evaluate = AsyncMock(return_value=_accounts("bob@example.com"))
     with pytest.raises(module.LoginFailed):
-        await login._check_account({ADDRESS})
+        await login._check_account(ADDRESS)
 
 
 def test_of_two_equal_versions_the_last_one_counts() -> None:

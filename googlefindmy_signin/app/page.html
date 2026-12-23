@@ -14,17 +14,18 @@
   #note { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 12px; padding: 24px; background: Canvas; }
   #note[hidden] { display: none; }
   #note input, #note button { font: inherit; padding: 10px; }
-  footer { padding: 8px 16px; border-top: 1px solid #8884; font-size: 14px; text-align: center; }
+  footer { order: 1; padding: 8px 16px; border-top: 1px solid #8884; font-size: 14px; text-align: center; }
   footer button { font: inherit; padding: 6px 12px; }
 </style>
 <header id="step" role="status">Starting…</header>
 <p id="open" hidden>Home Assistant is open over http, so nothing you type here is encrypted on your network. Sign in only on a network you trust.</p>
+<!-- Shown below Google's page, but before it for the keyboard: Shift+Tab leads here. -->
+<footer id="more" hidden>If Google asks, sign in again with the same account. If you skip this, trackers with a newer key may stay unreadable. <button id="skip">Skip this step</button></footer>
 <main>
   <img id="view" alt="Google's sign-in page" draggable="false" hidden>
   <input id="keys" aria-label="Type into Google's page" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
   <div id="note">Starting the sign-in. This takes a few seconds.</div>
 </main>
-<footer id="more" hidden>If Google asks, sign in again with the same account. If you skip this, trackers with a newer key may stay unreadable. <button id="skip">Skip this step</button></footer>
 <script>
 const $ = id => document.getElementById(id);
 const view = $("view"), keys = $("keys"), note = $("note"), main = document.querySelector("main");
@@ -58,7 +59,7 @@ function resize() {
   if (over) return;
   // An opening keyboard makes the window lower; the page keeps its size then.
   const width = Math.min(main.clientWidth, 600), height = main.clientHeight;
-  if (size && size[0] === width && document.activeElement === keys) return;
+  if (size && size[0] === width && height <= size[1] && document.activeElement === keys) return;
   size = [width, height, devicePixelRatio || 1];
   view.style.width = Math.max(width, 300) + "px";
   send({size, language: navigator.language});
@@ -75,6 +76,7 @@ function askAddress() {
   button.onclick = () => send({address: input.value});
   input.onkeydown = event => { if (event.key === "Enter") button.click(); };
   say("Which Google account did you just sign in to?", input, button, hint);
+  input.focus();
 }
 
 // The footer takes its height from Google's page, which has to hear of it even
@@ -99,10 +101,15 @@ function finish({failed, versions, no_versions: why}) {
   say(`${text} ${failed ? "Close" : "You can close"} this tab and go back to Home Assistant.`);
 }
 
+// Tells this page from others that are open; a new one with every load.
+const page = Math.random().toString(36).slice(2);
+
 function connect() {
-  socket = new WebSocket(new URL("ws", location.href.replace(/^http/, "ws")));
-  socket.onopen = () => { misses = 0; size = null; resize(); };
+  socket = new WebSocket(new URL("ws?page=" + page, location.href.replace(/^http/, "ws")));
+  socket.onopen = () => { size = null; resize(); };
   socket.onmessage = event => {
+    // Not in onopen: Home Assistant's proxy opens it even when the app has ended.
+    misses = 0;
     const message = JSON.parse(event.data);
     if (message.image) {
       view.src = "data:image/jpeg;base64," + message.image;
@@ -129,6 +136,7 @@ function connect() {
     if (over) return;
     if (++misses > 20) {
       $("step").textContent = "Not connected";
+      showFooter(false);
       say("The connection was lost. If the sign-in was not finished yet, reload this page to go on.");
       return;
     }
@@ -147,7 +155,9 @@ const within = (x, y, [l, t, w, h], edge) => x >= l - edge && x <= l + w + edge 
 // A finger scrolls, except where the page wants a pattern drawn; a mouse draws.
 view.onpointerdown = event => {
   start = {x: event.clientX, y: event.clientY, last: event.clientY, moved: false};
-  start.draws = event.pointerType === "mouse" || (pad && within(...point(event), pad, 0));
+  const mouse = event.pointerType === "mouse";
+  start.draws = mouse || (pad && within(...point(event), pad, 0));
+  if (mouse && document.activeElement === keys) finishWord();
   if (start.draws) send({press: point(event)});
   view.setPointerCapture(event.pointerId);
   event.preventDefault();
@@ -162,7 +172,7 @@ view.onpointerup = event => {
   if (start && !start.moved) {
     const [x, y] = point(event);
     const field = fields.find(box => within(x, y, box, 8));
-    if (field) { keys.inputMode = field[4]; keys.focus({preventScroll: true}); }
+    if (field) { keys.inputMode = field[4]; finishWord(); }
     else if (matchMedia("(pointer: coarse)").matches) keys.blur();
     if (!start.draws) send({tap: [x, y]});
   }
@@ -178,10 +188,14 @@ view.addEventListener("wheel", event => { send({scroll: [...point(event), event.
 const named = ["Enter", "Tab", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Delete"];
 const reset = () => { keys.value = " "; keys.setSelectionRange(1, 1); };
 keys.onfocus = reset;
+// A word still being composed belongs to the field before the tap: leaving `keys`
+// sends it.
+const finishWord = () => { keys.blur(); keys.focus({preventScroll: true}); };
 // "Select all" is meant for Google's field, not for the space in this one.
 const selectsAll = event => (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "a";
 keys.onkeydown = event => {
-  if (event.isComposing) return;
+  // Shift+Tab leaves Google's page, or the keyboard could not reach anything else.
+  if (event.isComposing || (event.key === "Tab" && event.shiftKey)) return;
   const key = selectsAll(event) ? "SelectAll" : named.includes(event.key) && event.key;
   if (key) { send({key}); event.preventDefault(); }
 };
@@ -192,7 +206,12 @@ keys.oninput = event => {
   reset();
 };
 keys.addEventListener("compositionend", () => { const text = keys.value.replace(/^ /, ""); if (text) send({text}); reset(); });
-document.addEventListener("keydown", () => { if (note.hidden && document.activeElement !== keys) keys.focus({preventScroll: true}); }, true);
+// Whoever types is on Google's page again; any other key leaves the button alone.
+const types = key => (key.length === 1 && key !== " ") || ["Backspace", "Dead", "Process", "Unidentified"].includes(key);
+document.addEventListener("keydown", event => {
+  const stays = document.activeElement === $("skip") && !types(event.key);
+  if (note.hidden && !stays && !["Tab", "Shift"].includes(event.key) && document.activeElement !== keys) keys.focus({preventScroll: true});
+}, true);
 
 $("skip").onclick = () => { send({skip: true}); say("Finishing without this step…"); };
 $("open").hidden = isSecureContext;

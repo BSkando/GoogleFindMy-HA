@@ -24,8 +24,10 @@ import shutil
 import signal
 import sys
 import tempfile
+import threading
 import time
 from base64 import b64decode, b64encode
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -46,12 +48,17 @@ DEVTOOLS_PORT = 9333
 TIME_LIMIT_S = 15 * 60
 ACCOUNT_CHECK_LIMIT_S = 20
 VERSIONS_LIMIT_S = 5 * 60
+# For one of gpsoauth's requests, which have no limit of their own. Generous: the
+# token of step 1 works once, so giving up on a slow answer costs the sign-in.
+GPSOAUTH_LIMIT_S = 60
 # How long an answer without keys is asked for again, and how often.
 NO_KEYS_RETRY_S = 45
 NO_KEYS_PAUSE_S = 3
 ASK_LIMIT_S = 15  # for one request of ours; meanwhile the page's may be answered
 OUTLINED_BELOW = 1000  # numbers an outline shows; larger ones could be ids
 KEY_BYTES = 32
+# Languages whose characters the image has no font for; it would take 91 MB more.
+WITHOUT_FONT = ("zh", "ja", "ko")
 CHROMIUM = shutil.which("chromium") or "chromium"
 
 # The errors Google is known to answer with, the only ones that are logged. A copy
@@ -219,17 +226,25 @@ def newest_key(vault_keys: Any) -> str | None:
     """Return the newest Find Hub key of the unlock page's answer as hex.
 
     ``None`` when the answer holds no such key; the page may send others first.
+    As in the integration's ``KeyBackup/response_parser.py``, an entry that cannot
+    be read is passed over and of two equally new ones the last one counts.
     """
     try:
-        domains = json.loads(vault_keys)
-        entries = domains["finder_hw"]
-        newest = max(entries, key=lambda entry: int(entry.get("epoch", 0)))["key"]
-        values = newest if isinstance(newest, list) else [
-            newest[str(i)] for i in range(len(newest))
-        ]  # fmt: skip
-        return bytes(values).hex() or None
-    except (AttributeError, KeyError, TypeError, ValueError):
+        entries = list(json.loads(vault_keys)["finder_hw"])
+    except (KeyError, RecursionError, TypeError, ValueError):
         return None
+    newest, latest = None, -1
+    for entry in entries:
+        try:
+            epoch, key = int(entry.get("epoch", 0)), entry["key"]
+            values = key if isinstance(key, list) else [
+                key[str(i)] for i in range(len(key))
+            ]  # fmt: skip
+            if epoch >= latest and len(found := bytes(values)) == KEY_BYTES:
+                newest, latest = found.hex(), epoch
+        except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
+            continue
+    return newest
 
 
 def known_name(name: Any) -> str:
@@ -249,7 +264,7 @@ def shape(vault_keys: Any) -> str:
             for domain, entries in domains.items()
         }
         return str(names)[:300]
-    except (AttributeError, TypeError, ValueError):
+    except (AttributeError, RecursionError, TypeError, ValueError):
         return type(vault_keys).__name__
 
 
@@ -330,25 +345,78 @@ def key_versions(answer: str, shared_key: str) -> dict[str, dict[str, Any]]:
 
 
 def signed_in_addresses(answer: Any) -> set[str]:
-    """Return the addresses in Google's list of the browser's accounts."""
+    """Return the accounts of Google's list that the browser is signed in to.
+
+    As Chromium reads the list: field 3 of a row is the address, and field 14 is
+    set for an account that was signed out and is only still offered.
+    """
     found: set[str] = set()
     try:
         left = [json.loads(answer)]
     except (TypeError, ValueError):
         return found
     while left:
-        value = left.pop()
-        if isinstance(value, list):
-            left.extend(value)
-        elif isinstance(value, str) and ADDRESS.fullmatch(value.strip()):
-            found.add(value.strip().casefold())
+        row = left.pop()
+        if not isinstance(row, list):
+            continue
+        if row[:1] != ["gaia.l.a"]:
+            left.extend(row)
+        elif not any(row[14:15]):
+            found |= {
+                field.strip().casefold()
+                for field in row[3:4]
+                if isinstance(field, str) and ADDRESS.fullmatch(field.strip())
+            }
     return found
 
 
 def spelling_of(address: str) -> str:
-    """Return an address without what Google ignores in its own: case and dots."""
+    """Return an address in the one spelling all its others are compared in.
+
+    Google ignores the case, and in its own addresses the dots. Those of a company
+    or school are different accounts with and without a dot.
+    """
     name, _, domain = address.casefold().partition("@")
-    return f"{name.replace('.', '')}@{domain}"
+    if domain in ("gmail.com", "googlemail.com"):
+        return f"{name.replace('.', '')}@gmail.com"
+    return f"{name}@{domain}"
+
+
+async def in_time(work: Callable[..., Any], *args: Any) -> Any:
+    """Run a blocking call of gpsoauth; raise ``TimeoutError`` if it takes too long.
+
+    In a thread of its own that nothing waits for: one of ``asyncio.to_thread``
+    would keep the app running until Google answers.
+    """
+    loop = asyncio.get_running_loop()
+    answer: asyncio.Future[Any] = loop.create_future()
+
+    def settle(result: Any, err: Exception | None) -> None:
+        if answer.done():
+            return
+        if err is None:
+            answer.set_result(result)
+        else:
+            answer.set_exception(err)
+
+    def run() -> None:
+        result, failed = None, None
+        try:
+            result = work(*args)
+        except Exception as err:  # noqa: BLE001 - raised where it is waited for
+            failed = err
+        # Too late: the app has ended. Python would print the error with its text.
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(settle, result, failed)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        async with asyncio.timeout(GPSOAUTH_LIMIT_S):
+            return await answer
+    finally:
+        if answer.done() and not answer.cancelled():
+            thread.join()  # it has handed its answer over and is about to end
 
 
 def exchange_token(address: str, token: str, android_id: int) -> tuple[str, str]:
@@ -361,6 +429,8 @@ def exchange_token(address: str, token: str, android_id: int) -> tuple[str, str]
 
     answer = gpsoauth.exchange_token(address, token, android_id)
     if not answer.get("Token"):
+        reason = error_kind(answer.get("Error")) or "no reason given"
+        LOG.info("Google refused the sign-in: %s", reason)
         raise LoginFailed("refused")
     return str(answer["Token"]), str(answer.get("Email", ""))
 
@@ -472,6 +542,7 @@ class Browser:
             "about:blank",
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True,  # so `stop` reaches all of its processes
             env={"HOME": self._profile, "PATH": os.environ["PATH"]},
             **user,
         )
@@ -528,11 +599,7 @@ class Browser:
             elif (method := data.get("method")) == "Page.screencastFrame":
                 self.spawn(self._show(data["params"]))
             elif method == "Runtime.bindingCalled":
-                result = json.loads(data["params"]["payload"])
-                if "passkey" in result:
-                    self.spawn(self.tell(passkey=True))
-                else:
-                    self._results.put_nowait(result)
+                self._take_result(data["params"]["payload"])
             elif method == "Inspector.targetCrashed":
                 # The process of the page is gone, for example for want of memory,
                 # and does not come back: the same as a lost browser.
@@ -547,6 +614,19 @@ class Browser:
             if not answer.done():
                 answer.set_exception(lost)
         self._results.put_nowait({"lost": True})
+
+    def _take_result(self, payload: str) -> None:
+        """Take what a page hands over; any page can call this, with anything."""
+        try:
+            result = json.loads(payload)
+        except (RecursionError, ValueError):
+            result = None
+        if not isinstance(result, dict):
+            LOG.info("A page handed over something else than a result")
+        elif "passkey" in result:
+            self.spawn(self.tell(passkey=True))
+        else:
+            self._results.put_nowait(result)
 
     def _note_request(self, method: str, params: dict[str, Any]) -> None:
         """Follow the requests for the versions of the owner key (step 3)."""
@@ -642,7 +722,8 @@ class Browser:
 
     async def fit(self, width: int, height: int) -> None:
         """Give the page the size of the viewer's window and start the picture."""
-        width, height = min(max(width, 300), 1000), min(max(height, 300), 1400)
+        # A phone on its side leaves little height; what is more would be cut off.
+        width, height = min(max(width, 300), 1000), min(max(height, 100), 1400)
         await self.send("Page.stopScreencast")
         await self.send(
             "Emulation.setDeviceMetricsOverride",
@@ -704,15 +785,21 @@ class Browser:
             for answer in self._answers.values():
                 answer.cancel()
             if (process := getattr(self, "_process", None)) is not None:
-                if process.returncode is None:
-                    with contextlib.suppress(ProcessLookupError):
-                        process.kill()
+                # With its helpers, even where the first process is gone already:
+                # one that lives on would write to the profile again.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
                 await process.wait()
             if (session := getattr(self, "_session", None)) is not None:
                 await session.close()
         finally:
             if (profile := getattr(self, "_profile", None)) is not None:
-                shutil.rmtree(profile, ignore_errors=True)
+                # The helpers may take a moment to end.
+                for _ in range(30):
+                    shutil.rmtree(profile, ignore_errors=True)
+                    if not os.path.exists(profile):
+                        break
+                    await asyncio.sleep(0.1)
 
 
 MOUSE = {
@@ -737,6 +824,8 @@ class Login:
         self.browser = Browser()
         self.opened = asyncio.Event()
         self.user: str | None = None
+        self.page = ""  # names the open page; each page makes up its own name
+        self.replaced: set[str] = set()
         self.fields: dict[str, Any] = {}
         self.language = "en"
         self.scale = 1.0
@@ -745,6 +834,7 @@ class Login:
         # Step 3 can be given up on the page.
         self.skipped = asyncio.Event()
         self.note: dict[str, Any] = {}  # about step 3, for the last page
+        self._unusable: set[str] = set()  # logged about copied answers, no numbers
 
     async def report(self, **status: Any) -> None:
         """Remember and show where the sign-in is."""
@@ -778,12 +868,24 @@ class Login:
             raise web.HTTPForbidden(text=page, content_type="text/html")
 
     async def viewer(self, request: web.Request) -> web.WebSocketResponse:
-        """Connect one open page; the newest one wins."""
+        """Connect one open page; the newest one wins.
+
+        A phone that slept has not heard that it was replaced. It stays replaced
+        when it wakes up, unless the newer page is gone by then.
+        """
         self._admit(request)
         socket = web.WebSocketResponse(heartbeat=20)
         await socket.prepare(request)
         browser = self.browser
-        before, browser.viewer = browser.viewer, socket
+        before, page = browser.viewer, request.query.get("page", "")
+        if page in self.replaced and before is not None and not before.closed:
+            await socket.send_json({"elsewhere": True})
+            await socket.close()
+            return socket
+        if self.page not in ("", page):
+            self.replaced.add(self.page)
+        self.replaced.discard(page)
+        self.page, browser.viewer = page, socket
         if before is not None:
             # Without a word it would connect again and push this one out. A close
             # code does not get through the proxies in between.
@@ -794,29 +896,37 @@ class Login:
         async for message in socket:
             if message.type is not WSMsgType.TEXT:
                 continue
-            event = json.loads(message.data)
-            if "size" in event:
-                width, height, scale = event["size"]
-                browser.size = (int(width), int(height))
-                self.scale = float(scale)
-                language = str(event.get("language", ""))
-                if re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*", language):
-                    self.language = language
-                if self.opened.is_set() and self.status["step"]:
-                    await browser.fit(*browser.size)
-                self.opened.set()
-            elif "address" in event:
-                address = str(event["address"]).strip()
-                if not ADDRESS.fullmatch(address):
-                    await browser.tell(not_an_address=True)
-                elif not self.address.done():
-                    self.address.set_result(address)
-            elif "skip" in event:
-                if self.status["step"] == 3:  # noqa: PLR2004 - the last step
-                    self.skipped.set()
-            elif self.status["step"]:
-                await browser.act(event)
+            # Without a browser the sign-in itself ends, and this connection has to
+            # be there for the page to hear why.
+            with contextlib.suppress(LoginFailed):
+                await self._take(json.loads(message.data))
         return socket
+
+    async def _take(self, event: dict[str, Any]) -> None:
+        """Take one message of the page."""
+        browser = self.browser
+        if "size" in event:
+            width, height, scale = event["size"]
+            browser.size = (int(width), int(height))
+            self.scale = float(scale)
+            language = str(event.get("language", ""))
+            if re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*", language):
+                known = language.partition("-")[0].lower() not in WITHOUT_FONT
+                self.language = language if known else "en"
+            if self.opened.is_set() and self.status["step"]:
+                await browser.fit(*browser.size)
+            self.opened.set()
+        elif "address" in event:
+            address = str(event["address"]).strip()
+            if not ADDRESS.fullmatch(address):
+                await browser.tell(not_an_address=True)
+            elif not self.address.done():
+                self.address.set_result(address)
+        elif "skip" in event:
+            if self.status["step"] == 3:  # noqa: PLR2004 - the last step
+                self.skipped.set()
+        elif self.status["step"]:
+            await browser.act(event)
 
     async def run(self) -> None:
         """Run the sign-in once the page has been opened."""
@@ -852,20 +962,22 @@ class Login:
         address = await self._find_address()
         # The token works once and not for long: use it before anything else.
         android_id = secrets.randbelow(0xF000000000000000) + 0x1000000000000000
-        account_token, spelled = await asyncio.to_thread(
+        account_token, spelled = await in_time(
             exchange_token, address, token, android_id
         )
         # The token belongs to the account Google names. What was typed can be
         # another spelling of it, or another account.
-        typed, address = address, spelled or address
+        address = spelled or address
         LOG.info("Step 1 of 3 is done")
 
         # The unlock page refuses a browser that is not signed in, and step 1
         # only signed in the "Android device".
         await self.report(step=2)
-        link = await asyncio.to_thread(
-            signed_in_link, address, account_token, android_id
-        )
+        try:
+            link = await in_time(signed_in_link, address, account_token, android_id)
+        except TimeoutError:
+            LOG.info("No link for the browser: no answer in time")
+            link = None
         asked_again = link is None or not await self._signed_in(link, seconds=10)
         if asked_again:
             LOG.info("Step 2 of 3: Google asks for a second sign-in")
@@ -875,12 +987,8 @@ class Login:
         await browser.send("Page.navigate", url=unlock_url())
         if asked_again:
             # Google's page let the user choose the account anew, and the key of
-            # another account must not end up next to the token of this one. Its
-            # list may have the account in either spelling.
-            same = {address.casefold()}
-            if spelling_of(typed) == spelling_of(address):
-                same.add(typed.casefold())
-            await self._check_account(same)
+            # another account must not end up next to the token of this one.
+            await self._check_account(address)
         key = await browser.find_hub_key()
         LOG.info("Step 2 of 3 is done")
         return {
@@ -919,17 +1027,21 @@ class Login:
         return found
 
     def _told_the_page(self, shared_key: str) -> dict[str, dict[str, Any]] | None:
-        """Return the versions from an answer Google's page got, if there is one."""
+        """Return the versions from the answers copied so far; ``None`` without a list.
+
+        The copies are those of the page's requests and of ours alike.
+        """
+        found: dict[str, dict[str, Any]] | None = None
         while not self.browser.versions.empty():
             answer = self.browser.versions.get_nowait()
             try:
-                return key_versions(answer, shared_key)
+                found = key_versions(answer, shared_key) or found or {}
             except (LookupError, TypeError, ValueError) as err:
-                LOG.info(
-                    "Step 3 of 3: an answer to Google's page was not usable, %s",
-                    without_values(err),
-                )
-        return None
+                what = without_values(err)
+                if (kind := re.sub(r"\d+", "", what)) not in self._unusable:
+                    self._unusable.add(kind)
+                    LOG.info("Step 3 of 3: a copied answer was not usable, %s", what)
+        return found
 
     async def _ask_for_versions(
         self, shared_key: str
@@ -981,11 +1093,11 @@ class Login:
             await asyncio.sleep(NO_KEYS_PAUSE_S)
         return {}, "skipped"
 
-    async def _check_account(self, expected: set[str]) -> None:
+    async def _check_account(self, expected: str) -> None:
         """End the sign-in if the browser is signed in to another account.
 
-        A list that cannot be read lets the sign-in go on: only an answer that
-        names other accounts and not this one is a reason to stop.
+        Also if it is one of two: which of them the key would be of is not known.
+        A list that cannot be read lets the sign-in go on.
         """
         script = LIST_ACCOUNTS % json.dumps(ACCOUNTS)
         found: set[str] = set()
@@ -996,10 +1108,10 @@ class Login:
                     answer := await self.browser.evaluate(script), str
                 ):
                     await asyncio.sleep(0.3)
-            found = signed_in_addresses(answer)
+            found = {spelling_of(address) for address in signed_in_addresses(answer)}
         except TimeoutError:
             pass
-        if found and not found & expected:
+        if not found <= {spelling_of(expected)}:
             LOG.info("The second sign-in was for another account")
             raise LoginFailed("other_account")
         LOG.info("Account of the second sign-in: %s", "same" if found else "not read")
@@ -1029,7 +1141,11 @@ class Login:
                 return found.strip()
             await asyncio.sleep(0.3)
         await self.report(step=1, ask_address=True)
-        address = await self.address
+        while not self.address.done():
+            with contextlib.suppress(TimeoutError):  # a busy page is not the end
+                await self.browser.evaluate("1")  # fails once the browser is gone
+            await asyncio.sleep(0.3)
+        address = self.address.result()
         await self.report(step=1)  # a page opened from now on need not ask again
         return address
 

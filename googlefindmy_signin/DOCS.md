@@ -88,10 +88,11 @@ Some trackers use a newer version of the account's key than the one Google
 normally hands out. Step 3 fetches every version from Google's Find Hub page, as
 the other logins of the integration do.
 
-**Skip this step** ends the sign-in without them. The cost: Home Assistant may
-not be able to read trackers with a newer key, and then says so under
-**Settings → System → Repairs**. To fetch the keys later, run the app again, go
-through all three steps and confirm the new file under **Discovered**.
+**Skip this step** (with the keyboard: Shift+Tab, then Enter) ends the sign-in
+without them. The cost: Home Assistant may not be able to read trackers with a
+newer key, and then says so under **Settings → System → Repairs**. To fetch the
+keys later, run the app again, go through all three steps and confirm the new file
+under **Discovered**.
 
 Nothing in step 3 can cost you the sign-in. If it fails, brings no keys or takes
 longer than five minutes, the result is written without them, and the last page
@@ -117,6 +118,8 @@ README of the integration describes (Option A or B).
 
 ## Known limits
 
+- **Google's page is in English for Chinese, Japanese and Korean.** The app has no
+  font for these languages; it would take another 91 MB.
 - **How Google reacts to this kind of sign-in is not known.** Like every login
   of this integration, the app signs in the way an Android device does: the
   browser opens Google's sign-in page for Android set-up, and the app then asks

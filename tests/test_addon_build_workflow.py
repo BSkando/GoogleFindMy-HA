@@ -120,6 +120,10 @@ def test_the_sign_in_app_is_built_from_its_folder_and_tried() -> None:
     runs = [str(step.get("run", "")) for step in steps]
     builds = [run for run in runs if run.startswith("docker build ")]
     assert len(builds) == 1 and builds[0].endswith(" googlefindmy_signin")
+    # The sign-in below loads login.py from the checkout and stands in for gpsoauth;
+    # only this step shows that the image itself holds both.
+    contents = [run for run in runs if "import gpsoauth, login" in run]
+    assert len(contents) == 1 and "/repo" not in contents[0]
     tries = [run for run in runs if "script/try_login_app.py" in run]
     assert len(tries) == 1
     # Read-only: the image under test cannot change the checkout.

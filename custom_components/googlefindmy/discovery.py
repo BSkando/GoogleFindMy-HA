@@ -979,9 +979,9 @@ def _default_container_data_path() -> Path:
     return Path(__file__).resolve().parent / "docker-login" / "data" / "secrets.json"
 
 
-# Where the login add-on ``googlefindmy_login`` writes its bundle. Home Assistant
-# OS and Supervised map the add-on's ``/share`` into Home Assistant at the same
-# path; on other installs the file simply never appears.
+# Where the login add-ons ``googlefindmy_login`` and ``googlefindmy_signin`` write
+# their bundle. Home Assistant OS and Supervised map an add-on's ``/share`` into
+# Home Assistant at the same path; on other installs the file simply never appears.
 ADDON_SHARE_SECRETS_PATH = Path("/share/googlefindmy/secrets.json")
 
 

@@ -13,6 +13,12 @@ import errno
 import json
 import logging
 import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import types
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -27,12 +33,17 @@ from tests.test_login_app_browser import (
     _stop_heartbeats_of_closed_sockets,
     needs_chrome,
 )
-from tests.test_login_app_stop import _load
+from tests.test_login_app_guarantees import _client
+from tests.test_login_app_stop import APP, _load
 
 web = pytest.importorskip("aiohttp.web")
 test_utils = pytest.importorskip("aiohttp.test_utils")
 
 SHARED_KEY = bytes(range(32)).hex()
+PROBES = Path(__file__).parent / "fixtures" / "signin_app_probe"
+ANN, BOB = "ann@example.com", "bob@example.com"
+# The smallest picture there is; the app's page shows its fields only with one.
+PICTURE = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
 
 
 async def _comes_true(check: Callable[[], Awaitable[Any]], seconds: float) -> bool:
@@ -111,6 +122,7 @@ async def test_two_open_pages_do_not_take_turns(socket_enabled: None) -> None:
         assert not login.browser.viewer.closed
         # As the page says: whoever wants to go on there loads it anew.
         newer = login.browser.viewer
+        names = [await user.evaluate("page") for user in users]
         await users[0].send("Page.reload")
 
         async def back() -> bool:
@@ -118,6 +130,8 @@ async def test_two_open_pages_do_not_take_turns(socket_enabled: None) -> None:
 
         assert await _comes_true(back, 10)
         assert not login.browser.viewer.closed
+        names.append(await users[0].evaluate("page"))
+        assert len(set(names)) == 3, "every load needs a name of its own"
 
 
 @needs_chrome
@@ -319,3 +333,504 @@ def test_a_failed_write_leaves_no_token_behind(
         module.save({"aas_token": "t"}, folder / "secrets.json")
     left = [path.name for path in folder.iterdir()]
     assert left == [], f"R15: {len(left)} file(s) left behind in the shared folder"
+
+
+# --- After the first corrections ----------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", [{"text": "a"}, {"size": [390, 600, 2]}])
+async def test_the_page_hears_the_end_after_typing_into_a_crash(
+    socket_enabled: None, event: dict[str, Any]
+) -> None:
+    """A command to a browser that is gone must not cost the page its connection."""
+    module = _load()
+    login = module.Login(allowed="127.0.0.1")
+    gone = AsyncMock(side_effect=module.LoginFailed("browser_closed"))
+    login.browser.act = login.browser.fit = gone
+    login.opened.set()
+    await login.report(step=1)
+    async with _client(login) as client:
+        page = await client.ws_connect("/ws")
+        assert (await page.receive_json(timeout=5))["step"] == 1
+        await page.send_json(event)
+
+        async def tried() -> bool:
+            return bool(gone.await_count)
+
+        assert await _comes_true(tried, 5)
+        await asyncio.sleep(0.1)
+        await login.browser.tell(failed="browser_closed")
+        assert await page.receive_json(timeout=5) == {"failed": "browser_closed"}
+        await page.close()
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_page_stays_away_even_if_it_never_heard_of_it(
+    socket_enabled: None,
+) -> None:
+    """A phone that slept meanwhile comes back by itself, not because of its user."""
+    login = _load().Login(allowed="127.0.0.1")
+    async with _client(login) as client:
+        await (await client.ws_connect("/ws?page=phone")).close()
+        computer = await client.ws_connect("/ws?page=computer")
+        assert (await computer.receive_json(timeout=5))["step"] == 0
+        phone = await client.ws_connect("/ws?page=phone")
+        assert await phone.receive_json(timeout=5) == {"elsewhere": True}
+        await login.report(step=1)
+        assert await computer.receive_json(timeout=5) == {"step": 1}
+        # Nobody else is there any more: now it may go on.
+        await computer.close()
+        phone = await client.ws_connect("/ws?page=phone")
+        assert (await phone.receive_json(timeout=5))["step"] == 1
+        # And its connection may break and come back like that of any other page.
+        phone = await client.ws_connect("/ws?page=phone")
+        assert (await phone.receive_json(timeout=5))["step"] == 1
+        await phone.close()
+
+
+@pytest.mark.parametrize(
+    ("rows", "accepted"),
+    [
+        ([(ANN, 0)], True),
+        ([(BOB, 0)], False),
+        ([(ANN, 1), (BOB, 0)], False),
+        ([(ANN, 0), (BOB, 1)], True),
+        ([(ANN, 0), (BOB, 0)], False),
+        ([(ANN, 1)], True),  # nobody is signed in: as good as no list
+    ],
+)
+@pytest.mark.asyncio
+async def test_only_accounts_that_are_signed_in_count(
+    rows: list[tuple[str, int]], accepted: bool
+) -> None:
+    """Google's list also names accounts that were signed out, in field 14."""
+    module = _load()
+    login = module.Login()
+    listed = [
+        # The name can be an address as well, and says nothing about the account.
+        ["gaia.l.a", 1, "x@example.org", address, "", 1, 1, 0, 0, 1, "1", 0, 0, 0, out]
+        for address, out in rows
+    ]
+    login.browser.evaluate = AsyncMock(return_value=json.dumps(["gaia.l.a.r", listed]))
+    if accepted:
+        await login._check_account(ANN)
+    else:
+        with pytest.raises(module.LoginFailed, match="other_account"):
+            await login._check_account(ANN)
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "same"),
+    [
+        ("Na.Me@gmail.com", "name@googlemail.com", True),
+        ("Ann@Example.com", "ann@example.com", True),
+        ("a.nn@example.com", "ann@example.com", False),
+    ],
+)
+def test_two_spellings_of_one_address(one: str, other: str, same: bool) -> None:
+    """Dots count in the addresses of a company or school, not in Google's own."""
+    spelling_of = _load().spelling_of
+    assert (spelling_of(one) == spelling_of(other)) is same
+
+
+@pytest.mark.asyncio
+async def test_an_unusable_answer_is_logged_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The app asks every few seconds, and each answer is copied as well."""
+    login = _load().Login()
+    with caplog.at_level(logging.INFO):
+        for i in range(3):
+            for answer in ("[]" + " " * 9 * i, "[[broken"):
+                login.browser.versions.put_nowait(answer)
+            assert login._told_the_page(SHARED_KEY) is None
+    assert len([r for r in caplog.records if r.name == "login"]) == 2
+
+
+def test_a_list_without_versions_hides_no_later_one() -> None:
+    """Everything copied so far is read before the step ends."""
+    module = _load()
+    module.key_versions = lambda answer, _shared_key: json.loads(answer)
+    login = module.Login()
+    for answer in ("{}", '{"2": 2}', "{}"):
+        login.browser.versions.put_nowait(answer)
+    assert login._told_the_page(SHARED_KEY) == {"2": 2}
+    login.browser.versions.put_nowait("{}")
+    assert login._told_the_page(SHARED_KEY) == {}
+
+
+@pytest.mark.parametrize(
+    ("call", "end"),
+    [
+        ("exchange_token", "{'failed': 'too_long'} 0"),
+        ("signed_in_link", "{'done': True} 1"),  # with a second sign-in instead
+    ],
+)
+def test_the_app_ends_although_google_never_answers(call: str, end: str) -> None:
+    """In a process of its own, because the point is that the process ends."""
+    ended = subprocess.run(
+        [sys.executable, str(PROBES / "google_never_answers.py"), str(APP), call],
+        capture_output=True, text=True, timeout=20, check=False,
+    )  # fmt: skip
+    assert ended.stdout.strip() == end, ended.stderr
+    # The call failed after the end; Python would print the text of its error.
+    assert ended.stderr == ""
+
+
+@pytest.mark.asyncio
+async def test_no_process_of_the_browser_outlives_it(tmp_path: Path) -> None:
+    """A helper that lives on would write to the deleted profile again."""
+    module = _load()
+    chromium = shutil.copy(PROBES / "chromium_with_a_helper.sh", tmp_path)
+    os.chmod(chromium, 0o755)
+    module.CHROMIUM = str(chromium)
+    browser = module.Browser(devtools_port=_free_port())
+    try:
+        with pytest.raises(module.LoginFailed, match="not_started"):
+            await browser.start("en")
+    finally:
+        await browser.stop()
+    helper = int((tmp_path / "helper").read_text())
+    try:
+        await asyncio.sleep(0.2)
+        assert not os.path.exists(browser._profile)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(helper, 9)
+
+
+def _key(byte: int) -> dict[str, int]:
+    return {str(i): byte for i in range(32)}
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [{"epoch": 1, "key": _key(1)}, {"epoch": 2, "key": _key(2)}],
+        [{"epoch": 2, "key": _key(1)}, {"epoch": 2, "key": _key(2)}],
+        [{"epoch": 1, "key": _key(1)}, {"epoch": 2, "key": None}],
+        [{"epoch": 1, "key": _key(1)}, {"epoch": 2, "key": {"0": "x"}}],
+        [{"epoch": None, "key": _key(2)}, {"epoch": 1, "key": _key(1)}],
+        ["x", {"epoch": 1, "key": _key(1)}],
+        [{"epoch": 1, "key": _key(1)}, {"epoch": float("inf"), "key": _key(2)}],
+    ],
+)
+def test_the_newest_key_is_the_one_the_integration_takes(entries: list[Any]) -> None:
+    """One broken entry does not cost the others."""
+    from custom_components.googlefindmy.KeyBackup import (  # noqa: PLC0415
+        response_parser,
+    )
+
+    answer = json.dumps({"finder_hw": entries})
+    expected = response_parser.get_fmdn_shared_key(answer).hex()
+    assert _load().newest_key(answer) == expected
+
+
+def test_a_short_key_does_not_replace_a_whole_one() -> None:
+    """Stricter than the integration, which would take it and then fail."""
+    short = {"epoch": 2, "key": {"0": 1}}
+    whole = {"epoch": 1, "key": _key(1)}
+    answer = json.dumps({"finder_hw": [whole, short]})
+    assert _load().newest_key(answer) == "01" * 32
+
+
+@pytest.mark.asyncio
+async def test_a_refused_sign_in_says_so(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """On the page, and with Google's reason in the log if it is a known one."""
+    module = _load()
+    google = types.ModuleType("gpsoauth")
+    google.exchange_token = lambda *_args: {"Error": "BadAuthentication"}  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "gpsoauth", google)
+    with (
+        caplog.at_level(logging.INFO),
+        pytest.raises(module.LoginFailed, match="refused"),
+    ):
+        await module.in_time(module.exchange_token, ANN, "SENTINEL-VALUE", 1)
+    assert "Google refused the sign-in: BadAuthentication" in caplog.text
+    assert "SENTINEL-VALUE" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_an_answered_call_leaves_no_thread_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A thread lives on for a moment after it has handed over its answer."""
+    module = _load()
+    threads: list[threading.Thread] = []
+
+    class Slow(threading.Thread):
+        def run(self) -> None:
+            threads.append(self)
+            super().run()
+            time.sleep(0.05)
+
+    monkeypatch.setattr(module.threading, "Thread", Slow)
+    assert await module.in_time(lambda: "answer") == "answer"
+    assert [thread.is_alive() for thread in threads] == [False]
+
+
+@pytest.mark.asyncio
+async def test_the_profile_is_deleted_even_if_it_takes_two_tries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A helper may write once more while it ends."""
+    module = _load()
+    browser = module.Browser()
+    browser._profile = str(tmp_path / "profile")
+    os.mkdir(browser._profile)
+    delete = shutil.rmtree
+    tries: list[str] = []
+
+    def second_time(path: str, **options: Any) -> None:
+        tries.append(path)
+        if len(tries) > 1:
+            delete(path, **options)
+
+    monkeypatch.setattr(module.shutil, "rmtree", second_time)
+    await browser.stop()
+    assert not os.path.exists(browser._profile)
+
+
+@pytest.mark.asyncio
+async def test_a_crash_ends_the_question_for_the_address() -> None:
+    """Not only after the user has answered it for nothing."""
+    module = _load()
+    login = module.Login()
+    asked = module.LoginFailed("browser_closed")
+    busy = TimeoutError()  # which says nothing about the browser
+    login.browser.evaluate = AsyncMock(side_effect=[None] * 10 + [busy, asked])
+    async with asyncio.timeout(15):
+        with pytest.raises(module.LoginFailed, match="browser_closed"):
+            await login._find_address()
+    assert login.status == {"step": 1, "ask_address": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload", ["1", "null", '"passkey"', "[broken", "[" * 200_000]
+)
+async def test_a_page_cannot_end_the_connection_with_nonsense(payload: str) -> None:
+    """Any page in the browser can call the function that hands over results."""
+    browser = _load().Browser()
+
+    async def messages() -> AsyncIterator[Any]:
+        for given in (payload, '{"closed": true}'):
+            call = {"method": "Runtime.bindingCalled", "params": {"payload": given}}
+            yield types.SimpleNamespace(data=json.dumps(call))
+
+    browser._socket = messages()
+    await browser._read()
+    assert browser._results.get_nowait() == {"closed": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "used"),
+    [("de-DE", "de-DE"), ("zh-TW", "en"), ("ja", "en"), ("ko-KR", "en")],
+)
+async def test_google_is_not_asked_for_a_language_without_a_font(
+    language: str, used: str
+) -> None:
+    """The image has no Chinese, Japanese or Korean characters."""
+    login = _load().Login()
+    await login._take({"size": [390, 600, 1], "language": language})
+    assert login.language == used
+
+
+@pytest.mark.asyncio
+async def test_a_low_window_is_not_cut_off() -> None:
+    """A phone on its side: the lower edge of Google's page could not be reached."""
+    browser = _load().Browser()
+    browser.send = AsyncMock()
+    await browser.fit(700, 200)
+    heights = [call.kwargs.get("height") for call in browser.send.await_args_list]
+    assert 200 in heights
+
+
+@needs_chrome
+@pytest.mark.asyncio
+async def test_a_page_says_so_when_the_app_is_gone(socket_enabled: None) -> None:
+    """Home Assistant's proxy opens the socket first and only then finds no app."""
+    module = _load()
+    login = module.Login(allowed="127.0.0.1")
+
+    app_is_there = [True]
+
+    async def without_app(request: Any) -> Any:
+        proxy = web.WebSocketResponse()
+        await proxy.prepare(request)
+        if app_is_there:  # once, and it ends in the last step
+            app_is_there.clear()
+            await proxy.send_json({"step": 3})
+        await proxy.close()
+        return proxy
+
+    login.viewer = without_app
+    async with _users(module, login, 1) as (url, (user,)):
+        await user.send(  # twenty tries, one a second
+            "Page.addScriptToEvaluateOnNewDocument",
+            source="const later = setTimeout;"
+            "window.setTimeout = (work, ms) => later(work, ms / 20);",
+        )
+        await user.send("Page.navigate", url=url)
+
+        async def not_connected() -> bool:
+            text = await user.evaluate("document.getElementById('step')?.textContent")
+            return bool(text == "Not connected")
+
+        assert await _comes_true(not_connected, 10)
+        # Nobody is left who could skip the step.
+        assert await user.evaluate("$('more').hidden")
+
+
+@asynccontextmanager
+async def _open_page(module: Any, login: Any, step: int) -> AsyncIterator[Any]:
+    """Yield a user in front of a page with a picture, and what the page sends."""
+    sent: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    login.browser.fit = AsyncMock()
+
+    async def act(event: dict[str, Any]) -> None:
+        sent.put_nowait(event)
+
+    login.browser.act = act
+    login.fields = {"fields": [[10, 60, 300, 40, "email"], [10, 160, 300, 40, "text"]]}
+    await login.report(step=step)
+    async with _users(module, login, 1) as (url, (user,)):
+        await user.send("Page.navigate", url=url)
+        await asyncio.wait_for(login.opened.wait(), 20)
+        await login.browser.tell(image=PICTURE)
+
+        async def shown() -> bool:
+            return bool(await user.evaluate("note.hidden && fields.length === 2"))
+
+        assert await _comes_true(shown, 10)
+        yield user, sent
+
+
+@needs_chrome
+@pytest.mark.asyncio
+async def test_the_page_grows_again_after_a_reconnection_while_typing(
+    socket_enabled: None,
+) -> None:
+    """With the keyboard open the window is low, and that must not stay so."""
+    module = _load()
+    login = module.Login(allowed="127.0.0.1")
+    async with _open_page(module, login, 1) as (user, _sent):
+
+        async def window(height: int) -> None:
+            await user.send(
+                "Emulation.setDeviceMetricsOverride",
+                width=390, height=height, deviceScaleFactor=1, mobile=True,
+            )  # fmt: skip
+
+        async def fits() -> bool:
+            height = await user.evaluate("main.clientHeight")
+            return bool(height == login.browser.size[1])
+
+        await window(700)
+        assert await _comes_true(fits, 5)
+        high = login.browser.size[1]
+        await user.evaluate("keys.focus()")
+        await window(400)
+        await login.browser.viewer.close()  # the page connects again by itself
+        assert await _comes_true(fits, 10)
+        assert login.browser.size[1] < high
+        await window(700)
+        assert await _comes_true(fits, 5), "Google's page stayed low"
+
+
+@needs_chrome
+@pytest.mark.asyncio
+async def test_the_last_step_can_be_skipped_with_the_keyboard(
+    socket_enabled: None,
+) -> None:
+    """Shift+Tab leads out of Google's page, and Enter then presses the button."""
+    module = _load()
+    login = module.Login(allowed="127.0.0.1")
+    async with _open_page(module, login, 3) as (user, sent):
+
+        async def press(key: str, code: int, *, shift: bool = False) -> None:
+            text = {"text": "\r"} if key == "Enter" else {}
+            for kind in ("keyDown", "keyUp"):
+                await user.send(
+                    "Input.dispatchKeyEvent", type=kind, key=key, code=key,
+                    windowsVirtualKeyCode=code, modifiers=8 if shift else 0, **text,
+                )  # fmt: skip
+
+        await user.evaluate("keys.focus()")
+        await press("Tab", 9)
+        assert await asyncio.wait_for(sent.get(), 5) == {"key": "Tab"}
+        await press("Tab", 9, shift=True)
+        assert await user.evaluate("document.activeElement.id") == "skip"
+        assert sent.empty()
+        # Whoever goes on typing is back on Google's page.
+        await user.send("Input.dispatchKeyEvent", type="keyDown", key="a", text="a")
+        assert await asyncio.wait_for(sent.get(), 5) == {"text": "a"}
+        await press("Tab", 9, shift=True)
+        await press("Control", 17)  # as screen readers use it
+        await press("Enter", 13)
+        await asyncio.wait_for(login.skipped.wait(), 5)
+        assert sent.empty()
+
+
+@needs_chrome
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pointer", ["finger", "mouse"])
+async def test_a_word_being_composed_stays_in_its_field(
+    socket_enabled: None, pointer: str
+) -> None:
+    """Phone keyboards finish a word late: only when the user taps elsewhere."""
+    module = _load()
+    login = module.Login(allowed="127.0.0.1")
+    async with _open_page(module, login, 1) as (user, sent):
+        if pointer == "finger":
+            await user.send("Emulation.setTouchEmulationEnabled", enabled=True)
+        top = await user.evaluate("main.getBoundingClientRect().top")
+        left = await user.evaluate("view.getBoundingClientRect().left")
+
+        async def tap(y: int) -> None:
+            at = {"x": left + 50, "y": top + y}
+            if pointer == "mouse":
+                await user.act({"tap": [at["x"], at["y"]]})
+                return
+            for kind, points in (("touchStart", [at]), ("touchEnd", [])):
+                await user.send(
+                    "Input.dispatchTouchEvent", type=kind, touchPoints=points
+                )
+
+        async def focused() -> bool:
+            return bool(await user.evaluate("document.activeElement === keys"))
+
+        # The picture is one pixel; give it the size of Google's page.
+        await user.evaluate("view.style.height = '600px'")
+        await tap(80)
+        assert await _comes_true(focused, 5)
+        while not {"tap", "release"} & (await asyncio.wait_for(sent.get(), 5)).keys():
+            pass
+        await user.send(
+            "Input.imeSetComposition", text="ann", selectionStart=3, selectionEnd=3
+        )
+        await tap(180)
+        first = await asyncio.wait_for(sent.get(), 5)
+        assert first == {"text": "ann"}
+        assert await focused()
+
+
+@needs_chrome
+@pytest.mark.asyncio
+async def test_the_question_for_the_address_has_the_focus(
+    socket_enabled: None,
+) -> None:
+    """The user can type at once, as everywhere else in the sign-in."""
+    module = _load()
+    login = module.Login(allowed="127.0.0.1")
+    async with _open_page(module, login, 1) as (user, _sent):
+        await login.report(step=1, ask_address=True)
+
+        async def focused() -> bool:
+            return await user.evaluate("document.activeElement.type") == "email"
+
+        assert await _comes_true(focused, 5)
