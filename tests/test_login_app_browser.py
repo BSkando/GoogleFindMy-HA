@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import importlib.util
 import json
 import os
@@ -569,9 +570,16 @@ async def _sign_in(
                 await user.send("Page.navigate", url=f"http://127.0.0.1:{module.PORT}/")
                 await _until(third_step, "step 3 again")
             if step3 == "crashed":  # as it does where memory is short
-                login.browser.spawn(
-                    login.browser.send("Page.navigate", url="chrome://crash")
-                )
+                devtools = login.browser._socket
+
+                async def crashed() -> bool:
+                    # On a busy machine a crash can get lost; the page lives on then.
+                    with contextlib.suppress(ConnectionError):
+                        await devtools.send_json({"id": -1, "method": "Page.crash"})
+                        await asyncio.sleep(1)
+                    return bool(devtools.closed)
+
+                await _until(crashed, "the crash")
             elif step3 == "skip":
                 await user.evaluate("document.getElementById('skip').click()")
             elif step3 != "timeout":

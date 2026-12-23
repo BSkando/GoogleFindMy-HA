@@ -245,13 +245,15 @@ async def test_the_answer_of_the_page_counts_whatever_ours_is(ours: object) -> N
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("end", ["request", "step", "error", "skip"])
+@pytest.mark.parametrize("end", ["request", "step", "error", "skip", "list"])
 async def test_an_answer_of_the_page_is_never_left_unread(end: str) -> None:
     """Whatever ends the wait, keys that Google has already given are used."""
     module = _load()
     module.ASK_LIMIT_S = 0.1 if end == "request" else 60
     module.VERSIONS_LIMIT_S = 60 if end == "request" else 0.1
-    module.key_versions = lambda _answer, _shared_key: {"2": {"version": 2}}
+    module.key_versions = lambda answer, _shared_key: (
+        {} if answer == "of ours" else {"2": {"version": 2}}
+    )
     login = module.Login()
 
     async def nothing(*_args: Any, **_params: Any) -> dict[str, Any]:
@@ -264,6 +266,8 @@ async def test_an_answer_of_the_page_is_never_left_unread(end: str) -> None:
         if end == "skip":
             login.skipped.set()
             return None
+        if end == "list":  # a list without a version that opens
+            return "of ours"
         return await asyncio.Event().wait()
 
     login.browser.send = nothing
