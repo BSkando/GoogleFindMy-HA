@@ -344,6 +344,8 @@ TRUNCATED_FRAME_LOG_WINDOW_SECONDS = 60
 # is ``now - ClockAnchor.epoch`` instead of ``now - pair_date``; everything
 # else (window size, offset tracking, lock) works as for the other anchors.
 CLOCK_ANCHOR_TIME_BASIS = "clock_anchor"
+# Bases that name a date at which a provisioning may have started the clock.
+_PROVISIONING_DATE_BASES = frozenset({"pair_date", "secrets_creation_date"})
 VALID_ANCHOR_BASES: set[str] = {
     "unix",
     "pair_date",
@@ -391,12 +393,17 @@ _CLOCK_OFFSET_TOLERANCE_S = ROTATION_PERIOD
 # ``lock_tracking`` it is not an anchor basis and never enters
 # ``_known_offsets``.
 MCU_STATIC_TIME_BASIS = "mcu_static"
+# LOCK_TRACKING_TIME_BASIS: Window label for the counters a lock predicts.
+LOCK_TRACKING_TIME_BASIS = "lock_tracking"
 KNOWN_OFFSET_KEY_LENGTH = 2
 
 # LOCK_TRACKING_WINDOW_STEPS: Number of rotation periods to scan around the
 # expected counter when tracking a locked device. ±2 periods covers ~34 minutes
 # of clock drift at 1024s rotation.
 LOCK_TRACKING_WINDOW_STEPS = 2
+# How far a clock may have started from a pairing date for the windows around
+# that date to contain it.
+_PAIR_DATE_REACH_S = MIN_RELATIVE_WINDOW_SIZE * ROTATION_PERIOD
 
 # =============================================================================
 # Heuristic Phone Discovery Configuration
@@ -885,6 +892,9 @@ class WorkItem:
     # window computation, which runs in an executor, reads no resolver state.
     # Unix seconds; may be negative (a clock started "before 1970").
     clock_anchor_epoch: int | None = None
+    # Whether a lock on the learned clock leaves room for a restart at the
+    # substitute pairing date (``_restart_at_substitute_date_possible``).
+    search_substitute_date: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -1374,6 +1384,30 @@ def _plain_positive_int(value: object) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     return None
+
+
+def _counter_distance(counter: int, clock: int) -> int:
+    """Return how far ``counter`` lies from the rotation window of ``clock``.
+
+    Both are taken modulo 2^32, as the tracker's counter wraps there; the
+    shorter way round counts. Negative if ``counter`` is behind.
+    """
+    aligned = clock - clock % ROTATION_PERIOD
+    half = (FHNA_COUNTER_MASK + 1) // 2
+    return ((counter - aligned + half) & FHNA_COUNTER_MASK) - half
+
+
+def _reported_pair_date(identity: object) -> int | None:
+    """Return the pairing date the device reported, or ``None``.
+
+    The substitute the coordinator puts in place of a missing date
+    (``DeviceIdentity.pair_date_is_fallback``) is no provisioning the device
+    reported and says nothing certain about its clock.
+    """
+    # getattr: test doubles stand in for the identity.
+    if getattr(identity, "pair_date_is_fallback", False):
+        return None
+    return _plain_positive_int(getattr(identity, "pair_date", None))
 
 
 class UwtSource(StrEnum):
@@ -2751,7 +2785,37 @@ class GoogleFindMyEIDResolver:
             basis_hint=basis_hint,
             component_keys=component_keys,
             clock_anchor_epoch=self._valid_clock_anchor_epoch(identity, key_bytes),
+            search_substitute_date=self._restart_at_substitute_date_possible(
+                identity, lock
+            ),
         )
+
+    @staticmethod
+    def _restart_at_substitute_date_possible(
+        identity: DeviceIdentity, lock: EIDGenerationLock | None
+    ) -> bool:
+        """Return whether the tracker may have restarted at the substitute date.
+
+        A substitute date (``DeviceIdentity.pair_date_is_fallback``) is no
+        proof of a new provisioning, so it does not end the clock anchor. It
+        may still come from one, and the lock on the anchor would then hide
+        the restarted clock until it expires. The windows around the date are
+        therefore built beside those of the anchor, but only while a restart
+        they could contain is still open: once the lock saw the old clock
+        later than the date plus their reach, no such restart took place.
+        """
+        # getattr: test doubles stand in for the identity.
+        if (
+            lock is None
+            or lock.time_basis != CLOCK_ANCHOR_TIME_BASIS
+            or not getattr(identity, "pair_date_is_fallback", False)
+        ):
+            return False
+        pair_date = _plain_positive_int(getattr(identity, "pair_date", None))
+        # ``last_seen_at``, not the lock confirmation: a heuristic match
+        # confirms the lock too, whichever clock it was found on.
+        last_seen = _plain_positive_int(lock.last_seen_at) or lock.created_at
+        return pair_date is not None and pair_date + _PAIR_DATE_REACH_S >= last_seen
 
     def _valid_clock_anchor_epoch(
         self, identity: DeviceIdentity, key_bytes: bytes
@@ -2764,9 +2828,10 @@ class GoogleFindMyEIDResolver:
         is kept all the same: a clock may keep counting across a new
         provisioning (``docs/FMDN.md`` S3.3.1, measured for one make), so the
         old anchor is where the next search should start
-        (``_anchor_search_centres``), and a later search replaces it. A
-        provisioning
-        before that sighting is already part of the clock seen there, so a
+        (``_anchor_search_centres``). A later search replaces it, and so does
+        a sighting that shows the clock restarted near a pairing date
+        (``_offset_to_learned_clock``). A provisioning before that sighting
+        is already part of the clock seen there, so a
         missing pairing date, an earlier one or one between the date the
         anchor was learned under and the sighting is no such evidence: the
         coordinator merges several sources (``IdentityOperations``) that can
@@ -2803,13 +2868,7 @@ class GoogleFindMyEIDResolver:
         if not anchors:
             return None
 
-        # A substitute date (``pair_date_is_fallback``) is no provisioning:
-        # it says nothing about the clock.
-        pair_date = (
-            None
-            if getattr(identity, "pair_date_is_fallback", False)
-            else _plain_positive_int(getattr(identity, "pair_date", None))
-        )
+        pair_date = _reported_pair_date(identity)
         fingerprint = _anchor_fingerprint(key_bytes)
 
         def paired_after(anchor: ClockAnchor) -> bool:
@@ -2831,6 +2890,153 @@ class GoogleFindMyEIDResolver:
             ),
         )
         return newest.epoch
+
+    def _learn_clock_anchor(  # noqa: PLR0913 - the facts of one sighting
+        self,
+        registry_id: str,
+        *,
+        pair_date: int | None,
+        fingerprint: str,
+        variant: str,
+        counter: int,
+        observed_at: float,
+    ) -> None:
+        """Store the clock a sighting showed as the anchor of the device."""
+
+        self._clock_anchors[registry_id] = ClockAnchor(
+            device_id=registry_id,
+            epoch=anchor_epoch(observed_at, counter),
+            pair_date=pair_date,
+            key_fingerprint=fingerprint,
+            variant=variant,
+            counter=counter,
+            learned_at=int(observed_at),
+        )
+        self._schedule_clock_anchor_save()
+        if getattr(self, "_clock_anchor_store_unreadable", False):
+            # Applied, but not written (``_async_load_clock_anchors``): say
+            # so in the log.
+            _LOGGER.warning(
+                "Beacon clock anchor of device %s applies until the next "
+                "restart only: the anchor file could not be read at start",
+                registry_id,
+            )
+
+    def _clear_locks_under_key(self, registry_id: str, fingerprint: str) -> bool:
+        """Clear the lock of a device and of every other one under its key.
+
+        A tracker shared between accounts is one device per account and runs
+        one clock, so a lock on the previous clock is wrong for all of them.
+        Returns ``True`` if any state was removed.
+        """
+        sharing = {
+            other.registry_id
+            for other in self._cached_identities
+            if other.registry_id
+            and other.registry_id != registry_id
+            and (key := _normalize_encrypted_blob(other.identity_key)) is not None
+            and _anchor_fingerprint(key) == fingerprint
+        }
+        cleared = [
+            self._clear_lock_state(device_id)
+            for device_id in (registry_id, *sorted(sharing))
+        ]
+        return any(cleared)
+
+    def _offset_to_learned_clock(  # noqa: PLR0911 - one exit per case
+        self,
+        registry_id: str,
+        lock: EIDGenerationLock | None,
+        *,
+        metadata: Mapping[str, Any],
+        observed_at: int,
+    ) -> int | None:
+        """Relate the counter of a matched EID to the learned clock.
+
+        The window an EID was found in is only where it was found. If the
+        anchor explains the counter, a device on the clock anchor (its lock
+        is, or it has no lock) stays on it and the offset to it is returned.
+        If it does not, but the counter fits a clock that started near a date
+        of this device, the tracker was provisioned again: the sighting is as
+        good a measurement as a match of the recovery search, so it replaces
+        the anchor in the same way, the locks under the key go, and the
+        offset is 0. The caller creates the new lock. That also holds for a
+        device whose lock is on a date, if an anchor is stored under its key,
+        for the sake of the other devices under that key.
+
+        "Explains" means within ``_PAIR_DATE_REACH_S``. The counter must fit
+        the date at the time of the observation, whatever basis the match was
+        found under: the basis is one per EID, so it may come from the lock of
+        another device sharing the tracker, and a jump of the system clock or
+        an advertisement delivered late and without a time must not pass for
+        a restart (a jump of hours still can, if the counter then happens to
+        fit the date). One rotation window more than the reach of the date
+        windows is accepted, for the time since they were built.
+
+        One clock per identity key is assumed, also for the components of a
+        tracker (``docs/FMDN.md`` S3.4.1: not measured).
+
+        Returns ``None`` where the learned clock plays no part; the caller
+        then keeps the basis the EID was found under.
+        """
+        if not self._clock_anchors and (
+            lock is None or lock.time_basis != CLOCK_ANCHOR_TIME_BASIS
+        ):
+            return None
+        fingerprint = metadata.get("key_fingerprint")
+        counter = metadata.get("rotation_timestamp")
+        if not isinstance(fingerprint, bytes) or not isinstance(counter, int):
+            return None
+        for identity in self._cached_identities:
+            key_bytes = _normalize_encrypted_blob(identity.identity_key)
+            if (
+                identity.registry_id == registry_id
+                and key_bytes is not None
+                and identity_key_fingerprint(key_bytes) == fingerprint
+            ):
+                break
+        else:
+            return None
+
+        key_fingerprint = _anchor_fingerprint(key_bytes)
+        on_anchor = lock is None or lock.time_basis == CLOCK_ANCHOR_TIME_BASIS
+        epoch = self._valid_clock_anchor_epoch(identity, key_bytes)
+        if epoch is not None:
+            offset = _counter_distance(counter, observed_at - epoch)
+            if abs(offset) <= _PAIR_DATE_REACH_S:
+                by_lock = metadata.get("timestamp_basis") == LOCK_TRACKING_TIME_BASIS
+                # A lock keeps its own offset for what it predicted.
+                keeps_lock = lock is not None and (by_lock or not on_anchor)
+                return None if keeps_lock else offset
+        elif (lock is None or not on_anchor) and not any(
+            # Ended for this device by its new date, but maybe not for another
+            # device under the key, which then depends on this sighting.
+            anchor.key_fingerprint == key_fingerprint
+            for anchor in self._clock_anchors.values()
+        ):
+            return None
+        dates = (identity.pair_date, identity.secrets_creation_date)
+        if not any(
+            abs(_counter_distance(counter, observed_at - date))
+            <= _PAIR_DATE_REACH_S + ROTATION_PERIOD
+            for date in map(_plain_positive_int, dates)
+            if date is not None
+        ):
+            return None
+        self._learn_clock_anchor(
+            registry_id,
+            pair_date=_reported_pair_date(identity),
+            fingerprint=key_fingerprint,
+            variant=str(metadata.get("variant")),
+            counter=counter,
+            observed_at=observed_at,
+        )
+        self._clear_locks_under_key(registry_id, key_fingerprint)
+        _LOGGER.debug(
+            "Beacon clock of %s restarted near its pairing date; anchor replaced",
+            registry_id,
+        )
+        return 0
 
     def _drop_clock_anchor(self, registry_id: str, *, reason: str) -> bool:
         """Forget the clock anchor of a device and persist that; ``True`` if one existed."""
@@ -3001,7 +3207,7 @@ class GoogleFindMyEIDResolver:
                 WindowCandidate(
                     timestamp=window_ts,
                     semantic_offset=semantic_offset,
-                    time_basis="lock_tracking",
+                    time_basis=LOCK_TRACKING_TIME_BASIS,
                     candidate_value=expected_counter,
                 )
             )
@@ -3011,7 +3217,7 @@ class GoogleFindMyEIDResolver:
 
         return [
             WindowSpec(
-                time_basis="lock_tracking",
+                time_basis=LOCK_TRACKING_TIME_BASIS,
                 candidate_value=expected_counter,
                 windows=tuple(counter_windows),
             )
@@ -3075,6 +3281,15 @@ class GoogleFindMyEIDResolver:
             if known_basis
             else counter_bases
         )
+        # getattr: test doubles stand in for the work item.
+        restart_basis = (
+            "pair_date"
+            if known_basis == CLOCK_ANCHOR_TIME_BASIS
+            and getattr(work_item, "search_substitute_date", False)
+            else None
+        )
+        if restart_basis is not None:
+            filtered_bases += ((restart_basis, restart_basis),)
 
         for basis, label in filtered_bases:
             candidate_value: int | None = None
@@ -3132,7 +3347,13 @@ class GoogleFindMyEIDResolver:
                 reference_ts = candidate_value
 
                 safety_buffer = 2
-                known_offset = self._known_offsets.get((work_item.registry_id, basis))
+                # An offset measured from an earlier date says nothing about a
+                # restart at this one.
+                known_offset = (
+                    None
+                    if basis == restart_basis
+                    else self._known_offsets.get((work_item.registry_id, basis))
+                )
                 if known_offset is not None:
                     max_offset = 5 * params.rotation_period
                     if abs(known_offset) <= max_offset:
@@ -4697,7 +4918,7 @@ class GoogleFindMyEIDResolver:
             and now < existing_lock.last_seen_at
         )
 
-    def _update_match_state(  # noqa: PLR0913
+    def _update_match_state(  # noqa: PLR0912, PLR0913
         self,
         match: EIDMatch,
         *,
@@ -4736,6 +4957,28 @@ class GoogleFindMyEIDResolver:
         stale = self._sighting_is_older_than_the_lock(
             match.device_id, existing_lock, now=now, now_monotonic=now_monotonic
         )
+        time_offset = match.time_offset
+        # The basis is one per EID: a lock of any device sharing the tracker makes
+        # it "lock_tracking", also for a device whose own lock is on another clock.
+        # The fixed EID of a DIY tracker says nothing about any clock.
+        if (
+            not stale
+            and not _is_static_eid(metadata)
+            and (
+                anchor_basis in _PROVISIONING_DATE_BASES
+                or raw_time_basis == LOCK_TRACKING_TIME_BASIS
+            )
+        ):
+            learned_offset = self._offset_to_learned_clock(
+                match.device_id, existing_lock, metadata=metadata, observed_at=now
+            )
+            if learned_offset is not None:
+                anchor_basis = CLOCK_ANCHOR_TIME_BASIS
+                basis_explicitly_invalid = False
+                time_offset = learned_offset
+                # A lock on another clock is gone now, with its confirmation.
+                existing_lock = self._locks.get(match.device_id)
+                self._confirm_lock(match.device_id, now)
         if existing_lock is None:
             variant_value = self._normalize_variant_value(
                 metadata.get("variant"),
@@ -4755,7 +4998,7 @@ class GoogleFindMyEIDResolver:
                 frame_type=observed_frame,
                 time_basis=anchor_basis,
                 created_at=now,
-                drift_offset=match.time_offset,
+                drift_offset=time_offset,
                 last_seen_at=now,
             )
             self._locks[match.device_id] = lock
@@ -4765,15 +5008,15 @@ class GoogleFindMyEIDResolver:
             pass
         else:
             # Update drift tracking on existing lock
-            drift_changed = existing_lock.drift_offset != match.time_offset
-            existing_lock.drift_offset = match.time_offset
+            drift_changed = existing_lock.drift_offset != time_offset
+            existing_lock.drift_offset = time_offset
             existing_lock.last_seen_at = now
-            if drift_changed and match.time_offset != 0:
+            if drift_changed and time_offset != 0:
                 _LOGGER.debug(
                     "Drift update for %s: offset=%d (using %s window)",
                     match.device_id,
-                    match.time_offset,
-                    "+1/+2" if match.time_offset > 0 else "-1/-2",
+                    time_offset,
+                    "+1/+2" if time_offset > 0 else "-1/-2",
                 )
             self._schedule_lock_save()
 
@@ -4797,7 +5040,7 @@ class GoogleFindMyEIDResolver:
         if anchor_basis is not None and not basis_explicitly_invalid and not stale:
             # Mirrors lock.drift_offset (restored from the lock on load), so
             # it follows the same newest-sighting rule.
-            self._known_offsets[(match.device_id, anchor_basis)] = match.time_offset
+            self._known_offsets[(match.device_id, anchor_basis)] = time_offset
             self._known_timebases[match.device_id] = anchor_basis
 
         _LOGGER.debug(
@@ -6612,24 +6855,15 @@ class GoogleFindMyEIDResolver:
             )
             return match_report
 
-        self._clock_anchors[registry_id] = ClockAnchor(
-            device_id=registry_id,
-            epoch=anchor_epoch(observed_at, counter),
-            pair_date=_plain_positive_int(device.pair_date),
-            key_fingerprint=_anchor_fingerprint(key_bytes),
+        fingerprint = _anchor_fingerprint(key_bytes)
+        self._learn_clock_anchor(
+            registry_id,
+            pair_date=_reported_pair_date(device),
+            fingerprint=fingerprint,
             variant=variant.value,
             counter=counter,
-            learned_at=int(observed_at),
+            observed_at=observed_at,
         )
-        self._schedule_clock_anchor_save()
-        if getattr(self, "_clock_anchor_store_unreadable", False):
-            # Applied, but not written (``_async_load_clock_anchors``): say
-            # so where the user who ran the action looks.
-            _LOGGER.warning(
-                "Beacon clock anchor of device %s applies until the next "
-                "restart only: the anchor file could not be read at start",
-                registry_id,
-            )
         # The EID is the tracker's own now; it is no longer a target.
         self._unresolved_eids.discard(matched_eid)
         # A lock the device still holds describes a clock it no longer runs
@@ -6638,18 +6872,7 @@ class GoogleFindMyEIDResolver:
         # anchor windows out of the lookup until the lock expired. The same
         # holds for every other device under this key (a tracker shared
         # between accounts), which takes the anchor too.
-        sharing = {
-            other.registry_id
-            for other in self._cached_identities
-            if other.registry_id
-            and other.registry_id != registry_id
-            and _normalize_encrypted_blob(other.identity_key) == key_bytes
-        }
-        cleared = [
-            self._clear_lock_state(device_id)
-            for device_id in (registry_id, *sorted(sharing))
-        ]
-        if any(cleared):
+        if self._clear_locks_under_key(registry_id, fingerprint):
             self._schedule_lock_save()
 
         # Rebuild the lookup so that the anchor windows exist before the

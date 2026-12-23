@@ -16,7 +16,7 @@ The script has two modes:
   stage reports one of ``OK``, ``FAILED``, ``NOTE`` or ``NOT CHECKED`` together
   with a reason and the tool version it used. A stage that could not run must
   never look like a stage that passed, and a version mismatch against the CI
-  pins must be visible at once rather than after a red pipeline.
+  must be visible at once rather than after a red pipeline.
 
 Preview without running anything expensive: ``--all --skip-pytest`` reports S5
 and S6 as ``NOT CHECKED`` and still prints the static stages.
@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,10 +59,10 @@ STATUS_FAILED = "FAILED"
 STATUS_NOTE = "NOTE"
 STATUS_SKIPPED = "NOT CHECKED"
 
-# Versions pinned by .pre-commit-config.yaml. A local tool that is newer can
-# report findings the CI will not, and the reverse; the report names both.
-RUFF_PIN = "v0.17.6"
-CODESPELL_PIN = "v2.4.3"
+# The CI and the pre-commit hooks take their tools from this lock file. A local
+# tool that is newer can report findings the CI will not, and the reverse; the
+# report names both versions.
+LOCK_PATH = REPO_ROOT / "poetry.lock"
 
 # Version queries and git calls are short. The suite is not, so only the
 # capturing helper carries a deadline; a hanging tool must not hang the report.
@@ -191,6 +192,24 @@ def _tool_version(interpreter: str, module: str) -> str:
     return text.splitlines()[0].strip()
 
 
+def _locked_version(package: str) -> str:
+    """Return the version ``poetry.lock`` holds for a package.
+
+    The version only annotates the report, so a lock that cannot be read or does
+    not list the package yields ``UNKNOWN_VERSION`` instead of ending the run.
+    """
+
+    try:
+        lock = tomllib.loads(LOCK_PATH.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return UNKNOWN_VERSION
+    packages = lock.get("package")
+    for entry in packages if isinstance(packages, list) else []:
+        if isinstance(entry, dict) and entry.get("name") == package:
+            return str(entry.get("version", UNKNOWN_VERSION))
+    return UNKNOWN_VERSION
+
+
 MISSING_DIGEST = "<missing>"
 
 
@@ -287,7 +306,7 @@ def _stage_static(
             key, title, STATUS_SKIPPED, f"{module} is not available for {interpreter}"
         )
     if module == "ruff":
-        detail += f" (pin {RUFF_PIN.lstrip('v')})"
+        detail += f" (lock {_locked_version('ruff')})"
     if module == "mypy":
         detail += " (scope: [tool.mypy] files, which excludes script/ and tests/)"
     status = STATUS_OK if _run_command(command) == 0 else STATUS_FAILED
@@ -312,7 +331,7 @@ def _stage_spelling(interpreter: str, base: str) -> StageResult:
     changed = _branch_paths(base)
     own = [line for line in findings if _normalise_finding_path(line) in changed]
     detail = (
-        f"codespell {version} (pin {CODESPELL_PIN.lstrip('v')}); "
+        f"codespell {version} (lock {_locked_version('codespell')}); "
         f"{len(findings)} findings, "
         f"{len(own)} of them on the {len(changed)} files this branch touches. "
         f"The CI step carries continue-on-error, so this stage never blocks."
