@@ -13,7 +13,7 @@ _CHILD_ENV_VAR = "PYTEST_CONFIG_SMOKE_CHILD"
 
 
 def test_pytest_config_emits_no_config_warnings(tmp_path: Path) -> None:
-    """Ensure `pytest -q` completes without PytestConfigWarning output."""
+    """Ensure `pytest -q` completes without configuration warnings."""
     if importlib.util.find_spec("pytest_asyncio") is None:
         pytest.skip("pytest-asyncio is not installed")
 
@@ -44,3 +44,5 @@ def test_pytest_config_emits_no_config_warnings(tmp_path: Path) -> None:
 
     combined_output = "\n".join((result.stdout, result.stderr))
     assert "PytestConfigWarning" not in combined_output
+    # pytest-asyncio warns this way while its fixture loop scope is unset.
+    assert "PytestDeprecationWarning" not in combined_output

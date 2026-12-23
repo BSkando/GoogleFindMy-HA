@@ -320,7 +320,11 @@ class HeardEidBuffer:
 
 @dataclass(slots=True, frozen=True)
 class ClockAnchor:
-    """Persisted beacon clock of one tracker, learned by a search.
+    """Persisted beacon clock of one tracker, learned from one sighting.
+
+    The sighting is one a search matched, or one that showed that the clock
+    restarted near a pairing date (``_offset_to_learned_clock`` in the
+    resolver).
 
     Attributes:
         device_id: Home Assistant device registry id of the tracker.
@@ -329,9 +333,12 @@ class ClockAnchor:
             within about one rotation period. Negative (before 1970) for a
             counter larger than the Unix time; that is a valid value.
         pair_date: The pairing date the device reported when the anchor was
-            learned, ``None`` if it reported none. A later pairing date means
-            the tracker was provisioned again, which restarts its clock; an
-            earlier one is no such evidence (the resolver keeps the anchor).
+            learned, ``None`` if it reported none, also when a substitute
+            date was in force (``DeviceIdentity.pair_date_is_fallback``;
+            files written by earlier versions may hold one). A later pairing
+            date means the tracker was provisioned again, which restarts its
+            clock; an earlier one is no such evidence (the resolver keeps the
+            anchor).
         key_fingerprint: One-way fingerprint (hex) of the identity key the
             match was found under. Another key yields other EIDs, so the
             anchor says nothing about it.

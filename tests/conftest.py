@@ -1083,19 +1083,19 @@ def nodeids_run_in_this_process(pytestconfig: pytest.Config) -> set[str]:
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Accept the asyncio mode ini option when pytest-asyncio is absent."""
+    """Accept the asyncio ini options when pytest-asyncio is absent."""
 
     if importlib.util.find_spec("pytest_asyncio") is not None:
         return
 
-    try:
-        parser.addini(
-            "asyncio_mode",
-            "Default asyncio mode placeholder when pytest-asyncio is unavailable.",
-        )
-    except ValueError:
-        # Another plugin already registered the option; reuse it.
-        return
+    for name in ("asyncio_mode", "asyncio_default_fixture_loop_scope"):
+        try:
+            parser.addini(
+                name, f"Placeholder for {name} when pytest-asyncio is unavailable."
+            )
+        except ValueError:
+            # Another plugin already registered the option; reuse it.
+            continue
 
 
 @pytest.hookimpl(tryfirst=True)
