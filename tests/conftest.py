@@ -7,17 +7,20 @@ import importlib
 import inspect
 import json
 import sys
+import typing
 import warnings
 from collections.abc import Callable, Generator, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import CodeType, ModuleType, SimpleNamespace
 from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
 import pytest_socket
+import yaml
 
 from tests.helpers import ha_plugin
 
@@ -3098,30 +3101,117 @@ setattr(components_pkg, "googlefindmy", gf_pkg)
 _NETWORK_SESSION_PATCHES: tuple[str, ...] = ("mock_get_source_ip",)
 
 
+#: Packages whose modules tests import again and again: the fixture below purges
+#: Home Assistant, some tests that use it also purge this integration.
+_SHARED_CODE_PACKAGES = frozenset({"homeassistant", "custom_components"})
+
+#: Code of these modules by module name and file, filled by :func:`_shared_code`.
+_SHARED_CODE: dict[tuple[str, str], CodeType | None] = {}
+
+_load_code = SourceFileLoader.get_code
+
+
+def _shared_code(loader: SourceFileLoader, fullname: str) -> CodeType | None:
+    """Return the code of a module, the same object for every import.
+
+    Stands in for ``SourceFileLoader.get_code`` while
+    :func:`use_real_homeassistant_modules` is active.  Coverage's default core on
+    Python 3.14 (``sys.monitoring``) keeps every code object it has seen until the
+    run ends, also those of files it does not measure.  Loading the code again for
+    each import therefore grew a process under coverage by about 10 MB per test.
+    Code objects are immutable, so the imports can share them; each one still
+    executes the code in a module of its own, and the coverage total is the same.
+    A source file changed on disk after its first load is not read again.
+    """
+    if fullname.partition(".")[0] not in _SHARED_CODE_PACKAGES:
+        return _load_code(loader, fullname)
+    key = (fullname, loader.path)
+    if key not in _SHARED_CODE:
+        _SHARED_CODE[key] = _load_code(loader, fullname)
+    return _SHARED_CODE[key]
+
+
+#: Class-level tables in which PyYAML keeps its handlers by class.
+#: ``add_representer`` gives a dumper its own copy on first use, so an entry can
+#: sit in the table of any dumper.  Loaders are not affected: their handlers are
+#: keyed by tag.
+_YAML_TABLES: tuple[str, ...] = ("yaml_representers", "yaml_multi_representers")
+
+
+def _forget_yaml_handlers(modules: Iterable[ModuleType]) -> None:
+    """Remove the PyYAML handlers registered for classes of ``modules``.
+
+    ``homeassistant.helpers.selector`` registers its ``Selector`` class with the
+    shared YAML dumper on import.  The table belongs to ``yaml``, which is not
+    imported again, so every generation added one entry, and the class holds the
+    globals of its module and through them the whole generation.  Handlers for
+    any other class stay.
+    """
+    classes = {
+        value
+        for module in modules
+        for value in list(vars(module).values())
+        if isinstance(value, type) and value.__module__ == module.__name__
+    }
+    for owner in list(vars(yaml).values()):
+        if not isinstance(owner, type):
+            continue
+        for table_name in _YAML_TABLES:
+            table = vars(owner).get(table_name)
+            if table is None:
+                continue
+            for key in [key for key in table if key in classes]:
+                del table[key]
+
+
+def _forget_typing_caches() -> None:
+    """Empty the caches of ``typing``, whose keys hold classes of a generation.
+
+    ``Optional[X]`` and similar expressions are memoized with ``X`` in the key,
+    and ``@overload`` registers each function it sees.  ``typing._cleanups`` is
+    the list CPython's own test runner clears between tests for the same reason.
+    It is private, hence the ``getattr``: should it disappear, no teardown fails,
+    and ``tests/test_conftest_release_generation.py`` reports the leak.
+    """
+    for clear in getattr(typing, "_cleanups", ()):
+        clear()
+    typing.clear_overloads()
+
+
 def _release_generation(modules: Iterable[object]) -> None:
-    """Empty the module-level caches of a real generation that is being dropped.
+    """Cut the references that keep a dropped real generation alive.
 
     Every test under :func:`use_real_homeassistant_modules` imports its own
     generation of the real ``homeassistant*`` modules and drops it on teardown.
-    A dropped generation stays reachable for a while (the module-scoped mock of
-    ``evict_faked_translations`` in the Home Assistant pytest plugin records
-    every ``hass`` it sees, and cache keys of the standard library hold module
-    globals), and its ``lru_cache`` helpers such as ``entity_registry.async_get``
-    hold the last ``hass`` with all its registries.  Measured on Python 3.14:
-    without this, every such test kept one ``HomeAssistant`` alive (40 after 48
-    tests) and the 28 files that use the fixture grew one process from 0.2 GB to
-    9.5 GB; under coverage the CI runner ran out of memory near the end of the
-    suite (job timeout, or ``runner has received a shutdown signal``).
+    Three kinds of references outlive the test:
 
-    Only caches of Home Assistant functions in modules of the dropped generation
-    are cleared.  Clearing drops memoized results and nothing else; a module that
-    still holds a function of this generation (an integration module imported
-    during the test) recomputes on its next call.
+    * ``lru_cache`` helpers of the generation such as
+      ``entity_registry.async_get`` hold the last ``hass`` with all its
+      registries;
+    * the YAML dumper holds classes the generation registered
+      (:func:`_forget_yaml_handlers`);
+    * the caches of ``typing`` hold classes of the generation
+      (:func:`_forget_typing_caches`).
+
+    Without the first cut, every test kept one ``HomeAssistant`` alive.  With only
+    that one, the modules still piled up.  Measured on Python 3.14, the 47 tests
+    of ``test_device_tracker_zone_snap.py`` grew one process from 264 MB to
+    888 MB, and to 336 MB with all three cuts.  Under coverage this also needs
+    :func:`_shared_code` (721 MB without it, 369 MB with it).  The
+    Python 3.14 CI job had been cancelled at its time limit, or had ended with
+    ``runner has received a shutdown signal``, near the end of the suite.
+
+    Of the ``lru_cache`` helpers and the YAML handlers, only those of the dropped
+    generation go; the caches of ``typing`` are emptied for the whole process.
+    Clearing a cache drops memoized results and nothing else; a module that still
+    holds a function of this generation (an integration module imported during the
+    test) recomputes on its next call.  Removed YAML handlers come back with the
+    next generation.  The overload registry is emptied for every package, and only
+    modules imported again fill it; nothing here calls ``typing.get_overloads``.
     """
-    for module in modules:
-        # Tests may park other objects under a ``homeassistant*`` name.
-        if not isinstance(module, ModuleType):
-            continue
+    # Tests may park other objects under a ``homeassistant*`` name.
+    generation = [module for module in modules if isinstance(module, ModuleType)]
+    for module in generation:
         for value in list(vars(module).values()):
             if isinstance(value, type):
                 continue
@@ -3131,6 +3221,8 @@ def _release_generation(modules: Iterable[object]) -> None:
             cache_clear = getattr(value, "cache_clear", None)
             if callable(cache_clear):
                 cache_clear()
+    _forget_yaml_handlers(generation)
+    _forget_typing_caches()
 
 
 @pytest.fixture
@@ -3160,6 +3252,10 @@ def use_real_homeassistant_modules(
     for name in list(sys.modules):
         if name.startswith("homeassistant"):
             del sys.modules[name]
+
+    shared_code = patch.object(SourceFileLoader, "get_code", _shared_code)
+    shared_code.start()
+    request.addfinalizer(shared_code.stop)
 
     import homeassistant  # noqa: F401 - ensure the real package is loaded
     from homeassistant.helpers import aiohttp_client as _aiohttp_client
