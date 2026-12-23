@@ -892,6 +892,7 @@ async def test_the_first_search_is_short_and_compares_every_target(
         "time_budget_seconds": AUTO_SEARCH_SHORT_BUDGET_S,
         "min_rssi": None,
         "heard_since": None,
+        "automatic": True,
     }
     assert AUTO_SEARCH_AHEAD_DAYS == SEARCH_AHEAD_MAX_DAYS
     assert AUTO_SEARCH_SHORT_BUDGET_S == 60.0
@@ -913,6 +914,7 @@ async def test_the_requested_search_is_full_and_compares_only_near_targets(
         "time_budget_seconds": AUTO_SEARCH_FULL_MIN_BUDGET_S,
         "min_rssi": AUTO_SEARCH_NEAR_MIN_RSSI,
         "heard_since": failed_at + 600,
+        "automatic": True,
     }
     assert AUTO_SEARCH_FULL_MIN_BUDGET_S == 24 * 3600
     assert AUTO_SEARCH_NEAR_MIN_RSSI == -70
@@ -3559,6 +3561,152 @@ async def test_stopping_a_running_search_cancels_it_for_good(
         await harness.tick(started + later)
         await harness.finish()
     assert len(harness.resolver.calls) == calls
+
+
+@pytest.mark.asyncio
+async def test_the_action_stops_a_running_full_search_for_good(
+    harness: _Harness,
+) -> None:
+    """The action ends what the repair dialog ends, without naming a device."""
+    failed_at, _task = await _requested_full_search(harness)
+    stopped = await harness.search.async_stop_full_search()
+    assert stopped == clock_auto_search.CANCEL_STOPPED
+    # The task may still be ending; a second call has nothing more to stop.
+    again = await harness.search.async_stop_full_search()
+    assert again == clock_auto_search.CANCEL_NOTHING_RUNNING
+    assert await harness.finish() == [CANCELLED]
+
+    event = harness.search.event_for(DEVICE)
+    assert event is not None
+    assert (event.state, event.retry) == (STATE_NOT_FOUND, False)
+    assert harness.issues[ISSUE_ID]["translation_key"] == NEAR_KEY
+    harness.resolver.gate = None
+    calls = len(harness.resolver.calls)
+    started = failed_at + 60 + AUTO_SEARCH_FULL_WAIT_S
+    for later in (60, 120, 3600, 2 * 3600):
+        await harness.tick(started + later)
+        await harness.finish()
+    assert len(harness.resolver.calls) == calls
+
+
+@pytest.mark.asyncio
+async def test_the_action_lets_a_short_search_run_out(harness: _Harness) -> None:
+    await harness.raised()
+    await harness.searching(NOW + AUTO_SEARCH_GRACE_S)
+    stopped = await harness.search.async_stop_full_search()
+    assert stopped == clock_auto_search.CANCEL_SHORT_SEARCH_RUNNING
+    assert harness.resolver.gate is not None
+    harness.resolver.gate.set()
+    assert await harness.finish() == [clock_auto_search.OUTCOME_NOT_FOUND]
+
+
+@pytest.mark.asyncio
+async def test_the_action_stops_the_search_of_an_event_that_ended_meanwhile(
+    harness: _Harness,
+) -> None:
+    """The option went off before a look noticed: event and search go."""
+    await _requested_full_search(harness)
+    harness.options[OPT_AUTOMATIC_CLOCK_SEARCH] = False
+    stopped = await harness.search.async_stop_full_search()
+    assert stopped == clock_auto_search.CANCEL_STOPPED
+    assert harness.search.event_for(DEVICE) is None
+    # The task is still ending, for an event that is gone.
+    assert harness.search.search_task is not None
+    again = await harness.search.async_stop_full_search()
+    assert again == clock_auto_search.CANCEL_NOTHING_RUNNING
+    assert await harness.finish() == [CANCELLED]
+
+
+@pytest.mark.asyncio
+async def test_after_the_stop_the_waiting_search_of_another_tracker_starts(
+    harness: _Harness,
+) -> None:
+    """The user requested that one as well; only the running search is stopped."""
+    harness.resolver.identities = [_identity(DEVICE), _identity(OTHER)]
+    await harness.search.async_start()
+    await harness.tick(NOW)
+    for look in (0, 60):
+        await harness.tick(NOW + AUTO_SEARCH_GRACE_S + look)
+        assert await harness.finish() == [clock_auto_search.OUTCOME_NOT_FOUND]
+    requested = NOW + AUTO_SEARCH_GRACE_S + 120
+    for device in (DEVICE, OTHER):
+        retry = await harness.search.async_request_retry(device, now=requested)
+        assert retry == RETRY_REQUESTED
+    first = await harness.searching(requested + AUTO_SEARCH_FULL_WAIT_S)
+    running = harness.resolver.calls[-1][0][0].registry_id
+
+    stopped = await harness.search.async_stop_full_search()
+    assert stopped == clock_auto_search.CANCEL_STOPPED
+    assert await harness.finish() == [CANCELLED]
+    second = await harness.searching(requested + AUTO_SEARCH_FULL_WAIT_S + 60)
+    assert second is not first
+    assert {running, harness.resolver.calls[-1][0][0].registry_id} == {DEVICE, OTHER}
+    harness.search.stop()
+    assert await harness.finish() == [CANCELLED]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_home", [True, False])
+async def test_the_action_finds_nothing_while_a_result_is_written(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, at_home: bool
+) -> None:
+    """The short search has ended; only its task still saves the event."""
+    harness.everybody_home = at_home
+    await harness.raised()
+    saving = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _slow_save(_store: Any, _payload: Any) -> None:
+        saving.set()
+        await release.wait()
+
+    monkeypatch.setattr(_Store, "async_save", _slow_save)
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+    await asyncio.wait_for(saving.wait(), timeout=5)
+    event = harness.search.event_for(DEVICE)
+    assert event is not None and event.short_done is not at_home
+    assert harness.search.search_task is not None
+    stopped = await harness.search.async_stop_full_search()
+    assert stopped == clock_auto_search.CANCEL_NOTHING_RUNNING
+    release.set()
+    assert await harness.finish() == [clock_auto_search.OUTCOME_NOT_FOUND]
+
+
+@pytest.mark.asyncio
+async def test_the_action_leaves_a_waiting_full_search_to_its_repair(
+    harness: _Harness,
+) -> None:
+    """Nothing loads the CPU yet; the repair issue of the device stops it."""
+    requested = await _requested(harness)
+    stopped = await harness.search.async_stop_full_search()
+    assert stopped == clock_auto_search.CANCEL_NOTHING_RUNNING
+    await harness.after_wait(requested)
+    await harness.finish()
+    assert len(harness.resolver.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_action_finds_nothing_before_the_start_and_after_the_stop(
+    harness: _Harness,
+) -> None:
+    nothing = clock_auto_search.CANCEL_NOTHING_RUNNING
+    assert await harness.search.async_stop_full_search() == nothing
+    await _requested_full_search(harness)
+    harness.search.stop()
+    assert await harness.search.async_stop_full_search() == nothing
+    assert await harness.finish() == [CANCELLED]
+
+
+@pytest.mark.asyncio
+async def test_every_automatic_search_says_that_it_is_one(harness: _Harness) -> None:
+    """The resolver tells it from a search of the action by that."""
+    requested = await _requested(harness)
+    await harness.after_wait(requested)
+    await harness.finish()
+    assert [options["automatic"] for _, options in harness.resolver.calls] == [
+        True,
+        True,
+    ]
 
 
 @pytest.mark.asyncio

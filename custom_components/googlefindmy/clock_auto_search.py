@@ -80,7 +80,10 @@ cannot start in time falls back to the request, with the issue still open.
 While the requested search waits or runs, the issue says so (translation
 key ``beacon_clock_searching``), and its fix flow stops it
 (``async_cancel_request``): the issue goes back to what it was, a request or
-a finding, and a new confirmation requests the search again. Which tracker
+a finding, and a new confirmation requests the search again. The action
+``googlefindmy.stop_beacon_clock_search`` stops the full search that runs in
+the same way (``async_stop_full_search``); one that still waits it leaves to
+the fix flow, and a short one runs out. Which tracker
 sent that advertisement is not known: another
 tracker near the scanner starts the search as well. A full search that
 covered the whole counter and found nothing is therefore a finding with a
@@ -401,6 +404,8 @@ RETRY_NOT_LOADED: Final = "not_loaded"
 # What ``async_cancel_request`` did besides the results above.
 CANCEL_STOPPED: Final = "stopped"
 CANCEL_NOTHING_RUNNING: Final = "nothing_running"
+# Only of ``async_stop_full_search``: the search that runs is a short one.
+CANCEL_SHORT_SEARCH_RUNNING: Final = "short_search_running"
 
 
 class _Sighting(Protocol):
@@ -429,7 +434,7 @@ class ClockSearchResolver(Protocol):
     def last_confirmed_sighting(self, registry_id: str) -> _Sighting | None:
         """Return the last sighting a lookup match confirmed."""
 
-    async def async_recover_beacon_clock(
+    async def async_recover_beacon_clock(  # noqa: PLR0913 - keyword-only options
         self,
         identities: Sequence[DeviceIdentity],
         *,
@@ -437,6 +442,7 @@ class ClockSearchResolver(Protocol):
         time_budget_seconds: float = ...,
         min_rssi: int | None = ...,
         heard_since: float | None = ...,
+        automatic: bool = ...,
     ) -> dict[str, Any]:
         """Search the beacon clock of one tracker."""
 
@@ -1416,6 +1422,7 @@ class BeaconClockAutoSearch:
                 heard_since=(
                     searched.created if full and searched is not None else None
                 ),
+                automatic=True,
             )
         except asyncio.CancelledError:
             # ``stop``, shutdown, or the end of the event the search was for
@@ -1664,7 +1671,8 @@ class BeaconClockAutoSearch:
         """Stop the full search the user requested for a device.
 
         Called by the fix flow of the repair issue while the requested
-        search waits or runs. In this order: the event goes back to what it
+        search waits or runs, and by :meth:`async_stop_full_search` while it
+        runs. In this order: the event goes back to what it
         was before the request (a request or a finding, with its issue
         text), the running search is cancelled, and the state is saved.
         Setting the resolver's stop flag alone would not do: its
@@ -1712,6 +1720,37 @@ class BeaconClockAutoSearch:
             registry_id,
         )
         return CANCEL_STOPPED
+
+    async def async_stop_full_search(self) -> str:
+        """Stop the full search that runs, whichever device it is for.
+
+        Called by the action ``stop_beacon_clock_search``. The stop is the one
+        of the fix flow (:meth:`async_cancel_request`), so the search does not
+        start again on its own. A full search that still waits is left to the
+        fix flow of its issue. Another search that waits may start with the
+        next look, now that none runs.
+
+        Returns:
+            ``CANCEL_STOPPED`` if a full search was stopped;
+            ``CANCEL_SHORT_SEARCH_RUNNING`` if a short search runs, which goes
+            on for the rest of ``AUTO_SEARCH_SHORT_BUDGET_S``;
+            ``CANCEL_NOTHING_RUNNING`` otherwise, also while the task of a
+            search that has ended still writes its result.
+        """
+        if self._stopped or self.search_task is None or self._search_for is None:
+            return CANCEL_NOTHING_RUNNING
+        registry_id, event = self._search_for
+        if self.event_for(registry_id) is not event:
+            # Matched, replaced or forgotten meanwhile: the search ends already.
+            return CANCEL_NOTHING_RUNNING
+        if event.retry:
+            # Whatever it returns, the search is cancelled: with the event if
+            # its config entry has the option off by now.
+            await self.async_cancel_request(registry_id)
+            return CANCEL_STOPPED
+        if event.state == STATE_NOT_FOUND or event.short_done:
+            return CANCEL_NOTHING_RUNNING
+        return CANCEL_SHORT_SEARCH_RUNNING
 
     def _issue_open(self, registry_id: str) -> bool:
         """Return whether the repair issue of a device exists, ignored or not."""

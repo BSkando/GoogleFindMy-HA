@@ -149,6 +149,7 @@ class TestRegistration:
             services.SERVICE_READ_BEACON_STATE,
             services.SERVICE_CHECK_DEVICE_KEYS,
             services.SERVICE_RECOVER_BEACON_CLOCK,
+            services.SERVICE_STOP_BEACON_CLOCK_SEARCH,
         }
 
 
@@ -803,12 +804,15 @@ class TestAdminRegistration:
             (domain, services.SERVICE_REBUILD_DEVICE_REGISTRY),
             (domain, services.SERVICE_REBUILD_REGISTRY),
         }
-        # The diagnostic, the key check and the clock recovery are admin too,
-        # but validate their own fields.
+        # The diagnostic, the key check, the clock recovery and its stop are
+        # admin too, but validate their own fields.
         diagnostic = (domain, services.SERVICE_READ_BEACON_STATE)
         key_check = (domain, services.SERVICE_CHECK_DEVICE_KEYS)
         recovery = (domain, services.SERVICE_RECOVER_BEACON_CLOCK)
-        assert registry.admin_services == admin | {diagnostic, key_check, recovery}
+        stop_search = (domain, services.SERVICE_STOP_BEACON_CLOCK_SEARCH)
+        own_schema = {diagnostic, key_check, recovery, stop_search}
+        assert registry.admin_services == admin | own_schema
+        assert registry.schemas[stop_search]({}) == {}
         assert registry.schemas[diagnostic]({"device_id": "d"})["timeout"] == 45
         assert registry.schemas[key_check]({"device_id": "d"})["refresh"] is False
         assert registry.schemas[recovery]({"device_id": "d"})["listen_seconds"] == 0
@@ -817,7 +821,7 @@ class TestAdminRegistration:
             schema = registry.schemas[key]
             assert schema is not None
             assert schema(dict(payload)) == payload
-        for key in set(registry.handlers) - admin - {diagnostic, key_check, recovery}:
+        for key in set(registry.handlers) - admin - own_schema:
             assert registry.schemas[key] is None
 
 

@@ -548,7 +548,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recuperar relógio do rastreador",
-      "description": "Encontra o relógio de um rastreador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de pareamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste rastreador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao rastreador, só é executada quando chamada e carrega a CPU por até 15 minutos se você não definir outro orçamento de tempo; apenas uma busca é executada por vez, e ela termina quando a última entrada da integração com a resolução local por Bluetooth ativada é recarregada, removida ou desativada, ou quando o Home Assistant para; somente para administradores.",
+      "description": "Encontra o relógio de um rastreador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de pareamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste rastreador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao rastreador, só é executada quando chamada e carrega a CPU por até 15 minutos se você não definir outro orçamento de tempo; apenas uma busca é executada por vez, e ela termina quando você chama a ação `googlefindmy.stop_beacon_clock_search`, quando a última entrada da integração com a resolução local por Bluetooth ativada é recarregada, removida ou desativada, ou quando o Home Assistant para; somente para administradores.",
       "fields": {
         "device_id": {
           "name": "Dispositivo",
@@ -579,6 +579,10 @@
           "description": "Busca também entre os anúncios que foram associados a um dispositivo. Uma verificação da própria busca: para um rastreador associado normalmente, o resultado é uma correspondência com deslocamento próximo de zero, e nada é armazenado."
         }
       }
+    },
+    "stop_beacon_clock_search": {
+      "name": "Parar busca do relógio do rastreador",
+      "description": "Para a busca do relógio que está em andamento: uma iniciada pela ação `googlefindmy.recover_beacon_clock` ou a busca completa solicitada por meio de um reparo. Uma busca automática curta (60 segundos) continua até o fim. Uma busca completa solicitada que ainda está aguardando é interrompida no respectivo reparo. Se nada estiver em andamento, a ação informa isso sem erro. A resposta informa o resultado: `stopped` (interrompida), `nothing_running` (nada em andamento) ou `short_search_running` (busca curta em andamento); somente para administradores."
     },
     "trigger_device_refresh": {
       "name": "Acionar atualização dos dispositivos",
@@ -1218,7 +1222,7 @@
       "message": "Este dispositivo não tem uma data de pareamento no passado a partir da qual buscar."
     },
     "beacon_clock_recovery_cancelled": {
-      "message": "A busca do relógio do rastreador foi cancelada antes de começar: o Home Assistant ou a integração está parando."
+      "message": "A busca do relógio do rastreador foi cancelada antes de começar: a ação `googlefindmy.stop_beacon_clock_search` a interrompeu, ou o Home Assistant ou a integração está parando."
     },
     "poll_interval_not_whole_minutes": {
       "message": "O intervalo de pesquisa de localização deve ser um número inteiro de minutos; {value} não é."

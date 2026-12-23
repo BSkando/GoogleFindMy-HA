@@ -829,6 +829,71 @@ async def test_stopping_the_resolver_stops_a_running_search(at: Any) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_requested_search_is_stopped_while_it_listens(at: Any) -> None:
+    """The action ``stop_beacon_clock_search`` ends the wait before the search."""
+    resolver = _new_resolver()
+    await resolver.async_refresh(wait=True)
+    assert _hear(resolver, _tracker_eid(NOW)) is None
+    stopped: list[bool] = []
+
+    async def _sleep(_seconds: float) -> None:
+        stopped.append(resolver.stop_requested_clock_search())
+
+    with patch.object(resolver_module.asyncio, "sleep", _sleep):
+        report = await _recover(resolver, [_identity()], listen_seconds=120)
+
+    # One step of the wait, then the end; the resolver itself goes on.
+    assert stopped == [True]
+    assert report == {"result": RESULT_CANCELLED}
+    assert resolver._stopped is False
+    assert (await _recover(resolver, [_identity()]))["result"] == RESULT_MATCH
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_only_a_requested_search_is_stopped_by_request(
+    at: Any, automatic: bool
+) -> None:
+    """The flag alone would only defer an automatic search, so it is left alone."""
+    resolver = _new_resolver()
+    resolver._unresolved_eids.note(_tracker_eid(NOW), float(NOW))
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    async def _slow_job(target: Any, *args: Any) -> Any:
+        started.set()
+        await release.wait()
+        return target(*args)
+
+    resolver.hass.async_add_executor_job = _slow_job  # type: ignore[method-assign]
+    search = asyncio.create_task(_recover(resolver, [_identity()], automatic=automatic))
+    await started.wait()
+
+    # A second call finds the search still ending and says the same.
+    answers = [resolver.stop_requested_clock_search() for _ in range(2)]
+    release.set()
+    report = await search
+
+    assert answers == [not automatic] * 2
+    assert report["result"] == (RESULT_MATCH if automatic else RESULT_CANCELLED)
+    assert "automatic" not in report
+    # Ended: nothing is left to stop, and the next search is a new one.
+    assert resolver.stop_requested_clock_search() is False
+
+
+@pytest.mark.asyncio
+async def test_a_stop_without_a_search_changes_nothing(at: Any) -> None:
+    """Also on a resolver that lacks the fields, as after a bypassed init."""
+    resolver = _new_resolver()
+    for name in ("_clock_search_stop", "_clock_search_automatic"):
+        if hasattr(resolver, name):
+            delattr(resolver, name)
+    assert resolver.stop_requested_clock_search() is False
+    resolver._unresolved_eids.note(_tracker_eid(NOW), float(NOW))
+    assert (await _recover(resolver, [_identity()]))["result"] == RESULT_MATCH
+
+
+@pytest.mark.asyncio
 async def test_a_match_returned_after_stop_is_not_applied(at: Any) -> None:
     """The thread reads its stop flag only now and then and may still match.
 

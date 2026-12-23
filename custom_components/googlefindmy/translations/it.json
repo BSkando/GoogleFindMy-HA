@@ -548,7 +548,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recupera orologio del tracker",
-      "description": "Trova l'orologio di un tracker che viene sentito via Bluetooth ma mai associato, perché il suo orologio è rimasto indietro (cambio della batteria) o è in anticipo rispetto alla data di abbinamento. Confronta gli annunci che non corrispondevano a nessun dispositivo con le chiavi di questo tracker e, se trova una corrispondenza, memorizza l'orologio in modo che l'attribuzione Bluetooth locale funzioni di nuovo. Non invia nulla al tracker, viene eseguita solo quando richiamata e carica la CPU fino a 15 minuti se non imposti un altro budget di tempo; è in esecuzione una sola ricerca alla volta e termina quando l'ultima voce dell'integrazione con la risoluzione Bluetooth locale attiva viene ricaricata, rimossa o disattivata, oppure quando Home Assistant si arresta; solo per amministratori.",
+      "description": "Trova l'orologio di un tracker che viene sentito via Bluetooth ma mai associato, perché il suo orologio è rimasto indietro (cambio della batteria) o è in anticipo rispetto alla data di abbinamento. Confronta gli annunci che non corrispondevano a nessun dispositivo con le chiavi di questo tracker e, se trova una corrispondenza, memorizza l'orologio in modo che l'attribuzione Bluetooth locale funzioni di nuovo. Non invia nulla al tracker, viene eseguita solo quando richiamata e carica la CPU fino a 15 minuti se non imposti un altro budget di tempo; è in esecuzione una sola ricerca alla volta e termina quando richiami l'azione `googlefindmy.stop_beacon_clock_search`, quando l'ultima voce dell'integrazione con la risoluzione Bluetooth locale attiva viene ricaricata, rimossa o disattivata, oppure quando Home Assistant si arresta; solo per amministratori.",
       "fields": {
         "device_id": {
           "name": "Dispositivo",
@@ -579,6 +579,10 @@
           "description": "Cerca anche tra gli annunci che sono stati associati a un dispositivo. Un controllo della ricerca stessa: per un tracker normalmente associato il risultato è una corrispondenza con uno scarto vicino a zero e non viene memorizzato nulla."
         }
       }
+    },
+    "stop_beacon_clock_search": {
+      "name": "Interrompi ricerca dell'orologio del tracker",
+      "description": "Interrompe la ricerca dell'orologio in corso: una avviata con l'azione `googlefindmy.recover_beacon_clock` o la ricerca completa richiesta tramite una riparazione. Una ricerca automatica breve (60 secondi) prosegue fino alla fine. Una ricerca completa richiesta che è ancora in attesa si interrompe nella sua riparazione. Se non è in corso nulla, l'azione lo segnala senza errore. La risposta indica il risultato: `stopped` (interrotta), `nothing_running` (nulla in corso) o `short_search_running` (ricerca breve in corso); solo per amministratori."
     },
     "trigger_device_refresh": {
       "name": "Avvia aggiornamento dispositivi",
@@ -1218,7 +1222,7 @@
       "message": "Questo dispositivo non ha una data di abbinamento nel passato da cui cercare."
     },
     "beacon_clock_recovery_cancelled": {
-      "message": "La ricerca dell'orologio del tracker è stata annullata prima di iniziare: Home Assistant o l'integrazione si stanno arrestando."
+      "message": "La ricerca dell'orologio del tracker è stata annullata prima di iniziare: l'azione `googlefindmy.stop_beacon_clock_search` l'ha interrotta, oppure Home Assistant o l'integrazione si stanno arrestando."
     },
     "poll_interval_not_whole_minutes": {
       "message": "L’intervallo di polling della posizione deve essere un numero intero di minuti; {value} non lo è."

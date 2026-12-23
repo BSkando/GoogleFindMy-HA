@@ -548,7 +548,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recuperar relógio do localizador",
-      "description": "Encontra o relógio de um localizador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de emparelhamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste localizador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao localizador, só corre quando chamada e carrega a CPU até 15 minutos se não definir outro orçamento de tempo; só corre uma pesquisa de cada vez, e termina quando a última entrada da integração com a resolução local por Bluetooth ativada é recarregada, removida ou desativada, ou quando o Home Assistant para; apenas para administradores.",
+      "description": "Encontra o relógio de um localizador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de emparelhamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste localizador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao localizador, só corre quando chamada e carrega a CPU até 15 minutos se não definir outro orçamento de tempo; só corre uma pesquisa de cada vez, e termina quando invoca a ação `googlefindmy.stop_beacon_clock_search`, quando a última entrada da integração com a resolução local por Bluetooth ativada é recarregada, removida ou desativada, ou quando o Home Assistant para; apenas para administradores.",
       "fields": {
         "device_id": {
           "name": "Dispositivo",
@@ -579,6 +579,10 @@
           "description": "Pesquisa também entre os anúncios que foram associados a um dispositivo. Uma verificação da própria pesquisa: para um localizador associado normalmente, o resultado é uma correspondência com um desvio próximo de zero, e nada é guardado."
         }
       }
+    },
+    "stop_beacon_clock_search": {
+      "name": "Parar pesquisa do relógio do localizador",
+      "description": "Para a pesquisa do relógio em curso: uma iniciada pela ação `googlefindmy.recover_beacon_clock` ou a pesquisa completa pedida através de uma reparação. Uma pesquisa automática curta (60 segundos) corre até ao fim. Uma pesquisa completa pedida que ainda espera é parada na respetiva reparação. Se nada estiver em curso, a ação indica-o sem erro. A resposta indica o resultado: `stopped` (parada), `nothing_running` (nada em curso) ou `short_search_running` (pesquisa curta em curso); apenas para administradores."
     },
     "trigger_device_refresh": {
       "name": "Acionar atualização de dispositivos",
@@ -1218,7 +1222,7 @@
       "message": "Este dispositivo não tem uma data de emparelhamento no passado a partir da qual pesquisar."
     },
     "beacon_clock_recovery_cancelled": {
-      "message": "A pesquisa do relógio do localizador foi cancelada antes de começar: o Home Assistant ou a integração está a parar."
+      "message": "A pesquisa do relógio do localizador foi cancelada antes de começar: a ação `googlefindmy.stop_beacon_clock_search` parou-a, ou o Home Assistant ou a integração está a parar."
     },
     "poll_interval_not_whole_minutes": {
       "message": "O intervalo de pesquisa de localização deve ser um número inteiro de minutos; {value} não é."
