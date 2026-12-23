@@ -344,6 +344,9 @@ TRUNCATED_FRAME_LOG_WINDOW_SECONDS = 60
 # is ``now - ClockAnchor.epoch`` instead of ``now - pair_date``; everything
 # else (window size, offset tracking, lock) works as for the other anchors.
 CLOCK_ANCHOR_TIME_BASIS = "clock_anchor"
+# The same anchor on the wall clock as it was before the system clock was set;
+# its windows carry the label ``CLOCK_ANCHOR_TIME_BASIS``.
+_STEPPED_ANCHOR_BASIS = "clock_anchor_stepped"
 # Bases that name a date at which a provisioning may have started the clock.
 _PROVISIONING_DATE_BASES = frozenset({"pair_date", "secrets_creation_date"})
 VALID_ANCHOR_BASES: set[str] = {
@@ -892,6 +895,9 @@ class WorkItem:
     # window computation, which runs in an executor, reads no resolver state.
     # Unix seconds; may be negative (a clock started "before 1970").
     clock_anchor_epoch: int | None = None
+    # By how many seconds the system clock seems to have been set since a
+    # sighting last fitted that anchor (``_clock_step_since``).
+    clock_step: int = 0
     # Whether a lock on the learned clock leaves room for a restart at the
     # substitute pairing date (``_restart_at_substitute_date_possible``).
     search_substitute_date: bool = False
@@ -1841,6 +1847,12 @@ class GoogleFindMyEIDResolver:
     _confirmed_sightings: dict[str, ConfirmedSighting] = field(
         init=False, default_factory=dict
     )
+    # Per key fingerprint, in memory only: the epoch of the clock anchor that
+    # a sighting last fitted on the wall clock, and how far that clock was
+    # ahead of the monotonic clock then. See _offset_to_clock_anchor().
+    _anchor_wall_leads: dict[str, tuple[int, float]] = field(
+        init=False, default_factory=dict
+    )
     # Protection-mode measurement channel, in memory only: the state per
     # (config entry, device) and the event history per config entry behind
     # FMDN_UWT_TRANSITION and the ``uwt_transitions`` diagnostics block. Keyed
@@ -2003,6 +2015,8 @@ class GoogleFindMyEIDResolver:
             self._lock_last_seen_monotonic = {}
         if not hasattr(self, "_confirmed_sightings"):
             self._confirmed_sightings = {}
+        if not hasattr(self, "_anchor_wall_leads"):
+            self._anchor_wall_leads = {}
         if not hasattr(self, "_component_hits"):
             self._component_hits = set()
         if not hasattr(self, "_component_flags"):
@@ -2773,6 +2787,7 @@ class GoogleFindMyEIDResolver:
                 for component in MEASURED_COMPONENT_ROWS
             )
 
+        clock_anchor_epoch = self._valid_clock_anchor_epoch(identity, key_bytes)
         return WorkItem(
             registry_id=identity.registry_id,
             config_entry_id=str(identity.config_entry_id),
@@ -2784,7 +2799,8 @@ class GoogleFindMyEIDResolver:
             rotation_ts=rotation_ts,
             basis_hint=basis_hint,
             component_keys=component_keys,
-            clock_anchor_epoch=self._valid_clock_anchor_epoch(identity, key_bytes),
+            clock_anchor_epoch=clock_anchor_epoch,
+            clock_step=self._clock_step_since(key_bytes, clock_anchor_epoch),
             search_substitute_date=self._restart_at_substitute_date_possible(
                 identity, lock
             ),
@@ -2943,6 +2959,65 @@ class GoogleFindMyEIDResolver:
         ]
         return any(cleared)
 
+    def _clock_step_since(self, key_bytes: bytes, epoch: int | None) -> int:
+        """Return by how much the system clock was set, as far as it matters here.
+
+        Measured since a sighting last fitted the anchor with this epoch on
+        the wall clock, as the change of the lead of the wall clock over the
+        monotonic clock. That lead also changes when the host was suspended,
+        and then the wall clock and the anchor are both right. A build cannot
+        tell the two apart, so it searches both readings of the anchor. A step
+        within one rotation is left to the width of the windows: 0.
+        """
+        # getattr: test doubles built via ``__new__`` skip field defaults.
+        leads = getattr(self, "_anchor_wall_leads", None)
+        known = leads.get(_anchor_fingerprint(key_bytes)) if leads else None
+        if known is None or known[0] != epoch:
+            return 0
+        clock = _observation_clock(None)
+        step = round(clock.wall - clock.monotonic - known[1])
+        return step if abs(step) > ROTATION_PERIOD else 0
+
+    def _offset_to_clock_anchor(
+        self,
+        key_fingerprint: str,
+        epoch: int,
+        counter: int,
+        *,
+        observed_at: int,
+        observed_monotonic: float | None,
+    ) -> int | None:
+        """Return the offset of ``counter`` to the anchor, if it explains it.
+
+        The epoch of an anchor is a second of the wall clock, so it is only
+        right as long as nobody sets that clock. The sighting is therefore
+        also read on the monotonic clock, which does not follow such a step,
+        with the lead the wall clock had when a sighting last fitted the
+        anchor on the wall clock. The reading that fits better counts: a
+        tracker that kept counting fits one of them, one that restarted fits
+        neither.
+
+        The anchor itself is never moved. A single sighting cannot prove a
+        step: after the host was suspended, an old advertisement delivered
+        again fits the monotonic clock although the wall clock is right. And
+        the lead is lost with the process, so a stored anchor that had
+        followed a wrong clock would stay wrong once that clock is corrected.
+
+        ``None``: the anchor does not explain the counter.
+        """
+        offset = _counter_distance(counter, observed_at - epoch)
+        if observed_monotonic is not None:
+            lead = observed_at - observed_monotonic
+            known = self._anchor_wall_leads.get(key_fingerprint)
+            if known is not None and known[0] == epoch:
+                unstepped = observed_at - round(lead - known[1])
+                before = _counter_distance(counter, unstepped - epoch)
+                if abs(before) < abs(offset):
+                    return before if abs(before) <= _PAIR_DATE_REACH_S else None
+            if abs(offset) <= _PAIR_DATE_REACH_S:
+                self._anchor_wall_leads[key_fingerprint] = (epoch, lead)
+        return offset if abs(offset) <= _PAIR_DATE_REACH_S else None
+
     def _offset_to_learned_clock(  # noqa: PLR0911 - one exit per case
         self,
         registry_id: str,
@@ -2950,6 +3025,7 @@ class GoogleFindMyEIDResolver:
         *,
         metadata: Mapping[str, Any],
         observed_at: int,
+        observed_monotonic: float | None = None,
     ) -> int | None:
         """Relate the counter of a matched EID to the learned clock.
 
@@ -2964,14 +3040,19 @@ class GoogleFindMyEIDResolver:
         device whose lock is on a date, if an anchor is stored under its key,
         for the sake of the other devices under that key.
 
-        "Explains" means within ``_PAIR_DATE_REACH_S``. The counter must fit
+        "Explains" means within ``_PAIR_DATE_REACH_S``, also after the system
+        clock was set (``_offset_to_clock_anchor``). The counter must fit
         the date at the time of the observation, whatever basis the match was
         found under: the basis is one per EID, so it may come from the lock of
-        another device sharing the tracker, and a jump of the system clock or
-        an advertisement delivered late and without a time must not pass for
-        a restart (a jump of hours still can, if the counter then happens to
-        fit the date). One rotation window more than the reach of the date
-        windows is accepted, for the time since they were built.
+        another device sharing the tracker, and an advertisement delivered
+        late and without a time must not pass for a restart. One rotation
+        window more than the reach of the date windows is accepted, for the
+        time since they were built.
+
+        An EID found in the windows of the anchor itself teaches no restart.
+        Its offset is replaced as well, like that of an EID the lock of this
+        device predicted: windows count from one of two readings or from the
+        lock, and the next build applies the offset to the reading that holds.
 
         One clock per identity key is assumed, also for the components of a
         tracker (``docs/FMDN.md`` S3.4.1: not measured).
@@ -3000,19 +3081,33 @@ class GoogleFindMyEIDResolver:
 
         key_fingerprint = _anchor_fingerprint(key_bytes)
         on_anchor = lock is None or lock.time_basis == CLOCK_ANCHOR_TIME_BASIS
+        found_on = metadata.get("timestamp_basis")
         epoch = self._valid_clock_anchor_epoch(identity, key_bytes)
-        if epoch is not None:
-            offset = _counter_distance(counter, observed_at - epoch)
-            if abs(offset) <= _PAIR_DATE_REACH_S:
-                by_lock = metadata.get("timestamp_basis") == LOCK_TRACKING_TIME_BASIS
-                # A lock keeps its own offset for what it predicted.
-                keeps_lock = lock is not None and (by_lock or not on_anchor)
-                return None if keeps_lock else offset
-        elif (lock is None or not on_anchor) and not any(
-            # Ended for this device by its new date, but maybe not for another
-            # device under the key, which then depends on this sighting.
-            anchor.key_fingerprint == key_fingerprint
-            for anchor in self._clock_anchors.values()
+        offset = (
+            None
+            if epoch is None
+            else self._offset_to_clock_anchor(
+                key_fingerprint,
+                epoch,
+                counter,
+                observed_at=observed_at,
+                observed_monotonic=observed_monotonic,
+            )
+        )
+        if offset is not None:
+            # A lock on another clock keeps its own offset.
+            return offset if on_anchor else None
+        if found_on == CLOCK_ANCHOR_TIME_BASIS:
+            return None
+        if (
+            epoch is None
+            and (lock is None or not on_anchor)
+            and not any(
+                # Ended for this device by its new date, but maybe not for another
+                # device under the key, which then depends on this sighting.
+                anchor.key_fingerprint == key_fingerprint
+                for anchor in self._clock_anchors.values()
+            )
         ):
             return None
         dates = (identity.pair_date, identity.secrets_creation_date)
@@ -3290,6 +3385,9 @@ class GoogleFindMyEIDResolver:
         )
         if restart_basis is not None:
             filtered_bases += ((restart_basis, restart_basis),)
+        clock_step = getattr(work_item, "clock_step", 0)
+        if clock_step and known_basis in (None, CLOCK_ANCHOR_TIME_BASIS):
+            filtered_bases += ((_STEPPED_ANCHOR_BASIS, CLOCK_ANCHOR_TIME_BASIS),)
 
         for basis, label in filtered_bases:
             candidate_value: int | None = None
@@ -3301,7 +3399,7 @@ class GoogleFindMyEIDResolver:
             # (``_normalize_counter_candidate``) would read a sum just past the
             # end as milliseconds and drop one at or below zero. Windows stay
             # aligned across the wrap, because the rotation period divides 2^32.
-            anchor_basis = basis == CLOCK_ANCHOR_TIME_BASIS and isinstance(
+            anchor_basis = label == CLOCK_ANCHOR_TIME_BASIS and isinstance(
                 clock_anchor_epoch, int
             )
 
@@ -3332,6 +3430,8 @@ class GoogleFindMyEIDResolver:
                     # so the checks for reported dates do not apply: for a
                     # counter above the Unix time it lies before 1970.
                     candidate_value = now_unix - clock_anchor_epoch
+                    if basis == _STEPPED_ANCHOR_BASIS:
+                        candidate_value -= clock_step
                 else:
                     raw_anchor = getattr(work_item.identity, basis, None)
                     anchor_value = _normalize_counter_candidate(raw_anchor, basis=basis)
@@ -4966,11 +5066,15 @@ class GoogleFindMyEIDResolver:
             and not _is_static_eid(metadata)
             and (
                 anchor_basis in _PROVISIONING_DATE_BASES
-                or raw_time_basis == LOCK_TRACKING_TIME_BASIS
+                or raw_time_basis in (LOCK_TRACKING_TIME_BASIS, CLOCK_ANCHOR_TIME_BASIS)
             )
         ):
             learned_offset = self._offset_to_learned_clock(
-                match.device_id, existing_lock, metadata=metadata, observed_at=now
+                match.device_id,
+                existing_lock,
+                metadata=metadata,
+                observed_at=now,
+                observed_monotonic=now_monotonic,
             )
             if learned_offset is not None:
                 anchor_basis = CLOCK_ANCHOR_TIME_BASIS
@@ -7194,7 +7298,7 @@ class GoogleFindMyEIDResolver:
         component_flags = getattr(self, "_component_flags", None)
         if isinstance(component_flags, dict):
             component_flags.clear()
-        for attr in ("_uwt_track", "_uwt_events"):
+        for attr in ("_uwt_track", "_uwt_events", "_anchor_wall_leads"):
             mapping = getattr(self, attr, None)
             if isinstance(mapping, dict):
                 mapping.clear()
