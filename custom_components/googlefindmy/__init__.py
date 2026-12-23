@@ -7972,7 +7972,7 @@ def _log_ecdsa_acceleration(info: dict[str, str | None]) -> None:
     gmpy2_dist = info.get("gmpy2_version") or "not installed"
     _LOGGER.debug(
         "ECDSA big-int backend python-ecdsa would use: %s (gmpy2 dist: %s); "
-        "install gmpy2 to accelerate the legacy SECP160r1 EID path.",
+        "gmpy2 accelerates only the SECP160r1 key agreement of single reports.",
         backend,
         gmpy2_dist,
     )

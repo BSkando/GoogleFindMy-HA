@@ -109,7 +109,8 @@ SEARCH_COUNTER_MAX: Final = FHNA_COUNTER_MASK
 # included. Rates for 20-byte targets and one identity key with the rests
 # (``docs/FMDN.md`` S3.3.1, "Cost"): about 2 000 counters per second on a
 # desktop CPU (measured), about 590 on a small virtual machine (derived from
-# a rate measured there with shorter rests). The derivation runs in Python,
+# a rate measured there with shorter rests), both before the fixed-base table
+# made the search faster (same section). The derivation runs in Python,
 # so a slower CPU (a single-board computer) is expected to search several
 # times slower; that is not measured. The default leaves room for a CPU about
 # three times slower and covers a clock that is a few years off; the whole
