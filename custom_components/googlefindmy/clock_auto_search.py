@@ -44,6 +44,8 @@ An event is not a search yet. It waits, in this order:
    resolver: while it runs, the action reports ``busy``, and an automatic
    search waits for a search of the action.
 
+Throughout, it waits while the config entry of its device is not loaded.
+
 The short search does not wait for the device to be at home: it runs once,
 costs ``AUTO_SEARCH_SHORT_BUDGET_S``, and a match is proof by the key, so it
 needs no presence. Presence decides what its failure means.
@@ -701,8 +703,8 @@ class BeaconClockAutoSearch:
         self._stopped = False
         # Per device, from the last refresh that listed it, in memory only:
         # prints of its identity keys (``_key_held_by_other``) and its
-        # config entry (``_end_search_of_unloaded_entry``). A device absent
-        # from one refresh keeps them.
+        # config entry (``_entry_loaded``). A device absent from one refresh
+        # keeps them.
         self._key_prints: dict[str, frozenset[bytes]] = {}
         self._entry_of: dict[str, str] = {}
 
@@ -1197,6 +1199,11 @@ class BeaconClockAutoSearch:
         A short search needs any advertisement that matched no device; the
         full one, one heard at ``AUTO_SEARCH_NEAR_MIN_RSSI`` or stronger,
         because the tracker should lie next to a scanner by then.
+
+        The event of a device whose config entry is not loaded waits for the
+        entry: the next look would cancel its search
+        (``_end_search_of_unloaded_entry``), and a requested full one would
+        fall back to the request.
         """
         if self.search_task is not None or self._resolver.clock_search_running:
             return
@@ -1208,6 +1215,7 @@ class BeaconClockAutoSearch:
                 if record.event is not None
                 and record.event.state == STATE_PENDING
                 and identities.get(registry_id)
+                and self._entry_loaded(registry_id)
                 and (record.event.retry or self._key_held_by_other(registry_id) is None)
                 and not self._backing_off(registry_id, record.event, now_s)
                 and self._event_ready(record.event, now_s)

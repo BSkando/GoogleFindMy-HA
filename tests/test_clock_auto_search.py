@@ -2941,6 +2941,63 @@ async def test_the_short_search_of_an_unloaded_entry_stays_pending(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("full", "state"),
+    [
+        (False, ConfigEntryState.UNLOAD_IN_PROGRESS),
+        (True, ConfigEntryState.SETUP_RETRY),
+    ],
+    ids=["short-unloading", "full-setup-retry"],
+)
+async def test_no_search_starts_while_the_entry_is_not_loaded(
+    harness: _Harness, full: bool, state: ConfigEntryState
+) -> None:
+    # Another account keeps the instance alive, and the resolver still lists
+    # the device: until the refresh after an unload, and while a failed setup
+    # is retried.
+    harness.second_entry()
+    if full:
+        due = await _requested(harness) + AUTO_SEARCH_FULL_WAIT_S
+    else:
+        await harness.raised()
+        due = NOW + AUTO_SEARCH_GRACE_S
+    searches = len(harness.resolver.calls)
+    harness.entries[ENTRY].state = state
+    await harness.tick(due)
+
+    assert await harness.finish() == []
+    assert len(harness.resolver.calls) == searches
+    event = harness.search.event_for(DEVICE)
+    assert event is not None
+    assert (event.state, event.retry) == (STATE_PENDING, full)
+
+    # It waits for the entry and starts once that is loaded again.
+    harness.entries[ENTRY].state = ConfigEntryState.LOADED
+    await harness.tick(due + 60)
+    assert len(await harness.finish()) == 1
+    assert len(harness.resolver.calls) == searches + 1
+
+
+@pytest.mark.asyncio
+async def test_the_event_of_an_unloaded_entry_holds_up_no_other(
+    harness: _Harness,
+) -> None:
+    harness.second_entry()
+    harness.resolver.identities = [
+        _identity(),
+        _identity(OTHER, config_entry_id=OTHER_ENTRY),
+    ]
+    await harness.raised()
+    # Of two events of one second, DEVICE's comes first.
+    assert DEVICE < OTHER
+    harness.entries[ENTRY].state = ConfigEntryState.NOT_LOADED
+    await harness.tick(NOW + AUTO_SEARCH_GRACE_S)
+
+    assert len(await harness.finish()) == 1
+    assert [call[0][0].registry_id for call in harness.resolver.calls] == [OTHER]
+
+
+@pytest.mark.asyncio
 async def test_a_raised_request_is_not_raised_again(
     harness: _Harness, caplog: pytest.LogCaptureFixture
 ) -> None:
