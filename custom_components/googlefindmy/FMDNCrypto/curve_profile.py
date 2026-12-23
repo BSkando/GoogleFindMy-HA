@@ -56,6 +56,7 @@ from custom_components.googlefindmy.FMDNCrypto._lazy_crypto import (
     get_ec_module,
     get_p256_curve,
 )
+from custom_components.googlefindmy.FMDNCrypto.fixed_base import secp160r1_table
 from custom_components.googlefindmy.FMDNCrypto.foreign_report_errors import (
     ForeignReportStructureError,
     UnsupportedCurveError,
@@ -327,9 +328,7 @@ class _Secp160r1Backend:
         self._peer_point(peer_x)
 
     def point_x(self, scalar: int) -> int:
-        product = scalar * load_curve().generator
-        x_int: int = int(product.x())
-        return x_int
+        return secp160r1_table().point_x(scalar)
 
     def ecdh_x(self, scalar: int, peer_x: int) -> int:
         product = scalar * self._peer_point(peer_x)
