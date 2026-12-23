@@ -908,3 +908,51 @@ async def test_check_device_keys_is_admin_only_and_response_only(
             return_response=True,
             context=Context(user_id=user.id),
         )
+
+
+@pytest.mark.parametrize("who", ["read_only", "user", "admin", "nobody"])
+async def test_stop_beacon_clock_search_is_admin_only(  # noqa: PLR0913 - fixtures
+    hass: HomeAssistant,
+    services_module: ModuleType,
+    hass_read_only_user: Any,
+    hass_user: Any,
+    hass_admin_user: Any,
+    who: str,
+) -> None:
+    """Only an administrator, or an automation without a user, stops a search."""
+
+    from homeassistant.core import Context, SupportsResponse
+
+    await _build_world(hass, services_module)
+    stops: list[bool] = []
+
+    def _stop() -> bool:
+        stops.append(True)
+        return True
+
+    hass.data[DOMAIN]["eid_resolver"] = SimpleNamespace(
+        stop_requested_clock_search=_stop
+    )
+    action = "stop_beacon_clock_search"
+    assert hass.services.supports_response(DOMAIN, action) is SupportsResponse.OPTIONAL
+    user = {
+        "read_only": hass_read_only_user,
+        "user": hass_user,
+        "admin": hass_admin_user,
+        "nobody": None,
+    }[who]
+    context = Context(user_id=None if user is None else user.id)
+    if who in ("read_only", "user"):
+        with pytest.raises(_unauthorized()):
+            await hass.services.async_call(
+                DOMAIN, action, {}, blocking=True, context=context
+            )
+        assert stops == []
+        return
+    # An automation may call it without asking for the response.
+    await hass.services.async_call(DOMAIN, action, {}, blocking=True, context=context)
+    response = await hass.services.async_call(
+        DOMAIN, action, {}, blocking=True, return_response=True, context=context
+    )
+    assert response == {"result": "stopped"}
+    assert stops == [True, True]

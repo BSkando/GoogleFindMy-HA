@@ -72,6 +72,8 @@ NEW_KEYS: tuple[str, ...] = (
     "entity.number.location_poll_interval.state_attributes.last_automatic_interval_s.name",
     "config.step.device_selection.data_description.location_poll_interval",
     "options.step.settings.data_description.location_poll_interval",
+    "services.stop_beacon_clock_search.name",
+    "services.stop_beacon_clock_search.description",
     "device.fmdn_device_beacon.name",
     "device.fmdn_device_headphones.name",
     "device.fmdn_device_keys.name",

@@ -1920,8 +1920,12 @@ class GoogleFindMyEIDResolver:
     _anchor_store: Store[list[dict[str, Any]] | None] = field(init=False)
     _clock_search_lock: asyncio.Lock = field(init=False, default_factory=asyncio.Lock)
     # Stop flag of the search that is running, ``None`` otherwise; ``stop()``
-    # sets it so that a search does not outlive the resolver.
+    # sets it so that a search does not outlive the resolver, and
+    # ``stop_requested_clock_search()`` for one the action started.
     _clock_search_stop: threading.Event | None = field(init=False, default=None)
+    # Whether the running search is one of the automatic search, which has a
+    # stop of its own.
+    _clock_search_automatic: bool = field(init=False, default=False)
     # Set when the anchor file could not be read: no save replaces it.
     _clock_anchor_store_unreadable: bool = field(init=False, default=False)
 
@@ -2023,6 +2027,8 @@ class GoogleFindMyEIDResolver:
             self._matched_eids = HeardEidBuffer()
         if not hasattr(self, "_clock_search_stop"):
             self._clock_search_stop = None
+        if not hasattr(self, "_clock_search_automatic"):
+            self._clock_search_automatic = False
         if not hasattr(self, "_stopped"):
             self._stopped = False
         if not hasattr(self, "_clock_anchors"):
@@ -6119,6 +6125,7 @@ class GoogleFindMyEIDResolver:
         include_matched: bool = False,
         counter_hint: int | None = None,
         heard_since: float | None = None,
+        automatic: bool = False,
     ) -> dict[str, Any]:
         """Search the beacon clock of one tracker and remember it on a match.
 
@@ -6147,12 +6154,13 @@ class GoogleFindMyEIDResolver:
 
         One search runs at a time; a second call returns ``busy`` at once.
         The search itself runs in an executor and stops when the caller is
-        cancelled, the resolver is stopped or Home Assistant stops; a match
-        the thread returns after that is reported as ``cancelled`` and not
-        applied. A stop during ``listen_seconds`` ends the wait within
-        ``CLOCK_RECOVERY_LISTEN_STEP_S`` and starts no search, nor does a call
-        while Home Assistant is stopping already. Otherwise the call returns
-        when the search ends: after up to ``listen_seconds`` plus
+        cancelled, the resolver is stopped, Home Assistant stops or
+        :meth:`stop_requested_clock_search` is called; a match the thread
+        returns after that is reported as ``cancelled`` and not applied. A
+        stop during ``listen_seconds`` ends the wait within
+        ``CLOCK_RECOVERY_LISTEN_STEP_S`` and starts no search, nor does a
+        call while Home Assistant is stopping already. Otherwise the call
+        returns when the search ends: after up to ``listen_seconds`` plus
         ``time_budget_seconds`` (and the refresh a match triggers).
 
         Args:
@@ -6188,6 +6196,10 @@ class GoogleFindMyEIDResolver:
                 that the tracker lies next to a scanner, so that what was
                 heard before does not start or feed it. Not an option of
                 the action; the report echoes it only when set.
+            automatic: Whether the automatic search calls. It ends its search
+                by cancelling the call, so :meth:`stop_requested_clock_search`
+                leaves this one alone. Not an option of the action and not in
+                the report.
 
         Returns:
             A report without EIDs, addresses or key material. ``result`` is
@@ -6251,6 +6263,7 @@ class GoogleFindMyEIDResolver:
 
             try:
                 self._clock_search_stop = stop
+                self._clock_search_automatic = automatic
                 bus = getattr(self.hass, "bus", None)
                 if bus is not None:
                     unsub_stop = bus.async_listen_once(
@@ -6269,17 +6282,18 @@ class GoogleFindMyEIDResolver:
                 )
             finally:
                 self._clock_search_stop = None
+                self._clock_search_automatic = False
                 # A listener that fired is removed already.
                 if unsub_stop is not None and not stopping:
                     unsub_stop()
 
     async def _async_listen(self, stop: threading.Event, seconds: float) -> None:
-        """Wait ``seconds``, or less once the resolver or Home Assistant stops.
+        """Wait ``seconds``, or less once the search is to stop.
 
         Sleeps in steps of at most ``CLOCK_RECOVERY_LISTEN_STEP_S`` and reads
-        the same flags as the check after the wait. Both ways of stopping the
-        resolver or Home Assistant set one of them already (``stop()`` sets
-        ``_stopped``, the stop listener sets ``stop``), so no further signal
+        the same flags as the check after the wait. Each way of stopping sets
+        one of them already (``stop()`` sets ``_stopped``, the stop listener
+        and ``stop_requested_clock_search()`` set ``stop``), so no further signal
         has to be kept in step with them; the price is up to one step of
         delay. A cancelled caller sets neither and needs neither: the
         cancellation ends the sleep itself. Counted in steps rather than
@@ -6333,8 +6347,8 @@ class GoogleFindMyEIDResolver:
     ) -> dict[str, Any]:
         """Run one recovery; ``_clock_search_lock`` is held.
 
-        ``stop`` is set when the resolver or Home Assistant stops, or the
-        caller is cancelled during the search.
+        ``stop`` is set when the resolver or Home Assistant stops, a stop is
+        requested, or the caller is cancelled during the search.
         """
         key_identities = self._distinct_identity_keys(identities)
         if not key_identities:
@@ -6512,7 +6526,8 @@ class GoogleFindMyEIDResolver:
 
         The thread cannot be cancelled, so the flag is what ends it: when the
         caller is cancelled, when the resolver is stopped (``stop()`` sets the
-        flag kept in ``_clock_search_stop``) and when Home Assistant stops
+        flag kept in ``_clock_search_stop``), when a stop is requested
+        (:meth:`stop_requested_clock_search`) and when Home Assistant stops
         (the listener of :meth:`async_recover_beacon_clock`).
 
         The thread reads the flag before each counter, so it may return a
@@ -6821,6 +6836,29 @@ class GoogleFindMyEIDResolver:
         """Return whether a beacon clock search runs right now."""
         self._ensure_cache_defaults()
         return self._clock_search_lock.locked()
+
+    def stop_requested_clock_search(self) -> bool:
+        """Stop the running clock search unless the automatic search runs it.
+
+        For the action ``stop_beacon_clock_search``. Sets the stop flag only:
+        the wait of ``listen_seconds`` ends within
+        ``CLOCK_RECOVERY_LISTEN_STEP_S`` and the search thread before its next
+        counter, and the call that started the search then returns
+        ``cancelled``. A match that is being applied at that moment stays
+        applied and is what that call returns.
+
+        A search of the automatic search is left alone: its event would only
+        be deferred by ``cancelled``, and the search would start again
+        (``BeaconClockAutoSearch.async_stop_full_search`` stops it for good).
+
+        Returns:
+            Whether such a search runs; ``True`` again while it is ending.
+        """
+        self._ensure_cache_defaults()
+        if self._clock_search_stop is None or self._clock_search_automatic:
+            return False
+        self._clock_search_stop.set()
+        return True
 
     async def async_wait_stopped(self) -> None:
         """Wait until the cancelled tasks and running storage writes have ended.

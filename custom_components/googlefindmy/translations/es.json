@@ -548,7 +548,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recuperar reloj del localizador",
-      "description": "Encuentra el reloj de un rastreador que se oye por Bluetooth pero nunca se asocia, porque su reloj se ha atrasado (cambio de batería) o va por delante de su fecha de emparejamiento. Compara los anuncios que no coincidieron con ningún dispositivo con las claves de este rastreador y, si hay una coincidencia, recuerda el reloj para que la atribución local por Bluetooth vuelva a funcionar. No envía nada al rastreador, solo se ejecuta cuando se invoca y carga la CPU hasta 15 minutos si no fijas otro presupuesto de tiempo; solo se ejecuta una búsqueda a la vez y termina cuando se recarga, se elimina o se desactiva la última entrada de la integración con la resolución local por Bluetooth activada, o cuando Home Assistant se detiene; solo para administradores.",
+      "description": "Encuentra el reloj de un rastreador que se oye por Bluetooth pero nunca se asocia, porque su reloj se ha atrasado (cambio de batería) o va por delante de su fecha de emparejamiento. Compara los anuncios que no coincidieron con ningún dispositivo con las claves de este rastreador y, si hay una coincidencia, recuerda el reloj para que la atribución local por Bluetooth vuelva a funcionar. No envía nada al rastreador, solo se ejecuta cuando se invoca y carga la CPU hasta 15 minutos si no fijas otro presupuesto de tiempo; solo se ejecuta una búsqueda a la vez y termina cuando invocas la acción `googlefindmy.stop_beacon_clock_search`, cuando se recarga, se elimina o se desactiva la última entrada de la integración con la resolución local por Bluetooth activada, o cuando Home Assistant se detiene; solo para administradores.",
       "fields": {
         "device_id": {
           "name": "Dispositivo",
@@ -579,6 +579,10 @@
           "description": "Busca también entre los anuncios que se asociaron a un dispositivo. Es una comprobación de la propia búsqueda: para un rastreador que se asocia con normalidad el resultado es una coincidencia con un desfase cercano a cero, y no se guarda nada."
         }
       }
+    },
+    "stop_beacon_clock_search": {
+      "name": "Detener búsqueda del reloj del localizador",
+      "description": "Detiene la búsqueda del reloj que está en curso: una iniciada con la acción `googlefindmy.recover_beacon_clock` o la búsqueda completa solicitada desde una reparación. Una búsqueda automática corta (60 segundos) sigue hasta terminar. Una búsqueda completa solicitada que aún espera se detiene en su reparación. Si no hay nada en curso, la acción lo indica sin error. La respuesta indica el resultado: `stopped` (detenida), `nothing_running` (nada en curso) o `short_search_running` (búsqueda corta en curso); solo para administradores."
     },
     "trigger_device_refresh": {
       "name": "Forzar actualización de dispositivos",
@@ -1218,7 +1222,7 @@
       "message": "Este dispositivo no tiene una fecha de emparejamiento en el pasado desde la que buscar."
     },
     "beacon_clock_recovery_cancelled": {
-      "message": "La búsqueda del reloj del localizador se canceló antes de empezar: Home Assistant o la integración se están deteniendo."
+      "message": "La búsqueda del reloj del localizador se canceló antes de empezar: la detuvo la acción `googlefindmy.stop_beacon_clock_search`, o Home Assistant o la integración se están deteniendo."
     },
     "poll_interval_not_whole_minutes": {
       "message": "El intervalo de sondeo de ubicación debe ser un número entero de minutos; {value} no lo es."

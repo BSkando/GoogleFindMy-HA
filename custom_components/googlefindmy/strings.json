@@ -548,7 +548,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recover Beacon Clock",
-      "description": "Finds the clock of a tracker that is heard over Bluetooth but never matched, because its clock fell behind (a battery change) or runs ahead of its pairing date. Compares the advertisements that matched no device with this tracker's keys and remembers the clock on a match, so that local Bluetooth attribution works again. It sends nothing to the tracker, runs only when called and loads the CPU for up to 15 minutes unless you set another time budget; one search runs at a time, and it ends when the last entry of the integration with local Bluetooth resolution on is reloaded, removed or switched off, or when Home Assistant stops; administrators only.",
+      "description": "Finds the clock of a tracker that is heard over Bluetooth but never matched, because its clock fell behind (a battery change) or runs ahead of its pairing date. Compares the advertisements that matched no device with this tracker's keys and remembers the clock on a match, so that local Bluetooth attribution works again. It sends nothing to the tracker, runs only when called and loads the CPU for up to 15 minutes unless you set another time budget; one search runs at a time, and it ends when you call the action `googlefindmy.stop_beacon_clock_search`, when the last entry of the integration with local Bluetooth resolution on is reloaded, removed or switched off, or when Home Assistant stops; administrators only.",
       "fields": {
         "device_id": {
           "name": "Device",
@@ -579,6 +579,10 @@
           "description": "Also search among the advertisements that were matched to a device. A check of the search itself: for a tracker that is matched normally the result is a match with an offset near zero, and nothing is stored."
         }
       }
+    },
+    "stop_beacon_clock_search": {
+      "name": "Stop Beacon Clock Search",
+      "description": "Stops the beacon clock search that runs: one started by the action `googlefindmy.recover_beacon_clock`, or the full search requested through a repair. A short automatic search (60 seconds) runs out. A requested full search that still waits is stopped in its repair. If nothing runs, the action reports that without an error. The response names the result: `stopped`, `nothing_running` or `short_search_running`; administrators only."
     },
     "trigger_device_refresh": {
       "name": "Trigger device refresh",
@@ -1218,7 +1222,7 @@
       "message": "This device has no pairing date in the past to search from."
     },
     "beacon_clock_recovery_cancelled": {
-      "message": "The beacon clock search was cancelled before it started: Home Assistant or the integration is stopping."
+      "message": "The beacon clock search was cancelled before it started: it was stopped by the action `googlefindmy.stop_beacon_clock_search`, or Home Assistant or the integration is stopping."
     },
     "poll_interval_not_whole_minutes": {
       "message": "The location poll interval must be a whole number of minutes; {value} is not."

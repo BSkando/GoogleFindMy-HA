@@ -548,7 +548,7 @@
     },
     "recover_beacon_clock": {
       "name": "Retrouver l'horloge du traceur",
-      "description": "Retrouve l'horloge d'un traceur qui est entendu en Bluetooth mais jamais associé, parce que son horloge a pris du retard (changement de pile) ou avance sur sa date d'appairage. Compare les annonces qui ne correspondaient à aucun appareil avec les clés de ce traceur et, en cas de correspondance, mémorise l'horloge afin que l'attribution Bluetooth locale fonctionne de nouveau. N'envoie rien au traceur, ne s'exécute que sur appel et sollicite le processeur jusqu'à 15 minutes si vous ne définissez pas un autre budget de temps ; une seule recherche s'exécute à la fois et elle s'arrête lorsque la dernière entrée de l'intégration dont la résolution Bluetooth locale est activée est rechargée, supprimée ou désactivée, ou lorsque Home Assistant s'arrête ; réservée aux administrateurs.",
+      "description": "Retrouve l'horloge d'un traceur qui est entendu en Bluetooth mais jamais associé, parce que son horloge a pris du retard (changement de pile) ou avance sur sa date d'appairage. Compare les annonces qui ne correspondaient à aucun appareil avec les clés de ce traceur et, en cas de correspondance, mémorise l'horloge afin que l'attribution Bluetooth locale fonctionne de nouveau. N'envoie rien au traceur, ne s'exécute que sur appel et sollicite le processeur jusqu'à 15 minutes si vous ne définissez pas un autre budget de temps ; une seule recherche s'exécute à la fois et elle s'arrête lorsque vous appelez l'action `googlefindmy.stop_beacon_clock_search`, lorsque la dernière entrée de l'intégration dont la résolution Bluetooth locale est activée est rechargée, supprimée ou désactivée, ou lorsque Home Assistant s'arrête ; réservée aux administrateurs.",
       "fields": {
         "device_id": {
           "name": "Appareil",
@@ -579,6 +579,10 @@
           "description": "Recherche aussi parmi les annonces qui ont été associées à un appareil. Une vérification de la recherche elle-même : pour un traceur normalement associé, le résultat est une correspondance avec un décalage proche de zéro, et rien n'est enregistré."
         }
       }
+    },
+    "stop_beacon_clock_search": {
+      "name": "Arrêter la recherche de l'horloge du traceur",
+      "description": "Arrête la recherche d'horloge en cours : celle lancée par l'action `googlefindmy.recover_beacon_clock` ou la recherche complète demandée depuis une réparation. Une recherche automatique courte (60 secondes) va à son terme. Une recherche complète demandée qui attend encore s'arrête depuis sa réparation. Si rien n'est en cours, l'action le signale sans erreur. La réponse indique le résultat : `stopped` (arrêtée), `nothing_running` (rien en cours) ou `short_search_running` (recherche courte en cours) ; réservée aux administrateurs."
     },
     "trigger_device_refresh": {
       "name": "Déclencher l’actualisation des appareils",
@@ -1218,7 +1222,7 @@
       "message": "Cet appareil n'a pas de date d'appairage passée à partir de laquelle chercher."
     },
     "beacon_clock_recovery_cancelled": {
-      "message": "La recherche d'horloge du traceur a été annulée avant de commencer : Home Assistant ou l'intégration est en cours d'arrêt."
+      "message": "La recherche d'horloge du traceur a été annulée avant de commencer : l'action `googlefindmy.stop_beacon_clock_search` l'a arrêtée, ou Home Assistant ou l'intégration est en cours d'arrêt."
     },
     "poll_interval_not_whole_minutes": {
       "message": "L’intervalle d’interrogation de position doit être un nombre entier de minutes ; {value} ne l’est pas."

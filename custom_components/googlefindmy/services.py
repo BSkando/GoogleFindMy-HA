@@ -47,7 +47,9 @@ from .beacon_actions import (
     IdentityForm,
     async_probe_tracker,
 )
+from .clock_auto_search import CANCEL_NOTHING_RUNNING, CANCEL_STOPPED
 from .const import (
+    DATA_CLOCK_AUTO_SEARCH,
     DATA_EID_RESOLVER,
     DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
     DOMAIN,
@@ -138,6 +140,7 @@ SERVICE_REBUILD_DEVICE_REGISTRY: str = "rebuild_device_registry"
 SERVICE_READ_BEACON_STATE: str = "read_beacon_state"
 SERVICE_CHECK_DEVICE_KEYS: str = "check_device_keys"
 SERVICE_RECOVER_BEACON_CLOCK: str = "recover_beacon_clock"
+SERVICE_STOP_BEACON_CLOCK_SEARCH: str = "stop_beacon_clock_search"
 
 _BLE_ADDRESS_PATTERN = re.compile(r"^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$")
 _EID_HEX_PATTERN = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -183,6 +186,8 @@ _CLOCK_RECOVERY_KEY_TIMEOUT_S = 45.0
 # a Bluetooth controller reports (dBm).
 _CLOCK_RECOVERY_MIN_BUDGET_S = 10
 _RSSI_MIN_DBM = -127
+# One search runs at a time, so there is nothing to select.
+_STOP_BEACON_CLOCK_SEARCH_SCHEMA = vol.Schema({})
 _RECOVER_BEACON_CLOCK_SCHEMA = vol.Schema(
     {
         vol.Required("device_id"): str,
@@ -2130,13 +2135,34 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
                 translation_key="beacon_clock_no_pair_date",
             )
         if outcome == RESULT_CANCELLED and len(report) == 1:
-            # Home Assistant or the resolver stopped before the search began.
+            # Home Assistant, the resolver or the action
+            # ``stop_beacon_clock_search`` ended the call before the search began.
             raise HomeAssistantError(
                 "The beacon clock search was cancelled before it started.",
                 translation_domain=DOMAIN,
                 translation_key="beacon_clock_recovery_cancelled",
             )
         return report
+
+    async def async_stop_beacon_clock_search_service(
+        call: ServiceCall,
+    ) -> dict[str, Any]:
+        """Stop the beacon clock search that runs, if it is one the user started.
+
+        One search runs at a time, so the action names no device. It stops a
+        search of ``recover_beacon_clock`` and the full search requested
+        through the repair issue; a short automatic search runs out. Nothing
+        to stop is a result and no error, also while local Bluetooth
+        resolution is off: an automation may call this at any time.
+        """
+        bucket = hass.data.get(DOMAIN, {})
+        resolver = bucket.get(DATA_EID_RESOLVER)
+        if resolver is not None and resolver.stop_requested_clock_search():
+            return {"result": CANCEL_STOPPED}
+        auto_search = bucket.get(DATA_CLOCK_AUTO_SEARCH)
+        if auto_search is None:
+            return {"result": CANCEL_NOTHING_RUNNING}
+        return {"result": await auto_search.async_stop_full_search()}
 
     # ---- Actual service registrations (global; visible even without entries) ----
     # NOTE: Field validation lives in the handlers; services.yaml only
@@ -2195,4 +2221,12 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         async_recover_beacon_clock_service,
         _RECOVER_BEACON_CLOCK_SCHEMA,
         supports_response=SupportsResponse.ONLY,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_STOP_BEACON_CLOCK_SEARCH,
+        async_stop_beacon_clock_search_service,
+        _STOP_BEACON_CLOCK_SEARCH_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
     )
