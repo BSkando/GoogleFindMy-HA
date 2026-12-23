@@ -13,7 +13,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import time
 from collections.abc import Iterator
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -59,6 +61,9 @@ from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
     EidVariant,
     derive_component_key,
     generate_eid_variant,
+)
+from custom_components.googlefindmy.SpotApi.CreateBleDevice.config import (
+    mcu_fast_pair_model_id,
 )
 from tests.test_identity_pair_date_fallback import (
     _identities as _coordinator_identities,
@@ -3001,3 +3006,521 @@ async def test_a_new_secrets_date_does_not_lose_a_recovered_tracker(
     assert match is not None
     assert match.device_id == after[0].registry_id
     assert second._locks[match.device_id].time_basis == CLOCK_ANCHOR_TIME_BASIS
+
+
+# --- a restarted clock behind a lock on the learned one ----------------------
+
+
+@pytest.mark.asyncio
+async def test_a_substitute_date_is_not_stored_as_pairing_date(at: Any) -> None:
+    """A provisioning reported after the sighting ends the anchor.
+
+    The substitute date in force at the search lies after the sighting; stored
+    as a pairing date it would hide a provisioning reported between the two.
+    """
+    resolver = _new_resolver(identities=[_identity(pair_date_is_fallback=True)])
+    await resolver.async_refresh(wait=True)
+    _hear(resolver, generate_eid_variant(EIK, _aligned(2 * DAY), LEGACY))
+    at(NOW + 600)
+    substitute = _identity(pair_date=NOW + 400, pair_date_is_fallback=True)
+    report = await _recover(resolver, [substitute], ahead_days=3)
+    assert report["result"] == RESULT_MATCH
+    anchor = resolver._clock_anchors[REGISTRY_ID]
+    assert anchor.pair_date is None
+
+    reported = _work_item(resolver, _identity(pair_date=anchor.learned_at + 200))
+
+    assert reported.clock_anchor_epoch is None
+
+
+async def _locked_on_the_learned_clock(*identities: DeviceIdentity) -> _Resolver:
+    """Return a resolver whose devices hold a lock on the recovered clock."""
+    resolver = _new_resolver(identities=list(identities))
+    resolver._clock_anchors[REGISTRY_ID] = _anchor(pair_date=None)
+    await resolver.async_refresh(wait=True)
+    matches = resolver.resolve_eid_all(_tracker_eid(NOW))
+    assert {m.device_id for m in matches} == {i.registry_id for i in identities}
+    assert {lock.time_basis for lock in resolver._locks.values()} == {
+        CLOCK_ANCHOR_TIME_BASIS
+    }
+    return resolver
+
+
+def _restarted_eid(at_time: int, zero: int) -> bytes:
+    """The EID at ``at_time`` of a clock that started anew at ``zero``."""
+    return generate_eid_variant(EIK, _aligned(at_time - zero), LEGACY)
+
+
+@pytest.mark.parametrize("is_fallback", [True, False], ids=["substitute", "reported"])
+@pytest.mark.parametrize("lead", [0, 1200, 4800, -1800])
+@pytest.mark.asyncio
+async def test_a_restarted_clock_is_followed_at_the_next_sighting(
+    at: Any, lead: int, is_fallback: bool
+) -> None:
+    """A provisioning under the same key does not wait for the lock to expire.
+
+    The clock starts ``lead`` seconds before the date. The first sighting
+    replaces the anchor, so that every later one matches too, and a second
+    provisioning is followed just as fast.
+    """
+    resolver = await _locked_on_the_learned_clock(_identity(pair_date=None))
+    now = NOW
+    for _ in range(2):
+        date = now + 2000
+        zero = date - lead
+        resolver.identities = [
+            _identity(pair_date=date, pair_date_is_fallback=is_fallback)
+        ]
+        now = max(date, zero) + 60
+        at(now)
+        await resolver.async_refresh(wait=True)
+
+        assert _hear(resolver, _restarted_eid(now, zero)) is not None
+
+        anchor = resolver._clock_anchors[REGISTRY_ID]
+        assert abs(anchor.epoch - zero) <= ROTATION_PERIOD
+        assert anchor.pair_date == (None if is_fallback else date)
+        lock = resolver._locks[REGISTRY_ID]
+        assert lock.time_basis == CLOCK_ANCHOR_TIME_BASIS
+        assert lock.drift_offset == 0
+        for _step in range(8):
+            now += 1000
+            at(now)
+            await resolver.async_refresh(wait=True)
+            assert _hear(resolver, _restarted_eid(now, zero)) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_tracker_that_did_not_restart_keeps_its_clock(at: Any) -> None:
+    """A substitute date alone changes nothing, and its windows end by themselves."""
+    resolver = await _locked_on_the_learned_clock(_identity(pair_date=None))
+    before = resolver._clock_anchors[REGISTRY_ID]
+    lock = resolver._locks[REGISTRY_ID]
+    date = NOW + 2000
+    changed = _identity(pair_date=date, pair_date_is_fallback=True)
+    resolver.identities = [changed]
+    searched = []
+    for now in range(date + 60, date + 9000, 1000):
+        at(now)
+        searched.append(_work_item(resolver, changed).search_substitute_date)
+        await resolver.async_refresh(wait=True)
+        assert _hear(resolver, _tracker_eid(now)) is not None
+
+    # The sighting before the build counts: the first one past the reach of the
+    # date (5120 s) is that of the seventh build.
+    assert searched == [True] * 7 + [False] * 2
+    # A reported date ends the anchor itself or lies before its sighting.
+    reported = _identity(pair_date=now)
+    assert _work_item(resolver, reported).search_substitute_date is False
+    assert resolver._clock_anchors[REGISTRY_ID] is before
+    assert resolver._locks[REGISTRY_ID] is lock
+
+
+@pytest.mark.asyncio
+async def test_an_eid_both_clocks_explain_is_no_restart(at: Any) -> None:
+    """Where the windows of anchor and date overlap, the known clock stands."""
+    resolver = _new_resolver(identities=[_identity(pair_date=None)])
+    epoch = NOW - 3000
+    anchor = _anchor(epoch=epoch, pair_date=None, learned_at=NOW - 1000)
+    resolver._clock_anchors[REGISTRY_ID] = anchor
+    await resolver.async_refresh(wait=True)
+    assert _hear(resolver, _restarted_eid(NOW, epoch)) is not None
+    lock = resolver._locks[REGISTRY_ID]
+    # The date windows contain the same EID, with the smaller offset.
+    now = NOW + 2 * ROTATION_PERIOD
+    resolver.identities = [
+        _identity(pair_date=epoch, pair_date_is_fallback=True),
+    ]
+    at(now)
+    await resolver.async_refresh(wait=True)
+    eid = _restarted_eid(now, epoch)
+    assert "pair_date" in resolver._lookup_metadata[eid]["timestamp_bases"]
+    # Which basis is listed first depends on the offsets; force the date.
+    resolver._lookup_metadata[eid]["timestamp_basis"] = "pair_date"
+
+    assert _hear(resolver, eid) is not None
+
+    assert resolver._clock_anchors[REGISTRY_ID] is anchor
+    assert resolver._locks[REGISTRY_ID] is lock
+
+
+@pytest.mark.asyncio
+async def test_a_restart_seen_through_one_account_serves_the_other(at: Any) -> None:
+    """The date reaches one account only; one tracker still runs one clock."""
+    resolver = await _locked_on_the_learned_clock(_identity(pair_date=None), _shared())
+    date = NOW + 2000
+    resolver.identities = [
+        _identity(pair_date=date, pair_date_is_fallback=True),
+        _shared(),
+    ]
+    now = date + 60
+    at(now)
+    await resolver.async_refresh(wait=True)
+    first = resolver.resolve_eid_all(_restarted_eid(now, date))
+    assert {m.device_id for m in first} == {REGISTRY_ID}
+    assert "reg-b" not in resolver._locks
+
+    now += 1000
+    at(now)
+    await resolver.async_refresh(wait=True)
+
+    both = resolver.resolve_eid_all(_restarted_eid(now, date))
+    assert {m.device_id for m in both} == {REGISTRY_ID, "reg-b"}
+
+
+@pytest.mark.asyncio
+async def test_an_older_sighting_does_not_move_the_clock(at: Any) -> None:
+    """A replayed advertisement older than the lock's sighting changes nothing."""
+    resolver = await _locked_on_the_learned_clock(_identity(pair_date=None))
+    anchor = resolver._clock_anchors[REGISTRY_ID]
+    date = NOW + 2000
+    resolver.identities = [_identity(pair_date=date, pair_date_is_fallback=True)]
+    now = date + 60
+    at(now)
+    await resolver.async_refresh(wait=True)
+    monotonic = time.monotonic()
+    assert _hear(resolver, _tracker_eid(now), observed_at=monotonic) is not None
+
+    _hear(resolver, _restarted_eid(now, date), observed_at=monotonic - 30)
+
+    assert resolver._clock_anchors[REGISTRY_ID] is anchor
+
+
+def test_an_offset_from_an_earlier_date_does_not_narrow_the_search() -> None:
+    """The windows around the substitute date keep their full width."""
+    resolver = _new_resolver()
+    resolver._clock_anchors[REGISTRY_ID] = _anchor(pair_date=None)
+    lock = EIDGenerationLock(
+        device_id=REGISTRY_ID,
+        canonical_id="can-pop",
+        variant=LEGACY.value,
+        advertisement_reversed=False,
+        eid_length=20,
+        rotation_timestamp=_tracker_counter(NOW),
+        frame_type=None,
+        time_basis=CLOCK_ANCHOR_TIME_BASIS,
+        created_at=NOW,
+    )
+    resolver._locks[REGISTRY_ID] = lock
+    identity = _identity(pair_date=NOW - 60 * 60, pair_date_is_fallback=True)
+
+    def date_windows() -> list[int]:
+        by_basis, _ = _relative_windows(resolver, _work_item(resolver, identity))
+        return [window.timestamp for window in by_basis["pair_date"].windows]
+
+    plain = date_windows()
+    resolver._known_offsets[(REGISTRY_ID, "pair_date")] = 2 * ROTATION_PERIOD
+
+    assert date_windows() == plain
+
+
+@pytest.mark.parametrize("delay", [0, 1, 3])
+@pytest.mark.asyncio
+async def test_a_shared_tracker_follows_whichever_account_sees_the_date_first(
+    at: Any, delay: int
+) -> None:
+    """The lock of one account says nothing about the clock of the other's.
+
+    The first account lost its lock and finds the restarted clock by the date
+    (basis ``pair_date``); the second still holds the lock on the old clock
+    and gets the date ``delay`` builds later. From then on it must not miss.
+    """
+    resolver = await _locked_on_the_learned_clock(_identity(pair_date=None), _shared())
+    date = NOW + 2000
+    fresh = {"pair_date": date, "pair_date_is_fallback": True}
+    second = _identity(registry_id="reg-b", config_entry_id="entry-b", pair_date=None)
+    resolver._clear_lock_state(REGISTRY_ID)
+    now = date + 60
+    for build in range(delay + 8):
+        if build == delay:
+            second = _identity(registry_id="reg-b", config_entry_id="entry-b", **fresh)
+        resolver.identities = [_identity(**fresh), second]
+        at(now)
+        await resolver.async_refresh(wait=True)
+        matches = resolver.resolve_eid_all(_restarted_eid(now, date))
+        assert REGISTRY_ID in {m.device_id for m in matches}
+        if build >= delay:
+            assert "reg-b" in {m.device_id for m in matches}, build
+            assert resolver._known_timebases.get("reg-b") == CLOCK_ANCHOR_TIME_BASIS
+        now += 1000
+
+    assert {lock.time_basis for lock in resolver._locks.values()} == {
+        CLOCK_ANCHOR_TIME_BASIS
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_fixed_eid_of_a_diy_tracker_teaches_no_clock(at: Any) -> None:
+    """It is the EID of counter 0 at any time, also shortly after a date."""
+    date = NOW + 2000
+    identity = _identity(
+        pair_date=date,
+        pair_date_is_fallback=True,
+        fast_pair_model_id=mcu_fast_pair_model_id,
+    )
+    resolver = await _locked_on_the_learned_clock(_identity(pair_date=None))
+    anchor = resolver._clock_anchors[REGISTRY_ID]
+    resolver.identities = [identity]
+    at(date + 60)
+    await resolver.async_refresh(wait=True)
+
+    fixed = generate_eid_variant(EIK, 0, LEGACY)
+    bases = resolver._lookup_metadata[fixed]["timestamp_bases"]
+    assert {"mcu_static", "pair_date"} <= set(bases)
+    assert _hear(resolver, fixed) is not None
+
+    assert resolver._clock_anchors[REGISTRY_ID] is anchor
+
+
+_FAR = 100 * ROTATION_PERIOD
+
+
+@pytest.mark.parametrize(
+    ("basis", "lock_basis", "anchor_shift", "change", "expected"),
+    [
+        pytest.param("lock_tracking", "clock_anchor", 0, {}, None, id="own_lock"),
+        pytest.param("lock_tracking", None, 0, {}, 0, id="lock_of_another_account"),
+        pytest.param("pair_date", "clock_anchor", 0, {}, 0, id="date_and_anchor"),
+        pytest.param("pair_date", None, 0, {}, 0, id="date_and_anchor_no_lock"),
+        pytest.param("pair_date", "pair_date", 0, {}, None, id="lock_on_a_date"),
+        pytest.param("pair_date", "clock_anchor", _FAR, {}, None, id="no_date_fits"),
+        pytest.param(
+            "pair_date", None, None, {"date": NOW}, None, id="no_anchor_no_lock"
+        ),
+        pytest.param(
+            "pair_date",
+            "pair_date",
+            None,
+            {"date": NOW},
+            None,
+            id="no_anchor_lock_on_a_date",
+        ),
+        pytest.param(
+            "pair_date",
+            "clock_anchor",
+            _FAR,
+            {"date": NOW, "key_fingerprint": None},
+            None,
+            id="no_fingerprint",
+        ),
+        pytest.param(
+            "pair_date",
+            "clock_anchor",
+            _FAR,
+            {"date": NOW, "key_fingerprint": b"other"},
+            None,
+            id="another_key",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_sighting_that_is_no_restart_keeps_the_anchor(  # noqa: PLR0913
+    at: Any,
+    basis: str,
+    lock_basis: str | None,
+    anchor_shift: int | None,
+    change: dict[str, Any],
+    expected: int | None,
+) -> None:
+    """``anchor_shift`` moves the anchor off the clock; ``None`` makes it foreign.
+
+    ``date`` replaces the date of the device by one the counter fits.
+    """
+    resolver = await _locked_on_the_learned_clock(_identity(pair_date=None))
+    metadata = {
+        **resolver._lookup_metadata[_tracker_eid(NOW)],
+        "timestamp_basis": basis,
+        **{key: value for key, value in change.items() if key != "date"},
+    }
+    lock = resolver._locks[REGISTRY_ID]
+    if lock_basis is not None:
+        lock.time_basis = lock_basis
+    learned = resolver._clock_anchors[REGISTRY_ID]
+    if "date" in change:
+        resolver._cached_identities = [
+            _identity(pair_date=learned.epoch, pair_date_is_fallback=True)
+        ]
+    anchor = (
+        replace(learned, key_fingerprint="0" * len(learned.key_fingerprint))
+        if anchor_shift is None
+        else replace(learned, epoch=learned.epoch - anchor_shift)
+    )
+    resolver._clock_anchors[REGISTRY_ID] = anchor
+
+    offset = resolver._offset_to_learned_clock(
+        REGISTRY_ID,
+        None if lock_basis is None else lock,
+        metadata=metadata,
+        observed_at=NOW,
+    )
+
+    assert offset == expected
+    assert resolver._locks[REGISTRY_ID] is lock
+    assert resolver._clock_anchors[REGISTRY_ID] is anchor
+
+
+@pytest.mark.parametrize(
+    ("windows", "learned"), [(6, True), (-6, True), (7, False), (-7, False)]
+)
+@pytest.mark.asyncio
+async def test_a_restart_counts_up_to_one_window_past_the_date_windows(
+    at: Any, windows: int, learned: bool
+) -> None:
+    """The EID may be heard up to one rotation after its windows were built."""
+    resolver = await _locked_on_the_learned_clock(_identity(pair_date=None))
+    metadata = resolver._lookup_metadata[_tracker_eid(NOW)]
+    date = NOW - metadata["rotation_timestamp"] - windows * ROTATION_PERIOD
+    resolver._cached_identities = [
+        _identity(pair_date=date, pair_date_is_fallback=True)
+    ]
+    anchor = resolver._clock_anchors[REGISTRY_ID]
+    anchor = replace(anchor, epoch=anchor.epoch - _FAR)
+    resolver._clock_anchors[REGISTRY_ID] = anchor
+
+    offset = resolver._offset_to_learned_clock(
+        REGISTRY_ID, None, metadata=metadata, observed_at=NOW
+    )
+
+    assert offset == (0 if learned else None)
+    assert (resolver._clock_anchors[REGISTRY_ID] is not anchor) is learned
+
+
+@pytest.mark.asyncio
+async def test_a_lock_made_beside_that_of_another_account_is_on_the_anchor(
+    at: Any,
+) -> None:
+    """The EID carries the basis of the other lock; the new one must not."""
+    resolver = await _locked_on_the_learned_clock(_identity(pair_date=None), _shared())
+    resolver._clear_lock_state("reg-b")
+    await resolver.async_refresh(wait=True)
+    eid = _tracker_eid(NOW)
+    assert resolver._lookup_metadata[eid]["timestamp_basis"] == "lock_tracking"
+
+    assert "reg-b" in {match.device_id for match in resolver.resolve_eid_all(eid)}
+
+    assert resolver._locks["reg-b"].time_basis == CLOCK_ANCHOR_TIME_BASIS
+    assert resolver._known_timebases["reg-b"] == CLOCK_ANCHOR_TIME_BASIS
+
+
+async def _sightings(
+    resolver: _Resolver, at: Any, zero: int, times: range
+) -> list[set[str]]:
+    """Build and hear the clock started at ``zero`` at each of ``times``."""
+    seen = []
+    for now in times:
+        at(now)
+        await resolver.async_refresh(wait=True)
+        matches = resolver.resolve_eid_all(_restarted_eid(now, zero))
+        seen.append({match.device_id for match in matches})
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_a_jump_of_the_system_clock_is_no_restart(at: Any) -> None:
+    """The lock found the EID; the time of the observation is what is wrong."""
+    resolver = await _locked_on_the_learned_clock(_identity(pair_date=None))
+    anchor = resolver._clock_anchors[REGISTRY_ID]
+
+    at(NOW + 7200)
+    assert _hear(resolver, _tracker_eid(NOW)) is not None
+
+    assert resolver._clock_anchors[REGISTRY_ID] is anchor
+    assert REGISTRY_ID in resolver._locks
+
+
+@pytest.mark.asyncio
+async def test_two_restarts_within_the_reach_do_not_leave_the_anchor_behind(
+    at: Any,
+) -> None:
+    """Each is near enough to the lock, both together are too far for the anchor."""
+    resolver = _new_resolver(identities=[_identity(pair_date=None)])
+    step = 3 * ROTATION_PERIOD
+    first = NOW - 3000
+    resolver._clock_anchors[REGISTRY_ID] = replace(
+        _anchor(pair_date=None), epoch=first, learned_at=NOW - 1
+    )
+    assert await _sightings(resolver, at, first, range(NOW, NOW + 1)) == [{REGISTRY_ID}]
+    resolver._clear_lock_state(REGISTRY_ID)
+    for restart in (1, 2):
+        zero = first + restart * step
+        resolver.identities = [_identity(pair_date=zero, pair_date_is_fallback=True)]
+        start = max(NOW, zero) + 60
+        times = range(start, start + (2 if restart == 1 else 18) * 1000, 1000)
+        assert all(await _sightings(resolver, at, zero, times))
+
+
+@pytest.mark.parametrize("is_fallback", [True, False], ids=["substitute", "reported"])
+@pytest.mark.asyncio
+async def test_a_restart_seen_without_a_lock_serves_every_account(
+    at: Any, is_fallback: bool
+) -> None:
+    """The second account never gets a date; the anchor is its only way."""
+    resolver = await _locked_on_the_learned_clock(_identity(pair_date=None), _shared())
+    date = NOW + 2000
+    resolver.identities = [
+        _identity(pair_date=date, pair_date_is_fallback=is_fallback),
+        _identity(registry_id="reg-b", config_entry_id="entry-b", pair_date=None),
+    ]
+    resolver._clear_lock_state(REGISTRY_ID)
+    resolver._clear_lock_state("reg-b")
+
+    seen = await _sightings(resolver, at, date, range(date + 60, date + 9060, 1000))
+
+    assert seen[0] == {REGISTRY_ID}
+    assert seen[1:] == [{REGISTRY_ID, "reg-b"}] * 8
+
+
+@pytest.mark.asyncio
+async def test_a_clock_found_without_a_lock_outlives_a_change_of_the_date(
+    at: Any,
+) -> None:
+    """The substitute date may change again without another provisioning."""
+    resolver = await _locked_on_the_learned_clock(_identity(pair_date=None))
+    date = NOW + 2000
+    resolver.identities = [_identity(pair_date=date, pair_date_is_fallback=True)]
+    resolver._clear_lock_state(REGISTRY_ID)
+    now = date + 60
+    assert await _sightings(resolver, at, date, range(now, now + 1)) == [{REGISTRY_ID}]
+
+    later = date + 20 * ROTATION_PERIOD
+    resolver.identities = [_identity(pair_date=later, pair_date_is_fallback=True)]
+    resolver._clear_lock_state(REGISTRY_ID)
+
+    assert all(await _sightings(resolver, at, date, range(later, later + 5000, 1000)))
+
+
+@pytest.mark.asyncio
+async def test_a_restart_is_learned_once(at: Any) -> None:
+    """Later sightings before the next build find the EID by the date again."""
+    resolver = await _locked_on_the_learned_clock(_identity(pair_date=None))
+    date = NOW + 2000
+    resolver.identities = [_identity(pair_date=date, pair_date_is_fallback=True)]
+    now = date + 60
+    at(now)
+    await resolver.async_refresh(wait=True)
+    assert _hear(resolver, _restarted_eid(now, date)) is not None
+    anchor = resolver._clock_anchors[REGISTRY_ID]
+    lock = resolver._locks[REGISTRY_ID]
+
+    assert _hear(resolver, _restarted_eid(now, date)) is not None
+
+    assert resolver._clock_anchors[REGISTRY_ID] is anchor
+    assert resolver._locks[REGISTRY_ID] is lock
+    assert lock.drift_offset == 0
+
+
+@pytest.mark.parametrize(
+    ("counter", "clock", "distance"),
+    [
+        (0, 1023, 0),
+        (2048, 1024, 1024),
+        (0, 2047, -1024),
+        (0, FHNA_COUNTER_MASK, ROTATION_PERIOD),
+        (FHNA_COUNTER_MASK + 1 - ROTATION_PERIOD, 0, -ROTATION_PERIOD),
+    ],
+)
+def test_the_distance_of_a_counter_wraps(
+    counter: int, clock: int, distance: int
+) -> None:
+    """The tracker's counter is 32 bits wide; the shorter way round counts."""
+    assert resolver_module._counter_distance(counter, clock) == distance
