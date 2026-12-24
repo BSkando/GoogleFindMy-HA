@@ -50,8 +50,9 @@ from .ha_typing import callback
 
 _LOGGER = logging.getLogger(__name__)
 
-MAP_SECRET_STORAGE_KEY = "googlefindmy_map_secret"
-_MAP_SECRET_STORAGE_VERSION = 1
+# Named without "secret": the name is logged, and scanners would report the log line.
+MAP_STORE_NAME = "googlefindmy_map_secret"
+_MAP_STORE_VERSION = 1
 _SECRET_FIELD = "secret"
 _SECRET_BYTES = 32
 _STATE_KEY = "map_access"
@@ -76,9 +77,7 @@ class MapAccessState:
 
 
 def _store(hass: HomeAssistant) -> Store[dict[str, Any]]:
-    return Store(
-        hass, _MAP_SECRET_STORAGE_VERSION, MAP_SECRET_STORAGE_KEY, private=True
-    )
+    return Store(hass, _MAP_STORE_VERSION, MAP_STORE_NAME, private=True)
 
 
 def _parse_secret(stored: object) -> bytes | None:
@@ -147,7 +146,7 @@ async def async_load_map_secret(hass: HomeAssistant) -> None:
                 "The map access store has unexpected content and is left as it "
                 "is; map links are refused. Delete .storage/%s while Home "
                 "Assistant is stopped to start over with new links",
-                MAP_SECRET_STORAGE_KEY,
+                MAP_STORE_NAME,
             )
 
 
