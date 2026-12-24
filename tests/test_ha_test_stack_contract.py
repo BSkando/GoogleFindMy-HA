@@ -9,23 +9,28 @@ Before this layout a second pin file followed the lock by hand, and every
 Dependabot PR for Home Assistant stayed red until someone updated it.
 
 ``custom_components/googlefindmy/requirements-dev.txt`` serves pip-based
-installs and the lock-free ``test_legacy_python`` job (Python 3.13, declared
+installs and the Poetry-free ``test_legacy_python`` job (Python 3.13, declared
 floor). It pins none of the stack and selects the plugin by Python version:
 ``pytest-homeassistant`` from 3.14.2 on, the retired
 ``pytest-homeassistant-custom-component`` below. The floor job adds its pins
 from a constraints file under ``$RUNNER_TEMP`` and changes no repository file.
+The file also holds ruff, bandit and codespell in the versions of
+``poetry.lock``; the tests run the step that adds them. They do not run pip.
 
 No check here names a fixed release: a Dependabot PR that raises the pair must
-pass without a follow-up commit. Blind spots: the checks read the files, they
-do not resolve them; whether a release pair exists on PyPI shows only when
-Poetry or pip installs it.
+pass without a follow-up commit. Blind spots: the checks do not resolve the
+files; whether a release pair exists on PyPI shows only when Poetry or pip
+installs it.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shlex
+import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -38,6 +43,7 @@ from tests.test_precommit_config_contract import (
     CATCH_ALL_GROUP,
     CI_PATH,
     DEPENDABOT_PATH,
+    LINT_TOOLS,
     LOCK_PATH,
     NARROWING_GROUP_KEYS,
     _pip_entry,
@@ -424,6 +430,161 @@ def test_floor_job_repository_writes_sees_each_write_form(
     )
 
     assert found == [f"s: {target}" for target in expected]
+
+
+LINTER_STEP = "Add the linter versions from poetry.lock"
+CONSTRAINTS_STEP = "Write the constraints for this axis"
+INSTALL_STEP = "Install dependencies without the Poetry lock"
+
+
+def _floor_step(name: str) -> tuple[int, dict[str, Any]]:
+    """Return position and content of the one floor job step with this name."""
+
+    steps = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))["jobs"][FLOOR_JOB][
+        "steps"
+    ]
+    found = [(i, step) for i, step in enumerate(steps) if step.get("name") == name]
+    assert len(found) == 1, f"expected one step named {name!r}, got {len(found)}"
+    return found[0]
+
+
+def _linter_run_block() -> str:
+    """Return the script of the linter step, checked for a verbatim run."""
+
+    workflow = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))
+    # defaults (shell, working-directory) and env (BASH_ENV) would reach the step
+    # on the runner but not in this test.
+    for owner in (workflow, workflow["jobs"][FLOOR_JOB]):
+        assert not owner.get("defaults")
+        assert not owner.get("env")
+    _, step = _floor_step(LINTER_STEP)
+    # Any other key (env, shell, if, continue-on-error, working-directory)
+    # would make the runner do something this test does not do.
+    assert set(step) == {"name", "run"}
+    run = str(step["run"])
+    assert "${{" not in run, "the runner would substitute the expression"
+    return run
+
+
+def _run_linter_step(
+    tmp_path: Path, lock_text: str
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run the linter step as ``bash -e`` in a checkout that holds this lock."""
+
+    bash = shutil.which("bash")
+    # Deliberately no skip: a skipped behaviour test would be a silent pass.
+    assert bash is not None, "bash is required to execute the workflow step"
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "poetry.lock").write_text(lock_text, encoding="utf-8")
+    script = tmp_path / "step.sh"
+    script.write_text(_linter_run_block(), encoding="utf-8")
+    constraints = tmp_path / "axis-constraints.txt"
+    constraints.write_text("homeassistant==1.2.3\n", encoding="utf-8")
+    env = {
+        "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "RUNNER_TEMP": str(tmp_path),
+    }
+    # setup-python exports it so that its interpreter finds its libpython.
+    if "LD_LIBRARY_PATH" in os.environ:
+        env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
+    proc = subprocess.run(
+        [bash, "-e", str(script)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        cwd=checkout,
+        env=env,
+    )
+    return proc, constraints.read_text(encoding="utf-8").splitlines()
+
+
+def _lock_text(entries: list[tuple[str, str]]) -> str:
+    return "".join(
+        f'[[package]]\nname = "{name}"\nversion = "{version}"\n\n'
+        for name, version in entries
+    )
+
+
+def test_floor_job_takes_the_linters_from_the_repository_lock(tmp_path: Path) -> None:
+    """The step appends the locked version of every lint tool and nothing else."""
+
+    lock_text = LOCK_PATH.read_text(encoding="utf-8")
+    versions = _lock_versions(lock_text)
+
+    proc, lines = _run_linter_step(tmp_path, lock_text)
+
+    assert proc.returncode == 0, proc.stderr
+    assert lines[0] == "homeassistant==1.2.3", "the axis pins must survive"
+    assert sorted(lines[1:]) == [f"{tool}=={versions[tool]}" for tool in LINT_TOOLS]
+
+
+def test_floor_job_follows_a_raised_lock(tmp_path: Path) -> None:
+    """Other versions in the lock arrive; a name that only starts alike does not."""
+
+    proc, lines = _run_linter_step(
+        tmp_path,
+        _lock_text(
+            [
+                ("bandit", "91.0.1"),
+                ("codespell", "92.0.2"),
+                ("homeassistant", "2099.1.0"),
+                ("ruff", "93.0.3"),
+                ("ruff-lsp", "94.0.4"),
+            ]
+        ),
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert sorted(lines[1:]) == ["bandit==91.0.1", "codespell==92.0.2", "ruff==93.0.3"]
+
+
+@pytest.mark.parametrize("count", [0, 2])
+@pytest.mark.parametrize("tool", LINT_TOOLS)
+def test_floor_job_stops_without_one_locked_version(
+    tmp_path: Path, tool: str, count: int
+) -> None:
+    """A tool missing from the lock must not fall back to its newest release."""
+
+    entries = [(name, "1.0") for name in LINT_TOOLS if name != tool]
+    entries += [(tool, f"{number}.0") for number in range(count)]
+
+    proc, _ = _run_linter_step(tmp_path, _lock_text(entries))
+
+    assert proc.returncode != 0
+    assert f"poetry.lock holds {count} entries for {tool}" in proc.stderr
+
+
+def test_floor_job_installs_with_the_linter_versions() -> None:
+    """The step runs after creating the constraints file, right before the install.
+
+    The first step empties the file, so the linter lines have to come after it,
+    and pip has to read the same file. A further ``pip install`` anywhere in the
+    job could raise a linter again.
+    """
+
+    written, _ = _floor_step(CONSTRAINTS_STEP)
+    added, _ = _floor_step(LINTER_STEP)
+    installed, install = _floor_step(INSTALL_STEP)
+    assert written < added
+    assert added + 1 == installed
+    assert set(install) == {"name", "run"}
+
+    steps = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))["jobs"][FLOOR_JOB][
+        "steps"
+    ]
+    calls = [
+        shlex.split(line)
+        for step in steps
+        for line in str(step.get("run", "")).replace("\\\n", " ").splitlines()
+        if "pip install" in line
+    ]
+    assert calls == [
+        ["python", "-m", "pip", "install", "--upgrade", "pip"],
+        ["pip", "install", "-r", _REQS, "-c", "$RUNNER_TEMP/axis-constraints.txt"],
+    ]
 
 
 def _dependabot() -> dict[str, Any]:

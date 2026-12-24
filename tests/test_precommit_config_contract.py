@@ -1,14 +1,14 @@
 # tests/test_precommit_config_contract.py
 """Keep the pre-commit hooks on the tool versions the CI runs.
 
-The CI lint jobs install ruff, codespell and bandit from ``poetry.lock``. The
-hooks in ``.pre-commit-config.yaml`` run the same installation
-(``language: system``), so the lock is the only place that names a version. The
-hooks used to come from their upstream repositories with a ``rev:`` of their
-own. Dependabot raises the lock only, so its ruff updates turned this file red
-until somebody edited the ``rev:`` by hand. The checks below therefore reject a
-second version instead of comparing two: a remote hook repository for a tool the
-lock already holds, a hook dependency on one of the three tools, and another
+The CI lint jobs install ruff, codespell and bandit from ``poetry.lock``, and the
+``test_legacy_python`` job takes their versions from it. The hooks in
+``.pre-commit-config.yaml`` run the project installation (``language: system``),
+so the lock is the only place that names a version. The hooks used to come from
+their upstream repositories with a ``rev:`` of their own. Dependabot raises the
+lock only, so its ruff updates turned this file red until somebody edited the
+``rev:`` by hand. The checks below therefore reject a second version instead of
+comparing two: a remote hook repository for a tool the lock already holds, a hook dependency on one of the three tools, and another
 ``language``, executable or file type for these hooks.
 They also check that the CI starts pre-commit through ``poetry run``, because
 the hooks would otherwise run whatever is on ``PATH``.
