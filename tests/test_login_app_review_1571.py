@@ -61,12 +61,9 @@ async def _comes_true(check: Callable[[], Awaitable[Any]], seconds: float) -> bo
 async def _crash(browser: Any) -> None:
     """End the process of the page, as Chromium does where memory is short."""
     devtools = browser._socket
+    await devtools.send_json({"id": -1, "method": "Page.crash"})
 
     async def crashed() -> bool:
-        # On a busy machine a crash can get lost; the page lives on then.
-        with contextlib.suppress(ConnectionError):
-            await devtools.send_json({"id": -1, "method": "Page.crash"})
-            await asyncio.sleep(1)
         return bool(devtools.closed)
 
     assert await _comes_true(crashed, 20), "the page did not crash"
@@ -417,7 +414,7 @@ async def test_only_accounts_that_are_signed_in_count(
     if accepted:
         await login._check_account(ANN)
     else:
-        with pytest.raises(module.LoginFailed, match="other_account"):
+        with pytest.raises(module.LoginFailed, match="^(other|two)_accounts?$"):
             await login._check_account(ANN)
 
 
@@ -666,7 +663,7 @@ async def test_no_process_of_the_browser_outlives_it(
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
     module = _load()
     chromium = shutil.copy(PROBES / "chromium_with_a_helper.sh", tmp_path)
-    os.chmod(chromium, 0o755)
+    os.chmod(chromium, 0o500)
     module.CHROMIUM = str(chromium)
     browser = module.Browser(devtools_port=_free_port())
     try:
@@ -806,6 +803,11 @@ async def test_a_page_cannot_end_the_connection_with_nonsense(payload: str) -> N
     async def messages() -> AsyncIterator[Any]:
         context = {"id": 7, "origin": "https://accounts.google.com"}
         yield _event("Runtime.executionContextCreated", context=context)
+        # A frame without an origin of its own, inside a page of Google's.
+        frame = {"id": 8, "origin": "://"}
+        yield _event("Runtime.executionContextCreated", context=frame)
+        key = '{"keys": "a frame"}'
+        yield _event("Runtime.bindingCalled", payload=key, executionContextId=8)
         for given in (payload, '{"closed": true}'):
             yield _event("Runtime.bindingCalled", payload=given, executionContextId=7)
 

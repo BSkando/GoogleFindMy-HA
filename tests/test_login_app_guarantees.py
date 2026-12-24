@@ -188,10 +188,11 @@ async def test_a_failing_cleanup_is_logged_without_its_text(
 
 
 def test_the_token_is_exchanged_for_the_account(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """``gpsoauth`` takes three values by position; an answer may lack the token."""
     module = _load()
+    caplog.set_level(logging.DEBUG)
     answers = {"good": {"Token": ACCOUNT_TOKEN, "Email": ADDRESS}}
     calls: list[tuple[Any, ...]] = []
 
@@ -205,6 +206,8 @@ def test_the_token_is_exchanged_for_the_account(
     assert calls == [(ADDRESS, "good", 7)]
     with pytest.raises(module.LoginFailed):
         module.exchange_token(ADDRESS, "used", 7)
+    assert ADDRESS not in caplog.text
+    assert ACCOUNT_TOKEN not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -216,13 +219,19 @@ def test_the_token_is_exchanged_for_the_account(
     ],
 )
 def test_only_a_link_to_google_is_opened(
-    monkeypatch: pytest.MonkeyPatch, link: str, opened: bool
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    link: str,
+    opened: bool,
 ) -> None:
     """The browser is sent to this link with the user watching."""
     google = types.SimpleNamespace(perform_oauth=lambda *_a, **_k: {"Auth": link})
     monkeypatch.setitem(sys.modules, "gpsoauth", google)
-    found = _load().signed_in_link(ADDRESS, ACCOUNT_TOKEN, 7)
+    with caplog.at_level(logging.DEBUG):
+        found = _load().signed_in_link(ADDRESS, ACCOUNT_TOKEN, 7)
     assert found == (link if opened else None)
+    for secret in (link, ADDRESS, ACCOUNT_TOKEN):
+        assert secret not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -278,6 +287,7 @@ def test_of_two_equal_versions_the_last_one_counts() -> None:
 async def test_the_sign_in_has_a_time_limit(tmp_path: Path) -> None:
     """Without one the app would wait for ever for a page nobody opens."""
     module = _load()
+    assert module.TIME_LIMIT_S == 15 * 60  # as DOCS.md says
     module.TIME_LIMIT_S = 0.01
     login = module.Login(output=tmp_path / "secrets.json")
     async with asyncio.timeout(5):

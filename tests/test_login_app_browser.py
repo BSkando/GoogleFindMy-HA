@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import contextlib
 import importlib.util
 import json
+import logging
 import os
 import shutil
 import socket
@@ -509,15 +509,8 @@ async def _sign_in(
         if pattern:
             await _until(pad_is_known, "the pad")
             if pattern == "touch":  # next to the pad a finger still scrolls
-                # On a busy machine a gesture can get lost; a finger tries again.
-                for tries_left in reversed(range(3)):
-                    await drag([(330, top + 450), (330, top + 350)])
-                    try:
-                        await _until(scrolled, "scrolling", seconds=2)
-                        break
-                    except AssertionError:
-                        if not tries_left:
-                            raise
+                await drag([(330, top + 450), (330, top + 350)])
+                await _until(scrolled, "scrolling")
                 await login.browser.evaluate("scrollTo(0, 0)")
                 await _until(pad_is_known, "the pad after scrolling")
             await drag([(45 + i % 3 * 90, top + 105 + i // 3 * 90) for i in DRAWN])
@@ -572,11 +565,9 @@ async def _sign_in(
             if step3 == "crashed":  # as it does where memory is short
                 devtools = login.browser._socket
 
+                await devtools.send_json({"id": -1, "method": "Page.crash"})
+
                 async def crashed() -> bool:
-                    # On a busy machine a crash can get lost; the page lives on then.
-                    with contextlib.suppress(ConnectionError):
-                        await devtools.send_json({"id": -1, "method": "Page.crash"})
-                        await asyncio.sleep(1)
                     return bool(devtools.closed)
 
                 await _until(crashed, "the crash")
@@ -612,14 +603,18 @@ async def _sign_in(
 
 @needs_chrome
 @pytest.mark.asyncio
-async def test_whole_sign_in(tmp_path: Path, socket_enabled: None) -> None:
+async def test_whole_sign_in(
+    tmp_path: Path, socket_enabled: None, caplog: pytest.LogCaptureFixture
+) -> None:
     """Typing into the app's page reaches Google; its answers reach the file.
 
     Without any choice on the page the key versions are part of it. The app's own
     request for them is refused; it reads what Find Hub's page is told.
     """
+    caplog.set_level(logging.DEBUG, logger="login")
     run = await _sign_in(tmp_path)
     _check(run)
+    _check_log(caplog, run["result"])
     assert "second_sign_in" not in run["seen"]
     assert "listed" not in run["seen"]
     assert run["seen"]["told_the_page"]
@@ -632,11 +627,13 @@ async def test_whole_sign_in(tmp_path: Path, socket_enabled: None) -> None:
 @needs_chrome
 @pytest.mark.asyncio
 async def test_second_sign_in_without_a_link(
-    tmp_path: Path, socket_enabled: None
+    tmp_path: Path, socket_enabled: None, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Google may refuse the link; its own page then asks the user again."""
+    caplog.set_level(logging.DEBUG, logger="login")
     run = await _sign_in(tmp_path, with_link=False)
     _check(run)
+    _check_log(caplog, run["result"])
     assert "second_sign_in" in run["seen"]
     assert "listed" in run["seen"]
 
@@ -834,10 +831,27 @@ def test_answers_without_a_usable_key() -> None:
     key = {str(i): b for i, b in enumerate(KEY)}
     good = json.dumps({"finder_hw": [{"epoch": 3, "key": key}]})
     assert module.newest_key(good) == KEY.hex()
-    for other in (None, "", "[]", "{}", '{"finder_hw":[]}', '{"finder_hw":[{}]}'):
+    deep = "[" * 200_000
+    for other in (None, "", "[]", "{}", '{"finder_hw":[]}', '{"finder_hw":[{}]}', deep):
         assert module.newest_key(other) is None
+    assert module.shape(deep) == "str"
     described = module.shape('{"chromesync":[{"epoch":77,"key":{"0":99}}]}')
     assert described == "{'chromesync': ['epoch', 'key']}"
+
+
+def _check_log(caplog: pytest.LogCaptureFixture, result: dict[str, Any]) -> None:
+    """Nothing that was typed, handed over or saved is in the log of a sign-in."""
+    log = "\n".join(r.getMessage() for r in caplog.records if r.name == "login")
+    assert "Step 3 of 3 is over" in log
+    keys = [row["key"] for row in result["owner_key_versions"].values()]
+    for secret in (
+        "example.com", "pass word", "2468", "oauth2_4", "aas_et", KEY.hex(),
+        str(list(KEY))[1:-1], str({str(i): b for i, b in enumerate(KEY)})[1:-1],
+        json.dumps({str(i): b for i, b in enumerate(KEY)})[1:-1],
+        str(result["android_id_ann@example.com"]), *keys,
+        *(base64.b64encode(bytes.fromhex(key)).decode() for key in keys),
+    ):  # fmt: skip
+        assert secret not in log
 
 
 def _check(
