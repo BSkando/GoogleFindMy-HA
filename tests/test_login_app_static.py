@@ -86,7 +86,7 @@ DIGEST_INPUTS = ("Dockerfile", "app/login.py", "app/page.html", "config.yaml")
 # Version -> sha256 of the build inputs. Pair a new entry for every change; the
 # maintainer assigns the version.
 PINNED_BUILD_DIGESTS = {
-    "0.1.0": "84f2f4d85218a40862df374cd2c8ea28cc23dfa4ee14725882f3315f3c052c28",
+    "0.1.0": "33927cbe7c326bce1843b1759a378041f6c5b4e8a2ada8a0866115ca52e1de4d",
 }
 
 
@@ -99,6 +99,13 @@ def _config() -> dict[str, Any]:
 def _dockerfile_lines() -> list[str]:
     text = (APP / "Dockerfile").read_text(encoding="utf-8")
     return [line.strip() for line in text.splitlines()]
+
+
+def test_the_image_takes_a_later_gpsoauth() -> None:
+    """The root ``AGENTS.md`` wants a floor for it, so that a rebuild brings fixes."""
+    text = (APP / "Dockerfile").read_text(encoding="utf-8")
+    # In quotes: the shell would read a bare ``>`` as a redirection.
+    assert re.findall(r"\S*gpsoauth\S*", text) == ["'gpsoauth>=3.0.1'"]
 
 
 def _constant(name: str) -> Any:

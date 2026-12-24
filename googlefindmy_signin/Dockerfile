@@ -11,7 +11,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates chromium fonts-noto-core python3 python3-aiohttp \
       python3-pip python3-pycryptodome python3-requests \
- && pip3 install --no-cache-dir --no-deps --target /app gpsoauth==3.0.1 \
+ && pip3 install --no-cache-dir --no-deps --target /app 'gpsoauth>=3.0.1' \
  && apt-get purge -y --auto-remove python3-pip \
  && rm -rf /var/lib/apt /var/cache/* /var/log/* /usr/share/doc /usr/share/man \
 # Drivers for graphics cards, a third of the image. The browser draws with the
