@@ -256,7 +256,9 @@ export class GoogleFindMyMapPanel extends Base {
       answer = { url: await this._publicLink() };
     }
     if (nonce === this._nonce) {
-      // The origin of a sandboxed frame is opaque and cannot be named.
+      // The origin of a sandboxed frame is opaque and cannot be named. The window
+      // is the frame made above, and its nonce ends with the page it was given.
+      // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
       frameWindow.postMessage({ type: request.type, nonce, ...answer }, "*");
     }
   }
