@@ -496,6 +496,10 @@ Always author coroutine tests as `async def` with `@pytest.mark.asyncio`
 `await` the coroutine directly. This keeps event-loop handling centralized
 and avoids duplicated scaffolding in each test module.
 
+The same goes for `asyncio.Runner`. Only a script under `tests/fixtures/` that a
+test starts as a process of its own may use it, because no other loop runs there
+(example: `tests/fixtures/signin_app_probe/google_never_answers.py`).
+
 The converse holds as well: a marker must only reach coroutine tests. A plain
 `def test_*` under `@pytest.mark.asyncio`, a class marker or a module
 `pytestmark` is either made `async def` or moved out of the marker's reach.

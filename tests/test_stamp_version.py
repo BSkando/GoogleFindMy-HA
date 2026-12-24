@@ -36,11 +36,13 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from script.stamp_version import (  # noqa: E402  (path bootstrap must precede import)
+    CONST_REL,
     VERSION_RE,
     StampError,
     stamp_const,
     stamp_manifest,
     stamp_pyproject,
+    stamp_source,
 )
 
 # --- VERSION_RE: the real tag matrix on the 1.7 line -----------------------
@@ -710,3 +712,132 @@ def test_upstream_step_goes_on_when_the_fork_tags_cannot_be_read(
     assert "HTTP 404" in passes.stdout
     assert own_tags.returncode != 0
     assert "not greater than v1.7.14" in own_tags.stdout
+
+
+# --- Source repository: in the HACS ZIP, never in a commit ------------------
+
+_SOURCE_STEP = "Stamp the source repository into the ZIP tree"
+_EMPTY_SOURCE = 'INTEGRATION_SOURCE_REPOSITORY: str = ""\n'
+
+
+def _source_tree(tmp_path: Path) -> Path:
+    """Copy the script and the real const.py; return the root of the copy."""
+    root = tmp_path / "tree"
+    for relative in ("script/stamp_version.py", CONST_REL):
+        (root / relative).parent.mkdir(parents=True)
+        shutil.copy(_REPO_ROOT / relative, root / relative)
+    return root
+
+
+def test_the_repository_carries_no_source() -> None:
+    """A committed value would reach the other repository with the next sync."""
+    const = (_REPO_ROOT / CONST_REL).read_text(encoding="utf-8")
+    assert const.count(_EMPTY_SOURCE) == 1
+
+
+def test_the_source_is_stamped_after_the_commit_and_before_the_zip() -> None:
+    steps = _workflow_steps()
+    names = [step.get("name") for step in steps]
+    order = [
+        names.index(name)
+        for name in (
+            "Stamp version into the three literals",
+            "Commit the stamp",
+            _SOURCE_STEP,
+            "Rebuild and upload the HACS ZIP from the stamped tree",
+            "Resolve the owning branch and push the stamp",
+        )
+    ]
+    assert order == sorted(order)
+    assert "if" not in steps[names.index(_SOURCE_STEP)]
+    assert "${{" not in steps[names.index(_SOURCE_STEP)]["run"]
+    # Nothing after the stamp may commit the working tree.
+    for step in steps[names.index(_SOURCE_STEP) :]:
+        assert not re.search(r"git (add|commit|stash)", str(step.get("run")))
+
+
+@pytest.mark.parametrize("owner", ["jleinenbach", "BSkando"])
+def test_the_zip_tree_names_its_source_and_the_commit_does_not(
+    tmp_path: Path, owner: str
+) -> None:
+    """Run the real steps from the version stamp up to the ZIP, in their order."""
+
+    repo = tmp_path / "repo"
+    for name in ("script/stamp_version.py", "pyproject.toml", CONST_REL):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(_REPO_ROOT / name, repo / name)
+    manifest = Path(CONST_REL).with_name("manifest.json")
+    shutil.copy(_REPO_ROOT / manifest, repo / manifest)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python").symlink_to(sys.executable)
+    (tmp_path / "gitconfig").write_text("", encoding="utf-8")
+    git, bash = shutil.which("git"), shutil.which("bash")
+    assert git and bash, "git and bash are required"
+    env = {
+        "PATH": f"{bin_dir}:{Path(git).parent}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"),
+        "TAG_NAME": "99.0.0",
+        "VERSION": "99.0.0",
+        "GITHUB_REPOSITORY": f"{owner}/GoogleFindMy-HA",
+        "GITHUB_ENV": str(tmp_path / "github_env"),
+    }
+
+    def run(*command: str) -> str:
+        return subprocess.run(
+            command, cwd=repo, env=env, capture_output=True, text=True, check=True
+        ).stdout
+
+    run(git, "init", "-q")
+    run(git, "add", "-A")
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    run(git, *identity, "commit", "-q", "-m", "tag")
+
+    steps = _workflow_steps()
+    names = [step.get("name") for step in steps]
+    first = names.index("Stamp version into the three literals")
+    for step in steps[
+        first : names.index("Rebuild and upload the HACS ZIP from the stamped tree")
+    ]:
+        run(bash, "-e", "-c", str(step["run"]))
+
+    packed = (repo / CONST_REL).read_text(encoding="utf-8")
+    committed = run(git, "show", f"HEAD:{CONST_REL}")
+    assert f'INTEGRATION_SOURCE_REPOSITORY: str = "{owner}/GoogleFindMy-HA"\n' in packed
+    assert _EMPTY_SOURCE in committed
+    assert '\nINTEGRATION_VERSION = "99.0.0"\n' in packed
+    assert '\nINTEGRATION_VERSION = "99.0.0"\n' in committed
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--source-repository", ""],
+        ["--source-repository", "GoogleFindMy-HA"],
+        ["--source-repository", 'a/b"\nimport os'],
+        ["--source-repository", "a/b\n"],
+        ["--source-repository", "a/b", "--version", "1.2.3"],
+        ["--source-repository", "a/b", "--check-against-tags", "tags.txt"],
+        [],
+    ],
+)
+def test_a_wrong_source_leaves_the_file_alone(
+    tmp_path: Path, arguments: list[str]
+) -> None:
+    root = _source_tree(tmp_path)
+    before = (root / CONST_REL).read_text(encoding="utf-8")
+    result = _run_cli("--repo-root", str(root), *arguments)
+    assert result.returncode != 0
+    assert (root / CONST_REL).read_text(encoding="utf-8") == before
+
+
+def test_a_missing_source_literal_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(StampError, match="INTEGRATION_SOURCE_REPOSITORY"):
+        stamp_source("X = 1\n", "a/b")
+    root = _source_tree(tmp_path)
+    (root / CONST_REL).write_text("X = 1\n", encoding="utf-8")
+    result = _run_cli("--repo-root", str(root), "--source-repository", "a/b")
+    assert result.returncode == 1
+    assert "ERROR" in result.stdout

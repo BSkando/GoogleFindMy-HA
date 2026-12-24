@@ -81,6 +81,7 @@ from typing import (
     TypeVar,
     cast,
 )
+from urllib.parse import quote
 from uuid import uuid4
 
 import voluptuous as vol
@@ -148,6 +149,7 @@ from .const import (
     DEFAULT_ZONE_SNAP_ENABLED,
     # Core domain & credential keys
     DOMAIN,
+    INTEGRATION_SOURCE_REPOSITORY,
     LITERAL_CORE_KEY_OWNER,
     NON_DEVICE_SUBENTRY_KEYS,
     NON_DEVICE_SUBENTRY_TYPES,
@@ -1690,6 +1692,31 @@ _SUBENTRIES_DOCS_URL = (
 )
 _SUBENTRY_PLACEHOLDERS: dict[str, str] = {
     "subentries_docs_url": _SUBENTRIES_DOCS_URL,
+}
+
+# The repositories that offer the sign-in app: stable version, development version.
+_APP_REPOSITORIES = ("BSkando/GoogleFindMy-HA", "jleinenbach/GoogleFindMy-HA")
+_REPOSITORY_RE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
+
+
+def _app_repository_links(source: str) -> str:
+    """Return a Markdown link that adds the app repository to Home Assistant.
+
+    The repository is the one this integration was installed from. When that is
+    unknown (a copy made by hand), both are linked instead of guessing one.
+    """
+    known = _REPOSITORY_RE.fullmatch(source) is not None
+    return " / ".join(
+        f"[{repository}](https://my.home-assistant.io/redirect/"
+        "supervisor_add_addon_repository/?repository_url="
+        f"{quote(f'https://github.com/{repository}', safe='')})"
+        for repository in ((source,) if known else _APP_REPOSITORIES)
+    )
+
+
+# For the dialogs that ask for a ``secrets.json``.
+_SECRETS_PLACEHOLDERS: dict[str, str] = {
+    "app_repository": _app_repository_links(INTEGRATION_SOURCE_REPOSITORY),
 }
 
 # ---------------------------
@@ -6301,7 +6328,10 @@ class ConfigFlow(
                         return await self.async_step_device_selection()
 
         return self.async_show_form(
-            step_id="secrets_json", data_schema=schema, errors=errors
+            step_id="secrets_json",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders=_SECRETS_PLACEHOLDERS,
         )
 
     # ------------------ Step: manual token + email ------------------
@@ -7308,7 +7338,7 @@ class ConfigFlow(
             step_id="reauth_confirm",
             data_schema=schema,
             errors=errors,
-            description_placeholders={"email": fixed_email},
+            description_placeholders={**_SECRETS_PLACEHOLDERS, "email": fixed_email},
         )
 
     async def _async_clear_cached_aas_token(self, entry: ConfigEntry) -> None:
@@ -10131,6 +10161,7 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             step_id="credentials",
             data_schema=schema,
             errors=errors,
+            description_placeholders=_SECRETS_PLACEHOLDERS,
         )
 
 

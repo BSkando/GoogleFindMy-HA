@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1
+
+- The app ends in time, and a newly opened page is served at once, even if the
+  page open before has stopped reading, as on a phone that sleeps.
+- A page of Google's that is slow to answer no longer ends the sign-in.
+- If the browser was signed in to a second account besides the right one, the
+  last page says so. It used to name the wrong reason. Such a sign-in is still
+  refused, and nothing is saved.
+- If Google's page gives no picture, the page says so and what to do.
+- Step 3 only reads answers that come from Find Hub's own address. The log says
+  when an answer was missing, and no longer warns after a normal sign-in.
+
 ## 0.1.0
 
 - First version: one Chromium without a desktop, shown on a page of its own

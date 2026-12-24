@@ -188,7 +188,7 @@ async def test_a_failing_cleanup_is_logged_without_its_text(
 
 
 def test_the_token_is_exchanged_for_the_account(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """``gpsoauth`` takes three values by position; an answer may lack the token."""
     module = _load()
@@ -197,14 +197,18 @@ def test_the_token_is_exchanged_for_the_account(
 
     def exchange(*args: Any) -> dict[str, str]:
         calls.append(args)
-        return answers.get(args[1], {"Error": "BadAuthentication"})
+        return answers.get(args[1], {"Error": SECRET})
 
     google = types.SimpleNamespace(exchange_token=exchange)
     monkeypatch.setitem(sys.modules, "gpsoauth", google)
-    assert module.exchange_token(ADDRESS, "good", 7) == (ACCOUNT_TOKEN, ADDRESS)
-    assert calls == [(ADDRESS, "good", 7)]
-    with pytest.raises(module.LoginFailed):
-        module.exchange_token(ADDRESS, "used", 7)
+    with caplog.at_level(logging.DEBUG):
+        assert module.exchange_token(ADDRESS, "good", 7) == (ACCOUNT_TOKEN, ADDRESS)
+        assert calls == [(ADDRESS, "good", 7)]
+        with pytest.raises(module.LoginFailed):
+            module.exchange_token(ADDRESS, SIGN_IN_TOKEN, 7)
+    assert "Google refused the sign-in" in caplog.text
+    for secret in (ADDRESS, ACCOUNT_TOKEN, SIGN_IN_TOKEN, SECRET):
+        assert secret not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -216,13 +220,37 @@ def test_the_token_is_exchanged_for_the_account(
     ],
 )
 def test_only_a_link_to_google_is_opened(
-    monkeypatch: pytest.MonkeyPatch, link: str, opened: bool
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    link: str,
+    opened: bool,
 ) -> None:
     """The browser is sent to this link with the user watching."""
-    google = types.SimpleNamespace(perform_oauth=lambda *_a, **_k: {"Auth": link})
+    answer = {"Auth": link, "Error": SECRET}
+    google = types.SimpleNamespace(perform_oauth=lambda *_a, **_k: answer)
     monkeypatch.setitem(sys.modules, "gpsoauth", google)
-    found = _load().signed_in_link(ADDRESS, ACCOUNT_TOKEN, 7)
+    with caplog.at_level(logging.DEBUG):
+        found = _load().signed_in_link(ADDRESS, ACCOUNT_TOKEN, 7)
     assert found == (link if opened else None)
+    # The link signs in whoever opens it.
+    for secret in (ADDRESS, ACCOUNT_TOKEN, SECRET, link):
+        assert secret not in caplog.text
+
+
+def test_an_error_on_the_way_to_the_link_is_logged_without_its_text(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An error of a network library can quote the request."""
+
+    def fails(*_args: Any, **_options: Any) -> None:
+        raise OSError(SECRET)
+
+    google = types.SimpleNamespace(perform_oauth=fails)
+    monkeypatch.setitem(sys.modules, "gpsoauth", google)
+    with caplog.at_level(logging.DEBUG):
+        assert _load().signed_in_link(ADDRESS, ACCOUNT_TOKEN, 7) is None
+    assert "No link for the browser: OSError" in caplog.text
+    assert SECRET not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -278,6 +306,7 @@ def test_of_two_equal_versions_the_last_one_counts() -> None:
 async def test_the_sign_in_has_a_time_limit(tmp_path: Path) -> None:
     """Without one the app would wait for ever for a page nobody opens."""
     module = _load()
+    assert module.TIME_LIMIT_S == 15 * 60  # as DOCS.md promises
     module.TIME_LIMIT_S = 0.01
     login = module.Login(output=tmp_path / "secrets.json")
     async with asyncio.timeout(5):

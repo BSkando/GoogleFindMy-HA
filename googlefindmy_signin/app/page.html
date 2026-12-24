@@ -38,6 +38,7 @@ const failures = {
   browser_closed: "The browser closed unexpectedly. Please try again.",
   cancelled: "The sign-in was cancelled on Google's page.",
   other_account: "The second sign-in was for another Google account. Please try again and use the same account both times.",
+  two_accounts: "The browser was signed in to more than one Google account. Please try again and use only the account you want to add.",
   too_long: "The sign-in took too long.",
   unexpected: "Something went wrong. Please try again.",
   in_use: "Someone else is signing in right now.",
@@ -50,10 +51,16 @@ const withoutVersions = {
   other_form: "Google's answer had another form than expected.",
   unexpected: "something went wrong.",
 };
-let fields = [], pad = null, asking = false, over = false, misses = 0, size, socket, retry;
+let fields = [], pad = null, asking = false, blind = false, over = false, misses = 0, size, socket, retry;
 
 const send = message => socket?.readyState === 1 && socket.send(JSON.stringify(message));
 const say = (text, ...more) => { note.replaceChildren(text, ...more); note.hidden = false; };
+
+// The next picture takes the text away again.
+const sayBlind = () => {
+  view.hidden = true;
+  say("Google's page sends no picture. Reload this page to try again.");
+};
 
 function resize() {
   if (over) return;
@@ -111,16 +118,18 @@ function connect() {
     // Not in onopen: Home Assistant's proxy opens it even when the app has ended.
     misses = 0;
     const message = JSON.parse(event.data);
-    if (message.image) {
+    if (message.image && !over) {
+      blind = false;
       view.src = "data:image/jpeg;base64," + message.image;
       if (view.hidden) { view.hidden = false; note.hidden = !asking; }
     }
+    if (message.no_picture && !over) { blind = true; if (!asking) sayBlind(); }
     if (message.fields) ({fields, pad} = message);
     if ("step" in message) {
       $("step").textContent = steps[message.step];
       showFooter(message.step === 3);
       if (message.ask_address) askAddress();
-      else { asking = false; if (!view.hidden) note.hidden = true; }
+      else { asking = false; if (blind) sayBlind(); else if (!view.hidden) note.hidden = true; }
     }
     if (message.not_an_address && asking) $("hint").textContent = "Please enter the whole address, such as name@gmail.com.";
     if (message.passkey) $("step").textContent = "No passkeys yet: try another way";

@@ -13,11 +13,14 @@ import base64
 import contextlib
 import importlib.util
 import json
+import logging
 import os
+import random
 import shutil
 import socket
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -76,11 +79,32 @@ def _load() -> Any:
     return module
 
 
+_ports_given: set[int] = set()
+
+
 def _free_port() -> int:
-    """Return a port of this run alone, so no run meets the browser of another."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
+    """Return a port of this run alone, so no run meets the browser of another.
+
+    It is only bound later. Until then nobody else may get it: it lies below the
+    ports the system gives out by itself, and no two calls return the same one.
+    """
+    while True:
+        port = random.randrange(20_000, 32_000)
+        with socket.socket() as probe, contextlib.suppress(OSError):
+            if port not in _ports_given:
+                probe.bind(("127.0.0.1", port))
+                _ports_given.add(port)
+                return port
+
+
+def test_a_port_is_given_to_nobody_else(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second server on it answered the app instead of its browser."""
+    monkeypatch.setattr(random, "randrange", Mock(side_effect=[20_001, 20_001, 20_002]))
+    monkeypatch.setattr(socket, "socket", MagicMock())
+    monkeypatch.setitem(globals(), "_ports_given", set())
+    assert [_free_port(), _free_port()] == [20_001, 20_002]
+    monkeypatch.undo()
+    assert _free_port() < 32_768
 
 
 def _stop_heartbeats_of_closed_sockets() -> None:
@@ -329,6 +353,14 @@ async def _sign_in(
     """
     module = _load()
     seen: dict[str, Any] = {}
+    # By hand, not with ``caplog``: script/try_login_app.py runs this without pytest.
+    log = logging.getLogger("login")
+    logged: list[str] = []
+    reads_along = logging.Handler()
+    reads_along.emit = lambda record: logged.append(record.getMessage())  # type: ignore[method-assign]
+    level = log.level
+    log.setLevel(logging.DEBUG)
+    log.addHandler(reads_along)
     google = _google(
         seen,
         pattern=bool(pattern),
@@ -509,15 +541,8 @@ async def _sign_in(
         if pattern:
             await _until(pad_is_known, "the pad")
             if pattern == "touch":  # next to the pad a finger still scrolls
-                # On a busy machine a gesture can get lost; a finger tries again.
-                for tries_left in reversed(range(3)):
-                    await drag([(330, top + 450), (330, top + 350)])
-                    try:
-                        await _until(scrolled, "scrolling", seconds=2)
-                        break
-                    except AssertionError:
-                        if not tries_left:
-                            raise
+                await drag([(330, top + 450), (330, top + 350)])
+                await _until(scrolled, "scrolling")
                 await login.browser.evaluate("scrollTo(0, 0)")
                 await _until(pad_is_known, "the pad after scrolling")
             await drag([(45 + i % 3 * 90, top + 105 + i // 3 * 90) for i in DRAWN])
@@ -572,11 +597,9 @@ async def _sign_in(
             if step3 == "crashed":  # as it does where memory is short
                 devtools = login.browser._socket
 
+                await devtools.send_json({"id": -1, "method": "Page.crash"})
+
                 async def crashed() -> bool:
-                    # On a busy machine a crash can get lost; the page lives on then.
-                    with contextlib.suppress(ConnectionError):
-                        await devtools.send_json({"id": -1, "method": "Page.crash"})
-                        await asyncio.sleep(1)
                     return bool(devtools.closed)
 
                 await _until(crashed, "the crash")
@@ -608,6 +631,9 @@ async def _sign_in(
         await user.stop()
         await runner.cleanup()
         _stop_heartbeats_of_closed_sockets()
+        log.removeHandler(reads_along)
+        log.setLevel(level)
+        seen["log"] = "\n".join(logged)
 
 
 @needs_chrome
@@ -651,6 +677,7 @@ async def test_second_sign_in_with_another_account(
     assert run["status"] == 1
     assert "another Google account" in run["page"]
     assert "kdi" in run["seen"]  # refused on the unlock page, before any key
+    _check_log(run)
     assert not run["file"].exists()
 
 
@@ -834,15 +861,34 @@ def test_answers_without_a_usable_key() -> None:
     key = {str(i): b for i, b in enumerate(KEY)}
     good = json.dumps({"finder_hw": [{"epoch": 3, "key": key}]})
     assert module.newest_key(good) == KEY.hex()
-    for other in (None, "", "[]", "{}", '{"finder_hw":[]}', '{"finder_hw":[{}]}'):
+    deep = "[" * 200_000
+    for other in (None, "", "[]", "{}", '{"finder_hw":[]}', '{"finder_hw":[{}]}', deep):
         assert module.newest_key(other) is None
+    assert module.shape(deep) == "str"
     described = module.shape('{"chromesync":[{"epoch":77,"key":{"0":99}}]}')
     assert described == "{'chromesync': ['epoch', 'key']}"
+
+
+def _check_log(run: dict[str, Any]) -> None:
+    """Nothing of what the user or Google gave is in the log of a whole sign-in."""
+    log = run["seen"]["log"].replace("\\", "")  # of quoted text
+    assert "Step 1 of 3 is done" in log
+    secrets = ["example.com", "pass word", "2468", "oauth2_4", "aas_et", "MergeSession"]
+    secrets += [str(run["seen"]["kdi"]), KEY.hex(), "at:1"]
+    secrets += ['"31": 31', str(list(KEY))[1:-1]]  # the key in Google's forms
+    result = run.get("result", {})
+    secrets += [str(v) for k, v in result.items() if k.startswith("android_id_")]
+    versions = result.get("owner_key_versions", {}).values()
+    for version in versions:
+        locked = str(version["key"])
+        secrets += [locked, base64.b64encode(bytes.fromhex(locked)).decode()]
+    assert [secret for secret in secrets if secret.casefold() in log.casefold()] == []
 
 
 def _check(
     run: dict[str, Any], *, versions: bool = True, address: str = "ann@example.com"
 ) -> None:
+    _check_log(run)
     assert run["status"] == 0
     assert run["seen"]["email"] == address
     assert run["seen"]["password"] == "pass word"
