@@ -118,7 +118,7 @@
       },
       "secrets_json": {
         "title": "GoogleFindMyTools secrets.json",
-        "description": "Führe GoogleFindMyTools (Chrome) aus, um Authentifizierungs-Tokens zu erzeugen, und füge unten den vollständigen Inhalt der Datei Auth/secrets.json ein.\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
+        "description": "Führe GoogleFindMyTools (Chrome) aus, um Authentifizierungs-Tokens zu erzeugen, und füge unten den vollständigen Inhalt der Datei Auth/secrets.json ein.\n\nUnter Home Assistant OS oder Supervised erstellt die App **Google Find My Device sign-in** diese Datei für dich. Füge dafür ihr Repository hinzu: {app_repository}\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
         "data": {
           "secrets_json": "Inhalt der secrets.json"
         }
@@ -152,7 +152,7 @@
       },
       "reauth_confirm": {
         "title": "Erneute Authentifizierung",
-        "description": "Die Anmeldedaten für **{email}** sind ungültig oder abgelaufen. Bitte gib unten neue Anmeldedaten ein.\n\nFüge den vollständigen Inhalt einer neuen **secrets.json** ein (mit GoogleFindMyTools erzeugt).\n\nHinweis: Die Konto-E-Mail-Adresse ist für diese erneute Authentifizierung fest vorgegeben; um ein anderes Konto zu nutzen, entferne die Integration und füge sie neu hinzu.\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
+        "description": "Die Anmeldedaten für **{email}** sind ungültig oder abgelaufen. Bitte gib unten neue Anmeldedaten ein.\n\nFüge den vollständigen Inhalt einer neuen **secrets.json** ein (mit GoogleFindMyTools erzeugt).\n\nHinweis: Die Konto-E-Mail-Adresse ist für diese erneute Authentifizierung fest vorgegeben; um ein anderes Konto zu nutzen, entferne die Integration und füge sie neu hinzu.\n\nUnter Home Assistant OS oder Supervised erstellt die App **Google Find My Device sign-in** diese Datei für dich. Füge dafür ihr Repository hinzu: {app_repository}\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
         "data": {
           "secrets_json": "Neue secrets.json (vollständiger Inhalt)"
         },
@@ -310,7 +310,7 @@
       },
       "credentials": {
         "title": "Anmeldedaten aktualisieren (optional)",
-        "description": "Aktualisiere deine Anmeldedaten. Bestehende Werte werden aus Sicherheitsgründen nicht angezeigt.\n\nFüge den vollständigen Inhalt einer neuen **secrets.json** ein (mit GoogleFindMyTools erzeugt).\n\nNach dem Absenden werden die Anmeldedaten validiert und gespeichert; die Integration wird neu geladen, ohne deine Entitätsnamen zu ändern.\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
+        "description": "Aktualisiere deine Anmeldedaten. Bestehende Werte werden aus Sicherheitsgründen nicht angezeigt.\n\nFüge den vollständigen Inhalt einer neuen **secrets.json** ein (mit GoogleFindMyTools erzeugt).\n\nNach dem Absenden werden die Anmeldedaten validiert und gespeichert; die Integration wird neu geladen, ohne deine Entitätsnamen zu ändern.\n\nUnter Home Assistant OS oder Supervised erstellt die App **Google Find My Device sign-in** diese Datei für dich. Füge dafür ihr Repository hinzu: {app_repository}\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
         "data": {
           "new_secrets_json": "Neue secrets.json (vollständiger Inhalt)"
         }
