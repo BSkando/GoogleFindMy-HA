@@ -800,7 +800,7 @@ by map-label changes and there is no hassfest schema risk.
 
 1. Disable or delete related automations, dashboards, and notification flows that reference `googlefindmy` entities to prevent "entity not found" errors after removal.
 2. Open **Settings → Devices & Services → Integrations → Google Find My Device**.
-3. Use the **⋮ menu → Delete** action to remove the config entry.  Home Assistant will unload entities and purge the stored token cache.
+3. Use the **⋮ menu → Delete** action to remove the config entry.  Home Assistant will unload the entities. The stored token file is deleted if `delete_caches_on_remove` is on (the default); otherwise it stays in `.storage`. `.corrupt` copies of it always stay. Deleting the entry does not end the token at Google.
 4. If you installed through HACS, remove the integration from HACS to stop future updates.  For manual installs, delete `custom_components/googlefindmy/` from your Home Assistant configuration directory.
 5. Restart Home Assistant to clear any cached services.  If you encounter lingering repairs, resolve them through the [Home Assistant Repairs dashboard](https://www.home-assistant.io/integrations/repairs/).
 
@@ -1215,7 +1215,9 @@ same conditions:
 ## Privacy and Security
 
 - All location data uses Google's end-to-end encryption
-- Authentication tokens are securely cached
+- Your Google credentials are stored unencrypted in Home Assistant's own
+  storage, as Home Assistant does for every integration. See
+  [Security considerations](#security-considerations) for who can read them
 - All GPS coordinates are processed locally. The integration itself sends no
   location data anywhere except to Google, which is where it comes from.
 - **The exception, and it is yours to trigger.** Opening a Map View page
@@ -1253,13 +1255,37 @@ same conditions:
 
 | What | Where | Notes |
 | --- | --- | --- |
-| The credential bundle you paste during setup | Home Assistant's storage, one file per config entry: `.storage/googlefindmy_secrets_<entry_id>` | Written by the integration's token cache, not by you |
+| The credential bundle you paste during setup | Home Assistant's storage, one file per config entry: `.storage/googlefindmy_secrets_<entry_id>` | Written by the integration's token cache, not by you. Readable only by the user Home Assistant runs as (`0600`), if the file system supports permissions; a file from an earlier version is restricted when its entry is loaded. If that fails, there is a warning in the log |
 | Google account e-mail | The config entry itself (`.storage/core.config_entries`) | Needed to restart without asking you again |
 | The location history of every tracker | Home Assistant's recorder database (`home-assistant_v2.db` by default) | Not written by this integration but by Home Assistant, recording the entities it creates, including the measured position in `measured_latitude`/`measured_longitude` while a point is moved into its zone, and the recorder-only `last_latitude`/`last_longitude` attributes the Map View reads back (`map_view.py`, `get_significant_states`). It is kept for as long as your `recorder` `purge_keep_days` says, and it travels with any backup that includes the database (Home Assistant's backup manager offers that as a choice; a recorder pointed at an external database is not in the backup at all). Exclude the entities under `recorder:` if you do not want that history |
-| The pasted bundle and the OAuth token | Also the config entry (`.storage/core.config_entries`) | On **initial setup** they are moved into the token cache on the first successful start and removed from the entry. Two cases keep them there indefinitely: a setup that fails before that point, and any later credential replacement (reauth or the options flow), because `config_flow.py` → `_persist_secrets_bundle` writes them back and the reload then finds a primed cache and skips the removal (`__init__.py`, the `legacy_cache_primed` branch). The copy lives beside the token cache in the same `.storage` directory, so it widens no trust boundary, and the diagnostics download redacts it |
-| Derived tokens (AAS, ADM, SPOT), FCM push identity, the shared key and the owner key | Same per-entry storage file | Refreshed automatically; the long-lived ones are what make the integration work after a restart |
+| The pasted bundle and the OAuth token | Also the config entry (`.storage/core.config_entries`) | On **initial setup** they are moved into the token cache on the first successful start and removed from the entry. Three cases keep them there indefinitely: a setup that fails before that point, a first start that imports a legacy `Auth/secrets.json` into the token cache, and any later credential replacement (reauth or the options flow), because `config_flow.py` → `_persist_secrets_bundle` writes them back and the reload then finds a primed cache and skips the removal (`__init__.py`, the `legacy_cache_primed` branch). Confirming a newly found bundle for an account that is already set up (`discovery_overwrite`) is such a replacement too. Home Assistant decides the permissions of `.storage/core.config_entries`, and `0600` does not apply to it: by default other local users can read this copy (`0644`). To get rid of the copy after a replacement, delete the entry and add it again: the first start of a new entry moves the credentials out of it. If there is a legacy `Auth/secrets.json`, remove it before you add the entry again, and copy its contents first if you have no other copy: you paste them during setup. You then have to set the options of the entry again, and changes you made to its entities can be lost. The diagnostics download redacts the copy |
+| AAS master token; the ADM and SPOT tokens derived from it; FCM push identity, the shared key and the owner key | Same per-entry storage file; the imported bundle is also in the config entry after a credential replacement, with the AAS token, both keys, the FCM push identity and any ADM token it contained | Refreshed automatically; the long-lived ones are what make the integration work after a restart. In the config entry only the FCM push identity is kept up to date |
 | When each tracker was last asked for its location (one wall-clock time per tracker id, key `poll_anchor_at`) | Same per-entry storage file | Lets a restart continue each tracker's own schedule instead of asking every tracker at once; a removed tracker drops out at the next save, which follows the next poll cycle |
 | The Map View access token | Derived on demand from the instance UUID and the entry id, and carried inside each device's `configuration_url` in `.storage/core.device_registry` | Treat that URL as long-lived bearer material: the map view is not behind Home Assistant's login, so whoever holds the link sees the device's location. The token authenticates the **config entry**, not one device (`map_view.py` → `_resolve_entry_by_token`), so a recipient who knows another device id of the same account can substitute it in the path. With the default `map_view_token_expiration` (off) the token never expires. On Core 2026.9 or newer a page opened with this token can also fetch the current map tiles access token of Core's `map_tiles` proxy (`/api/googlefindmy/map_tiles_token`, same share-token check as the page itself, with the share token sent in the `X-GoogleFindMy-Map-Token` request header rather than in the URL, so it does not land in access logs), which grants nothing but the tile and map resources of that proxy (raster and vector tiles, TileJSON, glyphs, sprites; as of Core 2026.9), rotates every 30 minutes and is already embedded in the page's HTML |
+
+**Backups contain these credentials.** Home Assistant writes `.storage` in clear
+text ([discussion](https://github.com/home-assistant/architecture/discussions/556))
+and includes it in its backups, so keep backup encryption on
+([on by default for automatic backups since 2025.1](https://www.home-assistant.io/blog/2025/01/03/release-20251/)).
+The action `backup.create`, which exists only on installations without a
+Supervisor, never encrypts; use `backup.create_automatic` once automatic backups
+are set up with encryption. For `hassio.backup_full` and `hassio.backup_partial`
+the password is optional, so set one. A copy of the configuration directory you
+make yourself is not encrypted either.
+
+**A separate Google account limits the damage of a leak.** Let that account own
+the trackers and sign in with it, as
+[Authentication Part 1](#authentication-part-1-generate-secretsjson) requires.
+Whether everything works for trackers that are only shared with it has not been
+tested.
+
+**Files the integration does not touch.** The token files of disabled or removed
+entries and `.corrupt` copies that already exist may keep their old permissions,
+usually readable by other local users. A `.corrupt` copy of
+`core.config_entries` can contain the credentials as well. Delete the files of
+removed entries and the `.corrupt` copies you do not need by hand. The
+integration does not change the permissions of dropped bundles (`secrets.json`
+on one of the watched paths below) either.
 
 `secrets.json` is **not** part of the running integration. It is produced by the
 manual command-line login, and if you paste its contents, no file by that name
@@ -1308,12 +1334,17 @@ line too, and remove the file yourself if it appears.
 
 ### Who can read it
 
-Anyone with **administrator access to Home Assistant** or **read access to its
-configuration directory**. That is not a property of this integration: the
-`.storage` directory holds the credentials of every integration you have
-installed, and the recorder database holds their history. Protect the Home
-Assistant instance and you protect these credentials; do not protect it and no
-choice this integration could make would help.
+- **The token file:** the user Home Assistant runs as, and root. Other local
+  users cannot open it once its permissions are restricted (see above).
+- **The copy in the config entry**, if there is one, and the recorder database:
+  any local user who can read the files in the configuration directory.
+- **All of it:** administrators of Home Assistant, root, add-ons with access to
+  the configuration directory, and anyone who gets hold of an unencrypted backup.
+
+This is not special to this integration: the `.storage` directory holds the
+credentials of every integration you have installed, and the recorder database
+holds their history. The restricted token file keeps out other local users, nobody
+else, so protect the Home Assistant instance and its backups.
 
 Diagnostics downloads are redacted before they leave Home Assistant
 (`diagnostics.py`, `TO_REDACT` and `TO_REDACT_PREFIXES`), including the pasted
@@ -1365,8 +1396,9 @@ act instead of happening to anyone who starts Home Assistant in a terminal.
 
 ### If your credential bundle leaks
 
-Treat a leaked bundle as a full compromise of what this integration can reach.
-Two things have to be kept apart, because only one of them is hopeless:
+Treat a leaked bundle as a possible compromise of your whole Google account, not
+only of what this integration can reach. For the location of your trackers, two
+things have to be kept apart, because only one of them is hopeless:
 
 - **Reports the holder already received** stay readable. The keys that decrypt
   them are in the copy, and no documented way exists for you to rotate them.
@@ -1378,14 +1410,14 @@ Two things have to be kept apart, because only one of them is hopeless:
 
 | What is in the bundle | What it opens | Can you revoke it? |
 | --- | --- | --- |
-| `aas_token` (long-lived Android account credential) | Mints fresh API tokens at will, without your password and without 2-Step Verification | Not documented. See the caveat below |
+| `aas_token` (long-lived Android account credential) | Mints fresh API tokens at will, without your password and without 2-Step Verification. It can reach other Google services too: the author of an unofficial Google Keep client warns that this token ["has full access to your account"](https://github.com/kiwiz/gkeepapi/blob/main/src/gkeepapi/__init__.py). Gmail has not been tested | Not with Google's API: the revocation endpoint rejects it (`invalid_token`), and in our test it kept working. Whether a password change or a sign-out ends it is not documented |
 | `adm_token_*` (short-lived API token) | Lists your devices, requests locations, rings them — but returns **ciphertext** without the keys below | Expires by itself within hours; a holder of the `aas_token` just mints another |
 | `fcm_credentials` (push identity) | Receives the push stream and decrypts its **transport** envelope (`Auth/firebase_messaging/fcmpushclient.py` → `_handle_data_message`), and presents to Google as the same device. The reports inside are still encrypted: turning them into coordinates needs the key chain in the row below (`location_request.py` → `location_callback` calls `async_decrypt_location_response_locations` with the entry cache) | Not documented for a third party's copy |
 | `shared_key` and `owner_key` | Open the **decryption chain**: the shared key unwraps the server-provided owner key, from which the tracker's identity key and finally the report key are derived. This is the step that turns "can list and ring your devices" into "can see where you are" | Not documented |
 | Your Google account e-mail, the device identifier, usage timestamps | Identifies the account and the device the tokens were issued for | Not applicable |
 
-**If you believe the leak is being used right now, do step 5 first, for every
-tracker whose location must be protected.** It is the
+**If the location is what is at risk right now, do step 5 first**, for every
+tracker whose location must be protected. It is the
 only step in this list that touches the device side of the key material, and
 steps 1 to 4 have documented effects on account access but undocumented effects
 on the copy somebody already holds. In the ordinary case, work through the list
@@ -1427,20 +1459,25 @@ documentation stops, this says so instead of guessing.
    unwraps. A tracker paired after the leak is therefore readable again by the
    same copy. Use a different Google account for new trackers until you have
    confirmation from Google that the old credentials no longer work.
-6. **Locally:** delete your copy of `secrets.json`, remove the config entry, and
-   run the login again. This gives *you* fresh credentials; it does nothing to
-   the thief's copy. If you turned the *delete caches on remove* option off,
-   removing the entry keeps `.storage/googlefindmy_secrets_<entry_id>` on disk
-   (`__init__.py` → `async_remove_entry`): turn the option back on before you
-   remove the entry, or delete that file yourself.
+6. **Locally:** delete your copy of `secrets.json`, dropped bundles on the
+   watched paths, `.corrupt` copies of the token file and of
+   `core.config_entries` in `.storage`, and old backups that contain the
+   credentials, remove the config entry, and run the login again. This gives
+   *you* fresh credentials; it does nothing to the thief's copy. If you turned
+   the *delete caches on remove* option off, removing the entry keeps
+   `.storage/googlefindmy_secrets_<entry_id>` on disk (`__init__.py` →
+   `async_remove_entry`): turn the option back on before you remove the entry,
+   or delete that file yourself.
 
 **The uncomfortable part, stated plainly:** steps 1 to 4 all act on account and
 token access. The two items that decrypt your location, `shared_key` and
 `owner_key`, are key material the holder already has locally, and no Google
 documentation we could find describes a way for an account owner to rotate or
 revoke them. Until that changes, a leaked bundle should be assumed to keep
-decrypting whatever it already received. That is the part you cannot undo; the
-part you can is future access, and the remedy for it is step 5.
+decrypting whatever it already received. That is the part you cannot undo.
+Step 5 ends future access to the **location**, and only to that. For the rest of
+the Google account only steps 1 to 4 are available, and whether they end the
+leaked `aas_token` is not documented.
 
 ### Reporting a security issue
 

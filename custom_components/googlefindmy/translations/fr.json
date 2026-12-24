@@ -94,7 +94,7 @@
       },
       "found_local_bundle": {
         "title": "Identifiants existants trouvés",
-        "description": "Un fichier d'identifiants pour {email} est déjà présent sur ce système :\n\n`{bundle_path}` (écrit pour la dernière fois il y a {bundle_age})\n\nImportez-le maintenant pour terminer la configuration sans vous reconnecter à Google.",
+        "description": "Un fichier d'identifiants pour {email} est déjà présent sur ce système :\n\n`{bundle_path}` (écrit pour la dernière fois il y a {bundle_age})\n\nImportez-le maintenant pour terminer la configuration sans vous reconnecter à Google.\n\n**Sécurité :** Ces identifiants peuvent donner accès à l'ensemble de votre compte Google, pas seulement à Find Hub. Home Assistant les enregistre sans chiffrement et les inclut dans les sauvegardes ; laissez donc le chiffrement des sauvegardes activé. Un compte Google distinct pour vos traceurs limite les dégâts en cas de fuite.",
         "data": {
           "use_found_bundle": "Importer les identifiants trouvés"
         },
@@ -104,11 +104,11 @@
       },
       "discovery_confirm": {
         "title": "Identifiants Google Find My Device trouvés",
-        "description": "Des identifiants ont été trouvés pour {email}.\n\nContinuez pour les utiliser dans Home Assistant. Si le compte est déjà configuré, il vous sera demandé confirmation avant tout remplacement."
+        "description": "Des identifiants ont été trouvés pour {email}.\n\nContinuez pour les utiliser dans Home Assistant. Si le compte est déjà configuré, il vous sera demandé confirmation avant tout remplacement.\n\n**Sécurité :** Ces identifiants peuvent donner accès à l'ensemble de votre compte Google, pas seulement à Find Hub. Home Assistant les enregistre sans chiffrement et les inclut dans les sauvegardes ; laissez donc le chiffrement des sauvegardes activé. Un compte Google distinct pour vos traceurs limite les dégâts en cas de fuite."
       },
       "discovery_overwrite": {
         "title": "Remplacer les identifiants enregistrés ?",
-        "description": "{email} est déjà configuré dans Home Assistant, et un nouveau fichier d'identifiants vient d'être trouvé.\n\nLe remplacement écrit les nouveaux identifiants dans l'entrée existante et la recharge. Si vous refusez, l'entrée reste telle quelle.",
+        "description": "{email} est déjà configuré dans Home Assistant, et un nouveau fichier d'identifiants vient d'être trouvé.\n\nLe remplacement écrit les nouveaux identifiants dans l'entrée existante et la recharge. Si vous refusez, l'entrée reste telle quelle.\n\n**Sécurité :** Ces identifiants peuvent donner accès à l'ensemble de votre compte Google, pas seulement à Find Hub. Home Assistant les enregistre sans chiffrement et les inclut dans les sauvegardes ; laissez donc le chiffrement des sauvegardes activé. Un compte Google distinct pour vos traceurs limite les dégâts en cas de fuite.",
         "data": {
           "overwrite_credentials": "Remplacer les identifiants enregistrés"
         },
@@ -118,7 +118,7 @@
       },
       "secrets_json": {
         "title": "GoogleFindMyTools secrets.json",
-        "description": "Exécutez GoogleFindMyTools (Chrome) pour générer des jetons d’authentification, puis collez ci-dessous le contenu complet du fichier Auth/secrets.json.",
+        "description": "Exécutez GoogleFindMyTools (Chrome) pour générer des jetons d’authentification, puis collez ci-dessous le contenu complet du fichier Auth/secrets.json.\n\n**Sécurité :** Ces identifiants peuvent donner accès à l'ensemble de votre compte Google, pas seulement à Find Hub. Home Assistant les enregistre sans chiffrement et les inclut dans les sauvegardes ; laissez donc le chiffrement des sauvegardes activé. Un compte Google distinct pour vos traceurs limite les dégâts en cas de fuite.",
         "data": {
           "secrets_json": "Contenu du fichier secrets.json"
         }
@@ -152,7 +152,7 @@
       },
       "reauth_confirm": {
         "title": "Se réauthentifier",
-        "description": "Vos identifiants pour **{email}** semblent invalides ou expirés. Fournissez de nouveaux identifiants ci-dessous.\n\nCollez le contenu complet d'un nouveau **secrets.json** (généré en exécutant GoogleFindMyTools).\n\nRemarque : l'adresse e-mail du compte est fixe pour cette réauthentification ; pour utiliser un autre compte, supprimez puis réajoutez l'intégration.",
+        "description": "Vos identifiants pour **{email}** semblent invalides ou expirés. Fournissez de nouveaux identifiants ci-dessous.\n\nCollez le contenu complet d'un nouveau **secrets.json** (généré en exécutant GoogleFindMyTools).\n\nRemarque : l'adresse e-mail du compte est fixe pour cette réauthentification ; pour utiliser un autre compte, supprimez puis réajoutez l'intégration.\n\n**Sécurité :** Ces identifiants peuvent donner accès à l'ensemble de votre compte Google, pas seulement à Find Hub. Home Assistant les enregistre sans chiffrement et les inclut dans les sauvegardes ; laissez donc le chiffrement des sauvegardes activé. Un compte Google distinct pour vos traceurs limite les dégâts en cas de fuite.",
         "data": {
           "secrets_json": "Nouveau secrets.json (contenu complet)"
         },
@@ -310,7 +310,7 @@
       },
       "credentials": {
         "title": "Mettre à jour les identifiants (optionnel)",
-        "description": "Mettez à jour vos identifiants. Les valeurs existantes ne sont pas affichées pour des raisons de sécurité.\n\nCollez le contenu complet d'un nouveau **secrets.json** (généré en exécutant GoogleFindMyTools).\n\nUne fois soumis, les identifiants sont validés et enregistrés ; l'intégration se recharge sans modifier les noms de vos entités.",
+        "description": "Mettez à jour vos identifiants. Les valeurs existantes ne sont pas affichées pour des raisons de sécurité.\n\nCollez le contenu complet d'un nouveau **secrets.json** (généré en exécutant GoogleFindMyTools).\n\nUne fois soumis, les identifiants sont validés et enregistrés ; l'intégration se recharge sans modifier les noms de vos entités.\n\n**Sécurité :** Ces identifiants peuvent donner accès à l'ensemble de votre compte Google, pas seulement à Find Hub. Home Assistant les enregistre sans chiffrement et les inclut dans les sauvegardes ; laissez donc le chiffrement des sauvegardes activé. Un compte Google distinct pour vos traceurs limite les dégâts en cas de fuite.",
         "data": {
           "new_secrets_json": "Nouveau secrets.json (contenu complet)"
         }
@@ -347,7 +347,7 @@
           "accuracy_gate_enabled": "Lorsque cette option est activée (par défaut), une position entrante est rejetée si elle se situe nettement en dehors du cercle d'incertitude de la position en cache, si elle est au moins quatre fois moins précise qu'elle, si son imprécision atteint au moins 200 m et si cette position en cache est à la fois fiable et récente. Rien n'est jamais rejeté sans meilleure solution de rechange : une position imprécise est toujours acceptée au démarrage à froid, ou lorsque la position en cache n'est pas fiable ou est périmée. Cela empêche un signalement large du réseau de déplacer le traceur et, comme Home Assistant utilise le rayon de précision comme tolérance de zone, de le signaler à tort comme étant à la maison. À désactiver uniquement si vous soupçonnez que ce filtre est lui-même à l'origine d'un problème. Le capteur 'Position imprécise rejetée' de l'appareil affiche la position rejetée jusqu'à ce qu'une position aussi récente ou plus récente soit acceptée, que la position rejetée dépasse le seuil d'obsolescence ou que l'intégration soit rechargée (comme lors d'un redémarrage de Home Assistant) ; le reste du temps, ce capteur affiche inconnu, ce qui est normal.",
           "outlier_hold_enabled": "Lorsque cette option est activée (par défaut), un signalement isolé provenant du réseau est retenu au lieu d'être affiché s'il est plus imprécis que 75 m, au moins quatre fois moins précis que la position actuelle, pas plus éloigné que dix fois sa propre imprécision et s'il faisait sortir le traceur de la zone dans laquelle il se trouve. Le signalement suivant tranche : s'il se trouve lui aussi en dehors de cette zone, il est affiché et le signalement retenu est abandonné ; s'il est de nouveau dans la zone, le signalement retenu est abandonné. Si aucun signalement n'arrive dans les 30 minutes, le signalement retenu est affiché, et le capteur 'État de la rétention' de l'appareil l'indique comme non confirmé jusqu'au signalement suivant. Les signalements de l'appareil lui-même ne sont jamais retenus, et l'option 'Rejeter une position imprécise qui remplacerait une meilleure' n'est pas concernée. Modifier un réglage, y compris désactiver cette option, abandonne un signalement retenu.",
           "zone_snap_enabled": "Lorsque cette option est activée (par défaut), la position affichée reste dans la zone à laquelle Home Assistant rattache le traceur. Cela ne s'applique que si le point mesuré se trouve en dehors du cercle de cette zone et dans aucune autre zone (les zones passives ne comptent pas), et uniquement aux positions mesurées avec une précision mesurée, pas aux précisions estimées ni aux lieux que vous avez définis. Le point est déplacé au maximum de sa précision, vers l'endroit de la zone le plus proche du dernier point affiché. L'état et la précision restent inchangés, et la mesure reste disponible dans les attributs measured_latitude et measured_longitude. Lorsque le traceur quitte la zone, la position mesurée est affichée.",
-          "delete_caches_on_remove": "Supprime les jetons mis en cache et les métadonnées des appareils lors de la suppression de cette entrée.",
+          "delete_caches_on_remove": "Supprime les jetons mis en cache et les métadonnées des appareils lors de la suppression de cette entrée. Cela ne révoque pas le jeton chez Google ; il peut y rester valide.",
           "automatic_clock_search": "Si activée (désactivée par défaut), l'intégration effectue une courte recherche (environ 60 secondes) de l'horloge de balise d'un traceur après que Google a signalé une nouvelle date d'appairage pour lui et qu'il n'est pas attribué par Bluetooth. Si elle ne trouve rien alors qu'un rapport de position récent place le traceur à la maison (cela exige que son interrupteur *Interrogation automatique de position* soit activé), une réparation vous demande de le placer à côté d'un scanner Bluetooth ; seule votre confirmation lance la recherche complète, qui peut charger un cœur de processeur plusieurs heures, selon le système et l'appareil ; la réparation indique l'estimation. Aucune recherche n'envoie quoi que ce soit ni ne se répète d'elle-même. Si désactivée, seule l'action googlefindmy.recover_beacon_clock effectue une recherche. La désactiver ferme aussi ses réparations ouvertes. La recherche nécessite que la résolution Bluetooth locale soit activée pour au moins un compte ; tant qu'elle est désactivée pour tous les comptes, aucune recherche ne s'exécute et ses réparations sont supprimées jusqu'à ce que la résolution soit réactivée.",
           "map_view_token_expiration": "Lorsqu'elle est activée, les jetons de la vue carte expirent après 1 semaine. Lorsqu'elle est désactivée (par défaut), ils n'expirent pas.",
           "map_view_enabled": "Activée par défaut. Si désactivée, les requêtes de la vue carte sont refusées comme avec un jeton invalide et les liens des appareils sont effacés. Ne fait pas tourner les liens existants ; si un lien a pu fuiter, utilisez « Activer l'expiration du jeton de la vue carte » (jusqu'à deux semaines si déjà activée).",
