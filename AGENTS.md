@@ -252,13 +252,14 @@ Always keep any `from __future__` imports immediately after the module docstring
   move the axis instead. When the minimum is raised to `2026.8.0`, do all of the following in
   the same PR:
 
-  * Move the `declared floor` axis, with its label unchanged, into a lock-free
+  * Move the `declared floor` axis, with its label unchanged, into a Poetry-free
     Python 3.14 job. Carry over everything the axis depends on: its matrix key
     `floor: true`, its pull-request-only condition (and the job id in
     `FLOOR` and `PULL_REQUEST_ONLY_JOBS` of `tests/test_ci_approval_gate.py`),
-    the `hacs.json` check, `Write the constraints for this axis`, `Install
-    dependencies without the Poetry lock` and `Report and verify the resolved
-    Home Assistant and plugin versions`. The `hacs.json` check runs
+    the `hacs.json` check, `Write the constraints for this axis`,
+    `Add the linter versions from poetry.lock`, `Install dependencies without the
+    Poetry lock` and `Report and verify the resolved Home Assistant and plugin
+    versions`. The `hacs.json` check runs
     only under `if: matrix.floor`, so dropping the key together with the
     `pycares<5` cap would skip that check without failing. Pin
     `homeassistant==2026.8.0` and `pytest-homeassistant-custom-component==0.13.354`,
@@ -661,7 +662,7 @@ The repository root is also a Home Assistant add-on repository (`repository.yaml
 * **Coverage-driven follow-up:** Treat the maintenance-run coverage data as the prioritization source for test improvements, and schedule exactly one follow-up task per cycle that targets the highest-risk coverage gap highlighted by the report so the next increment closes the most critical hole first.
 * **Error-to-test mandate:** When either I or the user encounters a defect, misbehavior, or regression during maintenance, treat it as a mandatory opportunity to extend an existing pytest or add a new one that captures the scenario before the cycle closes.
 * **Connectivity caveat:** The managed environment occasionally blocks TLS handshakes for PyPI-hosted metadata, which causes `pip-audit` (and other HTTPS-dependent checks) to fail with `SSLError: CERTIFICATE_VERIFY_FAILED`. When this happens, document the failure in the PR/testing summary, capture the offending package URL, and proceed with the remaining maintenance tasks instead of repeatedly retrying the audit.
-* **Configuration alignment:** Ensure configuration files (`pyproject.toml`, `.pre-commit-config.yaml`, `manifest.json`, requirement files) reflect the same dependency versions and document the synchronization. Ruff, codespell and bandit take their version from `poetry.lock` alone: the CI installs them from the lock, and their pre-commit hooks run that installation (`repo: local`, `language: system`), so a dependency update needs no follow-up. Do not add a remote hook repository with a `rev:` for a tool the lock holds; `tests/test_precommit_config_contract.py` rejects it. In `.github/dependabot.yml` the three tools form the pip group `pre-commit-tools` above `python-minor`, because Dependabot puts a dependency into the first group that matches; their update therefore arrives as a PR of its own, so new linter findings do not turn the `python-minor` group PR red, and `tests/test_precommit_config_contract.py` fails when a tool from `LINT_TOOLS` falls into another group, when that group also matches other packages, or when that group sets `update-types`, `applies-to` or `dependency-type`. In the same way `homeassistant` and `pytest-homeassistant` form the pip group `ha-test-stack` above `python-minor`, so the pair arrives in one PR; `tests/test_ha_test_stack_contract.py` checks the group and that `poetry.lock` holds a matching pair.
+* **Configuration alignment:** Ensure configuration files (`pyproject.toml`, `.pre-commit-config.yaml`, `manifest.json`, requirement files) reflect the same dependency versions and document the synchronization. Ruff, codespell and bandit take their version from `poetry.lock` alone: the CI lint jobs install them from the lock, the `test_legacy_python` job adds the locked versions to its constraints file (`tests/test_ha_test_stack_contract.py` runs that step), and the pre-commit hooks run the project installation (`repo: local`, `language: system`), so a dependency update needs no follow-up. Do not add a remote hook repository with a `rev:` for a tool the lock holds; `tests/test_precommit_config_contract.py` rejects it. In `.github/dependabot.yml` the three tools form the pip group `pre-commit-tools` above `python-minor`, because Dependabot puts a dependency into the first group that matches; their update therefore arrives as a PR of its own, so new linter findings do not turn the `python-minor` group PR red, and `tests/test_precommit_config_contract.py` fails when a tool from `LINT_TOOLS` falls into another group, when that group also matches other packages, or when that group sets `update-types`, `applies-to` or `dependency-type`. In the same way `homeassistant` and `pytest-homeassistant` form the pip group `ha-test-stack` above `python-minor`, so the pair arrives in one PR; `tests/test_ha_test_stack_contract.py` checks the group and that `poetry.lock` holds a matching pair.
 * **Completion notice:** When finished, report whether another maintenance run is required (for example, due to pending upstream fixes) or maintenance mode can be closed. Capture any remaining TODOs or follow-up tasks.
 
 ### Config subentry maintenance helper
@@ -1011,7 +1012,7 @@ artifacts remain exempt when explicitly flagged by repo configuration).
 > environment* resolves for Python 3.14.2 and above, because Core requires that
 > from 2026.3.0 onwards and pins its dependencies exactly, so a 3.13 resolution
 > would permanently hold nine packages at vulnerable versions. The 3.13 runtime
-> axis is kept under test by the lock-free `test_legacy_python` CI job. Raising
+> axis is kept under test by the Poetry-free `test_legacy_python` CI job. Raising
 > the language level is therefore a separate decision from the lock constraint,
 > and neither implies the other.
 
@@ -1079,6 +1080,8 @@ artifacts remain exempt when explicitly flagged by repo configuration).
   exactly (`homeassistant==2025.9.1` with plugin `0.13.278`) and adds the cap
   `pycares<5` (an upper bound, not an exact
   pin; the runtime floor `pycares>=4.4.0` lives in `requirements-dev.txt`).
+  It takes ruff, bandit and codespell in the versions of `poetry.lock`; its
+  other packages stay unlocked.
 * Actual coverage today (each claim cites the workflow proving its *effective*
   behaviour):
   * **PR CI passes an approval gate.** In

@@ -558,7 +558,7 @@ jobs:
       matrix:
         # Home Assistant requires Python >=3.14.2 from Core 2026.3.0 onwards, so
         # the Poetry lock resolves the dev/test tree only for 3.14+. Python 3.13
-        # is still what users on Core <=2026.2.x run; the lock-free
+        # is still what users on Core <=2026.2.x run; the Poetry-free
         # `test_legacy_python` job below tests it on the declared floor only, and
         # on pull requests only, not this matrix.
         python-version: ["3.14"]
@@ -682,7 +682,7 @@ jobs:
         timeout-minutes: 5
         run: sudo apt-get update && sudo apt-get install -y libc-ares-dev
 
-      # Deliberately lock-free: poetry.lock resolves the dev/test tree for
+      # Deliberately Poetry-free: poetry.lock resolves the dev/test tree for
       # Python >=3.14.2 only, because Home Assistant Core requires 3.14.2 from
       # 2026.3.0 onwards. Installing from the plain requirement files keeps
       # Python 3.13 under test on the declared floor, which is where the
@@ -725,6 +725,30 @@ jobs:
           printf 'homeassistant==%s\n' "${{ matrix.ha_pin }}" >> "$constraints"
           printf 'pytest-homeassistant-custom-component==%s\n' "${{ matrix.plugin_pin }}" >> "$constraints"
           echo "Constraints for this axis:"
+          cat "$constraints"
+
+      # The suite runs ruff and bandit, so a release newer than the lock could
+      # turn this job red without a change in the repository. The three linters
+      # therefore take their version from poetry.lock, as in the lint jobs; all
+      # other packages stay unlocked.
+      # tests/test_ha_test_stack_contract.py runs this step.
+      - name: Add the linter versions from poetry.lock
+        run: |
+          set -euo pipefail
+          constraints="$RUNNER_TEMP/axis-constraints.txt"
+          python - >> "$constraints" <<'PY'
+          import sys
+          import tomllib
+
+          with open("poetry.lock", "rb") as handle:
+              packages = tomllib.load(handle)["package"]
+          for tool in ("bandit", "codespell", "ruff"):
+              versions = [entry["version"] for entry in packages if entry["name"] == tool]
+              if len(versions) != 1:
+                  sys.exit(f"::error::poetry.lock holds {len(versions)} entries for {tool}, expected one.")
+              print(f"{tool}=={versions[0]}")
+          PY
+          echo "Constraints with the linter versions:"
           cat "$constraints"
 
       - name: Install dependencies without the Poetry lock
