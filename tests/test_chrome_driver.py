@@ -14,6 +14,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -3519,6 +3520,27 @@ def test_driver_kwargs_give_a_private_copy_on_arm_linux(
         assert copy.read_bytes() == b"native-driver"
         # The strategies that follow each other share the one copy.
         assert chrome_driver._driver_executable_kwargs() == kwargs
+    finally:
+        shutil.rmtree(copy.parent, ignore_errors=True)
+
+
+def test_driver_copy_is_writable_when_the_system_driver_is_read_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """undetected-chromedriver patches the copy in place, so it must be writable."""
+    system_driver = _as_arm_linux(monkeypatch, tmp_path)
+    system_driver.chmod(0o555)
+
+    kwargs = chrome_driver._driver_executable_kwargs()
+
+    copy = pathlib.Path(kwargs["driver_executable_path"])
+    try:
+        mode = stat.S_IMODE(copy.stat().st_mode)
+        # Owner-write is added; nothing else about the mode changes.
+        assert mode == 0o755
+        with copy.open("r+b") as handle:
+            handle.write(b"patched")
+        assert stat.S_IMODE(system_driver.stat().st_mode) == 0o555
     finally:
         shutil.rmtree(copy.parent, ignore_errors=True)
 

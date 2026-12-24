@@ -9,6 +9,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -94,9 +95,9 @@ _ENV_CHROME_VERSION = "GOOGLEFINDMY_CHROME_VERSION"
 # "linux64" on every Linux, whatever the CPU. On an ARM host that x86-64
 # ChromeDriver cannot run: the service exits at once ("Status code was: -5" in
 # an arm64 container under Docker Desktop on Apple Silicon) and every strategy
-# fails the same way. Chrome for Testing publishes no Linux ARM driver either,
-# so there is nothing better to download; the driver that matches the installed
-# browser is the one the distribution or the container image ships.
+# fails the same way. Chrome for Testing does publish a "linux-arm64" driver,
+# but undetected-chromedriver never asks for it, so the driver to use is the one
+# the distribution or the container image ships with the installed browser.
 _ARM_MACHINES: Final = frozenset({"aarch64", "arm64", "armv7l", "armv8l"})
 _SYSTEM_CHROMEDRIVER_PATHS: Final = (
     "/usr/bin/chromedriver",
@@ -131,7 +132,8 @@ def _driver_executable_kwargs() -> dict[str, str]:
     Empty unless :func:`_system_chromedriver` finds one. undetected-chromedriver
     patches the driver file in place, and the installed one usually belongs to
     root, so it gets a copy in a private temporary directory that is removed
-    when the process ends.
+    when the process ends. The copy keeps the original's mode, so it is made
+    writable for its owner in case the original is read-only.
     """
     source = _system_chromedriver()
     if source is None:
@@ -142,6 +144,7 @@ def _driver_executable_kwargs() -> dict[str, str]:
             directory = tempfile.mkdtemp(prefix="googlefindmy-chromedriver-")
             atexit.register(shutil.rmtree, directory, ignore_errors=True)
             copy = shutil.copy2(source, os.path.join(directory, "chromedriver"))
+            os.chmod(copy, os.stat(copy).st_mode | stat.S_IWUSR)
         except OSError as err:
             LOGGER.warning(
                 "Could not copy the system ChromeDriver %s (%s); "
