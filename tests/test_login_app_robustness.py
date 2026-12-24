@@ -30,29 +30,36 @@ def _log(caplog: pytest.LogCaptureFixture) -> list[tuple[int, str]]:
     return [(r.levelno, r.getMessage()) for r in caplog.records if r.name == "login"]
 
 
-def _page_that_does_not_read() -> Any:
-    """Return the connection of a phone that sleeps: closing it never ends."""
+def _page_that_does_not_read(cancelled: bool = False) -> Any:
+    """Return the connection of a phone that sleeps: closing it never ends.
+
+    ``cancelled``: or it passes on that a write was cancelled, as aiohttp 3.14 does.
+    """
 
     async def close() -> None:
+        if cancelled:
+            raise asyncio.CancelledError
         await asyncio.Event().wait()
 
     return types.SimpleNamespace(closed=False, close=close, send_json=AsyncMock())
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [False, True])
 async def test_a_page_that_does_not_read_does_not_hold_up_the_end(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, cancelled: bool
 ) -> None:
     """The result is saved by then; the server still has to be shut down."""
     module = _load()
     monkeypatch.setattr(module, "CLOSE_LIMIT_S", 0.05)
-    browser = types.SimpleNamespace(stop=AsyncMock(), viewer=_page_that_does_not_read())
+    page = _page_that_does_not_read(cancelled)
+    browser = types.SimpleNamespace(stop=AsyncMock(), viewer=page)
     runner = types.SimpleNamespace(cleanup=AsyncMock())
     with caplog.at_level(logging.INFO):
         async with asyncio.timeout(5):
             await module._clean_up(types.SimpleNamespace(browser=browser), runner)
     runner.cleanup.assert_awaited_once()
-    assert _log(caplog) == [(logging.WARNING, "Cleaning up: TimeoutError")]
+    assert _log(caplog) == [(logging.INFO, "The open page could not be closed")]
 
 
 @pytest.mark.asyncio

@@ -1286,8 +1286,13 @@ async def _clean_up(login: Login, runner: web.AppRunner) -> None:
 
     async def close_page() -> None:
         if login.browser.viewer is not None:
-            async with asyncio.timeout(CLOSE_LIMIT_S):
-                await login.browser.viewer.close()
+            # In a task of its own: newer versions of aiohttp pass on that a write to
+            # the page was cancelled, which would look like a stop from outside.
+            closing = asyncio.ensure_future(login.browser.viewer.close())
+            done, _ = await asyncio.wait({closing}, timeout=CLOSE_LIMIT_S)
+            closing.cancel()
+            if not done or closing.cancelled() or closing.exception():
+                LOG.info("The open page could not be closed")
 
     for step in (login.browser.stop, close_page, runner.cleanup):
         try:
