@@ -329,7 +329,7 @@ ENABLE_ABSOLUTE_UNIX_BASIS: bool = False
 MIN_UNIX_WINDOW_SIZE: int = 128
 
 # MIN_RELATIVE_WINDOW_SIZE: Safety net for relative scans (pair_date).
-# 5 * 1024s ~= 85 mins. Essential to absorb 1h Daylight Saving Time (DST) shifts.
+# 5 * 1024s ~= 85 mins, at least: how far a tracker clock may start from that date.
 MIN_RELATIVE_WINDOW_SIZE: int = 5
 
 # LOCK_FALLBACK_RELATIVE_WINDOW_SIZE: When a lock exists, we still generate a limited
