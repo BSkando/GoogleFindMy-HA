@@ -457,18 +457,20 @@ class StaleOwnerKeyError(DecryptionError):
     """
 
 
-OwnerKeyRemedy = Literal["login", "vault"]
+OwnerKeyRemedy = Literal["login", "vault", "report"]
 
 
 class OwnerKeyVersionUnavailableError(DecryptionError):
     """Raised when the tracker needs an owner-key version that is not available.
 
     Issue #246: the tracker reports ``ownerKeyVersion`` N, Spot serves an older
-    version and the bundle field ``owner_key_versions`` holds no usable entry for
-    N. Neither a stale tracker (it is newer, not older) nor an account-wide
-    shared-key failure, so it inherits from neither class. ``remedy`` names the
-    fix: ``login`` (fresh secrets bundle) or ``vault`` (the vault lacks N). The
-    message carries numbers only, never keys, blobs, domains or the username.
+    version and the bundle field ``owner_key_versions`` holds no entry for N that
+    opens the tracker's identity key. Neither a stale tracker (it is newer, not
+    older) nor an account-wide shared-key failure, so it inherits from neither
+    class. ``remedy`` names the fix: ``login`` (fresh secrets bundle), ``vault``
+    (the vault lacks N) or ``report`` (the bundle's key of N opens but does not
+    fit this tracker). The message carries numbers only, never keys, blobs,
+    domains or the username.
     """
 
     def __init__(
@@ -978,15 +980,13 @@ def _owner_key_gap_remedy(
     """Map the vault outcome of a version gap to its remedy.
 
     ``vault`` only when the vault did not hold the version at the last vault read
-    that was imported (a later login may have failed to read it); every other
-    outcome is ``login``. Known limit: if the vault entry opened
-    (``vault_key_used``) but the identity key still does not decrypt with it, a
-    new login reads the same entry again and cannot help; there is no remedy
-    text for that case yet. The first branch states this case explicitly; it
-    returns what the fall-through would.
+    that was imported (a later login may have failed to read it). ``report``
+    when the vault entry opened (``vault_key_used``) but the identity key does
+    not decrypt with it: a new login reads the same entry again. Every other
+    outcome is ``login``.
     """
     if vault_key_used:
-        return "login"
+        return "report"
     if lookup is not None and lookup.status == "version_missing":
         return "vault"
     return "login"

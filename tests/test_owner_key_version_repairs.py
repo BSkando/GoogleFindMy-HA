@@ -32,6 +32,7 @@ from custom_components.googlefindmy.Auth.token_cache import TokenCache
 from custom_components.googlefindmy.const import (
     DOMAIN,
     ISSUE_OWNER_KEY_VERSION_LOGIN_KEY,
+    ISSUE_OWNER_KEY_VERSION_REPORT_KEY,
     ISSUE_OWNER_KEY_VERSION_VAULT_KEY,
     OWNER_KEY_VERSION_ISSUE_PREFIX,
     is_owner_key_version_issue_for,
@@ -135,6 +136,7 @@ def _fail(stub: PollingStub, version: int, **kwargs: Any) -> None:
     [
         ("login", ISSUE_OWNER_KEY_VERSION_LOGIN_KEY),
         ("vault", ISSUE_OWNER_KEY_VERSION_VAULT_KEY),
+        ("report", ISSUE_OWNER_KEY_VERSION_REPORT_KEY),
     ],
 )
 def test_gap_failure_creates_one_issue(remedy: str, translation_key: str) -> None:

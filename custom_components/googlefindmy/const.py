@@ -1521,11 +1521,12 @@ def issue_id_for(entry_id: str) -> str:
 
 # Repairs issue per config entry and owner-key version (issue #246): a tracker
 # needs an owner-key version that Spot does not serve and the secrets bundle
-# cannot supply. Two translation keys name the remedy: a fresh login, or the
-# version is missing from the account vault. The issue id carries entry and
-# version, so each gap version has its own issue.
+# cannot supply. Three translation keys name the remedy: a fresh login, the
+# version is missing from the account vault, or its key does not fit the tracker
+# (report it). The issue id carries entry and version, so each gap version has its own issue.
 ISSUE_OWNER_KEY_VERSION_LOGIN_KEY: str = "owner_key_version_login_required"
 ISSUE_OWNER_KEY_VERSION_VAULT_KEY: str = "owner_key_version_not_in_vault"
+ISSUE_OWNER_KEY_VERSION_REPORT_KEY: str = "owner_key_version_key_mismatch"
 OWNER_KEY_VERSION_ISSUE_PREFIX: str = "owner_key_version_unavailable"
 
 
@@ -1745,6 +1746,7 @@ __all__ = [
     "ISSUE_TRACKER_ATTRIBUTES_FROZEN_KEY",
     "ISSUE_OWNER_KEY_VERSION_LOGIN_KEY",
     "ISSUE_OWNER_KEY_VERSION_VAULT_KEY",
+    "ISSUE_OWNER_KEY_VERSION_REPORT_KEY",
     "OWNER_KEY_VERSION_ISSUE_PREFIX",
     "owner_key_version_issue_id",
     "is_owner_key_version_issue_for",

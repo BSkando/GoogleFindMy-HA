@@ -38,6 +38,8 @@ NEW_KEYS: tuple[str, ...] = (
     "issues.owner_key_version_login_required.description",
     "issues.owner_key_version_not_in_vault.title",
     "issues.owner_key_version_not_in_vault.description",
+    "issues.owner_key_version_key_mismatch.title",
+    "issues.owner_key_version_key_mismatch.description",
     "entity.sensor.encryption_key_status.state.owner_key_version_unavailable",
     "issues.automatic_polling_default_off.title",
     "issues.automatic_polling_default_off.fix_flow.step.confirm.title",

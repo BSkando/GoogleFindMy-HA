@@ -56,6 +56,7 @@ from ..const import (
     DEVICE_LIST_POLL_INTERVAL,
     DOMAIN,
     ISSUE_OWNER_KEY_VERSION_LOGIN_KEY,
+    ISSUE_OWNER_KEY_VERSION_REPORT_KEY,
     ISSUE_OWNER_KEY_VERSION_VAULT_KEY,
     POLL_DEVICE_OUTER_TIMEOUT_S,
     owner_key_version_issue_id,
@@ -973,11 +974,11 @@ class PollingOperations(_MixinBase):
                 is_fixable=False,
                 is_persistent=False,
                 severity=ir.IssueSeverity.ERROR,
-                translation_key=(
-                    ISSUE_OWNER_KEY_VERSION_LOGIN_KEY
-                    if error.remedy == "login"
-                    else ISSUE_OWNER_KEY_VERSION_VAULT_KEY
-                ),
+                translation_key={
+                    "login": ISSUE_OWNER_KEY_VERSION_LOGIN_KEY,
+                    "vault": ISSUE_OWNER_KEY_VERSION_VAULT_KEY,
+                    "report": ISSUE_OWNER_KEY_VERSION_REPORT_KEY,
+                }[error.remedy],
                 translation_placeholders={
                     "required_version": str(error.required_version),
                     "current_version": (
