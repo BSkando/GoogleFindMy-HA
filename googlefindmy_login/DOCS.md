@@ -52,14 +52,13 @@ Add only one of the two: with both, the store lists every app twice. If you alre
 added the other one, you do not have to change it; the integration takes the
 result of either.
 
-The button opens your Home Assistant with this repository pre-filled. Without it:
+Each button opens your Home Assistant with its repository pre-filled. Without it:
 
 1. In Home Assistant, open **Settings → Apps → Install app** (add-ons are called
    apps in current versions; older versions show **Settings → Add-ons → Add-on
    store**).
 2. Open the menu (three dots, top right) → **Repositories**.
-3. Add this repository URL:
-   `https://github.com/BSkando/GoogleFindMy-HA`
+3. Add the repository from the table above.
 4. Find **Google Find My Device login** in the store and install it.
 
 ## Options

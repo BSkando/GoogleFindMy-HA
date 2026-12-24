@@ -118,7 +118,7 @@
       },
       "secrets_json": {
         "title": "GoogleFindMyTools secrets.json",
-        "description": "Uruchom GoogleFindMyTools (Chrome), aby wygenerować tokeny uwierzytelniające, a następnie wklej poniżej pełną zawartość pliku Auth/secrets.json.\n\nW Home Assistant OS lub Supervised aplikacja **Google Find My Device sign-in** utworzy ten plik za ciebie. Dodaj jej repozytorium: {app_repository}\n\n**Bezpieczeństwo:** Te poświadczenia mogą dawać dostęp do całego twojego konta Google, a nie tylko do Find Hub. Home Assistant przechowuje je w postaci niezaszyfrowanej i dołącza do kopii zapasowych, dlatego pozostaw szyfrowanie kopii zapasowych włączone. Osobne konto Google dla lokalizatorów ogranicza szkody w razie wycieku.",
+        "description": "Uruchom GoogleFindMyTools (Chrome), aby wygenerować tokeny uwierzytelniające, a następnie wklej poniżej pełną zawartość pliku Auth/secrets.json.\n\nW Home Assistant OS lub Supervised aplikacja **Google Find My Device sign-in** utworzy secrets.json za ciebie. Dodaj jej repozytorium: {app_repository}\n\n**Bezpieczeństwo:** Te poświadczenia mogą dawać dostęp do całego twojego konta Google, a nie tylko do Find Hub. Home Assistant przechowuje je w postaci niezaszyfrowanej i dołącza do kopii zapasowych, dlatego pozostaw szyfrowanie kopii zapasowych włączone. Osobne konto Google dla lokalizatorów ogranicza szkody w razie wycieku.",
         "data": {
           "secrets_json": "Zawartość pliku secrets.json"
         }
@@ -152,7 +152,7 @@
       },
       "reauth_confirm": {
         "title": "Ponowne uwierzytelnienie",
-        "description": "Twoje poświadczenia dla **{email}** wydają się nieprawidłowe lub wygasłe. Podaj nowe poświadczenia poniżej.\n\nWklej pełną zawartość nowego pliku **secrets.json** (wygenerowanego przez uruchomienie GoogleFindMyTools).\n\nUwaga: adres e-mail konta jest ustalony dla tego ponownego uwierzytelnienia; aby użyć innego konta, usuń integrację i dodaj ją ponownie.\n\nW Home Assistant OS lub Supervised aplikacja **Google Find My Device sign-in** utworzy ten plik za ciebie. Dodaj jej repozytorium: {app_repository}\n\n**Bezpieczeństwo:** Te poświadczenia mogą dawać dostęp do całego twojego konta Google, a nie tylko do Find Hub. Home Assistant przechowuje je w postaci niezaszyfrowanej i dołącza do kopii zapasowych, dlatego pozostaw szyfrowanie kopii zapasowych włączone. Osobne konto Google dla lokalizatorów ogranicza szkody w razie wycieku.",
+        "description": "Twoje poświadczenia dla **{email}** wydają się nieprawidłowe lub wygasłe. Podaj nowe poświadczenia poniżej.\n\nWklej pełną zawartość nowego pliku **secrets.json** (wygenerowanego przez uruchomienie GoogleFindMyTools).\n\nUwaga: adres e-mail konta jest ustalony dla tego ponownego uwierzytelnienia; aby użyć innego konta, usuń integrację i dodaj ją ponownie.\n\nW Home Assistant OS lub Supervised aplikacja **Google Find My Device sign-in** utworzy secrets.json za ciebie. Dodaj jej repozytorium: {app_repository}\n\n**Bezpieczeństwo:** Te poświadczenia mogą dawać dostęp do całego twojego konta Google, a nie tylko do Find Hub. Home Assistant przechowuje je w postaci niezaszyfrowanej i dołącza do kopii zapasowych, dlatego pozostaw szyfrowanie kopii zapasowych włączone. Osobne konto Google dla lokalizatorów ogranicza szkody w razie wycieku.",
         "data": {
           "secrets_json": "Nowy plik secrets.json (pełna zawartość)"
         },
@@ -310,7 +310,7 @@
       },
       "credentials": {
         "title": "Aktualizuj poświadczenia (opcjonalnie)",
-        "description": "Zaktualizuj swoje poświadczenia. Istniejące wartości nie są wyświetlane ze względów bezpieczeństwa.\n\nWklej pełną zawartość nowego pliku **secrets.json** (wygenerowanego przez uruchomienie GoogleFindMyTools).\n\nPo wysłaniu poświadczenia są weryfikowane i zapisywane; integracja przeładowuje się bez zmiany nazw twoich encji.\n\nW Home Assistant OS lub Supervised aplikacja **Google Find My Device sign-in** utworzy ten plik za ciebie. Dodaj jej repozytorium: {app_repository}\n\n**Bezpieczeństwo:** Te poświadczenia mogą dawać dostęp do całego twojego konta Google, a nie tylko do Find Hub. Home Assistant przechowuje je w postaci niezaszyfrowanej i dołącza do kopii zapasowych, dlatego pozostaw szyfrowanie kopii zapasowych włączone. Osobne konto Google dla lokalizatorów ogranicza szkody w razie wycieku.",
+        "description": "Zaktualizuj swoje poświadczenia. Istniejące wartości nie są wyświetlane ze względów bezpieczeństwa.\n\nWklej pełną zawartość nowego pliku **secrets.json** (wygenerowanego przez uruchomienie GoogleFindMyTools).\n\nPo wysłaniu poświadczenia są weryfikowane i zapisywane; integracja przeładowuje się bez zmiany nazw twoich encji.\n\nW Home Assistant OS lub Supervised aplikacja **Google Find My Device sign-in** utworzy secrets.json za ciebie. Dodaj jej repozytorium: {app_repository}\n\n**Bezpieczeństwo:** Te poświadczenia mogą dawać dostęp do całego twojego konta Google, a nie tylko do Find Hub. Home Assistant przechowuje je w postaci niezaszyfrowanej i dołącza do kopii zapasowych, dlatego pozostaw szyfrowanie kopii zapasowych włączone. Osobne konto Google dla lokalizatorów ogranicza szkody w razie wycieku.",
         "data": {
           "new_secrets_json": "Nowy plik secrets.json (pełna zawartość)"
         }

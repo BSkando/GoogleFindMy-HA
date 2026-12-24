@@ -97,6 +97,15 @@ def test_every_guide_has_the_button_of_either_version(
     assert text.count(f"?repository_url={address})") == 1
 
 
+@pytest.mark.parametrize("app", ["googlefindmy_login", "googlefindmy_signin"])
+def test_the_steps_by_hand_prefer_no_repository(app: str) -> None:
+    """They come after the table and must not name only one of the two."""
+    docs = (ROOT / app / "DOCS.md").read_text(encoding="utf-8")
+    steps = docs.split("Without it:\n", 1)[1].split("\n## ", 1)[0]
+    assert "from the table above" in steps
+    assert "github.com" not in steps
+
+
 def test_docs_name_the_output_and_the_after_use_steps() -> None:
     docs = _docs()
     assert "## After use" in docs

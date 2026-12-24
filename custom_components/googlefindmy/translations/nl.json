@@ -118,7 +118,7 @@
       },
       "secrets_json": {
         "title": "GoogleFindMyTools secrets.json",
-        "description": "Voer GoogleFindMyTools (Chrome) uit om authenticatietokens te genereren en plak vervolgens de volledige inhoud van het Auth/secrets.json-bestand hieronder.\n\nOp Home Assistant OS of Supervised maakt de app **Google Find My Device sign-in** dit bestand voor je aan. Voeg de repository ervan toe: {app_repository}\n\n**Beveiliging:** Deze inloggegevens kunnen toegang geven tot je hele Google-account, niet alleen tot Find Hub. Home Assistant slaat ze onversleuteld op en neemt ze op in back-ups; laat de versleuteling van back-ups daarom ingeschakeld. Een apart Google-account voor je trackers beperkt de schade bij een lek.",
+        "description": "Voer GoogleFindMyTools (Chrome) uit om authenticatietokens te genereren en plak vervolgens de volledige inhoud van het Auth/secrets.json-bestand hieronder.\n\nOp Home Assistant OS of Supervised maakt de app **Google Find My Device sign-in** secrets.json voor je aan. Voeg de repository ervan toe: {app_repository}\n\n**Beveiliging:** Deze inloggegevens kunnen toegang geven tot je hele Google-account, niet alleen tot Find Hub. Home Assistant slaat ze onversleuteld op en neemt ze op in back-ups; laat de versleuteling van back-ups daarom ingeschakeld. Een apart Google-account voor je trackers beperkt de schade bij een lek.",
         "data": {
           "secrets_json": "Inhoud van secrets.json-bestand"
         }
@@ -152,7 +152,7 @@
       },
       "reauth_confirm": {
         "title": "Opnieuw authenticeren",
-        "description": "Je inloggegevens voor **{email}** lijken ongeldig of verlopen te zijn. Geef hieronder nieuwe inloggegevens op.\n\nPlak de volledige inhoud van een nieuwe **secrets.json** (gegenereerd door GoogleFindMyTools uit te voeren).\n\nLet op: het account-e-mailadres ligt vast voor deze herauthenticatie; om een ander account te gebruiken, verwijder je de integratie en voeg je deze opnieuw toe.\n\nOp Home Assistant OS of Supervised maakt de app **Google Find My Device sign-in** dit bestand voor je aan. Voeg de repository ervan toe: {app_repository}\n\n**Beveiliging:** Deze inloggegevens kunnen toegang geven tot je hele Google-account, niet alleen tot Find Hub. Home Assistant slaat ze onversleuteld op en neemt ze op in back-ups; laat de versleuteling van back-ups daarom ingeschakeld. Een apart Google-account voor je trackers beperkt de schade bij een lek.",
+        "description": "Je inloggegevens voor **{email}** lijken ongeldig of verlopen te zijn. Geef hieronder nieuwe inloggegevens op.\n\nPlak de volledige inhoud van een nieuwe **secrets.json** (gegenereerd door GoogleFindMyTools uit te voeren).\n\nLet op: het account-e-mailadres ligt vast voor deze herauthenticatie; om een ander account te gebruiken, verwijder je de integratie en voeg je deze opnieuw toe.\n\nOp Home Assistant OS of Supervised maakt de app **Google Find My Device sign-in** secrets.json voor je aan. Voeg de repository ervan toe: {app_repository}\n\n**Beveiliging:** Deze inloggegevens kunnen toegang geven tot je hele Google-account, niet alleen tot Find Hub. Home Assistant slaat ze onversleuteld op en neemt ze op in back-ups; laat de versleuteling van back-ups daarom ingeschakeld. Een apart Google-account voor je trackers beperkt de schade bij een lek.",
         "data": {
           "secrets_json": "Nieuwe secrets.json (volledige inhoud)"
         },
@@ -310,7 +310,7 @@
       },
       "credentials": {
         "title": "Inloggegevens bijwerken (optioneel)",
-        "description": "Werk je inloggegevens bij. Bestaande waarden worden om veiligheidsredenen niet getoond.\n\nPlak de volledige inhoud van een nieuwe **secrets.json** (gegenereerd door GoogleFindMyTools uit te voeren).\n\nZodra je verzendt, worden de inloggegevens gevalideerd en opgeslagen; de integratie wordt opnieuw geladen zonder je entiteitsnamen te wijzigen.\n\nOp Home Assistant OS of Supervised maakt de app **Google Find My Device sign-in** dit bestand voor je aan. Voeg de repository ervan toe: {app_repository}\n\n**Beveiliging:** Deze inloggegevens kunnen toegang geven tot je hele Google-account, niet alleen tot Find Hub. Home Assistant slaat ze onversleuteld op en neemt ze op in back-ups; laat de versleuteling van back-ups daarom ingeschakeld. Een apart Google-account voor je trackers beperkt de schade bij een lek.",
+        "description": "Werk je inloggegevens bij. Bestaande waarden worden om veiligheidsredenen niet getoond.\n\nPlak de volledige inhoud van een nieuwe **secrets.json** (gegenereerd door GoogleFindMyTools uit te voeren).\n\nZodra je verzendt, worden de inloggegevens gevalideerd en opgeslagen; de integratie wordt opnieuw geladen zonder je entiteitsnamen te wijzigen.\n\nOp Home Assistant OS of Supervised maakt de app **Google Find My Device sign-in** secrets.json voor je aan. Voeg de repository ervan toe: {app_repository}\n\n**Beveiliging:** Deze inloggegevens kunnen toegang geven tot je hele Google-account, niet alleen tot Find Hub. Home Assistant slaat ze onversleuteld op en neemt ze op in back-ups; laat de versleuteling van back-ups daarom ingeschakeld. Een apart Google-account voor je trackers beperkt de schade bij een lek.",
         "data": {
           "new_secrets_json": "Nieuwe secrets.json (volledige inhoud)"
         }

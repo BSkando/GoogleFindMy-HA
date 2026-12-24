@@ -118,7 +118,7 @@
       },
       "secrets_json": {
         "title": "GoogleFindMyTools secrets.json",
-        "description": "Esegui GoogleFindMyTools (Chrome) per generare i token di autenticazione, quindi incolla qui sotto il contenuto completo del file Auth/secrets.json.\n\nSu Home Assistant OS o Supervised, l'app **Google Find My Device sign-in** crea questo file per te. Aggiungi il suo repository: {app_repository}\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
+        "description": "Esegui GoogleFindMyTools (Chrome) per generare i token di autenticazione, quindi incolla qui sotto il contenuto completo del file Auth/secrets.json.\n\nSu Home Assistant OS o Supervised, l'app **Google Find My Device sign-in** crea secrets.json per te. Aggiungi il suo repository: {app_repository}\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
         "data": {
           "secrets_json": "Contenuto del file secrets.json"
         }
@@ -152,7 +152,7 @@
       },
       "reauth_confirm": {
         "title": "Riautenticazione",
-        "description": "Le tue credenziali per **{email}** sembrano non valide o scadute. Fornisci qui sotto nuove credenziali.\n\nIncolla il contenuto completo di un nuovo file **secrets.json** (generato eseguendo GoogleFindMyTools).\n\nNota: l'indirizzo e-mail dell'account è fisso per questa riautenticazione; per usare un account diverso, rimuovi e aggiungi di nuovo l'integrazione.\n\nSu Home Assistant OS o Supervised, l'app **Google Find My Device sign-in** crea questo file per te. Aggiungi il suo repository: {app_repository}\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
+        "description": "Le tue credenziali per **{email}** sembrano non valide o scadute. Fornisci qui sotto nuove credenziali.\n\nIncolla il contenuto completo di un nuovo file **secrets.json** (generato eseguendo GoogleFindMyTools).\n\nNota: l'indirizzo e-mail dell'account è fisso per questa riautenticazione; per usare un account diverso, rimuovi e aggiungi di nuovo l'integrazione.\n\nSu Home Assistant OS o Supervised, l'app **Google Find My Device sign-in** crea secrets.json per te. Aggiungi il suo repository: {app_repository}\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
         "data": {
           "secrets_json": "Nuovo secrets.json (contenuto completo)"
         },
@@ -310,7 +310,7 @@
       },
       "credentials": {
         "title": "Aggiorna credenziali (opzionale)",
-        "description": "Aggiorna le tue credenziali. Per motivi di sicurezza i valori esistenti non vengono mostrati.\n\nIncolla il contenuto completo di un nuovo file **secrets.json** (generato eseguendo GoogleFindMyTools).\n\nUna volta inviate, le credenziali vengono convalidate e memorizzate; l'integrazione si ricarica senza modificare i nomi delle tue entità.\n\nSu Home Assistant OS o Supervised, l'app **Google Find My Device sign-in** crea questo file per te. Aggiungi il suo repository: {app_repository}\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
+        "description": "Aggiorna le tue credenziali. Per motivi di sicurezza i valori esistenti non vengono mostrati.\n\nIncolla il contenuto completo di un nuovo file **secrets.json** (generato eseguendo GoogleFindMyTools).\n\nUna volta inviate, le credenziali vengono convalidate e memorizzate; l'integrazione si ricarica senza modificare i nomi delle tue entità.\n\nSu Home Assistant OS o Supervised, l'app **Google Find My Device sign-in** crea secrets.json per te. Aggiungi il suo repository: {app_repository}\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
         "data": {
           "new_secrets_json": "Nuovo secrets.json (contenuto completo)"
         }
