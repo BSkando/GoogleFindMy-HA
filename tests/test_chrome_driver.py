@@ -14,6 +14,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -76,10 +77,12 @@ def _reset_uc(monkeypatch: pytest.MonkeyPatch) -> None:
         ChromeOptions=_BootstrapChromeOptions, Chrome=_bootstrap_chrome
     )
     chrome_driver._reset_uc_cache(stub_uc)
+    chrome_driver._driver_copies.clear()
 
     yield
 
     chrome_driver._reset_uc_cache(None)
+    chrome_driver._driver_copies.clear()
 
 
 def test_get_options_headless_uses_expected_arguments(
@@ -3443,3 +3446,150 @@ def test_headless_message_only_when_headless_is_tried(
 
     expected = 0 if visible_start_works else 1
     assert caplog.messages.count("Trying headless mode...") == expected
+
+
+# ---------------------------------------------------------------------------
+# A native ChromeDriver on ARM Linux
+# ---------------------------------------------------------------------------
+#
+# undetected-chromedriver downloads an x86-64 driver on every Linux. On ARM it
+# cannot run, so the login never started there (an arm64 container under Docker
+# Desktop on Apple Silicon ended with "Failed to start ChromeDriver after all
+# attempts"). The system's own driver is used instead.
+
+
+def _as_arm_linux(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, *, on_path: bool = True
+) -> pathlib.Path:
+    """Pretend to be ARM Linux with a ChromeDriver installed; return its path."""
+    system_driver = tmp_path / "system" / "chromedriver"
+    system_driver.parent.mkdir()
+    system_driver.write_bytes(b"native-driver")
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(
+        shutil, "which", lambda _name: str(system_driver) if on_path else None
+    )
+    monkeypatch.setattr(
+        chrome_driver,
+        "_SYSTEM_CHROMEDRIVER_PATHS",
+        ("/nonexistent/chromedriver", str(system_driver)),
+    )
+    return system_driver
+
+
+@pytest.mark.parametrize(
+    ("system", "machine"),
+    [("Linux", "x86_64"), ("Darwin", "arm64"), ("Windows", "ARM64")],
+)
+def test_driver_kwargs_empty_off_arm_linux(
+    monkeypatch: pytest.MonkeyPatch, system: str, machine: str
+) -> None:
+    """Everywhere but ARM Linux the download stays with undetected-chromedriver."""
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/chromedriver")
+
+    assert chrome_driver._driver_executable_kwargs() == {}
+
+
+def test_driver_kwargs_empty_on_arm_linux_without_a_driver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(chrome_driver, "_SYSTEM_CHROMEDRIVER_PATHS", ())
+
+    assert chrome_driver._driver_executable_kwargs() == {}
+
+
+@pytest.mark.parametrize("on_path", [True, False])
+def test_driver_kwargs_give_a_private_copy_on_arm_linux(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, on_path: bool
+) -> None:
+    """The driver is found on PATH or in a known place, and handed over as a copy."""
+    system_driver = _as_arm_linux(monkeypatch, tmp_path, on_path=on_path)
+
+    kwargs = chrome_driver._driver_executable_kwargs()
+
+    copy = pathlib.Path(kwargs["driver_executable_path"])
+    try:
+        # undetected-chromedriver patches the file it is given: never the original.
+        assert copy != system_driver
+        assert copy.read_bytes() == b"native-driver"
+        # The strategies that follow each other share the one copy.
+        assert chrome_driver._driver_executable_kwargs() == kwargs
+    finally:
+        shutil.rmtree(copy.parent, ignore_errors=True)
+
+
+def test_driver_copy_is_writable_when_the_system_driver_is_read_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """undetected-chromedriver patches the copy in place, so it must be writable."""
+    system_driver = _as_arm_linux(monkeypatch, tmp_path)
+    system_driver.chmod(0o555)
+
+    kwargs = chrome_driver._driver_executable_kwargs()
+
+    copy = pathlib.Path(kwargs["driver_executable_path"])
+    try:
+        mode = stat.S_IMODE(copy.stat().st_mode)
+        # Owner-write is added; nothing else about the mode changes.
+        assert mode == 0o755
+        with copy.open("r+b") as handle:
+            handle.write(b"patched")
+        assert stat.S_IMODE(system_driver.stat().st_mode) == 0o555
+    finally:
+        shutil.rmtree(copy.parent, ignore_errors=True)
+
+
+def test_driver_kwargs_empty_when_the_copy_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _as_arm_linux(monkeypatch, tmp_path)
+
+    def _refuse(_source: str, _target: str) -> str:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(shutil, "copy2", _refuse)
+    caplog.set_level(logging.WARNING, logger=chrome_driver.LOGGER.name)
+
+    assert chrome_driver._driver_executable_kwargs() == {}
+    assert "Could not copy the system ChromeDriver" in caplog.text
+
+
+def test_every_start_passes_the_native_driver_on_arm_linux(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: get_driver and all four strategies hand the driver to uc."""
+    seen: list[object] = []
+
+    def _chrome(*, options: FakeChromeOptions, **kwargs: object) -> object:
+        seen.append(kwargs.get("driver_executable_path"))
+        return object()
+
+    uc_module = chrome_driver._get_uc_module()
+    monkeypatch.setattr(uc_module, "ChromeOptions", FakeChromeOptions)
+    monkeypatch.setattr(uc_module, "Chrome", _chrome)
+    monkeypatch.setattr(chrome_driver, "get_chrome_version", lambda _p, **_k: 149)
+    monkeypatch.setattr(
+        chrome_driver,
+        "_driver_executable_kwargs",
+        lambda: {"driver_executable_path": "/tmp/native/chromedriver"},
+    )
+
+    chrome_driver.get_driver("/opt/chrome", chrome_version=149)
+    chrome_driver._try_strategy_default(
+        resolved_path="/opt/chrome", version_main=149, headless=False
+    )
+    chrome_driver._try_strategy_explicit_path(
+        resolved_path="/opt/chrome", version_main=149, headless=False
+    )
+    chrome_driver._try_strategy_no_version(resolved_path="/opt/chrome", headless=False)
+    chrome_driver._try_strategy_headless(resolved_path="/opt/chrome", version_main=149)
+
+    assert seen == ["/tmp/native/chromedriver"] * 5
