@@ -3,7 +3,9 @@
 
 The tests read and write real files below ``tmp_path`` through the real
 ``Store``, because the rules under test are about what that class does with a
-missing, unreadable or foreign file. The one rule behind them all: a fault may
+missing, unreadable or foreign file. The exception is the concurrency test,
+which replaces load and save to control when each setup is suspended; it pins
+the lock, not the file access. The one rule behind them all: a fault may
 refuse map links, but it must never replace the secret, which would silently
 revoke every link.
 """
