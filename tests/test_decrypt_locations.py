@@ -526,7 +526,7 @@ async def test_pair_date_microseconds_normalization_and_future_rejection(
     assert normalized_pair_date == int(base_now - 240)
 
     future_pair_date = decrypt_locations.normalize_pair_date_value(
-        (base_now + decrypt_locations.MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S + 50)
+        (base_now + decrypt_locations.MAX_PARSED_TIMESTAMP_FUTURE_DRIFT_S + 50)
         * 1_000_000,
         now_wall=base_now,
     )

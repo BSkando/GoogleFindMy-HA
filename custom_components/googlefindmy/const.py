@@ -766,8 +766,17 @@ DEFAULT_SEMANTIC_DETECTION_RADIUS: float = (
 # easily overridden by real GPS fixes.
 DEFAULT_FALLBACK_ACCURACY_M: float = 50.0
 
-# Location timestamp acceptance window
-MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S: float = 24 * 60 * 60  # 24 hours
+# How far a location report may be stamped ahead of the system clock (2 hours).
+# Report times are UTC seconds, so the drift covers wrong clocks, not time zones.
+# The decoder and the coordinator share this value: a report the coordinator
+# would reject must not first win the selection over a good one of the same answer
+# (exceptions: ``_drop_future_reports``).
+MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S: float = 2 * 60 * 60
+
+# How far ahead a timestamp may lie when the decoder normalizes it (24 hours).
+# Bounds the normalized pairing and creation dates, and a report time before
+# decryption; the raw date fields of an answer are not checked against it.
+MAX_PARSED_TIMESTAMP_FUTURE_DRIFT_S: float = 24 * 60 * 60
 
 # Stats entities
 DEFAULT_ENABLE_STATS_ENTITIES: bool = True
