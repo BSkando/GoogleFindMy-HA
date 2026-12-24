@@ -10,14 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import importlib.util
 import json
 import logging
 import os
+import random
 import shutil
 import socket
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -76,11 +79,32 @@ def _load() -> Any:
     return module
 
 
+_ports_given: set[int] = set()
+
+
 def _free_port() -> int:
-    """Return a port of this run alone, so no run meets the browser of another."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
+    """Return a port of this run alone, so no run meets the browser of another.
+
+    It is only bound later. Until then nobody else may get it: it lies below the
+    ports the system gives out by itself, and no two calls return the same one.
+    """
+    while True:
+        port = random.randrange(20_000, 32_000)
+        with socket.socket() as probe, contextlib.suppress(OSError):
+            if port not in _ports_given:
+                probe.bind(("127.0.0.1", port))
+                _ports_given.add(port)
+                return port
+
+
+def test_a_port_is_given_to_nobody_else(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second server on it answered the app instead of its browser."""
+    monkeypatch.setattr(random, "randrange", Mock(side_effect=[20_001, 20_001, 20_002]))
+    monkeypatch.setattr(socket, "socket", MagicMock())
+    monkeypatch.setitem(globals(), "_ports_given", set())
+    assert [_free_port(), _free_port()] == [20_001, 20_002]
+    monkeypatch.undo()
+    assert _free_port() < 32_768
 
 
 def _stop_heartbeats_of_closed_sockets() -> None:
