@@ -94,7 +94,7 @@
       },
       "found_local_bundle": {
         "title": "Vorhandene Zugangsdaten gefunden",
-        "description": "Auf diesem System liegt bereits eine Zugangsdaten-Datei für {email}:\n\n`{bundle_path}` (zuletzt geschrieben vor {bundle_age})\n\nImportiere sie jetzt, um die Einrichtung ohne erneute Google-Anmeldung abzuschließen.",
+        "description": "Auf diesem System liegt bereits eine Zugangsdaten-Datei für {email}:\n\n`{bundle_path}` (zuletzt geschrieben vor {bundle_age})\n\nImportiere sie jetzt, um die Einrichtung ohne erneute Google-Anmeldung abzuschließen.\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
         "data": {
           "use_found_bundle": "Gefundene Zugangsdaten importieren"
         },
@@ -104,11 +104,11 @@
       },
       "discovery_confirm": {
         "title": "Zugangsdaten für Google Find My Device gefunden",
-        "description": "Für {email} wurden Zugangsdaten gefunden.\n\nFahre fort, um sie in Home Assistant zu verwenden. Ist das Konto bereits eingerichtet, wirst du vorher gefragt, bevor etwas ersetzt wird."
+        "description": "Für {email} wurden Zugangsdaten gefunden.\n\nFahre fort, um sie in Home Assistant zu verwenden. Ist das Konto bereits eingerichtet, wirst du vorher gefragt, bevor etwas ersetzt wird.\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak."
       },
       "discovery_overwrite": {
         "title": "Gespeicherte Zugangsdaten ersetzen?",
-        "description": "{email} ist in Home Assistant bereits eingerichtet, und soeben wurde eine neue Zugangsdaten-Datei gefunden.\n\nBeim Ersetzen werden die neuen Zugangsdaten in den vorhandenen Eintrag geschrieben und der Eintrag wird neu geladen. Lehnst du ab, bleibt der Eintrag unverändert.",
+        "description": "{email} ist in Home Assistant bereits eingerichtet, und soeben wurde eine neue Zugangsdaten-Datei gefunden.\n\nBeim Ersetzen werden die neuen Zugangsdaten in den vorhandenen Eintrag geschrieben und der Eintrag wird neu geladen. Lehnst du ab, bleibt der Eintrag unverändert.\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
         "data": {
           "overwrite_credentials": "Gespeicherte Zugangsdaten ersetzen"
         },
@@ -118,7 +118,7 @@
       },
       "secrets_json": {
         "title": "GoogleFindMyTools secrets.json",
-        "description": "Führe GoogleFindMyTools (Chrome) aus, um Authentifizierungs-Tokens zu erzeugen, und füge unten den vollständigen Inhalt der Datei Auth/secrets.json ein.",
+        "description": "Führe GoogleFindMyTools (Chrome) aus, um Authentifizierungs-Tokens zu erzeugen, und füge unten den vollständigen Inhalt der Datei Auth/secrets.json ein.\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
         "data": {
           "secrets_json": "Inhalt der secrets.json"
         }
@@ -152,7 +152,7 @@
       },
       "reauth_confirm": {
         "title": "Erneute Authentifizierung",
-        "description": "Die Anmeldedaten für **{email}** sind ungültig oder abgelaufen. Bitte gib unten neue Anmeldedaten ein.\n\nFüge den vollständigen Inhalt einer neuen **secrets.json** ein (mit GoogleFindMyTools erzeugt).\n\nHinweis: Die Konto-E-Mail-Adresse ist für diese erneute Authentifizierung fest vorgegeben; um ein anderes Konto zu nutzen, entferne die Integration und füge sie neu hinzu.",
+        "description": "Die Anmeldedaten für **{email}** sind ungültig oder abgelaufen. Bitte gib unten neue Anmeldedaten ein.\n\nFüge den vollständigen Inhalt einer neuen **secrets.json** ein (mit GoogleFindMyTools erzeugt).\n\nHinweis: Die Konto-E-Mail-Adresse ist für diese erneute Authentifizierung fest vorgegeben; um ein anderes Konto zu nutzen, entferne die Integration und füge sie neu hinzu.\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
         "data": {
           "secrets_json": "Neue secrets.json (vollständiger Inhalt)"
         },
@@ -310,7 +310,7 @@
       },
       "credentials": {
         "title": "Anmeldedaten aktualisieren (optional)",
-        "description": "Aktualisiere deine Anmeldedaten. Bestehende Werte werden aus Sicherheitsgründen nicht angezeigt.\n\nFüge den vollständigen Inhalt einer neuen **secrets.json** ein (mit GoogleFindMyTools erzeugt).\n\nNach dem Absenden werden die Anmeldedaten validiert und gespeichert; die Integration wird neu geladen, ohne deine Entitätsnamen zu ändern.",
+        "description": "Aktualisiere deine Anmeldedaten. Bestehende Werte werden aus Sicherheitsgründen nicht angezeigt.\n\nFüge den vollständigen Inhalt einer neuen **secrets.json** ein (mit GoogleFindMyTools erzeugt).\n\nNach dem Absenden werden die Anmeldedaten validiert und gespeichert; die Integration wird neu geladen, ohne deine Entitätsnamen zu ändern.\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
         "data": {
           "new_secrets_json": "Neue secrets.json (vollständiger Inhalt)"
         }
@@ -347,7 +347,7 @@
           "accuracy_gate_enabled": "Wenn aktiviert (Standard), wird ein eingehender Standort-Fix verworfen, sofern er deutlich außerhalb des Unsicherheitskreises der zwischengespeicherten Position liegt, mindestens viermal ungenauer ist als sie, mindestens 200 m grob ist und diese zwischengespeicherte Position zugleich zuverlässig und noch frisch ist. Ohne bessere Alternative wird nie etwas verworfen: bei einem Kaltstart oder wenn die zwischengespeicherte Position unzuverlässig oder veraltet ist, wird ein grober Fix immer akzeptiert. Das verhindert, dass eine weiträumige Crowd-Meldung den Tracker verschiebt und ihn - weil Home Assistant den Genauigkeitsradius als Zonentoleranz verwendet - fälschlich als zu Hause meldet. Nur deaktivieren, wenn der Verdacht besteht, dass dieses Gate selbst ein Problem verursacht. Ein verworfener Fix wird vom Sensor 'Verworfene Grobortung' des Geräts angezeigt, bis ein gleich alter oder neuerer Fix übernommen wird, der verworfene Fix älter als der Standort-Timeout ist oder die Integration neu geladen wird (wie bei einem Neustart von Home Assistant); die übrige Zeit zeigt dieser Sensor unbekannt, und das ist normal.",
           "outlier_hold_enabled": "Wenn aktiviert (Standard), wird ein einzelner Bericht aus dem Netzwerk zurückgehalten statt angezeigt, wenn er ungenauer als 75 m ist, mindestens viermal ungenauer als die aktuelle Position, höchstens zehnmal so weit entfernt wie seine eigene Genauigkeit und den Tracker aus seiner Zone führen würde. Der nächste Bericht entscheidet: Liegt er ebenfalls außerhalb der Zone, wird er angezeigt und der zurückgehaltene verworfen; liegt er wieder in der Zone, wird der zurückgehaltene verworfen. Kommt binnen 30 Minuten kein Bericht, wird der zurückgehaltene angezeigt, und der Sensor 'Haltezustand' des Geräts zeigt ihn bis zum nächsten Bericht als unbestätigt. Eigene Berichte des Geräts werden nie zurückgehalten, und die Option 'Groben Fix verwerfen, der einen besseren verdrängen würde' bleibt davon unberührt. Änderst du eine Einstellung, auch beim Ausschalten dieser Option, wird ein zurückgehaltener Bericht verworfen.",
           "zone_snap_enabled": "Wenn aktiviert (Standard), bleibt die angezeigte Position innerhalb der Zone, der Home Assistant den Tracker zuordnet. Das gilt nur, wenn der gemessene Punkt außerhalb des Kreises dieser Zone und auch in keiner anderen Zone liegt (passive Zonen zählen nicht), und nur für gemessene Positionen mit gemessener Genauigkeit, nicht für geschätzte Genauigkeiten oder von dir hinterlegte Orte. Der Punkt wird höchstens um seine Genauigkeit verschoben, und zwar an die Stelle in der Zone, die dem zuletzt angezeigten Punkt am nächsten liegt. Zustand und Genauigkeit bleiben unverändert, und die Messung steht weiterhin in den Attributen measured_latitude und measured_longitude. Verlässt der Tracker die Zone, wird die gemessene Position angezeigt.",
-          "delete_caches_on_remove": "Löscht zwischengespeicherte Tokens und Gerätemetadaten, wenn dieser Eintrag entfernt wird.",
+          "delete_caches_on_remove": "Löscht zwischengespeicherte Tokens und Gerätemetadaten, wenn dieser Eintrag entfernt wird. Das Token bei Google wird dadurch nicht beendet; es kann dort gültig bleiben.",
           "automatic_clock_search": "Wenn aktiviert (Vorgabe: aus), sucht die Integration die Beacon-Uhr eines Trackers kurz (etwa 60 Sekunden), nachdem Google ein neues Kopplungsdatum für ihn meldet und er nicht per Bluetooth zugeordnet wird. Findet sie nichts, während ein aktueller Standortbericht den Tracker zu Hause zeigt (dafür muss sein Schalter *Automatische Standortabfragen* eingeschaltet sein), bittet ein Reparatureintrag, den Tracker neben einen Bluetooth-Scanner zu legen; erst deine Bestätigung startet die vollständige Suche, die einen CPU-Kern je nach System und Gerät mehrere Stunden belasten kann; der Reparatureintrag nennt die Schätzung. Keine Suche sendet etwas oder wiederholt sich von selbst. Wenn deaktiviert, sucht nur die Aktion googlefindmy.recover_beacon_clock. Das Ausschalten schließt auch ihre offenen Reparatureinträge. Die Suche braucht die lokale Bluetooth-Auflösung bei mindestens einem Konto; solange diese bei allen Konten ausgeschaltet ist, läuft keine Suche, und ihre Reparatureinträge werden entfernt, bis die Auflösung wieder eingeschaltet ist.",
           "map_view_token_expiration": "Wenn aktiviert, laufen die Token für die Kartenansicht nach 1 Woche ab. Wenn deaktiviert (Standard), laufen die Token nicht ab.",
           "map_view_enabled": "Standardmäßig aktiviert. Wenn deaktiviert, werden Kartenansicht-Anfragen wie mit einem ungültigen Token abgelehnt und Geräte-Links gelöscht. Bestehende Freigabelinks werden nicht erneuert; könnte ein Link geleakt sein, nutze 'Ablauf von Kartenansicht-Tokens aktivieren' (bis zu zwei Wochen, falls bereits aktiviert).",

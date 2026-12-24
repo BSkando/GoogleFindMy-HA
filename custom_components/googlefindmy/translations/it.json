@@ -94,7 +94,7 @@
       },
       "found_local_bundle": {
         "title": "Trovate credenziali esistenti",
-        "description": "Su questo sistema è già presente un file di credenziali per {email}:\n\n`{bundle_path}` (scritto l'ultima volta {bundle_age} fa)\n\nImportalo ora per completare la configurazione senza accedere di nuovo a Google.",
+        "description": "Su questo sistema è già presente un file di credenziali per {email}:\n\n`{bundle_path}` (scritto l'ultima volta {bundle_age} fa)\n\nImportalo ora per completare la configurazione senza accedere di nuovo a Google.\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
         "data": {
           "use_found_bundle": "Importa le credenziali trovate"
         },
@@ -104,11 +104,11 @@
       },
       "discovery_confirm": {
         "title": "Trovate credenziali di Google Find My Device",
-        "description": "Sono state trovate credenziali per {email}.\n\nContinua per usarle in Home Assistant. Se l'account è già configurato, ti verrà chiesto prima di sostituire qualcosa."
+        "description": "Sono state trovate credenziali per {email}.\n\nContinua per usarle in Home Assistant. Se l'account è già configurato, ti verrà chiesto prima di sostituire qualcosa.\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati."
       },
       "discovery_overwrite": {
         "title": "Sostituire le credenziali salvate?",
-        "description": "{email} è già configurato in Home Assistant ed è appena stato trovato un nuovo file di credenziali.\n\nCon la sostituzione le nuove credenziali vengono scritte nella voce esistente, che viene ricaricata. Se rifiuti, la voce resta com'è.",
+        "description": "{email} è già configurato in Home Assistant ed è appena stato trovato un nuovo file di credenziali.\n\nCon la sostituzione le nuove credenziali vengono scritte nella voce esistente, che viene ricaricata. Se rifiuti, la voce resta com'è.\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
         "data": {
           "overwrite_credentials": "Sostituisci le credenziali salvate"
         },
@@ -118,7 +118,7 @@
       },
       "secrets_json": {
         "title": "GoogleFindMyTools secrets.json",
-        "description": "Esegui GoogleFindMyTools (Chrome) per generare i token di autenticazione, quindi incolla qui sotto il contenuto completo del file Auth/secrets.json.",
+        "description": "Esegui GoogleFindMyTools (Chrome) per generare i token di autenticazione, quindi incolla qui sotto il contenuto completo del file Auth/secrets.json.\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
         "data": {
           "secrets_json": "Contenuto del file secrets.json"
         }
@@ -152,7 +152,7 @@
       },
       "reauth_confirm": {
         "title": "Riautenticazione",
-        "description": "Le tue credenziali per **{email}** sembrano non valide o scadute. Fornisci qui sotto nuove credenziali.\n\nIncolla il contenuto completo di un nuovo file **secrets.json** (generato eseguendo GoogleFindMyTools).\n\nNota: l'indirizzo e-mail dell'account è fisso per questa riautenticazione; per usare un account diverso, rimuovi e aggiungi di nuovo l'integrazione.",
+        "description": "Le tue credenziali per **{email}** sembrano non valide o scadute. Fornisci qui sotto nuove credenziali.\n\nIncolla il contenuto completo di un nuovo file **secrets.json** (generato eseguendo GoogleFindMyTools).\n\nNota: l'indirizzo e-mail dell'account è fisso per questa riautenticazione; per usare un account diverso, rimuovi e aggiungi di nuovo l'integrazione.\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
         "data": {
           "secrets_json": "Nuovo secrets.json (contenuto completo)"
         },
@@ -310,7 +310,7 @@
       },
       "credentials": {
         "title": "Aggiorna credenziali (opzionale)",
-        "description": "Aggiorna le tue credenziali. Per motivi di sicurezza i valori esistenti non vengono mostrati.\n\nIncolla il contenuto completo di un nuovo file **secrets.json** (generato eseguendo GoogleFindMyTools).\n\nUna volta inviate, le credenziali vengono convalidate e memorizzate; l'integrazione si ricarica senza modificare i nomi delle tue entità.",
+        "description": "Aggiorna le tue credenziali. Per motivi di sicurezza i valori esistenti non vengono mostrati.\n\nIncolla il contenuto completo di un nuovo file **secrets.json** (generato eseguendo GoogleFindMyTools).\n\nUna volta inviate, le credenziali vengono convalidate e memorizzate; l'integrazione si ricarica senza modificare i nomi delle tue entità.\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
         "data": {
           "new_secrets_json": "Nuovo secrets.json (contenuto completo)"
         }
@@ -347,7 +347,7 @@
           "accuracy_gate_enabled": "Quando è attivo (impostazione predefinita), una posizione in arrivo viene scartata se si trova chiaramente al di fuori del cerchio di incertezza della posizione in cache, se è almeno quattro volte meno precisa di essa, ha un'imprecisione di almeno 200 m e quella posizione in cache è al tempo stesso affidabile e recente. Non viene mai scartato nulla senza un'alternativa migliore: una posizione imprecisa viene sempre accettata all'avvio a freddo, oppure quando la posizione in cache non è affidabile o è obsoleta. In questo modo una segnalazione ampia della rete non sposta il tracker e, poiché Home Assistant usa il raggio di precisione come tolleranza della zona, non lo segnala erroneamente come a casa. Disattivalo solo se sospetti che sia questo controllo a causare un problema. Il sensore 'Posizione imprecisa scartata' del dispositivo mostra la posizione scartata finché non viene accettata una posizione altrettanto recente o più recente, la posizione scartata supera la soglia di obsolescenza o l'integrazione viene ricaricata (come al riavvio di Home Assistant); per il resto del tempo il sensore mostra sconosciuto, ed è normale.",
           "outlier_hold_enabled": "Quando è attivo (impostazione predefinita), una singola segnalazione proveniente dalla rete viene trattenuta invece di essere mostrata se è più imprecisa di 75 m, almeno quattro volte meno precisa della posizione attuale, non più lontana di dieci volte la propria imprecisione e farebbe uscire il tracker dalla zona in cui si trova. La segnalazione successiva decide: se si trova anch'essa fuori da quella zona, viene mostrata e quella trattenuta viene scartata; se è di nuovo nella zona, quella trattenuta viene scartata. Se entro 30 minuti non arriva nessuna segnalazione, quella trattenuta viene mostrata e il sensore 'Stato di trattenimento' del dispositivo la segnala come non confermata fino alla segnalazione successiva. Le segnalazioni del dispositivo stesso non vengono mai trattenute e l'opzione 'Scarta una posizione imprecisa che sostituirebbe una migliore' non è interessata. Se modifichi un'impostazione, anche disattivando questa opzione, una segnalazione trattenuta viene scartata.",
           "zone_snap_enabled": "Quando è attivo (impostazione predefinita), la posizione mostrata resta all'interno della zona a cui Home Assistant assegna il tracker. Vale solo se il punto misurato si trova fuori dal cerchio di quella zona e in nessun'altra zona (le zone passive non contano), e solo per posizioni misurate con una precisione misurata, non per precisioni stimate o luoghi impostati da te. Il punto viene spostato al massimo della sua precisione, verso il punto della zona più vicino all'ultimo mostrato. Stato e precisione restano invariati e la misura rimane disponibile negli attributi measured_latitude e measured_longitude. Quando il tracker lascia la zona, viene mostrata la posizione misurata.",
-          "delete_caches_on_remove": "Elimina i token memorizzati in cache e i metadati dei dispositivi quando questa voce viene rimossa.",
+          "delete_caches_on_remove": "Elimina i token memorizzati in cache e i metadati dei dispositivi quando questa voce viene rimossa. Questo non revoca il token presso Google; lì può restare valido.",
           "automatic_clock_search": "Se attivata (disattivata per impostazione predefinita), l'integrazione esegue una breve ricerca (circa 60 secondi) dell'orologio beacon di un tracker dopo che Google ha segnalato una nuova data di accoppiamento per esso e non viene attribuito tramite Bluetooth. Se non trova nulla mentre un rapporto di posizione recente colloca il tracker a casa (serve che il suo interruttore *Polling automatico della posizione* sia attivo), una riparazione chiede di metterlo accanto a uno scanner Bluetooth; solo la tua conferma avvia la ricerca completa, che può caricare un core della CPU per diverse ore, a seconda del sistema e del dispositivo; la riparazione indica la stima. Nessuna ricerca invia qualcosa o si ripete da sola. Se disattivata, cerca solo l'azione googlefindmy.recover_beacon_clock. Disattivarla chiude anche le sue riparazioni aperte. La ricerca richiede la risoluzione Bluetooth locale attiva per almeno un account; finché è disattivata per tutti gli account, non viene eseguita alcuna ricerca e le sue riparazioni vengono rimosse fino a quando la risoluzione non viene riattivata.",
           "map_view_token_expiration": "Se abilitato, i token della vista mappa scadono dopo 1 settimana. Se disabilitato (predefinito), non scadono.",
           "map_view_enabled": "Abilitata per impostazione predefinita. Se disabilitata, le richieste alla vista mappa vengono rifiutate come con un token non valido e i link dei dispositivi vengono cancellati. Non ruota i link esistenti; se un link potrebbe essere trapelato, usare 'Abilita scadenza dei token della vista mappa' (fino a due settimane se già abilitata).",

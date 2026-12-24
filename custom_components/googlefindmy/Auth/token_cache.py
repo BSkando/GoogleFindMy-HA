@@ -40,6 +40,9 @@ from .log_safety import describe_exception, exception_origin
 _LOGGER = logging.getLogger(__name__)
 
 
+# Store files whose permissions could not be restricted; each is reported once.
+_MODE_WARNED_PATHS: set[str] = set()
+
 CacheState = dict[str, Any]
 _ValueT = TypeVar("_ValueT")
 
@@ -93,7 +96,10 @@ class TokenCache:
         self.entry_id = normalized_entry_id
         # Each entry gets its own storage file: f"{STORAGE_KEY}_{entry_id}"
         self._store: Store[CacheData] = Store(
-            hass, STORAGE_VERSION, f"{STORAGE_KEY}_{normalized_entry_id}"
+            hass,
+            STORAGE_VERSION,
+            f"{STORAGE_KEY}_{normalized_entry_id}",
+            private=True,
         )
         self._data: CacheState = {}
         self._write_lock = asyncio.Lock()
@@ -133,6 +139,7 @@ class TokenCache:
 
         instance = cls(hass, entry_id)
 
+        await instance._async_restrict_file_mode()
         data = await instance._store.async_load()
         if isinstance(data, dict):
             instance._data = instance._coerce_cache_state(data)
@@ -146,6 +153,42 @@ class TokenCache:
             await instance._migrate_legacy_file(legacy_path)
 
         return instance
+
+    async def _async_restrict_file_mode(self) -> None:
+        """Restrict an existing Store file to its owner before it is loaded.
+
+        ``private=True`` only applies to files Home Assistant writes, so a file
+        from an earlier release keeps ``0644`` until its next write. Only the mode
+        changes, never the content. The result is read back because some file
+        systems accept ``chmod`` without applying it. A failure never blocks the
+        load; it is reported once per file and process.
+        """
+        path = getattr(self._store, "path", None)
+        if not isinstance(path, str) or not path:
+            return
+
+        def _restrict() -> bool:
+            try:
+                if not os.stat(path).st_mode & 0o077:
+                    return True
+                os.chmod(path, 0o600)
+                return not os.stat(path).st_mode & 0o077
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
+
+        if await self._hass.async_add_executor_job(_restrict):
+            return
+        if path not in _MODE_WARNED_PATHS:
+            _MODE_WARNED_PATHS.add(path)
+            _LOGGER.warning(
+                "googlefindmy: The storage file of entry '%s' may be readable by "
+                "other local users; its permissions could not be restricted. Check the owner "
+                "of the file and whether the file system supports permissions; the "
+                "next write by Home Assistant may correct it.",
+                self.entry_id,
+            )
 
     # ------------------------------ Migration --------------------------------
 

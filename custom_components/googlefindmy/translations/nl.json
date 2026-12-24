@@ -94,7 +94,7 @@
       },
       "found_local_bundle": {
         "title": "Bestaande inloggegevens gevonden",
-        "description": "Er staat al een bestand met inloggegevens voor {email} op dit systeem:\n\n`{bundle_path}` (laatst geschreven {bundle_age} geleden)\n\nImporteer het nu om de installatie af te ronden zonder opnieuw bij Google aan te melden.",
+        "description": "Er staat al een bestand met inloggegevens voor {email} op dit systeem:\n\n`{bundle_path}` (laatst geschreven {bundle_age} geleden)\n\nImporteer het nu om de installatie af te ronden zonder opnieuw bij Google aan te melden.\n\n**Beveiliging:** Deze inloggegevens kunnen toegang geven tot je hele Google-account, niet alleen tot Find Hub. Home Assistant slaat ze onversleuteld op en neemt ze op in back-ups; laat de versleuteling van back-ups daarom ingeschakeld. Een apart Google-account voor je trackers beperkt de schade bij een lek.",
         "data": {
           "use_found_bundle": "Gevonden inloggegevens importeren"
         },
@@ -104,11 +104,11 @@
       },
       "discovery_confirm": {
         "title": "Inloggegevens voor Google Find My Device gevonden",
-        "description": "Er zijn inloggegevens gevonden voor {email}.\n\nGa verder om ze in Home Assistant te gebruiken. Is het account al ingesteld, dan wordt het je eerst gevraagd voordat er iets wordt vervangen."
+        "description": "Er zijn inloggegevens gevonden voor {email}.\n\nGa verder om ze in Home Assistant te gebruiken. Is het account al ingesteld, dan wordt het je eerst gevraagd voordat er iets wordt vervangen.\n\n**Beveiliging:** Deze inloggegevens kunnen toegang geven tot je hele Google-account, niet alleen tot Find Hub. Home Assistant slaat ze onversleuteld op en neemt ze op in back-ups; laat de versleuteling van back-ups daarom ingeschakeld. Een apart Google-account voor je trackers beperkt de schade bij een lek."
       },
       "discovery_overwrite": {
         "title": "Opgeslagen inloggegevens vervangen?",
-        "description": "{email} is al ingesteld in Home Assistant en er is zojuist een nieuw bestand met inloggegevens gevonden.\n\nBij vervangen worden de nieuwe inloggegevens naar het bestaande item geschreven en wordt het opnieuw geladen. Als je weigert, blijft het item precies zoals het is.",
+        "description": "{email} is al ingesteld in Home Assistant en er is zojuist een nieuw bestand met inloggegevens gevonden.\n\nBij vervangen worden de nieuwe inloggegevens naar het bestaande item geschreven en wordt het opnieuw geladen. Als je weigert, blijft het item precies zoals het is.\n\n**Beveiliging:** Deze inloggegevens kunnen toegang geven tot je hele Google-account, niet alleen tot Find Hub. Home Assistant slaat ze onversleuteld op en neemt ze op in back-ups; laat de versleuteling van back-ups daarom ingeschakeld. Een apart Google-account voor je trackers beperkt de schade bij een lek.",
         "data": {
           "overwrite_credentials": "Opgeslagen inloggegevens vervangen"
         },
@@ -118,7 +118,7 @@
       },
       "secrets_json": {
         "title": "GoogleFindMyTools secrets.json",
-        "description": "Voer GoogleFindMyTools (Chrome) uit om authenticatietokens te genereren en plak vervolgens de volledige inhoud van het Auth/secrets.json-bestand hieronder.",
+        "description": "Voer GoogleFindMyTools (Chrome) uit om authenticatietokens te genereren en plak vervolgens de volledige inhoud van het Auth/secrets.json-bestand hieronder.\n\n**Beveiliging:** Deze inloggegevens kunnen toegang geven tot je hele Google-account, niet alleen tot Find Hub. Home Assistant slaat ze onversleuteld op en neemt ze op in back-ups; laat de versleuteling van back-ups daarom ingeschakeld. Een apart Google-account voor je trackers beperkt de schade bij een lek.",
         "data": {
           "secrets_json": "Inhoud van secrets.json-bestand"
         }
@@ -152,7 +152,7 @@
       },
       "reauth_confirm": {
         "title": "Opnieuw authenticeren",
-        "description": "Je inloggegevens voor **{email}** lijken ongeldig of verlopen te zijn. Geef hieronder nieuwe inloggegevens op.\n\nPlak de volledige inhoud van een nieuwe **secrets.json** (gegenereerd door GoogleFindMyTools uit te voeren).\n\nLet op: het account-e-mailadres ligt vast voor deze herauthenticatie; om een ander account te gebruiken, verwijder je de integratie en voeg je deze opnieuw toe.",
+        "description": "Je inloggegevens voor **{email}** lijken ongeldig of verlopen te zijn. Geef hieronder nieuwe inloggegevens op.\n\nPlak de volledige inhoud van een nieuwe **secrets.json** (gegenereerd door GoogleFindMyTools uit te voeren).\n\nLet op: het account-e-mailadres ligt vast voor deze herauthenticatie; om een ander account te gebruiken, verwijder je de integratie en voeg je deze opnieuw toe.\n\n**Beveiliging:** Deze inloggegevens kunnen toegang geven tot je hele Google-account, niet alleen tot Find Hub. Home Assistant slaat ze onversleuteld op en neemt ze op in back-ups; laat de versleuteling van back-ups daarom ingeschakeld. Een apart Google-account voor je trackers beperkt de schade bij een lek.",
         "data": {
           "secrets_json": "Nieuwe secrets.json (volledige inhoud)"
         },
@@ -310,7 +310,7 @@
       },
       "credentials": {
         "title": "Inloggegevens bijwerken (optioneel)",
-        "description": "Werk je inloggegevens bij. Bestaande waarden worden om veiligheidsredenen niet getoond.\n\nPlak de volledige inhoud van een nieuwe **secrets.json** (gegenereerd door GoogleFindMyTools uit te voeren).\n\nZodra je verzendt, worden de inloggegevens gevalideerd en opgeslagen; de integratie wordt opnieuw geladen zonder je entiteitsnamen te wijzigen.",
+        "description": "Werk je inloggegevens bij. Bestaande waarden worden om veiligheidsredenen niet getoond.\n\nPlak de volledige inhoud van een nieuwe **secrets.json** (gegenereerd door GoogleFindMyTools uit te voeren).\n\nZodra je verzendt, worden de inloggegevens gevalideerd en opgeslagen; de integratie wordt opnieuw geladen zonder je entiteitsnamen te wijzigen.\n\n**Beveiliging:** Deze inloggegevens kunnen toegang geven tot je hele Google-account, niet alleen tot Find Hub. Home Assistant slaat ze onversleuteld op en neemt ze op in back-ups; laat de versleuteling van back-ups daarom ingeschakeld. Een apart Google-account voor je trackers beperkt de schade bij een lek.",
         "data": {
           "new_secrets_json": "Nieuwe secrets.json (volledige inhoud)"
         }
@@ -347,7 +347,7 @@
           "accuracy_gate_enabled": "Wanneer dit is ingeschakeld (standaard), wordt een binnenkomende locatie genegeerd als die duidelijk buiten de onzekerheidscirkel van de opgeslagen positie valt, minstens vier keer onnauwkeuriger is dan die, minstens 200 m onnauwkeurig is en die opgeslagen positie zowel betrouwbaar als recent is. Er wordt nooit iets genegeerd zonder een beter alternatief: een onnauwkeurige locatie wordt altijd geaccepteerd bij een koude start, of wanneer de opgeslagen positie onbetrouwbaar of verouderd is. Zo verplaatst een ruime melding uit het netwerk de tracker niet en meldt Home Assistant hem niet ten onrechte als thuis, doordat het de nauwkeurigheidsstraal als zonetolerantie gebruikt. Schakel dit alleen uit als je vermoedt dat deze controle zelf een probleem veroorzaakt. De sensor 'Genegeerde onnauwkeurige locatie' van het apparaat toont de genegeerde locatie totdat een even recente of nieuwere locatie wordt geaccepteerd, de genegeerde locatie ouder is dan de verouderingsdrempel of de integratie opnieuw wordt geladen (zoals bij een herstart van Home Assistant); de rest van de tijd toont deze sensor 'onbekend', en dat is normaal.",
           "outlier_hold_enabled": "Wanneer dit is ingeschakeld (standaard), wordt een enkele melding uit het netwerk vastgehouden in plaats van getoond als die onnauwkeuriger is dan 75 m, minstens vier keer onnauwkeuriger dan de huidige positie, niet verder weg ligt dan tien keer de eigen onnauwkeurigheid en de tracker uit de zone zou halen waarin hij zich bevindt. De volgende melding beslist: ligt die ook buiten die zone, dan wordt die getoond en de vastgehouden melding verworpen; ligt die weer in de zone, dan wordt de vastgehouden melding verworpen. Komt er binnen 30 minuten geen melding, dan wordt de vastgehouden melding getoond en markeert de sensor 'Vasthoudstatus' van het apparaat die als onbevestigd tot de volgende melding. Meldingen van het apparaat zelf worden nooit vastgehouden en de optie 'Onnauwkeurige locatie negeren die een betere zou verdringen' blijft ongemoeid. Als je een instelling wijzigt, ook als je deze optie uitschakelt, wordt een vastgehouden melding verworpen.",
           "zone_snap_enabled": "Wanneer dit is ingeschakeld (standaard), blijft de getoonde positie binnen de zone waaraan Home Assistant de tracker toewijst. Dit geldt alleen als het gemeten punt buiten de cirkel van die zone en in geen enkele andere zone ligt (passieve zones tellen niet mee), en alleen voor gemeten posities met een gemeten nauwkeurigheid, niet voor geschatte nauwkeurigheden of plaatsen die je zelf hebt ingesteld. Het punt verschuift hoogstens met zijn nauwkeurigheid, naar de plek in de zone die het dichtst bij het laatst getoonde punt ligt. Status en nauwkeurigheid blijven ongewijzigd en de meting blijft beschikbaar in de attributen measured_latitude en measured_longitude. Verlaat de tracker de zone, dan wordt de gemeten positie getoond.",
-          "delete_caches_on_remove": "Verwijder gecachete tokens en apparaatmetadata wanneer dit item wordt verwijderd.",
+          "delete_caches_on_remove": "Verwijder gecachete tokens en apparaatmetadata wanneer dit item wordt verwijderd. Dit beëindigt het token bij Google niet; het kan daar geldig blijven.",
           "automatic_clock_search": "Indien ingeschakeld (standaard uitgeschakeld) zoekt de integratie kort (ongeveer 60 seconden) naar de beaconklok van een tracker nadat Google een nieuwe koppelingsdatum voor hem meldt en hij niet via Bluetooth wordt toegewezen. Als dat niets oplevert terwijl een recent locatierapport de tracker thuis plaatst (daarvoor moet zijn schakelaar *Automatische locatie-polling* aan staan), vraagt een reparatie om hem naast een Bluetooth-scanner te leggen; pas jouw bevestiging start de volledige zoekactie, die één CPU-kern enkele uren kan belasten, afhankelijk van het systeem en het apparaat; de reparatie noemt de schatting. Geen enkele zoekactie verzendt iets of herhaalt zichzelf. Indien uitgeschakeld zoekt alleen de actie googlefindmy.recover_beacon_clock. Uitschakelen sluit ook de openstaande reparaties ervan. Het zoeken vereist dat lokale Bluetooth-herkenning voor minstens één account is ingeschakeld; zolang die voor alle accounts is uitgeschakeld, loopt er geen zoekactie en worden de reparaties ervan verwijderd tot de herkenning weer is ingeschakeld.",
           "map_view_token_expiration": "Indien ingeschakeld, verlopen kaartweergavetokens na 1 week. Indien uitgeschakeld (standaard), verlopen tokens niet.",
           "map_view_enabled": "Standaard ingeschakeld. Indien uitgeschakeld worden kaartweergave-verzoeken geweigerd als bij een ongeldig token en worden apparaatlinks gewist. Vernieuwt bestaande links niet; als een link mogelijk is gelekt, gebruik 'Kaartweergave-tokenverloopdatum inschakelen' (tot twee weken indien al ingeschakeld).",

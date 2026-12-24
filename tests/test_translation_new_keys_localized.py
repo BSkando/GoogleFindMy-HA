@@ -111,6 +111,7 @@ CHANGED_KEYS: tuple[str, ...] = (
     "config.step.device_selection.description",
     "options.step.settings.description",
     "services.recover_beacon_clock.description",
+    "options.step.settings.data_description.delete_caches_on_remove",
 )
 
 # Texts that quote numbers of the code; each language must carry each number.
