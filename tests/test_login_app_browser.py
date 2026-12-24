@@ -661,7 +661,8 @@ def test_accounts_of_the_browser() -> None:
     assert module.signed_in_addresses(json.dumps(["gaia.l.a.r", [row]])) == {
         "ann@example.com"
     }
-    for other in (None, "", "<html>", '["gaia.l.a.r",[]]', '{"a":"ann@example.com"}'):
+    unreadable = (None, "", "<html>", "[" * 200_000)
+    for other in (*unreadable, '["gaia.l.a.r",[]]', '{"a":"ann@example.com"}'):
         assert module.signed_in_addresses(other) == set()
 
 

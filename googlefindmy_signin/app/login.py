@@ -55,6 +55,7 @@ GPSOAUTH_LIMIT_S = 60
 NO_KEYS_RETRY_S = 45
 NO_KEYS_PAUSE_S = 3
 ASK_LIMIT_S = 15  # for one request of ours; meanwhile the page's may be answered
+COPY_LIMIT_S = 3  # for the answers still under way when step 3 ends
 OUTLINED_BELOW = 1000  # numbers an outline shows; larger ones could be ids
 KEY_BYTES = 32
 # Languages whose characters the image has no font for; it would take 91 MB more.
@@ -376,7 +377,7 @@ def signed_in_addresses(answer: Any) -> set[str]:
     found: set[str] = set()
     try:
         left = [json.loads(answer)]
-    except (TypeError, ValueError):
+    except UNUSABLE:
         return found
     while left:
         row = left.pop()
@@ -636,8 +637,13 @@ class Browser:
                 await self._socket.close()
             elif method == "Page.javascriptDialogOpening":
                 self.spawn(self.send("Page.handleJavaScriptDialog", accept=True))
-            elif method in ("Network.requestWillBeSent", "Network.loadingFinished"):
+            elif method in (
+                "Network.requestWillBeSent",
+                "Network.loadingFinished",
+                "Network.loadingFailed",
+            ):
                 self._note_request(method, data["params"])
+        self._versions_asked.clear()
         lost = LoginFailed("browser_closed")
         for answer in self._answers.values():
             if not answer.done():
@@ -674,17 +680,28 @@ class Browser:
             asked = VERSIONS_REQUEST.search(params["request"]["url"])
             if asked and "FAvFKc" in re.split(",|%2C", asked[1]):
                 self._versions_asked.add(request)
-        elif request in self._versions_asked:
+        elif method == "Network.loadingFailed":
             self._versions_asked.discard(request)
+        elif request in self._versions_asked:
             self.spawn(self._take_versions(request))
 
     async def _take_versions(self, request: str) -> None:
-        answer = await self.send("Network.getResponseBody", requestId=request)
-        body = answer.get("body")
-        if isinstance(body, str) and body:
-            if answer.get("base64Encoded"):
-                body = b64decode(body).decode("utf-8", "replace")
-            self.versions.put_nowait(body)
+        try:
+            answer = await self.send("Network.getResponseBody", requestId=request)
+            body = answer.get("body")
+            if isinstance(body, str) and body:
+                if answer.get("base64Encoded"):
+                    body = b64decode(body).decode("utf-8", "replace")
+                self.versions.put_nowait(body)
+        finally:
+            self._versions_asked.discard(request)
+
+    async def versions_copied(self) -> None:
+        """Wait until no request for the versions is under way, but not for long."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(COPY_LIMIT_S):
+                while self._versions_asked:
+                    await asyncio.sleep(0.05)
 
     async def watch_versions(self) -> None:
         """Take a copy of what Google's page is told about the owner key.
@@ -1059,7 +1076,9 @@ class Login:
             why = "too_long"
         except Exception as err:  # noqa: BLE001 - an extra; no text, see above
             LOG.info("Step 3 of 3: %s", type(err).__name__)
-        # Whatever ended the wait, the page may have been told in the meantime.
+        # Whatever ended the wait, the page may have been told in the meantime, or
+        # is about to be.
+        await self.browser.versions_copied()
         found = merge_versions(found, self._told_the_page(shared_key) or {})
         self.note = {"versions": len(found)} if found else {"no_versions": why}
         LOG.info("Step 3 of 3 is over: %s", self.note)

@@ -538,6 +538,87 @@ def test_a_version_and_its_epoch_are_whole_numbers(place: str, value: Any) -> No
         _load().key_versions(_answer(row), SHARED_KEY)
 
 
+class _Wire:
+    """Chromium's control port: hands on the events it is given."""
+
+    def __init__(self, body: str, asked: set[str]) -> None:
+        self.body = body
+        self.asked = asked
+        self.events: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+    def tell(self, method: str, **params: Any) -> None:
+        self.events.put_nowait({"method": f"Network.{method}", "params": params})
+
+    async def send_json(self, command: dict[str, Any]) -> None:
+        assert command["method"] == "Network.getResponseBody"
+        # Until its answer is read, a request is still under way.
+        assert command["params"]["requestId"] in self.asked
+        self.events.put_nowait({"id": command["id"], "result": {"body": self.body}})
+
+    async def __aiter__(self) -> AsyncIterator[Any]:
+        while (event := await self.events.get()) is not None:
+            yield types.SimpleNamespace(data=json.dumps(event))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("end", "expected"),
+    [
+        ("loadingFinished", {"1", "2"}),
+        ("loadingFailed", {"1"}),
+        ("lost", {"1"}),
+        ("silence", {"1"}),
+    ],
+)
+async def test_an_answer_under_way_still_counts(
+    monkeypatch: pytest.MonkeyPatch, end: str, expected: set[str]
+) -> None:
+    """The page has asked already when our own, shorter answer ends the wait."""
+    module = _load()
+    # Only the silent request may use up the time.
+    limit = 0 if end == "silence" else 60
+    monkeypatch.setattr(module, "COPY_LIMIT_S", limit)
+    login = module.Login()
+    wire = _Wire(_answer((1, 5, 1), (2, 6, 2)), login.browser._versions_asked)
+    login.browser._socket = wire
+    url = "https://www.google.com/_/x/data/batchexecute?rpcids=FAvFKc&rt=c"
+    wire.tell("requestWillBeSent", requestId="7", request={"url": url})
+
+    async def ours(_shared_key: str) -> Any:
+        while not login.browser._versions_asked:
+            await asyncio.sleep(0)
+        return module.key_versions(_answer((1, 5, 1)), SHARED_KEY), "none_opened"
+
+    copied = login.browser.versions_copied
+
+    async def then_the_end() -> None:
+        assert login.browser._versions_asked == {"7"}
+        if end == "lost":
+            wire.events.put_nowait(None)
+        elif end != "silence":
+            wire.tell(end, requestId="7")
+        await copied()
+
+    monkeypatch.setattr(login, "_ask_for_versions", ours)
+    monkeypatch.setattr(login.browser, "versions_copied", then_the_end)
+    for name in ("forget_keys", "watch_versions"):
+        monkeypatch.setattr(login.browser, name, AsyncMock())
+    navigate = AsyncMock(return_value={})
+    send = login.browser.send
+
+    async def command(method: str, **params: Any) -> Any:
+        call = navigate if method == "Page.navigate" else send
+        return await call(method, **params)
+
+    monkeypatch.setattr(login.browser, "send", command)
+    reader = asyncio.create_task(login.browser._read())
+    try:
+        async with asyncio.timeout(10):
+            assert set(await login._key_versions(SHARED_KEY)) == expected
+    finally:
+        reader.cancel()
+
+
 def test_a_key_of_another_length_is_left_out() -> None:
     """The integration drops the whole field for that as well."""
     assert _load().key_versions(_answer((1, 5, 1), size=31), SHARED_KEY) == {}
