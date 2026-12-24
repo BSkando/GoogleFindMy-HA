@@ -365,12 +365,13 @@ Callers of `resolve_eid` do **not** need to distinguish between wrapped and raw 
 
 ### Robustness and rotation windows
 
-To tolerate real-world behavior (rotation jitter, clock drift, DST shifts, and timebase differences between devices that track Unix time vs. “seconds since provisioning”), the resolver:
+To tolerate real-world behavior (rotation jitter, clock drift, and timebase differences between devices that track Unix time vs. “seconds since provisioning”), the resolver:
 
 * Precomputes **previous, current, and future** rotation windows around each anchor (Unix, `pair_date`, `secrets_creation_date`).
 * Adds the same windows around a learned beacon clock (`clock_anchor`) for a tracker whose clock was recovered after it left the range of its pairing date, behind it (a battery change) or ahead of it (`docs/FMDN.md` S3.3.1).
 * Adds one fixed counter-0 window (`mcu_static`) for DIY microcontroller trackers, whose firmware advertises a constant EID; it is not an anchor and does not move with the clock.
-* Expands the window count based on device age (drift), timezone offsets, and configurable safety nets.
+* Expands the window count based on device age (drift) and configurable safety nets. Only the absolute Unix windows, off by default, also add the timezone offset.
+* Needs no allowance for daylight saving time: reported dates and the current time are Unix seconds (UTC), which do not jump when local time changes.
 * Caches both forward and reversed advertisements for each variant.
 
 This sliding-window approach makes `resolve_eid` resilient to sub-minute jitter and larger offsets without requiring callers to schedule their own precomputation.
