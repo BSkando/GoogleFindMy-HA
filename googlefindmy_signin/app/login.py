@@ -276,6 +276,10 @@ class NoKeys(OtherAnswer):
     """Google answered without a list of keys; the text outlines the answer."""
 
 
+# What reading an answer in a form we do not know can raise.
+UNUSABLE = (LookupError, RecursionError, TypeError, ValueError)
+
+
 def without_values(err: Exception) -> str:
     """Describe an error for the log; Python's own texts can quote a value."""
     return str(err) if isinstance(err, OtherAnswer) else type(err).__name__
@@ -297,6 +301,20 @@ def outline(value: Any) -> str:
     ):
         return str(value)
     return "null" if value is None else type(value).__name__
+
+
+def merge_versions(
+    found: dict[str, dict[str, Any]], more: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """Add ``more`` to ``found``; the integration's ``select_finder_hw`` decides alike.
+
+    Of each version the highest epoch counts, and of two equal ones the later.
+    """
+    merged = dict(found)
+    for version, key in more.items():
+        if version not in merged or key["epoch"] >= merged[version]["epoch"]:
+            merged[version] = key
+    return merged
 
 
 def key_versions(answer: str, shared_key: str) -> dict[str, dict[str, Any]]:
@@ -328,7 +346,12 @@ def key_versions(answer: str, shared_key: str) -> dict[str, dict[str, Any]]:
         raise NoKeys(outline(inner)[:80])
     found: dict[str, dict[str, Any]] = {}
     for key, version, domain, epoch, *_ in rows:
-        if domain != "finder_hw" or int(version) < 1:
+        if domain != "finder_hw":
+            continue
+        # The integration refuses the whole field for one that is anything else.
+        if type(version) is not int or type(epoch) is not int:
+            raise ValueError
+        if version < 1:
             continue
         blob = b64decode(key, validate=True)
         cipher = AES.new(bytes.fromhex(shared_key), AES.MODE_GCM, nonce=blob[:12])
@@ -336,11 +359,11 @@ def key_versions(answer: str, shared_key: str) -> dict[str, dict[str, Any]]:
             opened = cipher.decrypt_and_verify(blob[12:-16], blob[-16:])
         except ValueError:
             continue
-        known = found.get(str(version))
-        if len(opened) == KEY_BYTES and (known is None or epoch >= known["epoch"]):
-            found[str(version)] = {
+        if len(opened) == KEY_BYTES:
+            row = {
                 "version": version, "epoch": epoch, "domain": domain, "key": blob.hex(),
             }  # fmt: skip
+            found = merge_versions(found, {str(version): row})
     return found
 
 
@@ -1037,7 +1060,7 @@ class Login:
         except Exception as err:  # noqa: BLE001 - an extra; no text, see above
             LOG.info("Step 3 of 3: %s", type(err).__name__)
         # Whatever ended the wait, the page may have been told in the meantime.
-        found = found or self._told_the_page(shared_key) or {}
+        found = merge_versions(found, self._told_the_page(shared_key) or {})
         self.note = {"versions": len(found)} if found else {"no_versions": why}
         LOG.info("Step 3 of 3 is over: %s", self.note)
         return found
@@ -1051,8 +1074,8 @@ class Login:
         while not self.browser.versions.empty():
             answer = self.browser.versions.get_nowait()
             try:
-                found = key_versions(answer, shared_key) or found or {}
-            except (LookupError, TypeError, ValueError) as err:
+                found = merge_versions(found or {}, key_versions(answer, shared_key))
+            except UNUSABLE as err:
                 what = without_values(err)
                 if (kind := re.sub(r"\d+", "", what)) not in self._unusable:
                     self._unusable.add(kind)
@@ -1097,7 +1120,7 @@ class Login:
             except NoKeys as err:
                 what = f"an answer without keys, {err}"
                 why = "none_returned"
-            except (LookupError, TypeError, ValueError) as err:
+            except UNUSABLE as err:
                 what = f"an answer in another form, {without_values(err)}"
                 why = "other_form"
             if give_up == math.inf:

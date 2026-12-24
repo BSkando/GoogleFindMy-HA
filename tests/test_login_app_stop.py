@@ -218,7 +218,11 @@ def test_the_known_errors_are_those_of_the_integration() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ours", [403, "[]", '[["er",null]]', "[[broken"])
+@pytest.mark.parametrize(
+    "ours",
+    [403, "[]", '[["er",null]]', "[[broken", "[[" * 100_000],
+    ids=["status", "empty", "error", "broken", "nested"],
+)
 async def test_the_answer_of_the_page_counts_whatever_ours_is(ours: object) -> None:
     """The page's answer may arrive while Google turns down the app's request."""
     module = _load()

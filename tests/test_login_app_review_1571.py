@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import types
+from base64 import b64encode
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -460,6 +461,103 @@ def test_a_list_without_versions_hides_no_later_one() -> None:
     assert login._told_the_page(SHARED_KEY) == {}
 
 
+def _answer(*rows: tuple[Any, Any, int], size: int = 32) -> str:
+    """Return Google's answer with one locked key for each version, epoch and byte."""
+    from Cryptodome.Cipher import AES  # noqa: PLC0415
+
+    listed = []
+    for version, epoch, byte in rows:
+        cipher = AES.new(bytes.fromhex(SHARED_KEY), AES.MODE_GCM, nonce=bytes(12))
+        blob = bytes(12) + b"".join(cipher.encrypt_and_digest(bytes([byte]) * size))
+        listed.append([b64encode(blob).decode(), version, "finder_hw", epoch])
+    payload = json.dumps([[None, None, None, None, None, listed]])
+    return json.dumps([["wrb.fr", "FAvFKc", payload]])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("copied", "ours", "meanwhile", "expected"),
+    [
+        ([[(1, 5, 1), (2, 6, 2)], [(1, 5, 1)]], None, [], {1: 1, 2: 2}),
+        ([], [(1, 5, 1)], [[(1, 5, 1), (2, 6, 2)]], {1: 1, 2: 2}),
+        ([], [(1, 5, 1), (2, 6, 2)], [[(1, 7, 3)]], {1: 3, 2: 2}),
+        ([[(1, 9, 1)], [(1, 5, 2)]], None, [], {1: 1}),
+        ([], [(1, 9, 1)], [[(1, 5, 2)]], {1: 1}),
+        ([[(1, 5, 1)], [(1, 5, 2)]], None, [], {1: 2}),
+        ([], [(1, 5, 1)], [[(1, 5, 2)]], {1: 2}),
+        ([[(0, 5, 3), (1, 5, 1)]], None, [], {1: 1}),
+    ],
+    ids=[
+        "shorter-later",
+        "ours-shorter",
+        "newer-epoch",
+        "older",
+        "ours-newer",
+        "tie",
+        "ours-tie",
+        "version-0",
+    ],
+)
+async def test_every_answer_adds_its_versions(
+    copied: list[Any], ours: Any, meanwhile: list[Any], expected: dict[int, int]
+) -> None:
+    """No answer takes back what another one brought; the newest epoch counts."""
+    from custom_components.googlefindmy.KeyBackup import (  # noqa: PLC0415
+        cloud_key_decryptor,
+        vault_web_api,
+    )
+
+    login = _load().Login()
+    for rows in copied:
+        login.browser.versions.put_nowait(_answer(*rows))
+
+    async def evaluate(_script: str) -> str:
+        for rows in meanwhile:
+            login.browser.versions.put_nowait(_answer(*rows))
+        return _answer(*ours)
+
+    login.browser.send = AsyncMock(return_value={})
+    login.browser.evaluate = evaluate
+    async with asyncio.timeout(5):
+        found = await login._key_versions(SHARED_KEY)
+    entries = vault_web_api.from_bundle_field(found)
+    assert entries is not None
+    key = bytes.fromhex(SHARED_KEY)
+    assert {
+        entry.version: cloud_key_decryptor.decrypt_owner_key(key, entry.key)[0]
+        for entry in entries
+    } == expected
+
+
+@pytest.mark.parametrize("value", ["1", 1.0, True, None, float("inf")])
+@pytest.mark.parametrize("place", ["version", "epoch"])
+def test_a_version_and_its_epoch_are_whole_numbers(place: str, value: Any) -> None:
+    """The integration drops the whole field for one entry with anything else."""
+    row = (value, 1, 1) if place == "version" else (1, value, 1)
+    with pytest.raises(ValueError, match="^$"):
+        _load().key_versions(_answer(row), SHARED_KEY)
+
+
+def test_a_key_of_another_length_is_left_out() -> None:
+    """The integration drops the whole field for that as well."""
+    assert _load().key_versions(_answer((1, 5, 1), size=31), SHARED_KEY) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_deeply_nested_answer_costs_no_other(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The last look at the copies is outside of what catches every error."""
+    login = _load().Login()
+    login.browser.send = AsyncMock(return_value={})
+    login.skipped.set()
+    login.browser.versions.put_nowait("[[" * 100_000)
+    login.browser.versions.put_nowait(_answer((1, 5, 1)))
+    with caplog.at_level(logging.INFO):
+        assert set(await login._key_versions(SHARED_KEY)) == {"1"}
+    assert "a copied answer was not usable, RecursionError" in caplog.text
+
+
 @pytest.mark.parametrize(
     ("call", "end"),
     [
@@ -479,8 +577,12 @@ def test_the_app_ends_although_google_never_answers(call: str, end: str) -> None
 
 
 @pytest.mark.asyncio
-async def test_no_process_of_the_browser_outlives_it(tmp_path: Path) -> None:
+async def test_no_process_of_the_browser_outlives_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A helper that lives on would write to the deleted profile again."""
+    # As root the app starts it as another user, who cannot reach ``tmp_path``.
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
     module = _load()
     chromium = shutil.copy(PROBES / "chromium_with_a_helper.sh", tmp_path)
     os.chmod(chromium, 0o755)
