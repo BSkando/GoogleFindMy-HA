@@ -94,9 +94,10 @@ _ENV_CHROME_VERSION = "GOOGLEFINDMY_CHROME_VERSION"
 # "linux64" on every Linux, whatever the CPU. On an ARM host that x86-64
 # ChromeDriver cannot run: the service exits at once ("Status code was: -5" in
 # an arm64 container under Docker Desktop on Apple Silicon) and every strategy
-# fails the same way. Chrome for Testing publishes no Linux ARM driver either,
-# so there is nothing better to download; the driver that matches the installed
-# browser is the one the distribution or the container image ships.
+# fails the same way. Chrome for Testing has offered a linux-arm64 driver since
+# 153.0.8001.0, but undetected-chromedriver never asks for it; the driver that
+# matches the installed browser is the one the distribution or the container
+# image ships.
 _ARM_MACHINES: Final = frozenset({"aarch64", "arm64", "armv7l", "armv8l"})
 _SYSTEM_CHROMEDRIVER_PATHS: Final = (
     "/usr/bin/chromedriver",
@@ -142,9 +143,12 @@ def _driver_executable_kwargs() -> dict[str, str]:
             directory = tempfile.mkdtemp(prefix="googlefindmy-chromedriver-")
             atexit.register(shutil.rmtree, directory, ignore_errors=True)
             copy = shutil.copy2(source, os.path.join(directory, "chromedriver"))
+            # copy2 takes the source's mode along. The patching needs a writable
+            # file and the start an executable one; neither is certain there.
+            os.chmod(copy, 0o700)
         except OSError as err:
             LOGGER.warning(
-                "Could not copy the system ChromeDriver %s (%s); "
+                "Could not prepare a copy of the system ChromeDriver %s (%s); "
                 "undetected-chromedriver will download its own, which does not "
                 "run on this ARM system.",
                 source,
