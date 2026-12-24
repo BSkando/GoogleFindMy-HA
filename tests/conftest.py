@@ -2658,8 +2658,15 @@ def _stub_homeassistant() -> None:
     http_module.HomeAssistantView = HomeAssistantView
     http_module.KEY_AUTHENTICATED = "ha_authenticated"
     http_module.KEY_HASS_USER = "hass_user"
+    http_module.StaticPathConfig = object
     sys.modules["homeassistant.components.http"] = http_module
     setattr(components_pkg, "http", http_module)
+
+    # Empty: enough to import ``map_panel``, whose tests use the real modules.
+    for panel_name in ("frontend", "panel_custom"):
+        panel_module = ModuleType(f"homeassistant.components.{panel_name}")
+        sys.modules[panel_module.__name__] = panel_module
+        setattr(components_pkg, panel_name, panel_module)
 
     diagnostics_module = ModuleType("homeassistant.components.diagnostics")
 

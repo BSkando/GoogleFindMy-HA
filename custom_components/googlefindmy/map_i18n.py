@@ -116,7 +116,7 @@ MAP_LABELS: dict[str, dict[str, str]] = {
         "public_link_hint": "Öffnet sich ohne Anmeldung und zeigt die letzten 7 Tage. Wer den Link hat, sieht, wo das Gerät war.",  # codespell:ignore tage
         "link_unavailable": "Kein Link verfügbar",
         "not_found_title": "Karte nicht gefunden",
-        "not_found_body": "Diese Karte gibt es nicht, oder du hast keinen Zugriff darauf.",  # codespell:ignore oder
+        "not_found_body": "Diese Karte gibt es nicht. Vielleicht fehlt dir auch nur der Zugriff darauf.",
     },
     "es": {
         "unknown_device": "Dispositivo desconocido",

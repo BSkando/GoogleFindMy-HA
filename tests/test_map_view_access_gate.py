@@ -173,6 +173,7 @@ async def _seen(response: Any) -> tuple[int, str, dict[str, str]]:
 # ------------------------------- Signed in ---------------------------------
 
 
+@pytest.mark.asyncio
 async def test_an_admin_sees_the_map_without_a_token(admin: Get) -> None:
     response = await admin(entry="entry-1")
     assert response.status == 200
@@ -180,6 +181,7 @@ async def test_an_admin_sees_the_map_without_a_token(admin: Get) -> None:
     assert response.headers["Cache-Control"] == "no-store"
 
 
+@pytest.mark.asyncio
 async def test_a_user_sees_a_device_they_may_read(
     reader: Get, hass_read_only_user: Any
 ) -> None:
@@ -187,6 +189,7 @@ async def test_a_user_sees_a_device_they_may_read(
     assert (await reader(entry="entry-1")).status == 200
 
 
+@pytest.mark.asyncio
 async def test_the_sign_in_works_while_the_secret_is_unavailable(
     world: _World, admin: Get
 ) -> None:
@@ -194,6 +197,7 @@ async def test_the_sign_in_works_while_the_secret_is_unavailable(
     assert (await admin(entry="entry-1")).status == 200
 
 
+@pytest.mark.asyncio
 async def test_every_refusal_of_a_signed_in_user_looks_the_same(
     world: _World, admin: Get, reader: Get, hass_read_only_user: Any
 ) -> None:
@@ -224,6 +228,7 @@ async def test_every_refusal_of_a_signed_in_user_looks_the_same(
     assert (await reader("device-b", entry="entry-2")).status == 200
 
 
+@pytest.mark.asyncio
 async def test_the_not_found_page_speaks_the_language_of_home_assistant(
     world: _World, admin: Get
 ) -> None:
@@ -233,6 +238,7 @@ async def test_the_not_found_page_speaks_the_language_of_home_assistant(
     assert "Karte nicht gefunden" in page
 
 
+@pytest.mark.asyncio
 async def test_a_signed_url_is_no_sign_in(world: _World, nobody: Get) -> None:
     """``authSig`` authenticates the request, but the address could be passed on."""
 
@@ -275,6 +281,7 @@ def test_the_link_of_a_device_does_not_change(
         assert world.map_access.map_device_id(device, {"entry-1"}) == expected
 
 
+@pytest.mark.asyncio
 async def test_without_a_sign_in_only_the_token_counts(
     world: _World, nobody: Get
 ) -> None:
@@ -284,6 +291,7 @@ async def test_without_a_sign_in_only_the_token_counts(
     assert (await nobody(entry="entry-1", token=world.token)).status == 200
 
 
+@pytest.mark.asyncio
 async def test_a_part_of_an_entity_name_finds_no_device(
     world: _World, admin: Get, nobody: Get, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -308,6 +316,7 @@ async def test_a_part_of_an_entity_name_finds_no_device(
     assert len(starts) == 1
 
 
+@pytest.mark.asyncio
 async def test_a_sign_in_without_an_entry_still_needs_the_token(
     world: _World, admin: Get
 ) -> None:
@@ -315,6 +324,7 @@ async def test_a_sign_in_without_an_entry_still_needs_the_token(
     assert (await admin(token=world.token)).status == 200
 
 
+@pytest.mark.asyncio
 async def test_the_other_views_accept_only_the_token(admin: Get) -> None:
     """The panel uses neither; the redirect serves links of earlier versions."""
 
@@ -345,6 +355,7 @@ def _shown(page: str) -> list[float]:
     return [float(lat) for lat in re.findall(r'"lat": ([\d.]+)', match[1])]
 
 
+@pytest.mark.asyncio
 async def test_a_share_link_shows_at_most_seven_days(
     world: _World, admin: Get, nobody: Get, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -385,6 +396,7 @@ async def test_a_share_link_shows_at_most_seven_days(
     assert starts[1].isoformat() == wanted
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["start", "end"])
 @pytest.mark.parametrize(
     "value",
@@ -404,6 +416,7 @@ async def test_a_date_without_a_local_time_falls_back_to_the_last_week(
     assert timedelta(days=7) <= age < timedelta(days=7, minutes=1)
 
 
+@pytest.mark.asyncio
 async def test_a_share_link_can_show_less_than_seven_days(
     world: _World, nobody: Get, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -425,6 +438,7 @@ async def test_a_share_link_can_show_less_than_seven_days(
 # -------------------------------- Embedding ---------------------------------
 
 
+@pytest.mark.asyncio
 async def test_the_panel_gets_a_page_that_asks_by_message(
     world: _World, admin: Get
 ) -> None:
@@ -453,6 +467,7 @@ async def test_the_panel_gets_a_page_that_asks_by_message(
     assert '"/googlefindmy-map/entry-1/device-a"' in page
 
 
+@pytest.mark.asyncio
 async def test_without_a_tile_proxy_the_panel_fetches_the_tiles(
     world: _World, admin: Get
 ) -> None:
@@ -465,6 +480,7 @@ async def test_without_a_tile_proxy_the_panel_fetches_the_tiles(
     assert "__GFMY" not in page
 
 
+@pytest.mark.asyncio
 async def test_only_an_admin_is_offered_the_share_link(
     world: _World, admin: Get, reader: Get
 ) -> None:
@@ -478,6 +494,7 @@ async def test_only_an_admin_is_offered_the_share_link(
     assert await _buttons(admin) == ["dashboard"]
 
 
+@pytest.mark.asyncio
 async def test_a_page_outside_the_panel_has_no_bridge(
     world: _World, admin: Get, nobody: Get
 ) -> None:
@@ -494,6 +511,7 @@ async def test_a_page_outside_the_panel_has_no_bridge(
         assert "__GFMY" not in page
 
 
+@pytest.mark.asyncio
 async def test_a_device_id_cannot_leave_the_script(world: _World, admin: Get) -> None:
     world.add_tracker(world.entry, "x</b>\"'", "tag_x")
     response = await admin("x%3C%2Fb%3E%22%27", entry="entry-1", embed="1")
@@ -530,6 +548,7 @@ async def ask(world: _World, hass_ws_client: Any) -> Get:
     return _ask
 
 
+@pytest.mark.asyncio
 async def test_the_share_link_opens_the_map(
     world: _World, ask: Get, nobody: Get
 ) -> None:
@@ -541,6 +560,7 @@ async def test_the_share_link_opens_the_map(
     assert (await client.get(answer["result"]["path"])).status == 200
 
 
+@pytest.mark.asyncio
 async def test_the_share_link_without_a_known_address(
     world: _World, ask: Get, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -557,6 +577,7 @@ async def test_the_share_link_without_a_known_address(
     assert result["path"].endswith(f"?token={world.token}")
 
 
+@pytest.mark.asyncio
 async def test_only_an_admin_gets_the_share_link(
     ask: Get, hass_read_only_access_token: str
 ) -> None:
@@ -564,6 +585,7 @@ async def test_only_an_admin_gets_the_share_link(
     assert answer["error"]["code"] == "unauthorized"
 
 
+@pytest.mark.asyncio
 async def test_every_missing_share_link_is_the_same_error(
     world: _World, ask: Get
 ) -> None:
@@ -589,6 +611,7 @@ def test_no_link_is_built_for_a_map_that_is_off(world: _World) -> None:
 # ---------------------------------- Panel -----------------------------------
 
 
+@pytest.mark.asyncio
 async def test_the_panel_is_registered_once_and_removed_with_the_last_entry(
     world: _World, nobody: Get, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -624,6 +647,7 @@ async def test_the_panel_is_registered_once_and_removed_with_the_last_entry(
     assert not [r for r in caplog.records if r.levelname in {"WARNING", "ERROR"}]
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("step", ["static", "panel"])
 async def test_a_failed_registration_is_logged_and_tried_again(
     world: _World,

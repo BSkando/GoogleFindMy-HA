@@ -136,8 +136,6 @@ LEGACY_ALLOWLIST: dict[str, list[str]] = {
     "tests/test_services_refresh_device_urls.py": [
         "57bba74fc930d271",
         "be0b655793dddf26",
-        "be0b655793dddf26",
-        "be0b655793dddf26",
     ],
     "tests/test_spot_grpc_client.py": ["17c69b7598ac3b5d"],
     "tests/test_transient_owner_key_propagation.py": ["06d43e206795eb3d"],

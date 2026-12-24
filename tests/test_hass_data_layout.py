@@ -4493,6 +4493,7 @@ async def test_the_subentry_unload_runs_through_the_same_release(
     )
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("components", "enabled", "expected"),
     [({"frontend"}, True, 1), (set(), True, 0), ({"frontend"}, False, 0)],
