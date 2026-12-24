@@ -9,6 +9,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -145,7 +146,7 @@ def _driver_executable_kwargs() -> dict[str, str]:
             copy = shutil.copy2(source, os.path.join(directory, "chromedriver"))
             # copy2 takes the source's mode along. The patching needs a writable
             # file and the start an executable one; neither is certain there.
-            os.chmod(copy, 0o700)
+            os.chmod(copy, stat.S_IRWXU)
         except OSError as err:
             LOGGER.warning(
                 "Could not prepare a copy of the system ChromeDriver %s (%s); "
