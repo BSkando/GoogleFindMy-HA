@@ -599,6 +599,31 @@ async def test_deferred_empty_list_is_no_confirmation(
 
 
 @pytest.mark.asyncio
+async def test_only_a_fresh_list_ends_the_version_gap_of_an_unlisted_tracker(
+    hass: Any, gfmy: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cached, deferred and accepted-empty lists keep the gap (issue #1470)."""
+    from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices import (
+        get_owner_key as gok,
+    )
+
+    w = _World(hass, monkeypatch)
+    scope = SimpleNamespace(entry_id=w.eid)
+    await w.fresh([_dev("AAAA"), _dev("BBBB")])
+    gok.record_owner_key_version_gap(scope, 2, device_id="aaaa")
+    gok.record_owner_key_version_gap(scope, 3, device_id="gone")
+    await w.cached()
+    await w.fresh([])  # deferred
+    await w.fresh([])  # accepted empty
+    assert gok.open_owner_key_version_gaps(w.eid) == (2, 3)
+    await w.fresh([_dev("AAAA")])
+    assert gok.open_owner_key_version_gaps(w.eid) == (2,)
+    assert gok.consume_resolved_owner_key_versions(w.eid) == ()
+    w.coord.purge_device("AAAA")
+    assert gok.open_owner_key_version_gaps(w.eid) == ()
+
+
+@pytest.mark.asyncio
 async def test_cached_cycles_never_count(
     hass: Any, gfmy: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:

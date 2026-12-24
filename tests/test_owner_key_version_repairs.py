@@ -9,8 +9,8 @@ tests pin the full life cycle:
   placeholders and the translation key that names the remedy;
 * the issue is deleted at the end of the poll cycle in which the version was
   resolved, and after a background (push) success;
-* the push path heals ``owner_key_version_unavailable`` only when a version was
-  resolved and no other gap version of the account is still open;
+* the push path heals ``owner_key_version_unavailable`` only when no gap version
+  of the account is still open;
 * the coordinator scope equals the token cache scope;
 * unloading the parent entry drops the process-wide register.
 """
@@ -293,24 +293,18 @@ def test_background_success_heals_owner_key_version_status() -> None:
     assert stub._last_decrypt_error is None
 
 
-def test_background_success_without_resolved_version_keeps_status() -> None:
-    """No resolved version, no open gap: the status stays.
-
-    The gap is reported without entering the register, so ``resolved`` is the
-    only condition that decides; a heal without it would turn this red.
-    """
+def test_background_success_without_open_gap_heals_status() -> None:
+    """No open gap: a push success heals, whoever consumed the resolved version."""
     stub = _make_stub()
     assert stub.note_decrypt_failure(stale=False, error=_gap_error(), device="tag") is (
         False
     )
     assert open_owner_key_version_gaps(_ENTRY_ID) == ()
-    before = stub._last_decrypt_error
 
     stub.note_background_decrypt_success()
 
-    assert stub.crypto_status.state == CryptoStatus.OWNER_KEY_VERSION_UNAVAILABLE
-    assert stub._last_decrypt_error == before
-    assert _issue_id(2) in _owner_key_issues(stub.hass)
+    assert stub.crypto_status.state == CryptoStatus.OK
+    assert stub._last_decrypt_error is None
 
 
 def test_background_success_keeps_status_while_other_gap_open() -> None:

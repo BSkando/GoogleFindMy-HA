@@ -89,7 +89,9 @@ from ..SpotApi.GetEidInfoForE2eeDevices.get_eid_info_request import (
 from ..SpotApi.GetEidInfoForE2eeDevices.get_owner_key import (
     begin_owner_key_poll_cycle,
     consume_resolved_owner_key_versions,
+    forget_owner_key_version_gaps,
     open_owner_key_version_gaps,
+    retain_owner_key_version_gaps,
 )
 from ..SpotApi.spot_request import SpotAuthPermanentError
 from ._mixin_typing import _MixinBase
@@ -517,6 +519,8 @@ class PollingOperations(_MixinBase):
             cooldown allows a fresh escalation); False otherwise.
         """
         self._last_decrypt_error = f"{type(error).__name__}: {error}"
+        # The failed attempt may have ended an older gap of this tracker.
+        self._delete_resolved_owner_key_version_issues()
 
         if isinstance(error, OwnerKeyVersionUnavailableError):
             # Owner-key version gap (issue #246): the tracker needs a newer
@@ -774,10 +778,18 @@ class PollingOperations(_MixinBase):
                 "healthy, so no re-authentication is required. Details: %s",
                 cycle_decrypt_error,
             )
+        # The status names an open gap that this cycle may not have asked about: a
+        # poll often skips the tracker behind it. Any other status is refuted by
+        # the success as before, even while a gap is open.
+        open_gap_holds_status = (
+            self._crypto_status_state is CryptoStatus.OWNER_KEY_VERSION_UNAVAILABLE
+            and bool(open_owner_key_version_gaps(self._owner_key_version_scope() or ""))
+        )
         if (
             cycle_had_successful_decrypt
             and not cycle_had_stale_key
             and not cycle_had_owner_key_version_gap
+            and not open_gap_holds_status
         ):
             # Positive proof and no per-tracker stale key: heal the diagnostic
             # sensor (D6 OK source, single writer) and clear the error class with
@@ -913,15 +925,12 @@ class PollingOperations(_MixinBase):
         never diverges from the reauth escalation it visualizes.
 
         Owner-key version gaps (issue #246) heal here too, because a push-only
-        setup may never run a poll cycle: the Repairs issue of every version the
-        decrypt path recorded as resolved is deleted, and
-        ``OWNER_KEY_VERSION_UNAVAILABLE`` returns to OK only when a version was
-        resolved AND no gap version of the account is still open. With two
-        trackers missing different versions, healing one deletes its issue but
-        keeps the status until the other heals as well. Known limit: the register
-        holds versions, not trackers, so an open version whose tracker is gone
-        (removed, or failing for another reason since) keeps this status until
-        the next reload; the poll path heals without this check.
+        setup may never run a poll cycle: the Repairs issue of every resolved
+        version is deleted, and ``OWNER_KEY_VERSION_UNAVAILABLE`` returns to OK
+        when no tracker of the account has an open gap. It does not matter who
+        consumed the resolved versions: a poll cycle without a usable location
+        may have done so before this push. The poll path keeps this status
+        under the same condition (:meth:`_resolve_cycle_decrypt_outcome`).
         """
         self.note_decrypt_success()
         if self._crypto_status_state in (
@@ -931,11 +940,10 @@ class PollingOperations(_MixinBase):
             # Move status and error class together: they are one sensor surface.
             self._set_crypto_status(CryptoStatus.OK)
             self._last_decrypt_error = None
-        resolved = self._delete_resolved_owner_key_version_issues()
+        self._delete_resolved_owner_key_version_issues()
         scope = self._owner_key_version_scope()
         if (
-            resolved
-            and scope is not None
+            scope is not None
             and not open_owner_key_version_gaps(scope)
             and self._crypto_status_state is CryptoStatus.OWNER_KEY_VERSION_UNAVAILABLE
         ):
@@ -1017,6 +1025,23 @@ class PollingOperations(_MixinBase):
                     type(err).__name__,
                 )
         return resolved
+
+    def _forget_owner_key_version_gaps(self, device_id: str) -> None:
+        """Drop the version gaps of a removed tracker and their Repairs issues.
+
+        The status stays: only a proven decryption sets it to OK.
+        """
+        scope = self._owner_key_version_scope()
+        if scope is not None:
+            forget_owner_key_version_gaps(scope, device_id)
+            self._delete_resolved_owner_key_version_issues()
+
+    def _retain_owner_key_version_gaps(self, fresh_list_ids: set[str]) -> None:
+        """Drop the version gaps of trackers that left the account (fresh list)."""
+        scope = self._owner_key_version_scope()
+        if scope is not None:
+            retain_owner_key_version_gaps(scope, fresh_list_ids)
+            self._delete_resolved_owner_key_version_issues()
 
     def _is_on_hass_loop(self) -> bool:
         """Return True if currently executing on the HA event loop thread."""
@@ -1733,6 +1758,7 @@ class PollingOperations(_MixinBase):
                     fresh_list_ids = {dev["id"] for dev in filtered_devices}
                     # A listed id may be dropped and logged again later.
                     self._dropped_push_ids.difference_update(fresh_list_ids)
+                    self._retain_owner_key_version_gaps(fresh_list_ids)
 
                 # The reported actions drive the sound buttons as soon as the
                 # list is fresh and not empty. An entry without a usable id says
