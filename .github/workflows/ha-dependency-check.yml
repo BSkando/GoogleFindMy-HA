@@ -254,10 +254,10 @@ jobs:
             echo "version=$HA_VERSION_INPUT" >> "$GITHUB_OUTPUT"
           else
             pip install --upgrade pip
-            VERSION=$(pip index versions homeassistant 2>/dev/null | grep -oP 'homeassistant \(\K[^)]+' | head -1)
+            VERSION=$(pip index versions homeassistant | grep -oP 'homeassistant \(\K[^)]+' | head -1)
             if [ -z "$VERSION" ]; then
-              echo "::warning::could not read the latest Home Assistant release, installing the newest one with dev constraints"
-              VERSION=dev
+              echo "::error::could not read the latest Home Assistant release from the package index; nothing was tested, re-run the job"
+              exit 1
             fi
             echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           fi
@@ -267,8 +267,12 @@ jobs:
           HA_VERSION: ${{ steps.ha_version.outputs.version }}
         run: |
           URL="https://raw.githubusercontent.com/home-assistant/core/${HA_VERSION}/homeassistant/package_constraints.txt"
-          if ! curl -fsSL "$URL" -o ha_constraints.txt 2>/dev/null; then
-            curl -fsSL "https://raw.githubusercontent.com/home-assistant/core/dev/homeassistant/package_constraints.txt" -o ha_constraints.txt
+          # Never fall back to the list of another branch: a release installed
+          # against the constraints of dev conflicts without any real problem.
+          if ! curl -fsSL --retry 4 --retry-all-errors --retry-max-time 60 \
+              --connect-timeout 10 --max-time 30 "$URL" -o ha_constraints.txt; then
+            echo "::error::could not download the constraints of Home Assistant $HA_VERSION; this is a failed download, not an incompatibility. Check that the version exists, then re-run the job"
+            exit 1
           fi
 
       - name: Create test environment and install
@@ -285,12 +289,7 @@ jobs:
           FAILED=0
           pip install --upgrade pip
 
-          if [ "$HA_VERSION" = "dev" ]; then
-            CORE="homeassistant"
-          else
-            CORE="homeassistant==$HA_VERSION"
-          fi
-          if ! pip install "$CORE" --constraint ha_constraints.txt 2>&1 | tee install.log; then
+          if ! pip install "homeassistant==$HA_VERSION" --constraint ha_constraints.txt 2>&1 | tee install.log; then
             FAILED=1
           fi
 
@@ -322,10 +321,12 @@ jobs:
           {
             echo "## Installation Test"
             echo ""
-            echo "**Target:** Home Assistant $HA_VERSION"
+            echo "**Target:** Home Assistant ${HA_VERSION:-unknown}"
             echo ""
             if [ "$SUCCESS" = "true" ]; then
               echo "All packages installed successfully with HA constraints"
+            elif [ -z "$SUCCESS" ]; then
+              echo "No result: the job stopped before the packages were installed, see the job log"
             else
               echo "Installation failed"
               echo ""
