@@ -856,9 +856,14 @@ def find_tracker(
         registry_entities = getattr(registry, "entities", None)
         if registry_entities:
             for entity in registry_entities.values():
+                # Trackers only, and not the second one of a device: its suffix
+                # is the same for all, so it would name a device to somebody
+                # who does not know the id.
                 if (
                     entity.platform == DOMAIN
                     and entity.config_entry_id == entry.entry_id
+                    and entity.entity_id.startswith("device_tracker.")
+                    and not entity.unique_id.endswith(":last_location")
                 ):
                     if entity.unique_id.endswith(
                         f":{device_id}"

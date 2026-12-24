@@ -284,6 +284,30 @@ async def test_without_a_sign_in_only_the_token_counts(
     assert (await nobody(entry="entry-1", token=world.token)).status == 200
 
 
+async def test_a_part_of_an_entity_name_finds_no_device(
+    world: _World, admin: Get, nobody: Get, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A share link is for all devices of the account, but only by their id."""
+
+    from homeassistant.helpers import entity_registry as er
+
+    world.add_tracker(world.entry, f"{_DEVICE}:last_location", "tag_a_last")
+    er.async_get(world.hass).async_get_or_create(
+        "button",
+        _DOMAIN,
+        f"entry-1:tracker:{_DEVICE}_play_sound",
+        config_entry=world.entry,
+    )
+    starts = world.record(monkeypatch)
+
+    for guess in ("last_location", "play_sound", "sound"):
+        assert (await admin(guess, entry="entry-1")).status == 404
+        await nobody(guess, token=world.token)
+    assert starts == []
+    await nobody(token=world.token)
+    assert len(starts) == 1
+
+
 async def test_a_sign_in_without_an_entry_still_needs_the_token(
     world: _World, admin: Get
 ) -> None:
