@@ -750,37 +750,65 @@ def test_the_source_is_stamped_after_the_commit_and_before_the_zip() -> None:
     ]
     assert order == sorted(order)
     assert "if" not in steps[names.index(_SOURCE_STEP)]
+    assert "${{" not in steps[names.index(_SOURCE_STEP)]["run"]
     # Nothing after the stamp may commit the working tree.
     for step in steps[names.index(_SOURCE_STEP) :]:
         assert not re.search(r"git (add|commit|stash)", str(step.get("run")))
 
 
-@pytest.mark.parametrize(
-    "repository", ["jleinenbach/GoogleFindMy-HA", "BSkando/GoogleFindMy-HA"]
-)
-def test_the_step_writes_the_repository_that_builds_the_zip(
-    tmp_path: Path, repository: str
+@pytest.mark.parametrize("owner", ["jleinenbach", "BSkando"])
+def test_the_zip_tree_names_its_source_and_the_commit_does_not(
+    tmp_path: Path, owner: str
 ) -> None:
-    """Run the real ``run`` block of the workflow."""
-    (step,) = [s for s in _workflow_steps() if s.get("name") == _SOURCE_STEP]
-    run = str(step["run"])
-    assert "${{" not in run
-    root = _source_tree(tmp_path)
-    before = (root / CONST_REL).read_text(encoding="utf-8")
+    """Run the real steps from the version stamp up to the ZIP, in their order."""
+
+    repo = tmp_path / "repo"
+    for name in ("script/stamp_version.py", "pyproject.toml", CONST_REL):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(_REPO_ROOT / name, repo / name)
+    manifest = Path(CONST_REL).with_name("manifest.json")
+    shutil.copy(_REPO_ROOT / manifest, repo / manifest)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "python").symlink_to(sys.executable)
-    bash = shutil.which("bash")
-    assert bash
-    subprocess.run(
-        [bash, "-e", "-c", run],
-        cwd=root,
-        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "GITHUB_REPOSITORY": repository},
-        check=True,
-    )
-    assert (root / CONST_REL).read_text(encoding="utf-8") == before.replace(
-        _EMPTY_SOURCE, f'INTEGRATION_SOURCE_REPOSITORY: str = "{repository}"\n'
-    )
+    (tmp_path / "gitconfig").write_text("", encoding="utf-8")
+    git, bash = shutil.which("git"), shutil.which("bash")
+    assert git and bash, "git and bash are required"
+    env = {
+        "PATH": f"{bin_dir}:{Path(git).parent}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"),
+        "TAG_NAME": "99.0.0",
+        "VERSION": "99.0.0",
+        "GITHUB_REPOSITORY": f"{owner}/GoogleFindMy-HA",
+        "GITHUB_ENV": str(tmp_path / "github_env"),
+    }
+
+    def run(*command: str) -> str:
+        return subprocess.run(
+            command, cwd=repo, env=env, capture_output=True, text=True, check=True
+        ).stdout
+
+    run(git, "init", "-q")
+    run(git, "add", "-A")
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    run(git, *identity, "commit", "-q", "-m", "tag")
+
+    steps = _workflow_steps()
+    names = [step.get("name") for step in steps]
+    first = names.index("Stamp version into the three literals")
+    for step in steps[
+        first : names.index("Rebuild and upload the HACS ZIP from the stamped tree")
+    ]:
+        run(bash, "-e", "-c", str(step["run"]))
+
+    packed = (repo / CONST_REL).read_text(encoding="utf-8")
+    committed = run(git, "show", f"HEAD:{CONST_REL}")
+    assert f'INTEGRATION_SOURCE_REPOSITORY: str = "{owner}/GoogleFindMy-HA"\n' in packed
+    assert _EMPTY_SOURCE in committed
+    assert '\nINTEGRATION_VERSION = "99.0.0"\n' in packed
+    assert '\nINTEGRATION_VERSION = "99.0.0"\n' in committed
 
 
 @pytest.mark.parametrize(
