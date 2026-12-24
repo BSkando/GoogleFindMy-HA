@@ -1,5 +1,13 @@
 # Google Find My Device login (add-on)
 
+> [!WARNING]
+> **Deprecated.** This add-on stays installable for now and will be removed in a
+> later release. The same repository offers **Google Find My Device sign-in**
+> (`googlefindmy_signin`) for the same purpose: Google's page is shown inside
+> Home Assistant, without a viewer, a port or a password, the image is a third
+> of the size, and it cannot read your Home Assistant configuration. Its limits
+> are in its own documentation; passkeys and security keys work with neither.
+
 This add-on runs the one-time Google sign-in of the
 [Google Find My Device integration](https://github.com/BSkando/GoogleFindMy-HA)
 on your Home Assistant host. It is meant for Home Assistant OS and Supervised
@@ -27,6 +35,9 @@ runs inside the add-on; you drive it from your browser through a noVNC viewer.
   about 2.5 GB (measured on amd64). On a Raspberry Pi with an SD card this takes a long time; an SSD
   helps.
 - Supported architectures: `amd64` and `aarch64`.
+- Use only one of the two sign-in apps of this repository per sign-in: this one
+  or **Google Find My Device sign-in**. Both write the same file, and the last
+  one wins.
 
 ## Installation
 

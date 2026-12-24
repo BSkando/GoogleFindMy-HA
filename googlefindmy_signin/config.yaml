@@ -1,0 +1,21 @@
+# Home Assistant app: one-time Google sign-in for the Google Find My Device
+# integration, on a page of its own inside Home Assistant (ingress). The
+# Supervisor builds the image locally from the Dockerfile in this folder; no
+# image is published. The app writes /share/googlefindmy/secrets.json and cannot
+# read the Home Assistant configuration.
+name: Google Find My Device sign-in
+version: "0.1.0"
+slug: googlefindmy_signin
+description: One-time Google sign-in for the Google Find My Device integration, on a page inside Home Assistant
+url: https://github.com/BSkando/GoogleFindMy-HA
+stage: experimental
+arch:
+  - amd64
+  - aarch64
+boot: manual
+map:
+  - type: share
+    read_only: false
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:google

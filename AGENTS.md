@@ -22,6 +22,7 @@
   - [Home Assistant version & dependencies](#home-assistant-version--dependencies)
     - [Poetry lock file management](#poetry-lock-file-management)
   - [Home Assistant add-on (`googlefindmy_login/`)](#home-assistant-add-on-googlefindmy_login)
+  - [Home Assistant sign-in app (`googlefindmy_signin/`)](#home-assistant-sign-in-app-googlefindmy_signin)
   - [Maintenance mode](#maintenance-mode)
     - [Config subentry maintenance helper](#config-subentry-maintenance-helper)
   - [Key material and resolver hypotheses](#key-material-and-resolver-hypotheses)
@@ -648,12 +649,23 @@ Run `poetry lock` to fix the lock file.
 
 ## Home Assistant add-on (`googlefindmy_login/`)
 
-The repository root is also a Home Assistant add-on repository (`repository.yaml`) with one add-on, `googlefindmy_login/`. It is a thin wrapper around `custom_components/googlefindmy/docker-login/` for Home Assistant OS and Supervised installations, where no Docker CLI is at hand. The Supervisor builds the image locally from `googlefindmy_login/Dockerfile`; nothing is published.
+The repository root is also a Home Assistant add-on repository (`repository.yaml`) with two add-ons: `googlefindmy_login/`, described here and deprecated (it stays installable until a later release removes it), and `googlefindmy_signin/`, described in the next section. `googlefindmy_login/` is a thin wrapper around `custom_components/googlefindmy/docker-login/` for Home Assistant OS and Supervised installations, where no Docker CLI is at hand. The Supervisor builds the image locally from `googlefindmy_login/Dockerfile`; nothing is published.
 
 * **Mirror:** `googlefindmy_login/requirements.txt` is a byte-identical copy of `custom_components/googlefindmy/requirements.txt`, and the add-on `Dockerfile` repeats the build steps of `docker-login/Dockerfile`. After a change to either source, copy it again; `tests/test_addon_login_static.py` fails until both match.
 * **Version pin:** The same test pairs the add-on `version` with a SHA-256 digest of the build inputs (`Dockerfile`, `run.sh`, `requirements.txt`, `config.yaml` without its `version:` line). Without a new version the Supervisor offers no update, so a changed input under the old version never reaches an installed add-on. The maintainer assigns the version; the test prints the digest to pair with it.
 * **Scripts load at run time:** `run.sh` copies the installed integration to `/app/gfmy` and runs its `docker-login/entrypoint.sh` and `start-novnc.sh`. Login logic (noVNC hardening, password, TLS, signal relay) belongs in `docker-login/`, never in `run.sh`; `tests/test_addon_login_run_sh.py` checks that and that every variable `run.sh` exports is read by the integration.
 * **Build check:** `.github/workflows/addon-build.yml` builds both architectures and runs a start smoke test; `tests/test_addon_build_workflow.py` pins its shape.
+
+## Home Assistant sign-in app (`googlefindmy_signin/`)
+
+The second add-on ("app" in current Home Assistant) of the repository: one Chromium without a screen, driven by `app/login.py` and shown on a page of its own through ingress. The Supervisor builds the image locally from `googlefindmy_signin/Dockerfile`; nothing is published. It shares no code with `docker-login/` yet: its container cannot read the installed integration, which is what keeps `secrets.yaml` out of its reach.
+
+* **Manifest:** `tests/test_login_app_static.py` pins `config.yaml`: no `image:`, no access to the Supervisor or to Home Assistant, no privileges, no port, nothing mapped but `/share`, ingress as the only way in. A new key has to be added to that test's allow-list on purpose.
+* **Version pin:** The same test pairs the app `version` with a SHA-256 digest of the build inputs (`Dockerfile`, `app/login.py`, `app/page.html`, `config.yaml` without its `version:` line), for the reason given above. The maintainer assigns the version; the test prints the digest to pair with it.
+* **Nothing secret is logged:** no token, key, address or typed text, and no exception text that could hold one: Python's own messages quote values, so only the class name is logged, except for `OtherAnswer` and `NoKeys`, whose texts the app builds without values. `tests/test_login_app_stop.py`, `tests/test_login_app_guarantees.py` and `tests/test_login_app_review_1571.py` check it.
+* **One write, at the end:** the result goes to `/share/googlefindmy/secrets.json` once, after the last step. When the app is stopped during step 3, a `finally` writes the finished steps 1 and 2 on the way out; a stop before the Find Hub key writes nothing. The integration watches that path (`discovery._default_addon_share_path`) and must not find a file while the user is still signing in.
+* **Stand-in:** `tests/test_login_app_browser.py` plays Google and the user, through two real browsers; it is skipped where no Chromium or Chrome is installed. A difference from Google's real pages belongs there first, then in the app.
+* **Build check:** the job `build-sign-in` of `.github/workflows/addon-build.yml` builds both architectures and runs that whole sign-in inside each image (`script/try_login_app.py`).
 
 ## Maintenance mode
 
