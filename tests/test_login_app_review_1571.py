@@ -833,10 +833,37 @@ async def test_google_is_not_asked_for_a_language_without_a_font(
 async def test_a_low_window_is_not_cut_off() -> None:
     """A phone on its side: the lower edge of Google's page could not be reached."""
     browser = _load().Browser()
-    browser.send = AsyncMock()
+    browser.send = AsyncMock(side_effect=lambda *_, **__: browser._pictured.set())
     await browser.fit(700, 200)
     heights = [call.kwargs.get("height") for call in browser.send.await_args_list]
     assert 200 in heights
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("works_at", "starts"), [(1, 1), (3, 3), (None, 4)])
+async def test_the_pictures_are_started_until_one_comes(
+    monkeypatch: pytest.MonkeyPatch, works_at: int | None, starts: int
+) -> None:
+    """Started while the page changes, Chromium can stay without a picture for good."""
+    module = _load()
+    monkeypatch.setattr(module, "PICTURE_LIMIT_S", 0.05)
+    monkeypatch.setattr(module, "PICTURE_TRIES", 4)
+    browser = module.Browser()
+    begun = 0
+
+    async def send(method: str, **_params: Any) -> dict[str, Any]:
+        nonlocal begun
+        if method == "Page.stopScreencast":
+            browser._pictured.set()  # a late picture of the last start
+        begun += method == "Page.startScreencast"
+        if begun == works_at:
+            browser._pictured.set()
+        return {}
+
+    browser.send = send
+    async with asyncio.timeout(5):
+        await browser.fit(390, 600)
+    assert begun == starts
 
 
 @needs_chrome

@@ -56,6 +56,8 @@ NO_KEYS_RETRY_S = 45
 NO_KEYS_PAUSE_S = 3
 ASK_LIMIT_S = 15  # for one request of ours; meanwhile the page's may be answered
 COPY_LIMIT_S = 3  # for the answers still under way when step 3 ends
+PICTURE_LIMIT_S = 1.5  # for the first picture after a start of them
+PICTURE_TRIES = 10
 OUTLINED_BELOW = 1000  # numbers an outline shows; larger ones could be ids
 KEY_BYTES = 32
 # Languages whose characters the image has no font for; it would take 91 MB more.
@@ -527,6 +529,7 @@ class Browser:
         self._results: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self.viewer: web.WebSocketResponse | None = None
         self.size = (420, 720)
+        self._pictured = asyncio.Event()  # since the pictures were last started
         self._receiver: str | None = None
         self._origins: dict[int, str] = {}  # of the pages' scripts, by context
         # Step 3: the answers Google's page gets to its own requests for the keys.
@@ -622,6 +625,7 @@ class Browser:
                 if not answer.done():
                     answer.set_result(data.get("result", {}))
             elif (method := data.get("method")) == "Page.screencastFrame":
+                self._pictured.set()
                 self.spawn(self._show(data["params"]))
             elif method == "Runtime.bindingCalled":
                 self._take_result(data["params"])
@@ -780,21 +784,29 @@ class Browser:
         """Give the page the size of the viewer's window and start the picture."""
         # A phone on its side leaves little height; what is more would be cut off.
         width, height = min(max(width, 300), 1000), min(max(height, 100), 1400)
-        await self.send("Page.stopScreencast")
-        await self.send(
-            "Emulation.setDeviceMetricsOverride",
-            width=width,
-            height=height,
-            deviceScaleFactor=0,  # the one given at the start
-            mobile=False,
-        )
-        await self.send(
-            "Page.startScreencast",
-            format="jpeg",
-            quality=80,
-            maxWidth=2 * width,
-            maxHeight=2 * height,
-        )
+        for _ in range(PICTURE_TRIES):
+            await self.send("Page.stopScreencast")
+            self._pictured.clear()
+            await self.send(
+                "Emulation.setDeviceMetricsOverride",
+                width=width,
+                height=height,
+                deviceScaleFactor=0,  # the one given at the start
+                mobile=False,
+            )
+            await self.send(
+                "Page.startScreencast",
+                format="jpeg",
+                quality=80,
+                maxWidth=2 * width,
+                maxHeight=2 * height,
+            )
+            # A start sends a picture at once. One that meets a change to another
+            # page can fail without a word: no picture then, and none later.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._pictured.wait(), PICTURE_LIMIT_S)
+                return
+            LOG.info("No picture from the browser; starting it again")
 
     async def act(self, event: dict[str, Any]) -> None:
         """Pass one tap, drag, scroll or key of the viewer to the page."""
