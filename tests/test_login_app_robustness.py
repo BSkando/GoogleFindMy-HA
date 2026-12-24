@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from tests.test_login_app_browser import needs_chrome
-from tests.test_login_app_guarantees import _client
+from tests.test_login_app_guarantees import _client, _login_past_google
 from tests.test_login_app_review_1571 import PICTURE, _comes_true, _users
 from tests.test_login_app_stop import _load
 
@@ -156,6 +156,68 @@ async def test_a_busy_page_does_not_end_the_sign_in() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_silent_server_does_not_end_the_sign_in() -> None:
+    """Chromium answers a navigation only once the server has answered it."""
+    module = _load()
+    login = module.Login()
+    login.browser.send = AsyncMock(side_effect=TimeoutError)
+    assert not await login.browser.open("https://example.com/")
+
+    async def send(method: str, **_params: Any) -> dict[str, Any]:
+        if method == "Page.navigate":
+            await asyncio.Event().wait()
+        return {"result": {"value": "about:blank"}}
+
+    login.browser.send = send
+    async with asyncio.timeout(5):  # and the way without the link is open
+        assert not await login._signed_in("https://example.com/", seconds=0.05)
+    source = module.Path(module.__file__).read_text(encoding="utf-8")
+    assert source.count('"Page.navigate"') == 1  # no way around ``open``
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("link", [None, "https://accounts.google.com/MergeSession"])
+async def test_no_key_is_taken_without_the_check_of_the_account(
+    monkeypatch: pytest.MonkeyPatch, link: str | None
+) -> None:
+    """The unlock page can come after the check, with the key of another account.
+
+    With the link the user chose no account, so there is nothing to check.
+    """
+    module = _load()
+    login = _login_past_google(module, monkeypatch, spelled=ANN, link=link)
+    login.browser.open.return_value = False
+    login.browser.evaluate.return_value = None  # no account page to ask
+    monkeypatch.setattr(module, "ACCOUNT_CHECK_LIMIT_S", 0.01)
+    if link:
+        assert (await login._sign_in())["username"] == ANN
+        return
+    with pytest.raises(module.LoginFailed, match="too_long"):
+        await login._sign_in()
+    login.browser.find_hub_key.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_never_comes_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The wait for it ends, and the log says that there was one."""
+    module = _load()
+    monkeypatch.setattr(module, "COPY_LIMIT_S", 0.01)
+    browser = module.Browser()
+    with caplog.at_level(logging.INFO):
+        await browser.versions_copied()
+        assert _log(caplog) == []
+        browser._versions_asked = {"1"}
+        await browser.versions_copied()
+        assert len(_log(caplog)) == 1
+        browser.send = AsyncMock(side_effect=TimeoutError)
+        await browser._take_versions("1")  # which can also give up long before
+    assert len(_log(caplog)) == 2
+    assert not browser._versions_asked
+
+
+@pytest.mark.asyncio
 async def test_a_hanging_page_does_not_hold_up_the_address(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -263,3 +325,15 @@ async def test_the_page_says_so_without_a_picture(socket_enabled: None) -> None:
         await login.browser.tell(not_an_address=True)
         assert await shows("$('hint').textContent !== ''")
         assert await user.evaluate("!!note.querySelector('input')")
+        # Answered, it makes room for what is still true.
+        await login.report(step=1)
+        assert await shows(f"view.hidden && {text}")
+        # The last message is the last one, whatever is still on its way.
+        await login.browser.tell(done=True)
+        await login.browser.tell(no_picture=True)
+        await login.browser.tell(image=PICTURE)
+        await login.browser.tell(passkey=True)  # so all of them have arrived
+        assert await shows("$('step').textContent.startsWith('No passkeys')")
+        assert await user.evaluate(
+            "!note.hidden && note.textContent.startsWith('You are signed in')"
+        )

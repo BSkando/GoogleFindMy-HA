@@ -708,15 +708,19 @@ class Browser:
                 self.versions.put_nowait(body)
             else:
                 LOG.info("Step 3 of 3: an answer to copy had no text")
+        except TimeoutError:
+            LOG.info("Step 3 of 3: an answer could not be copied in time")
         finally:
             self._versions_asked.discard(request)
 
     async def versions_copied(self) -> None:
         """Wait until no request for the versions is under way, but not for long."""
-        with contextlib.suppress(TimeoutError):
+        try:
             async with asyncio.timeout(COPY_LIMIT_S):
                 while self._versions_asked:
                     await asyncio.sleep(0.05)
+        except TimeoutError:
+            LOG.info("Step 3 of 3: an answer to copy was still under way")
 
     async def watch_versions(self) -> None:
         """Take a copy of what Google's page is told about the owner key.
@@ -782,6 +786,17 @@ class Browser:
         except TimeoutError:
             return None
         return answer.get("result", {}).get("value")
+
+    async def open(self, url: str) -> bool:
+        """Open a page; say whether its server has answered in time.
+
+        If not, the page before is still there, and the new one may yet come.
+        """
+        try:
+            await self.send("Page.navigate", url=url)
+        except TimeoutError:
+            return False
+        return True
 
     async def tell(self, **message: Any) -> None:
         """Send a message to the viewer, if one is open."""
@@ -1045,7 +1060,7 @@ class Login:
         await browser.fit(*browser.size)
         browser.spawn(self._watch_fields())
 
-        await browser.send("Page.navigate", url=SIGN_IN_URL)
+        await browser.open(SIGN_IN_URL)
         LOG.info("Step 1 of 3: waiting for the sign-in")
         while (token := await self._token()) is None:
             await asyncio.sleep(0.5)
@@ -1076,8 +1091,12 @@ class Login:
             await self._signed_in(f"{ACCOUNTS}/")
         LOG.info("Step 2 of 3: waiting for the screen lock")
         await browser.receive_keys()
-        await browser.send("Page.navigate", url=unlock_url())
+        opened = await browser.open(unlock_url())
         if asked_again:
+            # Without its page the check below would read nothing and let any
+            # account pass, whose key could still come later.
+            if not opened:
+                raise LoginFailed("too_long")
             # Google's page let the user choose the account anew, and the key of
             # another account must not end up next to the token of this one.
             await self._check_account(address)
@@ -1106,7 +1125,7 @@ class Login:
             await self.report(step=3)
             LOG.info("Step 3 of 3: waiting for Find Hub")
             async with asyncio.timeout(VERSIONS_LIMIT_S):
-                await self.browser.send("Page.navigate", url=FIND_HUB_URL)
+                await self.browser.open(FIND_HUB_URL)
                 found, why = await self._ask_for_versions(shared_key)
         except TimeoutError:
             why = "too_long"
@@ -1216,8 +1235,10 @@ class Login:
 
     async def _signed_in(self, url: str, seconds: float = math.inf) -> bool:
         """Open a page and wait until it leads to the signed-in account."""
-        await self.browser.send("Page.navigate", url=url)
         until = time.monotonic() + seconds
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(None if seconds == math.inf else seconds):
+                await self.browser.open(url)
         while time.monotonic() < until:
             here = await self.browser.evaluate("location.href")
             if str(here).startswith(SIGNED_IN_URL):

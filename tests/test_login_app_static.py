@@ -87,7 +87,7 @@ DIGEST_INPUTS = ("Dockerfile", "app/login.py", "app/page.html", "config.yaml")
 # maintainer assigns the version.
 PINNED_BUILD_DIGESTS = {
     "0.1.0": "a16aa9b26c587a2767d89ae08ce42104874268bb261e3a445d4c09c8902659b5",
-    "0.1.1": "7a43a65669898ae97f8092d43c3d1593749b93dcc13ee09c3553bcb47f1defe2",
+    "0.1.1": "20b39e579e3ca36f4d03665fb997b2925c9359d23f6e6aaf90b4615c740474f0",
 }
 
 
