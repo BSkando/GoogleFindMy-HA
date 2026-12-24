@@ -13,8 +13,9 @@ expression at all. Both steps that read the input check its form first; the
 tests below run those blocks verbatim with ``bash -e`` and stubbed commands.
 
 The same runner starts bash without ``pipefail``, so a pipeline into ``tee``
-reports the status of ``tee``. The last section keeps such a step from passing
-when the command before the pipe failed.
+reports the status of ``tee``. The section on piped commands keeps such a step
+from passing when the command before the pipe failed. The last section keeps the
+installation test from replacing a failed lookup with the ``dev`` branch.
 
 Blind spot: outputs, ``needs`` and ``matrix`` values in the other workflows are
 not checked. They come from the repository's own scripts and matrices.
@@ -27,7 +28,12 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -362,21 +368,17 @@ def _run_piped_step(
     return result, output.splitlines(), calls.splitlines()
 
 
-@pytest.mark.parametrize("version", ["2026.1.0", "dev"])
-def test_installation_test_passes_when_every_command_succeeds(
-    tmp_path: Path, version: str
-) -> None:
+def test_installation_test_passes_when_every_command_succeeds(tmp_path: Path) -> None:
     """Control: the step installs Core and each requirement, then checks."""
 
     result, output, calls = _run_piped_step(
-        tmp_path, INSTALL_STEP, _INSTALL_STUBS, HA_VERSION=version, STUB_FAIL="none"
+        tmp_path, INSTALL_STEP, _INSTALL_STUBS, HA_VERSION="2026.1.0", STUB_FAIL="none"
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert output == ["success=true"]
-    core = "homeassistant" if version == "dev" else f"homeassistant=={version}"
     assert [call for call in calls if call.startswith("pip")] == [
         "pip install --upgrade pip",
-        f"pip install {core} --constraint ha_constraints.txt",
+        "pip install homeassistant==2026.1.0 --constraint ha_constraints.txt",
         "pip install alpha>=1 --constraint ha_constraints.txt",
         "pip install beta==2 --constraint ha_constraints.txt",
         "pip check",
@@ -384,23 +386,22 @@ def test_installation_test_passes_when_every_command_succeeds(
 
 
 @pytest.mark.parametrize(
-    ("version", "failing"),
+    "failing",
     [
-        ("2026.1.0", "install homeassistant==2026.1.0"),
-        ("dev", "install homeassistant"),
-        ("2026.1.0", "install alpha"),
-        ("2026.1.0", "install beta"),
-        ("2026.1.0", "check"),
-        ("2026.1.0", "manifest"),
+        "install homeassistant==2026.1.0",
+        "install alpha",
+        "install beta",
+        "check",
+        "manifest",
     ],
 )
 def test_installation_test_fails_with_the_command_before_the_pipe(
-    tmp_path: Path, version: str, failing: str
+    tmp_path: Path, failing: str
 ) -> None:
     """Each command the step depends on can turn it red."""
 
     result, output, _calls = _run_piped_step(
-        tmp_path, INSTALL_STEP, _INSTALL_STUBS, HA_VERSION=version, STUB_FAIL=failing
+        tmp_path, INSTALL_STEP, _INSTALL_STUBS, HA_VERSION="2026.1.0", STUB_FAIL=failing
     )
     assert result.returncode == 1, result.stdout + result.stderr
     assert output == ["success=false"]
@@ -419,19 +420,6 @@ def test_installation_test_stops_without_an_environment(tmp_path: Path) -> None:
     assert result.returncode != 0
     assert output == []
     assert calls == ["python -m venv test_env"]
-
-
-@pytest.mark.parametrize("pip_index", ["exit 1", "echo unexpected"])
-def test_version_step_falls_back_to_dev(tmp_path: Path, pip_index: str) -> None:
-    """An unknown latest release selects ``dev``, not an empty version."""
-
-    stubs = {"pip": f'if [ "$1" = index ]; then {pip_index}; fi'}
-    result, output, _calls = _run_piped_step(
-        tmp_path, VERSION_STEPS[1][:2], stubs, HA_VERSION_INPUT=""
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert output == ["version=dev"]
-    assert "::warning::" in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -512,3 +500,164 @@ def test_every_block_with_tee_reads_the_status_before_the_pipe() -> None:
         "a pipeline reports the status of `tee` (AGENTS.md, Piped commands):\n"
         + "\n".join(offenders)
     )
+
+
+# ------------------------ no substitute for a failed lookup ------------------------
+
+CONSTRAINTS_STEP = ("installation-test", "Download HA constraints")
+SUMMARY_STEP = ("installation-test", "Write job summary")
+CONSTRAINTS_PATH = "/home-assistant/core/2026.1.0/homeassistant/package_constraints.txt"
+
+# The real curl with the real options; only the host in the URL is replaced.
+# CURL_EXTRA comes last, so it can switch off the waits between attempts.
+# -q must come first: a ~/.curlrc with a proxy would redirect the requests.
+_LOCAL_CURL = """
+for arg do
+  shift
+  case "$arg" in
+    https://raw.githubusercontent.com/*)
+      arg="$LOCAL_SERVER/${arg#https://raw.githubusercontent.com/}" ;;
+  esac
+  set -- "$@" "$arg"
+done
+exec "$REAL_CURL" -q "$@" $CURL_EXTRA
+"""
+
+
+@contextmanager
+def _constraints_server(statuses: list[int]) -> Iterator[tuple[str, list[str]]]:
+    """Answer with each status in turn, repeating the last; yield URL and paths."""
+
+    paths: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            status = statuses[min(len(paths), len(statuses) - 1)]
+            paths.append(self.path)
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(b"alpha==1\n" if status == 200 else b"error page\n")
+
+        def log_message(self, format: str, *args: object) -> None:
+            """Keep the test output free of access logs."""
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, args=(0.05,))
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", paths
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def _run_constraints_step(
+    tmp_path: Path, server: str, curl_extra: str = ""
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    real_curl = shutil.which("curl")
+    assert real_curl is not None, "this test needs curl, as the workflow does"
+    result, _output, calls = _run_piped_step(
+        tmp_path,
+        CONSTRAINTS_STEP,
+        {"curl": _LOCAL_CURL},
+        HA_VERSION="2026.1.0",
+        LOCAL_SERVER=server,
+        REAL_CURL=real_curl,
+        CURL_EXTRA=curl_extra,
+    )
+    return result, calls
+
+
+def test_constraints_download_survives_two_failed_attempts(tmp_path: Path) -> None:
+    """A 404 is retried like a 503; the waits (1 s and 2 s) are curl's own."""
+
+    with _constraints_server([503, 404, 200]) as (server, paths):
+        result, _calls = _run_constraints_step(tmp_path, server)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert paths == [CONSTRAINTS_PATH] * 3
+    assert (tmp_path / "ha_constraints.txt").read_text(encoding="utf-8") == "alpha==1\n"
+    assert "::error::" not in result.stdout
+
+
+@pytest.mark.parametrize("status", [503, 404])
+def test_constraints_download_fails_without_a_substitute(
+    tmp_path: Path, status: int
+) -> None:
+    """The step is red, names the cause and asks for no other branch's list."""
+
+    with _constraints_server([status]) as (server, paths):
+        result, _calls = _run_constraints_step(tmp_path, server, "--retry 0")
+    assert result.returncode == 1
+    assert paths == [CONSTRAINTS_PATH]
+    assert str(status) in result.stderr
+    assert "::error::" in result.stdout
+    assert "2026.1.0" in result.stdout
+    assert "not an incompatibility" in result.stdout
+
+
+def test_constraints_download_is_bounded(tmp_path: Path) -> None:
+    """Four retries; a hanging server or a long ``Retry-After`` cannot hold the job."""
+
+    with _constraints_server([200]) as (server, _paths):
+        _result, calls = _run_constraints_step(tmp_path, server)
+    assert len(calls) == 1
+    assert "--retry 4 " in calls[0]
+    limits = dict(
+        re.findall(r"--(connect-timeout|max-time|retry-max-time) (\d+)", calls[0])
+    )
+    assert limits.keys() == {"connect-timeout", "max-time", "retry-max-time"}
+    assert all(0 < int(seconds) <= 60 for seconds in limits.values())
+
+
+@pytest.mark.parametrize(
+    ("pip_index", "stderr"),
+    [("echo 'stub failure' >&2; exit 1", "stub failure"), ("echo unexpected", "")],
+)
+def test_version_step_fails_without_a_release(
+    tmp_path: Path, pip_index: str, stderr: str
+) -> None:
+    """An unknown latest release stops the job and shows what pip said."""
+
+    stubs = {"pip": f'if [ "$1" = index ]; then {pip_index}; fi'}
+    result, output, _calls = _run_piped_step(
+        tmp_path, VERSION_STEPS[1][:2], stubs, HA_VERSION_INPUT=""
+    )
+    assert result.returncode == 1
+    assert output == []
+    assert "::error::" in result.stdout
+    assert stderr in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("version", "success", "target", "verdict"),
+    [
+        ("2026.1.0", "true", "2026.1.0", "All packages installed successfully"),
+        ("2026.1.0", "false", "2026.1.0", "Installation failed"),
+        ("2026.1.0", "", "2026.1.0", "No result"),
+        ("", "", "unknown", "No result"),
+    ],
+)
+def test_installation_summary_separates_no_result_from_a_failure(
+    tmp_path: Path, version: str, success: str, target: str, verdict: str
+) -> None:
+    """The install step writes ``success`` only after it tried every package."""
+
+    summary = tmp_path / "summary.md"
+    result, _output, _calls = _run_piped_step(
+        tmp_path,
+        SUMMARY_STEP,
+        {},
+        HA_VERSION=version,
+        SUCCESS=success,
+        GITHUB_STEP_SUMMARY=str(summary),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = summary.read_text(encoding="utf-8")
+    assert f"**Target:** Home Assistant {target}\n" in text
+    verdicts = (
+        "All packages installed successfully",
+        "Installation failed",
+        "No result",
+    )
+    assert [v for v in verdicts if v in text] == [verdict]
