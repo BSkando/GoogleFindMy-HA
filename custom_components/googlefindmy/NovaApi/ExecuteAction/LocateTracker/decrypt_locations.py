@@ -25,7 +25,10 @@ from custom_components.googlefindmy.Auth.adm_token_retrieval import (
     is_non_retryable_auth_kind,
 )
 from custom_components.googlefindmy.Auth.username_provider import username_string
-from custom_components.googlefindmy.const import MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S
+from custom_components.googlefindmy.const import (
+    MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S,
+    MAX_PARSED_TIMESTAMP_FUTURE_DRIFT_S,
+)
 from custom_components.googlefindmy.FMDNCrypto._lazy_crypto import get_aesgcm_class
 from custom_components.googlefindmy.FMDNCrypto.curve_profile import SECP160R1, SECP256R1
 from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
@@ -115,10 +118,6 @@ _MICROSECONDS_THRESHOLD = 1e15
 _MILLISECONDS_THRESHOLD = 1e12
 _MIN_VALID_EPOCH_S = 946684800.0  # 2000-01-01
 
-# Acceptable future drift for timestamps to accommodate timezone offsets and
-# clock skew while still rejecting obviously invalid data is centralized in
-# MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S (const.py) so downstream components stay
-# aligned on the same acceptance window.
 _LOGGER = logging.getLogger(__name__)
 # Soft limit to avoid pathological payloads; large batches are unusual and heavy.
 _MAX_REPORTS: int = 500
@@ -1536,10 +1535,11 @@ def _parse_epoch_seconds(value: Any, now_s: float) -> float | None:  # noqa: PLR
     # Finite and plausibility check
     if not math.isfinite(v):
         return None
-    # Plausibility: >= 2000-01-01 and <= now + realistic drift window
+    # Plausibility: >= 2000-01-01 and <= now + parse window. Reports meet the
+    # narrower location bound in _drop_future_reports, after decryption.
     if v < _MIN_VALID_EPOCH_S:
         return None
-    if v > (now_s + MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S):
+    if v > (now_s + MAX_PARSED_TIMESTAMP_FUTURE_DRIFT_S):
         return None
     return v
 
@@ -1562,7 +1562,7 @@ def normalize_pair_date_value(raw: Any, *, now_wall: float) -> int | None:
 
         if value < _MIN_VALID_EPOCH_S:
             return None
-        if value > (now_wall + MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S):
+        if value > (now_wall + MAX_PARSED_TIMESTAMP_FUTURE_DRIFT_S):
             return None
         return int(value)
 
@@ -1587,7 +1587,7 @@ def normalize_creation_timestamp_value(raw: Any, *, now_wall: float) -> int | No
 
         if value < _MIN_VALID_EPOCH_S:
             return None
-        if value > (now_wall + MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S):
+        if value > (now_wall + MAX_PARSED_TIMESTAMP_FUTURE_DRIFT_S):
             return None
         return int(value)
 
@@ -1808,6 +1808,33 @@ def _with_device_name(
         for record in records:
             record["name"] = device_name
     return records
+
+
+def _drop_future_reports(
+    records: list[dict[str, Any]], now_wall: float
+) -> list[dict[str, Any]]:
+    """Remove records stamped too far ahead, unless that would lose evidence.
+
+    The selectors rank by newest ``last_seen``, so such a record would win and
+    the coordinator would then reject it, losing the good report with it.
+
+    All records are kept in two cases. If every record is too far ahead (system
+    clock behind), the coordinator rejects and counts the selected one. If only
+    records too far ahead carry coordinates, they are the decrypt proof that
+    clears the reauth budget (``any_real_location_record``); a plausible place
+    name beside them is then still displaced.
+    """
+    limit = now_wall + MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S
+    plausible = [record for record in records if record["last_seen"] <= limit]
+    if not plausible or len(plausible) == len(records):
+        return records
+    if any_real_location_record(records) and not any_real_location_record(plausible):
+        return records
+    _LOGGER.debug(
+        "Dropping %d location record(s) stamped too far in the future",
+        len(records) - len(plausible),
+    )
+    return plausible
 
 
 async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
@@ -2946,7 +2973,7 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
             return _with_device_name([metadata_only], device_name)
         return []
 
-    return _with_device_name(structured, device_name)
+    return _with_device_name(_drop_future_reports(structured, now_wall), device_name)
 
 
 def decrypt_location_response_locations(
