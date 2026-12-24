@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 else:
     RestoreEntityType = HARestoreEntity
 
-from . import EntityRecoveryManager
+from . import EntityRecoveryManager, _async_refresh_device_urls, map_access
 from .const import (
     DOMAIN,
     SERVICE_LOCATE_DEVICE,
@@ -174,6 +174,14 @@ REGENERATE_ADM_TOKEN_DESCRIPTION = ButtonEntityDescription(
     key="regenerate_adm_token",
     translation_key="regenerate_adm_token",
     icon="mdi:key-change",
+    entity_category=EntityCategory.CONFIG,
+)
+
+# Entity description for revoking and reissuing the map links of an entry
+RENEW_MAP_LINKS_DESCRIPTION = ButtonEntityDescription(
+    key="renew_map_links",
+    translation_key="renew_map_links",
+    icon="mdi:link-variant-remove",
     entity_category=EntityCategory.CONFIG,
 )
 
@@ -456,8 +464,9 @@ async def async_setup_entry(
         else:
             entities.append(entity)
 
-        # Token regeneration buttons (disabled by default)
+        # Map link button, and the token regeneration buttons (disabled by default)
         for button_cls in (
+            GoogleFindMyRenewMapLinksButton,
             GoogleFindMyRegenerateFcmTokenButton,
             GoogleFindMyRegenerateAdmTokenButton,
         ):
@@ -1092,6 +1101,78 @@ class GoogleFindMyStatsResetButton(
             "Statistics reset requested via button for entry %s",
             entry_id or "unknown",
         )
+
+
+class GoogleFindMyRenewMapLinksButton(
+    _CoordinatorRefreshServiceMixin, GoogleFindMyEntity, ButtonEntity
+):
+    """Button to revoke every map link of the account and issue new ones."""
+
+    entity_description = RENEW_MAP_LINKS_DESCRIPTION
+    _attr_has_entity_name = True
+    _attr_icon = RENEW_MAP_LINKS_DESCRIPTION.icon
+    _attr_translation_key = RENEW_MAP_LINKS_DESCRIPTION.translation_key
+
+    def __init__(
+        self,
+        coordinator: GoogleFindMyCoordinator,
+        *,
+        subentry_key: str,
+        subentry_identifier: str,
+    ) -> None:
+        super().__init__(
+            coordinator,
+            subentry_key=subentry_key,
+            subentry_identifier=subentry_identifier,
+        )
+        self._attr_unique_id = self.build_unique_id(
+            DOMAIN,
+            self.entry_id or "default",
+            subentry_identifier,
+            "renew_map_links",
+            separator="_",
+        )
+
+    def _map_entry(self) -> ConfigEntry | None:
+        """Return the config entry if Map View is on for it."""
+
+        entry: ConfigEntry | None = getattr(self.coordinator, "config_entry", None)
+        if entry is None or not map_access.is_map_view_enabled(
+            entry.options, entry.data
+        ):
+            return None
+        return entry
+
+    @property
+    def available(self) -> bool:
+        """Return whether there are map links to renew.
+
+        Independent of the last update from Google: a leaked link must stay
+        revocable while the account cannot be reached.
+        """
+
+        return self._map_entry() is not None
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Attach the control to the per-entry service device."""
+
+        return self.service_device_info(include_subentry_identifier=True)
+
+    async def async_press(self) -> None:
+        """Draw a new link generation, then write the new links to the devices."""
+
+        # Home Assistant records the press timestamp before calling this
+        # method, so the button state changes even when the press is rejected.
+        await _async_require_admin(self.hass, self._context)
+
+        entry = self._map_entry()
+        if entry is None:
+            return
+        map_access.async_renew_map_links(self.hass, entry)
+        # This write reloads nothing, so the device links are rewritten here.
+        await _async_refresh_device_urls(self.hass)
+        _LOGGER.info("Map links renewed via button for entry %s", entry.entry_id)
 
 
 class GoogleFindMyButtonEntity(

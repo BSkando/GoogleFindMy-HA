@@ -147,7 +147,10 @@ except ImportError:  # pragma: no cover - legacy Home Assistant builds
 
 
 # Eagerly import diagnostics to prevent blocking calls on-demand
-from . import diagnostics  # noqa: F401
+from . import (
+    diagnostics,  # noqa: F401
+    map_access,
+)
 
 # Token cache (entry-scoped HA Store-backed cache + registry/facade)
 from .Auth.token_cache import (
@@ -174,7 +177,6 @@ from .const import (
     DEFAULT_DELETE_CACHES_ON_REMOVE,
     DEFAULT_DEVICE_POLL_DELAY,
     DEFAULT_LOCATION_POLL_INTERVAL,
-    DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
     DEFAULT_MIN_POLL_INTERVAL,
     DEFAULT_OPTIONS,
     DOMAIN,
@@ -196,7 +198,6 @@ from .const import (
     OPT_DEVICE_POLL_DELAY,
     OPT_IGNORED_DEVICES,
     OPT_LOCATION_POLL_INTERVAL,
-    OPT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_MIN_POLL_INTERVAL,
     OPT_OPTIONS_SCHEMA_VERSION,
     OPT_POLL_INTERVAL_EXACT,
@@ -230,8 +231,6 @@ from .const import (
     coerce_tracker_poll_interval_mapping,
     frozen_attributes_issue_id,
     is_owner_key_version_issue_for,
-    map_token_hex_digest,
-    map_token_secret_seed,
     service_device_identifier,
 )
 from .const import (
@@ -249,6 +248,7 @@ from .local_eid_resolution import (
     _is_local_eid_resolution_enabled_for_entry,
     _local_eid_resolution_active,
 )
+from .map_access import MapAccessState
 from .phone_identity import is_phone_id
 from .SpotApi.spot_grpc_transport import SPOT_GRPC_TRANSPORT
 
@@ -3124,6 +3124,7 @@ class GoogleFindMyDomainData(TypedDict, total=False):
     url_refresh_state: str
     providers_registered: bool
     views_registered: bool
+    map_access: MapAccessState
     _subentry_forward_helper_logs: set[str]
     _subentry_setup_history: dict[str, set[str]]
     pending_reconfigure_device_list_refresh: set[str]
@@ -8006,9 +8007,6 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
                 "resolve_canonical": _resolve_canonical_from_any,
                 "is_active_entry": _is_active_entry,
                 "primary_active_entry": _primary_active_entry,
-                "opt": _opt,
-                "default_map_view_token_expiration": DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
-                "opt_map_view_token_expiration_key": OPT_MAP_VIEW_TOKEN_EXPIRATION,
                 "redact_url_token": _redact_url_token,
                 "soft_migrate_entry": _async_soft_migrate_data_to_options,
                 "migrate_unique_ids": _async_migrate_unique_ids,
@@ -9265,6 +9263,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyConfigEntry) -> bool:
     _migrate_entry_identifier_namespaces(hass, entry)
     _register_automatic_polling_notice_cleanup(hass, entry)
     await _async_soft_migrate_data_to_options(hass, entry)
+    # Before the platforms: ``device_info`` writes the map link of each device,
+    # and without a secret and a link generation there is none to write.
+    await map_access.async_load_map_secret(hass)
+    map_access.async_ensure_map_link_generation(hass, entry)
     await _async_soft_migrate_poll_interval(hass, entry)
     await _async_migrate_unique_ids(hass, entry)
     await _async_relink_button_devices(hass, entry)
@@ -10123,6 +10125,15 @@ async def _async_refresh_device_urls(
                 owner_ids[0] if owner_ids else None,
             )
             if not entry_id:
+                # Core 2026.8 split a device shared with another integration
+                # into one device per entry, and the half that is not ours kept
+                # a copy of our map link. Nothing would ever renew it there.
+                # Only a link of our own is cleared.
+                if map_access.is_map_link(device.configuration_url):
+                    dev_reg.async_update_device(
+                        device_id=device.id, configuration_url=None
+                    )
+                    updated_count += 1
                 continue
 
             dev_id = next(
@@ -10143,15 +10154,21 @@ async def _async_refresh_device_urls(
         except (TypeError, ValueError, IndexError):
             continue
 
-    # Clearing a disabled entry's stale configuration_url needs no base URL,
-    # so it runs before that lookup -- otherwise an install with no reachable
-    # HA URL would never get the link cleared.
-    enabled_items: list[tuple[dr.DeviceEntry, MyConfigEntry, str]] = []
+    # Clearing the stale configuration_url of an entry that is disabled or has
+    # no token to issue needs no base URL, so it runs before that lookup --
+    # otherwise an install with no reachable HA URL would never get the link
+    # cleared.
+    enabled_items: list[tuple[dr.DeviceEntry, str, str]] = []
     for device, entry, dev_id in resolved:
         try:
-            if not _is_map_view_enabled_for_entry_fn(entry):
-                # Disabled: clear any stale link rather than refresh one that
-                # just refuses every request. Count only a real change; an
+            auth_token = (
+                map_access.current_map_token(hass, entry)
+                if _is_map_view_enabled_for_entry_fn(entry)
+                else None
+            )
+            if auth_token is None:
+                # Clear any stale link rather than keep one that just refuses
+                # every request. Count only a real change; an
                 # already-empty link is not written by the registry.
                 if device.configuration_url is not None:
                     dev_reg.async_update_device(
@@ -10160,14 +10177,14 @@ async def _async_refresh_device_urls(
                     updated_count += 1
                 continue
 
-            enabled_items.append((device, entry, dev_id))
+            enabled_items.append((device, auth_token, dev_id))
         except (TypeError, ValueError, IndexError):
             continue
 
     if resolved and not enabled_items:
-        # Every resolved device is on a disabled entry, so skip the base-URL
-        # lookup entirely. With no devices at all, fall through so "no
-        # reachable URL" is still reported as before.
+        # No resolved device gets a link, so skip the base-URL lookup entirely.
+        # With no devices at all, fall through so "no reachable URL" is still
+        # reported as before.
         if updated_count:
             _LOGGER.debug(
                 "Refreshed URLs for %d Google Find My device(s)", updated_count
@@ -10219,16 +10236,8 @@ async def _async_refresh_device_urls(
 
     base_url = base_url.rstrip("/")
 
-    ha_uuid = str(hass.data.get("core.uuid", "ha"))
-
-    for device, entry, dev_id in enabled_items:
+    for device, auth_token, dev_id in enabled_items:
         try:
-            token_exp = _opt(
-                entry, OPT_MAP_VIEW_TOKEN_EXPIRATION, DEFAULT_MAP_VIEW_TOKEN_EXPIRATION
-            )
-            secret = map_token_secret_seed(ha_uuid, entry.entry_id, bool(token_exp))
-            auth_token = map_token_hex_digest(secret)
-
             map_path = f"/api/googlefindmy/map/{dev_id}?token={auth_token}"
             new_config_url = f"{base_url}{map_path}"
             dev_reg.async_update_device(
@@ -11508,9 +11517,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: MyConfigEntry) -> None:
         hass, DOMAIN, automatic_polling_notice_issue_id(entry.entry_id)
     )
 
-    # The beacon clock anchors and the clock search issues and stores are
-    # kept per domain, not per entry: they go with the last entry. The entry
-    # being removed may still be listed here, so it is left out by id. An
+    # The beacon clock anchors, the clock search issues and stores, and the map
+    # link secret are kept per domain, not per entry: they go with the last
+    # entry. The entry being removed may still be listed here, so it is left out
+    # by id. An
     # ignored entry is listed too but holds no devices, so it keeps nothing.
     # It is filtered here by its source
     # (``homeassistant.config_entries.SOURCE_IGNORE``), the test
@@ -11523,6 +11533,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: MyConfigEntry) -> None:
     ):
         await async_remove_clock_anchors(hass)
         await async_remove_clock_search_data(hass)
+        await map_access.async_remove_map_secret(hass)
 
     # Owner-key version issues (issue #246) carry entry and version in their id;
     # no poll or push will run again to retire them.

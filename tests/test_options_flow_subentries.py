@@ -637,6 +637,32 @@ async def test_visibility_assigns_devices_to_target_subentry() -> None:
     assert manager.reloads == []
 
 
+async def test_visibility_keeps_options_written_while_it_assigns_devices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A map link revoked during the assignment must stay revoked."""
+
+    entry = _EntryStub()
+    entry.add_subentry(key=TRACKER_SUBENTRY_KEY, title="Core")
+    entry.options = {
+        OPT_IGNORED_DEVICES: {"dev-1": {"name": "Device 1"}},
+        "map_link_generation": "a" * 32,
+    }
+    flow = await _build_flow(entry)
+
+    async def _assign(*_args: Any) -> None:
+        entry.options = {**entry.options, "map_link_generation": "b" * 32}
+
+    monkeypatch.setattr(flow, "_async_assign_devices_to_subentry", _assign)
+
+    result = await flow.async_step_visibility(
+        {"subentry": TRACKER_SUBENTRY_KEY, "unignore_devices": ["dev-1"]}
+    )
+
+    assert result["data"]["map_link_generation"] == "b" * 32
+    assert result["data"][OPT_IGNORED_DEVICES] == {}
+
+
 async def test_visibility_neither_offers_nor_accepts_the_service_subentry() -> None:
     """The service group is gone from the target list, and submitting it fails.
 

@@ -71,6 +71,7 @@ from tests.helpers.homeassistant import (
     FakeEntityRegistry,
     resolve_config_entry_lookup,
 )
+from tests.helpers.map_access import LINK_GENERATION
 from tests.helpers.service_doubles import FakeServiceCall, FakeServiceRegistry
 
 if TYPE_CHECKING:
@@ -691,12 +692,14 @@ async def test_async_setup_entry_leaves_modern_entries_intact(
     entry = harness.entry
     hass = harness.hass
 
-    # A modern entry already carries the list of trackers turned on and the
-    # marker of the poll interval conversion, so setup has nothing to write.
+    # A modern entry already carries the list of trackers turned on, the marker
+    # of the poll interval conversion and the generation of its map links, so
+    # setup has nothing to write.
     entry.options = {
         "tracked_devices": ["existing"],
         "automatic_polling_enabled": [],
         "poll_interval_exact": True,
+        "map_link_generation": LINK_GENERATION,
     }
     entry.data[DATA_SECRET_BUNDLE] = {"username": "cached@example.com"}
     harness.cache.values = {integration.username_string: "cached@example.com"}
@@ -709,6 +712,7 @@ async def test_async_setup_entry_leaves_modern_entries_intact(
         "tracked_devices": ["existing"],
         "automatic_polling_enabled": [],
         "poll_interval_exact": True,
+        "map_link_generation": LINK_GENERATION,
     }
     assert (
         harness.cache.values.get(integration.username_string)
@@ -2640,9 +2644,9 @@ def test_hass_data_layout(
             assert not added_entities
 
             monkeypatch.setattr(
-                map_view_module,
-                "_resolve_entry_by_token",
-                lambda _hass, _token: (entry, {"token"}),
+                map_view_module.map_access,
+                "resolve_entry_by_token",
+                lambda _hass, _token: entry,
             )
 
             class _StubEntityRegistry:
@@ -4147,9 +4151,6 @@ def test_service_no_active_entry_placeholders(
             "resolve_canonical": lambda _hass, device_id: (device_id, device_id),
             "is_active_entry": lambda entry: getattr(entry, "active", False),
             "primary_active_entry": lambda entries_list: None,
-            "opt": lambda entry, key, default=None: default,
-            "default_map_view_token_expiration": False,
-            "opt_map_view_token_expiration_key": "map_view_token_expiration",
             "redact_url_token": lambda token: token,
             "soft_migrate_entry": AsyncMock(),
         }

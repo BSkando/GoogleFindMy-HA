@@ -350,7 +350,7 @@
           "delete_caches_on_remove": "Remova os tokens armazenados em cache e os metadados do dispositivo quando esta entrada for excluída.",
           "automatic_clock_search": "Quando ativada (desativada por padrão), a integração faz uma busca curta (cerca de 60 segundos) do relógio do beacon de um rastreador depois que o Google informa uma nova data de pareamento para ele e ele não é atribuído por Bluetooth. Se não encontrar nada enquanto um relatório de localização recente situa o rastreador em casa (isso exige que o interruptor *Pesquisa automática de localização* dele esteja ligado), um reparo pede que você o coloque ao lado de um scanner Bluetooth; somente a sua confirmação inicia a busca completa, que pode sobrecarregar um núcleo da CPU por várias horas, dependendo do sistema e do dispositivo; o reparo informa a estimativa. Nenhuma busca envia nada nem se repete sozinha. Quando desativada, somente a ação googlefindmy.recover_beacon_clock faz a busca. Desativá-la também fecha os reparos abertos dela. A busca precisa da resolução local por Bluetooth ativada em pelo menos uma conta; enquanto ela estiver desativada em todas as contas, nenhuma busca é feita e os reparos da busca são removidos até a resolução ser ativada novamente.",
           "map_view_token_expiration": "Quando ativado, os tokens de visualização do mapa expiram após 1 semana. ",
-          "map_view_enabled": "Ativado por padrão. Quando desativado, solicitações da visualização do mapa são recusadas como com um token inválido e os links de dispositivo são apagados. Não renova links existentes; se um link pode ter vazado, use 'Ativar a expiração do token de visualização do mapa' (até duas semanas se já estava ativada).",
+          "map_view_enabled": "Ativado por padrão. Quando desativado, solicitações da visualização do mapa são recusadas como com um token inválido e os links de dispositivo são apagados. Ao reativar, novos links são criados; os compartilhados antes continuam inválidos. Se um link pode ter vazado, pressione 'Renovar links do mapa' no dispositivo da conta.",
           "local_eid_resolution_enabled": "Ativada por padrão. Associa aos seus rastreadores os anúncios Bluetooth que o Home Assistant recebe. Desativá-la economiza tempo de CPU e vale a pena quando nenhum adaptador ou proxy Bluetooth está ao alcance dos seus rastreadores. Só tem efeito quando todas as contas desta integração a desativaram. As entidades Bluetooth existentes permanecem, mas os valores de bateria salvos são exibidos por no máximo 7 dias, e o Bermuda deixa de associar seus rastreadores. Os relógios recuperados continuam salvos; as associações aprendidas expiram após 90 minutos sem recepção e se formam de novo na próxima recepção. A busca automática do relógio do beacon também precisa dela: enquanto ela estiver desativada em todas as contas, nenhuma busca é feita e os reparos da busca são removidos até ela ser ativada novamente.",
           "contributor_mode": "Escolha como seu dispositivo contribui para a rede do Google (todas as áreas por padrão para relatórios de crowdsourcing ou apenas áreas de alto tráfego).",
           "secrets_extra_watch_paths": "Opcional. Caminhos absolutos adicionais para arquivos secrets.json que a integração deve monitorar para captura automática, um por linha. Deixe em branco para monitorar apenas os locais padrão.",
@@ -603,6 +603,9 @@
       },
       "reset_statistics": {
         "name": "Redefinir estatísticas"
+      },
+      "renew_map_links": {
+        "name": "Renovar links do mapa"
       },
       "regenerate_fcm_token": {
         "name": "Regenerar token FCM",

@@ -2087,6 +2087,9 @@ def _stub_homeassistant() -> None:
         def async_delay_save(self, *_args, **_kwargs) -> None:
             return None
 
+        async def async_save(self, data: dict[str, object]) -> None:
+            self._data = data
+
         async def async_remove(self) -> None:
             self._data = None
 

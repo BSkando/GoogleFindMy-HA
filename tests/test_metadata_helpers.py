@@ -8,15 +8,17 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.network import NoURLAvailableError
 
 import custom_components.googlefindmy as integration
+from custom_components.googlefindmy import map_access
 from custom_components.googlefindmy.const import (
     DOMAIN,
     OPT_MAP_VIEW_ENABLED,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
-    map_token_hex_digest,
     map_token_secret_seed,
 )
 from custom_components.googlefindmy.entity import GoogleFindMyDeviceEntity
 from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.map_access import arm_map_links
+from tests.helpers.map_access import expected_token as expected_map_token
 
 
 @pytest.mark.asyncio
@@ -62,16 +64,17 @@ async def test_async_refresh_device_urls_updates_registry(
     fake_now = 1_209_600  # deterministic week bucket
     base_url = "https://example.test"
 
-    entry = SimpleNamespace(
+    entry = make_config_entry(
         entry_id="entry-1",
         options={OPT_MAP_VIEW_TOKEN_EXPIRATION: True},
     )
     hass = SimpleNamespace()
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
+    arm_map_links(hass)
 
     monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
-    monkeypatch.setattr(integration.time, "time", lambda: fake_now)
+    monkeypatch.setattr(map_access.time, "time", lambda: fake_now)
 
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(
@@ -84,7 +87,7 @@ async def test_async_refresh_device_urls_updates_registry(
 
     await integration._async_refresh_device_urls(hass)
 
-    expected_token = map_token_hex_digest(
+    expected_token = expected_map_token(
         map_token_secret_seed("ha-uuid", entry.entry_id, True, now=fake_now)
     )
     assert device.configuration_url == (
@@ -116,6 +119,7 @@ async def test_async_refresh_device_urls_clears_url_when_map_view_disabled(
     hass = SimpleNamespace()
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
+    arm_map_links(hass)
 
     monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
 
@@ -163,6 +167,7 @@ async def test_async_refresh_device_urls_skips_an_already_empty_disabled_link(
     hass = SimpleNamespace()
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
+    arm_map_links(hass)
     monkeypatch.setattr(
         integration, "get_url", lambda _hass, **kwargs: "https://example.test"
     )
@@ -204,6 +209,7 @@ async def test_async_refresh_device_urls_restores_the_link_after_re_enabling(
     hass = SimpleNamespace()
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
+    arm_map_links(hass)
     monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
 
     registry = dr.async_get(hass)
@@ -221,7 +227,7 @@ async def test_async_refresh_device_urls_restores_the_link_after_re_enabling(
     entry.options[OPT_MAP_VIEW_ENABLED] = True
     await integration._async_refresh_device_urls(hass)
 
-    expected_token = map_token_hex_digest(
+    expected_token = expected_map_token(
         map_token_secret_seed("ha-uuid", entry.entry_id, False)
     )
     assert device.configuration_url == (
@@ -251,6 +257,7 @@ async def test_async_refresh_device_urls_prefers_an_enabled_owner_of_a_shared_de
     hass.config_entries = SimpleNamespace(
         async_entries=lambda domain: list(entries.values())
     )
+    arm_map_links(hass)
     monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
 
     registry = dr.async_get(hass)
@@ -268,7 +275,7 @@ async def test_async_refresh_device_urls_prefers_an_enabled_owner_of_a_shared_de
 
     await integration._async_refresh_device_urls(hass)
 
-    expected_token = map_token_hex_digest(
+    expected_token = expected_map_token(
         map_token_secret_seed("ha-uuid", enabled.entry_id, False)
     )
     assert device.configuration_url == (
@@ -297,6 +304,7 @@ async def test_async_refresh_device_urls_clears_disabled_url_without_a_base_url(
     hass = SimpleNamespace()
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
+    arm_map_links(hass)
 
     def _no_url(_hass: object, **kwargs: object) -> str:
         raise NoURLAvailableError
@@ -383,9 +391,10 @@ async def test_periodic_refresh_follows_the_week_boundary(
     hass = SimpleNamespace()
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
+    arm_map_links(hass)
 
     monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
-    monkeypatch.setattr(integration.time, "time", lambda: now["value"])
+    monkeypatch.setattr(map_access.time, "time", lambda: now["value"])
 
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(
@@ -402,7 +411,7 @@ async def test_periodic_refresh_follows_the_week_boundary(
     now["value"] += 2 * week
     await integration._async_refresh_device_urls(hass, periodic=True)
 
-    expected = map_token_hex_digest(
+    expected = expected_map_token(
         map_token_secret_seed("ha-uuid", entry.entry_id, True, now=now["value"])
     )
     assert device.configuration_url != at_setup
@@ -420,6 +429,7 @@ async def test_periodic_refresh_reports_an_unreachable_url_once(
     hass = SimpleNamespace()
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [])
+    arm_map_links(hass)
 
     def _no_url(_hass: object, **_kwargs: object) -> str:
         raise NoURLAvailableError
@@ -459,6 +469,7 @@ async def test_startup_state_is_recorded_so_the_first_tick_stays_quiet(
     hass = SimpleNamespace()
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [])
+    arm_map_links(hass)
 
     def _no_url(_hass: object, **_kwargs: object) -> str:
         raise NoURLAvailableError
@@ -482,6 +493,7 @@ async def test_periodic_refresh_reports_again_after_the_situation_changes(
     hass = SimpleNamespace()
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [])
+    arm_map_links(hass)
 
     state = {"url": "https://example.test"}
 
@@ -541,9 +553,10 @@ async def test_refresh_device_urls_uses_the_owning_entry_not_the_first_domain_en
     hass.config_entries = SimpleNamespace(
         async_entries=lambda domain: [first_entry, owning_entry]
     )
+    arm_map_links(hass)
 
     monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
-    monkeypatch.setattr(integration.time, "time", lambda: fake_now)
+    monkeypatch.setattr(map_access.time, "time", lambda: fake_now)
 
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(
@@ -556,10 +569,10 @@ async def test_refresh_device_urls_uses_the_owning_entry_not_the_first_domain_en
 
     await integration._async_refresh_device_urls(hass)
 
-    expected_token = map_token_hex_digest(
+    expected_token = expected_map_token(
         map_token_secret_seed("ha-uuid", owning_entry.entry_id, True, now=fake_now)
     )
-    wrong_token = map_token_hex_digest(
+    wrong_token = expected_map_token(
         map_token_secret_seed("ha-uuid", first_entry.entry_id, True, now=fake_now)
     )
     assert expected_token != wrong_token
@@ -633,6 +646,7 @@ async def test_async_refresh_device_urls_skips_a_device_with_malformed_identifie
     hass = SimpleNamespace()
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
+    arm_map_links(hass)
     monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
 
     registry = dr.async_get(hass)
@@ -671,6 +685,7 @@ async def test_async_refresh_device_urls_survives_a_failing_clear(
     hass = SimpleNamespace()
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
+    arm_map_links(hass)
     monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
 
     registry = dr.async_get(hass)

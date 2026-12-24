@@ -61,6 +61,7 @@ from .const import (
     OPT_IGNORED_DEVICES,
     # user-facing options (non-secret)
     OPT_LOCATION_POLL_INTERVAL,
+    OPT_MAP_LINK_GENERATION,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_MIN_POLL_INTERVAL,
     OPT_TRACKER_POLL_INTERVALS,
@@ -74,6 +75,7 @@ from .local_eid_resolution import (
     _is_local_eid_resolution_enabled_for_entry,
     _local_eid_resolution_active,
 )
+from .map_access import MAP_SECRET_STORAGE_KEY
 from .redaction import REDACTED, async_redact_data
 from .shared_helpers import normalize_fcm_entry_snapshot, safe_fcm_health_snapshots
 
@@ -139,6 +141,10 @@ TO_REDACT: list[str] = [
     "user",
     "Auth",
     "secret",
+    # Together with the installation secret this value yields the map links. The
+    # secret itself is in no block of this payload; its entry keeps it that way.
+    OPT_MAP_LINK_GENERATION,
+    MAP_SECRET_STORAGE_KEY,
     "private",
     "public",
     "p256dh",

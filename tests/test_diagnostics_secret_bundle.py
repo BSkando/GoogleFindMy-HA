@@ -84,6 +84,23 @@ def test_the_two_keys_that_decrypt_locations_are_redacted() -> None:
     assert all(value == REDACTED for value in redacted.values())
 
 
+def test_the_values_behind_the_map_links_are_redacted() -> None:
+    """Secret and generation together yield every map link of the account."""
+
+    payload = {
+        "effective_config": {"map_link_generation": _SECRET, "map_view_enabled": True},
+        "googlefindmy_map_secret": {"secret": _SECRET},
+    }
+
+    redacted = _redact(payload)
+
+    assert _SECRET not in str(redacted)
+    assert redacted["effective_config"] == {
+        "map_link_generation": REDACTED,
+        "map_view_enabled": True,
+    }
+
+
 def test_the_account_address_does_not_survive_in_the_key_name() -> None:
     """Redacting the value leaves the address standing in the property name.
 

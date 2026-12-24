@@ -83,9 +83,6 @@ async def _registered(
         "resolve_canonical": lambda _hass, device_id: (device_id, device_id),
         "is_active_entry": lambda _entry: True,
         "primary_active_entry": lambda entries: entries[0] if entries else None,
-        "opt": lambda _entry, _key, default: default,
-        "default_map_view_token_expiration": False,
-        "opt_map_view_token_expiration_key": const.OPT_MAP_VIEW_TOKEN_EXPIRATION,
         "redact_url_token": lambda url: url,
         "soft_migrate_entry": lambda *_args: None,
     }

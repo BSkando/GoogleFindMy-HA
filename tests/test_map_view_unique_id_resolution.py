@@ -397,9 +397,9 @@ async def test_map_view_prefers_exact_unique_id(
         map_view, "GoogleFindMyCoordinator", _StubCoordinator, raising=False
     )
     monkeypatch.setattr(
-        map_view,
-        "_resolve_entry_by_token",
-        lambda _hass, token: (entry, {token}) if token == "valid" else (None, None),
+        map_view.map_access,
+        "resolve_entry_by_token",
+        lambda _hass, token: entry if token == "valid" else None,
         raising=False,
     )
     monkeypatch.setattr(
@@ -461,9 +461,9 @@ async def test_map_view_uses_iso_last_seen_for_timeline(
         map_view, "GoogleFindMyCoordinator", _StubCoordinator, raising=False
     )
     monkeypatch.setattr(
-        map_view,
-        "_resolve_entry_by_token",
-        lambda _hass, token: (entry, {token}) if token == "valid" else (None, None),
+        map_view.map_access,
+        "resolve_entry_by_token",
+        lambda _hass, token: entry if token == "valid" else None,
         raising=False,
     )
     monkeypatch.setattr(
