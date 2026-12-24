@@ -75,7 +75,7 @@ def _coordinator(devices: Iterable[dict[str, Any]]) -> Any:
     class _Coordinator(device_tracker.GoogleFindMyCoordinator):
         def __init__(self) -> None:
             self._snapshot = list(devices)
-            self.hass = SimpleNamespace()
+            self.hass = SimpleNamespace(data={})
             self.config_entry = make_config_entry(
                 entry_id="entry-coarse", options={OPT_STALE_THRESHOLD: _T}
             )

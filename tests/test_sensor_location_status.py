@@ -79,7 +79,7 @@ def _coordinator_class() -> type[Any]:
         def __init__(self, devices: Iterable[dict[str, Any]], threshold: int) -> None:
             self._snapshot = list(devices)
             self._listeners: list[Callable[[], None]] = []
-            self.hass = SimpleNamespace()
+            self.hass = SimpleNamespace(data={})
             self.config_entry = make_config_entry(
                 entry_id="entry-status", options={OPT_STALE_THRESHOLD: threshold}
             )

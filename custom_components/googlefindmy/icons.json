@@ -48,6 +48,9 @@
       },
       "regenerate_adm_token": {
         "default": "mdi:key-change"
+      },
+      "renew_map_links": {
+        "default": "mdi:link-variant"
       }
     },
     "sensor": {

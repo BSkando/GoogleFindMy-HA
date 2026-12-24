@@ -576,12 +576,17 @@ class GoogleFindMyDeviceEntity(GoogleFindMyEntity):
         return base_url.rstrip("/")
 
     def _get_map_token(self) -> str | None:
-        """Return the share token for new map links of this entry, if any."""
+        """Return the share token for new map links of this entry, if any.
+
+        There is none before the entity is added to Home Assistant: ``hass`` is
+        still ``None`` then, and it holds the installation secret.
+        """
 
         config_entry = getattr(self.coordinator, "config_entry", None)
-        if config_entry is None:
+        hass: HomeAssistant | None = self.hass
+        if config_entry is None or hass is None:
             return None
-        return map_access.current_map_token(self.hass, config_entry)
+        return map_access.current_map_token(hass, config_entry)
 
     @staticmethod
     def _build_map_path(device_id: str, token: str, *, redirect: bool = False) -> str:
