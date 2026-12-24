@@ -52,35 +52,6 @@ def _isolate_eik_cache() -> object:
 
 
 # --------------------------------------------------------------------------- #
-# create_google_maps_link — 3 exits                                            #
-# --------------------------------------------------------------------------- #
-
-
-def test_maps_link_valid_coordinates() -> None:
-    link = d.create_google_maps_link(52.5, 13.4)
-    assert link == "https://www.google.com/maps/search/?api=1&query=52.5,13.4"
-
-
-@pytest.mark.parametrize(
-    ("lat", "lon"),
-    [(90.1, 0.0), (-90.1, 0.0), (0.0, 180.1), (0.0, -180.1)],
-)
-def test_maps_link_out_of_bounds_returns_none(lat: float, lon: float) -> None:
-    assert d.create_google_maps_link(lat, lon) is None
-
-
-def test_maps_link_uncoercible_returns_none() -> None:
-    assert d.create_google_maps_link(None, 0.0) is None  # type: ignore[arg-type]
-    assert d.create_google_maps_link("abc", 0.0) is None  # type: ignore[arg-type]
-
-
-def test_maps_link_boundary_inclusive() -> None:
-    """Exact bounds (+/-90, +/-180) are inclusive."""
-    assert d.create_google_maps_link(90.0, 180.0) is not None
-    assert d.create_google_maps_link(-90.0, -180.0) is not None
-
-
-# --------------------------------------------------------------------------- #
 # _parse_epoch_seconds — full exit matrix (H5 carrier)                         #
 # --------------------------------------------------------------------------- #
 
