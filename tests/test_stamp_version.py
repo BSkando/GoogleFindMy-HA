@@ -36,11 +36,13 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from script.stamp_version import (  # noqa: E402  (path bootstrap must precede import)
+    CONST_REL,
     VERSION_RE,
     StampError,
     stamp_const,
     stamp_manifest,
     stamp_pyproject,
+    stamp_source,
 )
 
 # --- VERSION_RE: the real tag matrix on the 1.7 line -----------------------
@@ -710,3 +712,104 @@ def test_upstream_step_goes_on_when_the_fork_tags_cannot_be_read(
     assert "HTTP 404" in passes.stdout
     assert own_tags.returncode != 0
     assert "not greater than v1.7.14" in own_tags.stdout
+
+
+# --- Source repository: in the HACS ZIP, never in a commit ------------------
+
+_SOURCE_STEP = "Stamp the source repository into the ZIP tree"
+_EMPTY_SOURCE = 'INTEGRATION_SOURCE_REPOSITORY: str = ""\n'
+
+
+def _source_tree(tmp_path: Path) -> Path:
+    """Copy the script and the real const.py; return the root of the copy."""
+    root = tmp_path / "tree"
+    for relative in ("script/stamp_version.py", CONST_REL):
+        (root / relative).parent.mkdir(parents=True)
+        shutil.copy(_REPO_ROOT / relative, root / relative)
+    return root
+
+
+def test_the_repository_carries_no_source() -> None:
+    """A committed value would reach the other repository with the next sync."""
+    const = (_REPO_ROOT / CONST_REL).read_text(encoding="utf-8")
+    assert const.count(_EMPTY_SOURCE) == 1
+
+
+def test_the_source_is_stamped_after_the_commit_and_before_the_zip() -> None:
+    steps = _workflow_steps()
+    names = [step.get("name") for step in steps]
+    order = [
+        names.index(name)
+        for name in (
+            "Stamp version into the three literals",
+            "Commit the stamp",
+            _SOURCE_STEP,
+            "Rebuild and upload the HACS ZIP from the stamped tree",
+            "Resolve the owning branch and push the stamp",
+        )
+    ]
+    assert order == sorted(order)
+    assert "if" not in steps[names.index(_SOURCE_STEP)]
+    # Nothing after the stamp may commit the working tree.
+    for step in steps[names.index(_SOURCE_STEP) :]:
+        assert not re.search(r"git (add|commit|stash)", str(step.get("run")))
+
+
+@pytest.mark.parametrize(
+    "repository", ["jleinenbach/GoogleFindMy-HA", "BSkando/GoogleFindMy-HA"]
+)
+def test_the_step_writes_the_repository_that_builds_the_zip(
+    tmp_path: Path, repository: str
+) -> None:
+    """Run the real ``run`` block of the workflow."""
+    (step,) = [s for s in _workflow_steps() if s.get("name") == _SOURCE_STEP]
+    run = str(step["run"])
+    assert "${{" not in run
+    root = _source_tree(tmp_path)
+    before = (root / CONST_REL).read_text(encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python").symlink_to(sys.executable)
+    bash = shutil.which("bash")
+    assert bash
+    subprocess.run(
+        [bash, "-e", "-c", run],
+        cwd=root,
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "GITHUB_REPOSITORY": repository},
+        check=True,
+    )
+    assert (root / CONST_REL).read_text(encoding="utf-8") == before.replace(
+        _EMPTY_SOURCE, f'INTEGRATION_SOURCE_REPOSITORY: str = "{repository}"\n'
+    )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--source-repository", ""],
+        ["--source-repository", "GoogleFindMy-HA"],
+        ["--source-repository", 'a/b"\nimport os'],
+        ["--source-repository", "a/b\n"],
+        ["--source-repository", "a/b", "--version", "1.2.3"],
+        ["--source-repository", "a/b", "--check-against-tags", "tags.txt"],
+        [],
+    ],
+)
+def test_a_wrong_source_leaves_the_file_alone(
+    tmp_path: Path, arguments: list[str]
+) -> None:
+    root = _source_tree(tmp_path)
+    before = (root / CONST_REL).read_text(encoding="utf-8")
+    result = _run_cli("--repo-root", str(root), *arguments)
+    assert result.returncode != 0
+    assert (root / CONST_REL).read_text(encoding="utf-8") == before
+
+
+def test_a_missing_source_literal_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(StampError, match="INTEGRATION_SOURCE_REPOSITORY"):
+        stamp_source("X = 1\n", "a/b")
+    root = _source_tree(tmp_path)
+    (root / CONST_REL).write_text("X = 1\n", encoding="utf-8")
+    result = _run_cli("--repo-root", str(root), "--source-repository", "a/b")
+    assert result.returncode == 1
+    assert "ERROR" in result.stdout

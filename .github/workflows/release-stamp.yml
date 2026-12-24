@@ -7,7 +7,9 @@ name: Release Stamp
 # writes that exact tag into the three version literals (script/stamp_version.py),
 # commits with [skip ci], and pushes the stamp to the branch that owns the tag.
 # The delivered HACS ZIP is rebuilt from this stamped tag tree, so the installed
-# artifact always matches the released commit.
+# artifact matches the released commit, except for one line: const.py in the ZIP
+# names the repository that built it (INTEGRATION_SOURCE_REPOSITORY). That line is
+# never committed, because a sync would carry it into the other repository.
 #
 # Tag vs. branch: we check out github.event.release.tag_name, NOT target_commitish.
 # GitHub documents target_commitish as unused once the git tag already exists (it
@@ -149,9 +151,17 @@ jobs:
             echo "STAMP_COMMITTED=true" >> "$GITHUB_ENV"
           fi
 
+      - name: Stamp the source repository into the ZIP tree
+        # AFTER the stamp commit and BEFORE the ZIP on purpose: the value belongs into
+        # the ZIP and never into a commit (see header). The push below sends HEAD, not
+        # the working tree. GITHUB_REPOSITORY is set by the runner.
+        run: |
+          set -euo pipefail
+          python script/stamp_version.py --source-repository "$GITHUB_REPOSITORY"
+
       - name: Rebuild and upload the HACS ZIP from the stamped tree
         # Runs BEFORE the branch push on purpose: the working tree is already
-        # stamped (script/stamp_version.py above; committing does not change it),
+        # stamped (script/stamp_version.py above, version and source repository),
         # and the asset must not depend on whether the push is accepted by the
         # branch rules. A rejected push must never cost the release its HACS ZIP.
         run: |

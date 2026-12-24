@@ -76,6 +76,14 @@ A release that bumps only some files ships an inconsistent version string.
 Before tagging a release, grep all three:
 `git grep -nE '"version"|INTEGRATION_VERSION|^version = ' custom_components/googlefindmy/manifest.json custom_components/googlefindmy/const.py pyproject.toml`.
 
+### `INTEGRATION_SOURCE_REPOSITORY` stays empty in the repository
+
+`const.py` `INTEGRATION_SOURCE_REPOSITORY` names the repository a HACS installation came from, so the credential dialogs link
+the sign-in app of the same repository. Never commit a value: a sync between the fork and upstream would carry it into the
+other repository. `release-stamp.yml` writes it (`script/stamp_version.py --source-repository`) into the HACS ZIP only, after
+the stamp commit. Code that reads it must handle the empty value (a copy made by hand).
+`tests/test_stamp_version.py` checks the empty value and the order of the workflow steps.
+
 ### Quick-start reminder: a new tracker is an entity, not a discovery
 
 A tracker that appears in the account is added silently: no discovery flow, no card, no user click. There is no cloud

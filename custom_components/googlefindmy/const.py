@@ -23,6 +23,11 @@ DOMAIN: str = "googlefindmy"
 DATA_EID_RESOLVER: Final[Literal["eid_resolver"]] = "eid_resolver"
 # Shared hass.data key for the automatic beacon clock search beside it.
 DATA_CLOCK_AUTO_SEARCH: Final[Literal["clock_auto_search"]] = "clock_auto_search"
+# "owner/name" of the GitHub repository a HACS installation came from. Always empty
+# in the repository: release-stamp.yml sets it in the HACS ZIP only, after the stamp
+# commit, because a committed value would reach the other repository with the next
+# sync. Empty also in a copy made by hand; then the source is unknown.
+INTEGRATION_SOURCE_REPOSITORY: str = ""
 # Latest config entry schema version handled by this integration.
 CONFIG_ENTRY_VERSION: int = 2
 # Integration version. MUST be bumped together with manifest.json "version" and
@@ -1608,6 +1613,7 @@ PHONE_MAX_AUTH_RESENDS: int = 1
 __all__ = [
     "DOMAIN",
     "INTEGRATION_VERSION",
+    "INTEGRATION_SOURCE_REPOSITORY",
     "SERVICE_DEVICE_NAME",
     "SERVICE_DEVICE_MODEL",
     "SERVICE_DEVICE_MANUFACTURER",

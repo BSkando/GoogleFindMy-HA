@@ -45,6 +45,15 @@ given by ``--line``, or that equals a tag listed in ``--reserved-tags`` (the
 other repository's line). Limit: the workflow runs after the release is
 published, so a refusal stops the stamp, not the release; the maintainer then
 deletes the release and its tag.
+
+``--source-repository OWNER/NAME`` is a mode of its own. It writes only
+``INTEGRATION_SOURCE_REPOSITORY`` in const.py, from which the integration links the
+sign-in app of the repository it was installed from::
+
+    python script/stamp_version.py --source-repository BSkando/GoogleFindMy-HA
+
+release-stamp.yml runs it after the stamp commit and before it builds the HACS ZIP,
+so the value is in the ZIP and never in a commit.
 """
 
 from __future__ import annotations
@@ -86,6 +95,10 @@ _TAG_VERSION_RE = re.compile(
 )
 _RELEASE_WIDTH = 6
 _LINE_RE = re.compile(r"^[0-9]+\.[0-9]+$")
+
+# ``owner/name`` as GitHub allows it. The integration checks the value again before it
+# builds a link from it (``_REPOSITORY_RE`` in config_flow.py, held equal by a test).
+REPOSITORY_RE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
 
 CONST_REL = "custom_components/googlefindmy/const.py"
 MANIFEST_REL = "custom_components/googlefindmy/manifest.json"
@@ -155,6 +168,20 @@ def stamp_const(text: str, version: str) -> str:
         raise StampError(
             f"{CONST_REL}: expected exactly 1 INTEGRATION_VERSION literal "
             f'(form INTEGRATION_VERSION = "x"), found {hits}'
+        )
+    return new_text
+
+
+def stamp_source(text: str, repository: str) -> str:
+    """Set the ``INTEGRATION_SOURCE_REPOSITORY`` literal; exactly one is required."""
+    pattern = re.compile(
+        r'^(INTEGRATION_SOURCE_REPOSITORY: str = )"[^"]*"[ \t]*$', re.MULTILINE
+    )
+    new_text, hits = pattern.subn(rf'\g<1>"{repository}"', text)
+    if hits != 1:
+        raise StampError(
+            f"{CONST_REL}: expected exactly 1 INTEGRATION_SOURCE_REPOSITORY literal, "
+            f"found {hits}"
         )
     return new_text
 
@@ -277,17 +304,42 @@ def _read_tags(path: Path) -> list[str]:
     return [line for line in _read(path).splitlines() if line.strip()]
 
 
+def _stamp_source(
+    parser: argparse.ArgumentParser, repo_root: Path, repository: str
+) -> int:
+    """Run the ``--source-repository`` mode; return the exit status."""
+    if not REPOSITORY_RE.fullmatch(repository):
+        parser.error(f"source repository {repository!r} is not OWNER/NAME")
+    path = repo_root / CONST_REL
+    try:
+        _write(path, stamp_source(_read(path), repository))
+    except (OSError, StampError) as exc:
+        print(f"stamp_version: ERROR: {exc}")
+        return 1
+    print(f"stamp_version: OK, source repository set to {repository}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Stamp the exact released version into pyproject.toml, const.py and "
-            "manifest.json. Does not compute a version; mirrors --version verbatim."
+            "manifest.json (--version; does not compute a version, mirrors it verbatim), "
+            "or the source repository into const.py (--source-repository)."
         )
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
         "--version",
-        required=True,
         help="Exact version to stamp, e.g. 1.7.14 or 1.7.14b1 (no 'v' prefix).",
+    )
+    mode.add_argument(
+        "--source-repository",
+        metavar="OWNER/NAME",
+        help=(
+            "Write only the repository the HACS ZIP is built in into const.py; "
+            "never commit the result."
+        ),
     )
     parser.add_argument(
         "--check-against-tags",
@@ -319,6 +371,11 @@ def main() -> int:
         help="Repository root (default: current working directory).",
     )
     args = parser.parse_args()
+
+    if args.source_repository is not None:
+        if args.check_against_tags is not None:
+            parser.error("--check-against-tags needs --version")
+        return _stamp_source(parser, args.repo_root, args.source_repository)
 
     version = args.version.strip()
     if not VERSION_RE.match(version):
