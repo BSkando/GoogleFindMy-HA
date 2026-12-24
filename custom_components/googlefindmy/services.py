@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
@@ -39,6 +38,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.helpers.service import async_register_admin_service
 
+from . import map_access
 from .Auth.log_safety import describe_exception
 from .beacon_actions import (
     DERIVATION_WINDOWS_MAX,
@@ -51,10 +51,8 @@ from .clock_auto_search import CANCEL_NOTHING_RUNNING, CANCEL_STOPPED
 from .const import (
     DATA_CLOCK_AUTO_SEARCH,
     DATA_EID_RESOLVER,
-    DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
     DOMAIN,
     LEGACY_SERVICE_IDENTIFIER,
-    OPT_MAP_VIEW_TOKEN_EXPIRATION,  # ctx provides the key but we keep a local fallback constant
     SERVICE_DEVICE_IDENTIFIER_PREFIX,
     SERVICE_LOCATE_DEVICE,
     SERVICE_LOCATE_EXTERNAL,
@@ -66,8 +64,6 @@ from .const import (
     TRACKER_SUBENTRY_KEY,
     PlaySoundOutcome,
     StopSoundOutcome,
-    map_token_hex_digest,
-    map_token_secret_seed,
     service_device_identifier,
 )
 from .coordinator.helpers.registry import (
@@ -1066,9 +1062,6 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         - "resolve_canonical": Callable[[HomeAssistant, str], Tuple[str, str]]
         - "is_active_entry": Callable[[ConfigEntry], bool]
         - "primary_active_entry": Callable[[list[ConfigEntry]], ConfigEntry | None]
-        - "opt": Callable[[ConfigEntry, str, Any], Any]
-        - "default_map_view_token_expiration": bool
-        - "opt_map_view_token_expiration_key": str
         - "redact_url_token": Callable[[str], str]
         - "soft_migrate_entry": Callable[[HomeAssistant, Any], Any]  # awaited per entry
         - "migrate_unique_ids": Callable[[HomeAssistant, Any], Any]
@@ -1494,7 +1487,8 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         """Refresh configuration URLs for integration devices (absolute URL).
 
         Security:
-            The token is a short-lived (weekly) or static gate derived from the HA UUID.
+            The token comes from ``map_access.current_map_token``. An entry
+            without one gets no link, and a link it still has is cleared.
             All tokens are redacted in logs; the view must validate tokens server-side.
 
         Clearing a disabled entry's stale ``configuration_url`` needs no base
@@ -1504,48 +1498,7 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         entries = hass.config_entries.async_entries(DOMAIN)
         entries_by_id = {entry.entry_id: entry for entry in entries}
 
-        default_expiration = bool(
-            ctx.get(
-                "default_map_view_token_expiration",
-                DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
-            )
-        )
-        opt_reader = ctx.get("opt")
-        opt_key = ctx.get(
-            "opt_map_view_token_expiration_key", OPT_MAP_VIEW_TOKEN_EXPIRATION
-        )
-
         map_view_enabled_cache: dict[str, bool] = {}
-        token_cache: dict[str, str] = {}
-        ha_uuid = str(hass.data.get("core.uuid", "ha"))
-        now = int(time.time())
-
-        def _read_bool_option(entry_id: str | None, key: str, default: bool) -> bool:
-            """Read one bool option for ``entry_id``, via the shared ``opt`` reader.
-
-            Used for the token-expiration option. It needs no cache of its own:
-            its only caller, ``_expiration_enabled``, is called only from
-            ``_token_for_entry``, which caches per entry, so the option is read
-            once per entry and refresh regardless of device count. Map View
-            enablement is read through
-            ``map_view._is_map_view_enabled_for_entry`` so every call site
-            shares one rule.
-            """
-            entry = entries_by_id.get(entry_id) if entry_id else None
-            enabled = default
-
-            if entry:
-                if callable(opt_reader):
-                    try:
-                        enabled = bool(opt_reader(entry, key, default))
-                    except Exception:
-                        enabled = bool(
-                            entry.options.get(key, entry.data.get(key, default))
-                        )
-                else:
-                    enabled = bool(entry.options.get(key, entry.data.get(key, default)))
-
-            return bool(enabled)
 
         def _map_view_enabled(entry_id: str | None) -> bool:
             cache_key = entry_id or ""
@@ -1555,23 +1508,6 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
                     entry
                 )
             return map_view_enabled_cache[cache_key]
-
-        def _expiration_enabled(entry_id: str | None) -> bool:
-            return _read_bool_option(entry_id, opt_key, default_expiration)
-
-        def _token_for_entry(entry_id: str | None) -> str:
-            cache_key = entry_id or ""
-            if cache_key in token_cache:
-                return token_cache[cache_key]
-
-            entry_part = entry_id or ""
-            if _expiration_enabled(entry_id):
-                seed = map_token_secret_seed(ha_uuid, entry_part, True, now=now)
-            else:
-                seed = map_token_secret_seed(ha_uuid, entry_part, False)
-
-            token_cache[cache_key] = map_token_hex_digest(seed)
-            return token_cache[cache_key]
 
         def _device_is_service(device: Any) -> bool:
             identifiers: set[tuple[str, str]] = (
@@ -1621,9 +1557,10 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         dev_reg = dr.async_get(hass)
         updated_count = 0
         resolved_count = 0
-        # (device, owner_entry_id, canonical_id) for every resolved device whose
+        # (device, token, canonical_id) for every resolved device whose
         # entry has Map View enabled. Populated by the first pass below and
         # consumed by the second, after the base-URL lookup.
+        # The token travels along, so the second pass needs no lookup.
         enabled_items: list[tuple[Any, str, str]] = []
         # Ask per entry instead of scanning the whole registry. Two things
         # change with that, both deliberate. The owning entry is now read from
@@ -1633,7 +1570,9 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         # one of our map URLs signed with a token seeded from that foreign entry
         # id. And a device that carries our identifier while belonging to no
         # GoogleFindMy entry is no longer touched at all; it is registry
-        # residue, not one of our devices. ``async_entries_for_config_entry``
+        # residue or the other half of a split device, not one of our devices
+        # (``_async_refresh_device_urls`` clears a map link left on such a half).
+        # ``async_entries_for_config_entry``
         # exists unchanged at tag ``2025.9.1`` and at ``2026.9.0``, so this
         # needs no capability switch.
         #
@@ -1674,10 +1613,15 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
 
             resolved_count += 1
 
-            if not _map_view_enabled(owner_entry_id):
-                # Disabled: clear any stale link rather than refresh one that
-                # just refuses every request. Count only a real change; an
-                # already-empty link is not written.
+            auth_token = (
+                map_access.current_map_token(hass, entries_by_id[owner_entry_id])
+                if _map_view_enabled(owner_entry_id)
+                else None
+            )
+            if auth_token is None:
+                # Disabled, or no token to issue: clear any stale link rather
+                # than keep one that just refuses every request. Count only a
+                # real change; an already-empty link is not written.
                 if device.configuration_url is not None:
                     dev_reg.async_update_device(
                         device_id=device.id, configuration_url=None
@@ -1685,11 +1629,11 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
                     updated_count += 1
                 continue
 
-            enabled_items.append((device, owner_entry_id, canonical_id))
+            enabled_items.append((device, auth_token, canonical_id))
 
         if resolved_count and not enabled_items:
-            # Every resolved device is on a disabled entry, so skip the
-            # base-URL lookup entirely.
+            # No resolved device gets a link, so skip the base-URL lookup
+            # entirely.
             _LOGGER.info("Refreshed URLs for %d Google Find My devices", updated_count)
             return
 
@@ -1728,8 +1672,7 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
                 "set an external URL in Home Assistant settings for remote access",
             )
 
-        for device, owner_entry_id, canonical_id in enabled_items:
-            auth_token = _token_for_entry(owner_entry_id)
+        for device, auth_token, canonical_id in enabled_items:
             new_config_url = (
                 f"{base_url}/api/googlefindmy/map/{canonical_id}?token={auth_token}"
             )

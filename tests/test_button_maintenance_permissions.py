@@ -1,9 +1,9 @@
 # tests/test_button_maintenance_permissions.py
-"""Administrator check and entity category of the three maintenance buttons.
+"""Administrator check and entity category of the four maintenance buttons.
 
-Reset statistics, Regenerate FCM token and Regenerate ADM token change state
-of the whole integration. The maintenance actions behind them are registered
-as admin actions, so a press by a user who is not an administrator is
+Reset statistics, Regenerate FCM token, Regenerate ADM token and Renew map links
+change state of the whole account. Maintenance actions are registered as admin
+actions, so a press by a user who is not an administrator is
 rejected with ``Unauthorized`` before anything happens, the same way Home
 Assistant's ``async_register_admin_service`` wrapper rejects such a call. A
 press without a user (automation, script) and a press by an administrator
@@ -36,7 +36,8 @@ TOKEN_REFRESH = f"{PACKAGE}.Auth.token_refresh"
 STATS_BUTTON = "GoogleFindMyStatsResetButton"
 FCM_BUTTON = "GoogleFindMyRegenerateFcmTokenButton"
 ADM_BUTTON = "GoogleFindMyRegenerateAdmTokenButton"
-MAINTENANCE_BUTTONS = (STATS_BUTTON, FCM_BUTTON, ADM_BUTTON)
+MAP_BUTTON = "GoogleFindMyRenewMapLinksButton"
+MAINTENANCE_BUTTONS = (STATS_BUTTON, FCM_BUTTON, ADM_BUTTON, MAP_BUTTON)
 
 # Identifiers of the pressing user and of the button; neither may show up in
 # the rejection log record or in the text of the raised exception.
@@ -47,7 +48,12 @@ ENTRY_ID = "entry-maintenance-probe"
 # Expected values come from the decision for these buttons, not from the
 # descriptions in the module under test.
 EXPECTED_CATEGORY = "config"
-EXPECTED_ENABLED_DEFAULT = {STATS_BUTTON: True, FCM_BUTTON: False, ADM_BUTTON: False}
+EXPECTED_ENABLED_DEFAULT = {
+    STATS_BUTTON: True,
+    FCM_BUTTON: False,
+    ADM_BUTTON: False,
+    MAP_BUTTON: True,
+}
 
 
 def _button_module() -> ModuleType:
@@ -117,14 +123,14 @@ def _pressable(base: type, *, available: bool) -> type:
         def _update_last_pressed(self) -> None:
             return None
 
-    if base.__name__ == STATS_BUTTON:
+    if base.__name__ in (STATS_BUTTON, MAP_BUTTON):
         return _Pressable
 
     is_available = available
 
     class _Gated(_Pressable):
-        # The token buttons read their cooldown here; the statistics button
-        # has no such gate.
+        # The token buttons read their cooldown here; the other two have no
+        # such gate.
         available = is_available
 
     return _Gated
@@ -196,6 +202,16 @@ def _world(
             hass=hass, config_entry=make_config_entry(entry_id=ENTRY_ID)
         )
         return _World(button, [token_refresh.fcm])
+
+    if cls_name == MAP_BUTTON:
+        update_entry = MagicMock()
+        hass.config_entries = SimpleNamespace(
+            async_update_entry=update_entry, async_entries=lambda _domain: []
+        )
+        button.coordinator = SimpleNamespace(
+            hass=hass, config_entry=make_config_entry(entry_id=ENTRY_ID)
+        )
+        return _World(button, [update_entry])
 
     button.coordinator = SimpleNamespace(
         hass=hass,
@@ -444,12 +460,12 @@ def _fresh_import(
 def test_maintenance_buttons_category_and_default(
     use_real_homeassistant_modules: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """All three buttons carry the ``config`` category at runtime.
+    """All four buttons carry the ``config`` category at runtime.
 
     Home Assistant reads the category from ``_attr_entity_category`` or from
     ``entity_description``; an ``_attr_entity_description`` attribute is never
-    read. The token buttons stay disabled by default, the statistics button
-    stays enabled.
+    read. The token buttons stay disabled by default, the other two stay
+    enabled.
     """
 
     del use_real_homeassistant_modules

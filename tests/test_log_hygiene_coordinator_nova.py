@@ -1,10 +1,11 @@
 # tests/test_log_hygiene_coordinator_nova.py
-"""Log hygiene for the coordinator and Nova modules.
+"""Log hygiene for the coordinator, Nova and map access modules.
 
 Covers ``coordinator/identity.py``, ``coordinator/locate.py``,
 ``NovaApi/ExecuteAction/LocateTracker/decrypt_locations.py``,
 ``NovaApi/ExecuteAction/LocateTracker/location_request.py``,
-``NovaApi/ListDevices/nbe_list_devices.py`` and ``NovaApi/nova_request.py``.
+``NovaApi/ListDevices/nbe_list_devices.py``, ``NovaApi/nova_request.py`` and
+``map_access.py``.
 
 Static checks walk every logger call in these modules:
 
@@ -54,6 +55,7 @@ from pathlib import Path
 
 import pytest
 
+from custom_components.googlefindmy import map_access
 from custom_components.googlefindmy.coordinator import identity, locate
 from custom_components.googlefindmy.NovaApi import nova_request
 from custom_components.googlefindmy.NovaApi.ExecuteAction.LocateTracker import (
@@ -73,6 +75,7 @@ _MODULES = tuple(
         location_request,
         nbe_list_devices,
         nova_request,
+        map_access,
     )
 )
 _LOGGER_OBJECT = re.compile(r"(?i)(_logger|logger|self.logger|log)")

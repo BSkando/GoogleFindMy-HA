@@ -28,10 +28,9 @@ if getattr(map_view, "__file__", None) is None:
 from custom_components.googlefindmy.const import (
     DOMAIN,
     OPT_MAP_VIEW_ENABLED,
-    map_token_hex_digest,
-    map_token_secret_seed,
 )
 from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.map_access import arm_map_links, share_token
 
 
 class _StubConfigEntries:
@@ -122,6 +121,7 @@ class _StubHass:
             # Shape of Core's ``map_tiles`` token store (newest last).
             self.data["map_tiles"] = deque(map_tiles_tokens, maxlen=2)
         self.config_entries = _StubConfigEntries(entries)
+        arm_map_links(self)
 
     async def async_add_executor_job(self, func: Any, *args: Any) -> Any:
         return func(*args)
@@ -213,9 +213,7 @@ async def test_get_refuses_identically_to_invalid_token_when_map_view_disabled(
     )
     hass = _StubHass([entry])
 
-    ha_uuid = hass.data["core.uuid"]
-    secret = map_token_secret_seed(ha_uuid, entry.entry_id, False)
-    token = map_token_hex_digest(secret)
+    token = share_token(hass, entry)
 
     disabled_response = await map_view.GoogleFindMyMapView(hass).get(
         SimpleNamespace(query={"token": token}),
@@ -256,9 +254,7 @@ async def test_get_authorized_includes_leaflet(monkeypatch: pytest.MonkeyPatch) 
     state = _StubState(latitude=10.0, longitude=20.0)
     _install_history_stub(monkeypatch, registry_entry.entity_id, state)
 
-    ha_uuid = hass.data["core.uuid"]
-    secret = map_token_secret_seed(ha_uuid, entry.entry_id, False)
-    token = map_token_hex_digest(secret)
+    token = share_token(hass, entry)
 
     response = await map_view.GoogleFindMyMapView(hass).get(
         SimpleNamespace(query={"token": token}),
@@ -315,9 +311,7 @@ async def test_get_skips_foreign_registry_entries(
     )
     monkeypatch.setitem(sys.modules, "homeassistant.components", components_module)
 
-    ha_uuid = hass.data["core.uuid"]
-    secret = map_token_secret_seed(ha_uuid, entry.entry_id, False)
-    token = map_token_hex_digest(secret)
+    token = share_token(hass, entry)
 
     response = await map_view.GoogleFindMyMapView(hass).get(
         SimpleNamespace(query={"token": token}),
@@ -366,9 +360,7 @@ async def test_get_prefers_matching_entry_over_foreign_match(
         calls=history_calls,
     )
 
-    ha_uuid = hass.data["core.uuid"]
-    secret = map_token_secret_seed(ha_uuid, entry.entry_id, False)
-    token = map_token_hex_digest(secret)
+    token = share_token(hass, entry)
 
     response = await map_view.GoogleFindMyMapView(hass).get(
         SimpleNamespace(query={"token": token}),
@@ -413,9 +405,7 @@ async def test_registry_labels_fill_blank_coordinator_names(
     state = _StubState(latitude=1.0, longitude=2.0)
     _install_history_stub(monkeypatch, registry_entry.entity_id, state)
 
-    ha_uuid = hass.data["core.uuid"]
-    secret = map_token_secret_seed(ha_uuid, entry.entry_id, False)
-    token = map_token_hex_digest(secret)
+    token = share_token(hass, entry)
 
     response = await map_view.GoogleFindMyMapView(hass).get(
         SimpleNamespace(query={"token": token}),
@@ -446,9 +436,7 @@ async def test_missing_registry_and_coordinator_use_unknown(
     monkeypatch.setattr(map_view.er, "async_get", lambda _hass: registry)
     monkeypatch.setattr(map_view.dr, "async_get", lambda _hass: _StubDeviceRegistry({}))
 
-    ha_uuid = hass.data["core.uuid"]
-    secret = map_token_secret_seed(ha_uuid, entry.entry_id, False)
-    token = map_token_hex_digest(secret)
+    token = share_token(hass, entry)
 
     response = await map_view.GoogleFindMyMapView(hass).get(
         SimpleNamespace(query={"token": token}),
@@ -463,64 +451,19 @@ async def test_missing_registry_and_coordinator_use_unknown(
 async def test_redirect_uses_relative_location(monkeypatch: pytest.MonkeyPatch) -> None:
     """Redirect view should preserve query parameters on a relative URL."""
 
-    hass = _StubHass([])
+    entry = make_config_entry(entry_id="entry-id", runtime_data=None)
+    hass = _StubHass([entry])
+    token = share_token(hass, entry)
     view = map_view.GoogleFindMyMapRedirectView(hass)
 
-    request = SimpleNamespace(query={"token": "abc", "start": "2024-01-01T00:00:00Z"})
+    request = SimpleNamespace(query={"token": token, "start": "2024-01-01T00:00:00Z"})
 
     with pytest.raises(map_view.web.HTTPFound) as ctx:
         await view.get(request, device_id="device123")
 
-    assert (
-        ctx.value.location
-        == "/api/googlefindmy/map/device123?token=abc&start=2024-01-01T00%3A00%3A00Z"
+    assert ctx.value.location == (
+        f"/api/googlefindmy/map/device123?token={token}&start=2024-01-01T00%3A00%3A00Z"
     )
-
-
-@pytest.mark.asyncio
-async def test_redirect_forwards_to_a_disabled_entrys_map_view_which_refuses_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The redirect view itself does no entry/token lookup; enforcement is
-    entirely the target map view's job, and it must still refuse there.
-
-    ``GoogleFindMyMapRedirectView`` only checks that *a* token is present and
-    blindly forwards every query parameter, including the token, to
-    ``/api/googlefindmy/map/...``; it never resolves a config entry, so it
-    cannot itself leak whether a token is for a disabled entry. This confirms
-    that chain end to end: the redirect succeeds (302) regardless, but
-    following it reaches a map view that refuses a disabled entry's token
-    exactly like it refuses an invalid one.
-    """
-
-    device_id = "device123"
-    entry = make_config_entry(
-        entry_id="entry-id",
-        runtime_data=None,
-        options={OPT_MAP_VIEW_ENABLED: False},
-    )
-    hass = _StubHass([entry])
-
-    ha_uuid = hass.data["core.uuid"]
-    secret = map_token_secret_seed(ha_uuid, entry.entry_id, False)
-    token = map_token_hex_digest(secret)
-
-    redirect_view = map_view.GoogleFindMyMapRedirectView(hass)
-    with pytest.raises(map_view.web.HTTPFound) as ctx:
-        await redirect_view.get(
-            SimpleNamespace(query={"token": token}), device_id=device_id
-        )
-    assert ctx.value.location == f"/api/googlefindmy/map/{device_id}?token={token}"
-
-    map_response = await map_view.GoogleFindMyMapView(hass).get(
-        SimpleNamespace(query={"token": token}), device_id=device_id
-    )
-    invalid_response = await map_view.GoogleFindMyMapView(hass).get(
-        SimpleNamespace(query={"token": "invalid"}), device_id=device_id
-    )
-
-    assert map_response.status == invalid_response.status == 401
-    assert map_response.body == invalid_response.body
 
 
 def _install_multi_history_stub(
@@ -577,9 +520,7 @@ async def _render_map_with_states(
 
     _install_multi_history_stub(monkeypatch, registry_entry.entity_id, states)
 
-    ha_uuid = hass.data["core.uuid"]
-    secret = map_token_secret_seed(ha_uuid, entry.entry_id, False)
-    token = map_token_hex_digest(secret)
+    token = share_token(hass, entry)
 
     query = {"token": token, **query_extra}
     return await map_view.GoogleFindMyMapView(hass).get(
@@ -785,27 +726,12 @@ async def _render_view(
 
     _install_multi_history_stub(monkeypatch, entity_id, states)
 
-    token = map_token_hex_digest(
-        map_token_secret_seed(hass.data["core.uuid"], entry.entry_id, False)
-    )
+    token = share_token(hass, entry)
     query = {"token": token, **(query_extra or {})}
     return await map_view.GoogleFindMyMapView(hass).get(
         SimpleNamespace(query=query),
         device_id=device_id,
     )
-
-
-def test_entry_accept_tokens_weekly_returns_two_buckets() -> None:
-    """Weekly tokens accept both the current and the previous bucket."""
-
-    hass = _StubHass([])
-
-    weekly = map_view._entry_accept_tokens(hass, "entry-id", True)
-    static = map_view._entry_accept_tokens(hass, "entry-id", False)
-
-    assert len(weekly) == 2  # current and previous week
-    assert len(static) == 1
-    assert weekly.isdisjoint(static)
 
 
 def test_resolve_coordinator_class_returns_cached(
@@ -1036,16 +962,14 @@ async def test_invalid_state_is_skipped(
 
 
 @pytest.mark.asyncio
-async def test_redirect_missing_token_returns_bad_request(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The redirect view rejects requests without a token via HTTP 400."""
+async def test_redirect_missing_token_returns_unauthorized() -> None:
+    """The redirect view refuses requests without a token like the map page."""
 
     view = map_view.GoogleFindMyMapRedirectView(_StubHass([]))
 
     response = await view.get(SimpleNamespace(query={}), device_id="device123")
 
-    assert response.status == 400
+    assert response.status == 401
 
 
 # ---------------------------------------------------------------------------
@@ -1274,8 +1198,7 @@ async def test_rendered_page_loads_nothing_from_a_cdn(
         monkeypatch, registry_entry.entity_id, _StubState(latitude=10.0, longitude=20.0)
     )
 
-    ha_uuid = hass.data["core.uuid"]
-    token = map_token_hex_digest(map_token_secret_seed(ha_uuid, entry.entry_id, False))
+    token = share_token(hass, entry)
 
     response = await map_view.GoogleFindMyMapView(hass).get(
         SimpleNamespace(query={"token": token}), device_id=device_id
@@ -1331,8 +1254,7 @@ async def test_get_serves_tiles_through_core_proxy_when_available(
         monkeypatch, registry_entry.entity_id, _StubState(latitude=10.0, longitude=20.0)
     )
 
-    ha_uuid = hass.data["core.uuid"]
-    token = map_token_hex_digest(map_token_secret_seed(ha_uuid, entry.entry_id, False))
+    token = share_token(hass, entry)
 
     response = await map_view.GoogleFindMyMapView(hass).get(
         SimpleNamespace(query={"token": token}), device_id=device_id
@@ -1375,8 +1297,7 @@ async def test_map_response_carries_no_store_and_norobots(
         monkeypatch, registry_entry.entity_id, _StubState(latitude=10.0, longitude=20.0)
     )
 
-    ha_uuid = hass.data["core.uuid"]
-    token = map_token_hex_digest(map_token_secret_seed(ha_uuid, entry.entry_id, False))
+    token = share_token(hass, entry)
 
     response = await map_view.GoogleFindMyMapView(hass).get(
         SimpleNamespace(query={"token": token}), device_id=device_id
@@ -1404,12 +1325,15 @@ async def test_error_pages_carry_the_same_headers() -> None:
 async def test_redirect_carries_the_same_headers() -> None:
     """A cached 302 would hand the token to the next user of the browser."""
 
-    view = map_view.GoogleFindMyMapRedirectView(_StubHass([]))
+    entry = make_config_entry(entry_id="entry-id", runtime_data=None)
+    hass = _StubHass([entry])
+    token = share_token(hass, entry)
+    view = map_view.GoogleFindMyMapRedirectView(hass)
 
     with pytest.raises(map_view.web.HTTPFound) as ctx:
-        await view.get(SimpleNamespace(query={"token": "abc"}), device_id="device123")
+        await view.get(SimpleNamespace(query={"token": token}), device_id="device123")
 
     assert ctx.value.headers["Cache-Control"] == "no-store"
     assert ctx.value.headers["X-Robots-Tag"] == "noindex, nofollow"
     # the relative Location contract is unchanged
-    assert ctx.value.location == "/api/googlefindmy/map/device123?token=abc"
+    assert ctx.value.location == f"/api/googlefindmy/map/device123?token={token}"

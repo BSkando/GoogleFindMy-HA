@@ -2,7 +2,7 @@
 """Contract tests for the googlefindmy service handlers.
 
 ``async_register_services(hass, ctx)`` wires seven service handlers as closures
-over an injected ``ctx`` (a 14-key context passed by ``__init__.py`` to avoid
+over an injected ``ctx`` (a context passed by ``__init__.py`` to avoid
 import cycles). These tests build that full ctx with mocked callables, capture
 the registered handlers, and pin:
 
@@ -40,6 +40,7 @@ from custom_components.googlefindmy.services import (
     ServiceValidationError,
 )
 from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.map_access import arm_map_links
 from tests.helpers.service_doubles import FakeServiceCall, FakeServiceRegistry
 from tests.test_stop_sound_fresh_request_uuid import _DEV as HARNESS_DEVICE
 from tests.test_stop_sound_fresh_request_uuid import _PLAY as HARNESS_PLAY
@@ -71,7 +72,7 @@ def _make_hass(entries: list[Any] | None = None) -> SimpleNamespace:
 
 @pytest.fixture
 def full_ctx() -> dict[str, Any]:
-    """A complete 14-key ctx with every callable stubbed.
+    """A complete ctx with every callable stubbed.
 
     Mirrors the keys documented on ``async_register_services``; every callable
     is a ``Mock``/``AsyncMock`` so a handler that reaches for any of them gets a
@@ -82,13 +83,6 @@ def full_ctx() -> dict[str, Any]:
         "resolve_canonical": mock.Mock(return_value=("CANON", "Friendly Name")),
         "is_active_entry": mock.Mock(return_value=True),
         "primary_active_entry": mock.Mock(return_value=None),
-        # Mirrors the real _opt(entry, key, default): with no matching option
-        # set on the (empty options/data) test entries, it always falls
-        # through to the caller's own default -- a flat return_value=False
-        # would silently satisfy every bool-typed option read the same way.
-        "opt": mock.Mock(side_effect=lambda entry, key, default: default),
-        "default_map_view_token_expiration": False,
-        "opt_map_view_token_expiration_key": "map_view_token_expiration",
         "redact_url_token": mock.Mock(return_value="<redacted-url>"),
         "soft_migrate_entry": mock.AsyncMock(),
         "migrate_unique_ids": mock.AsyncMock(),
@@ -561,6 +555,7 @@ class TestRefreshUrlRedaction:
         token never appears in the emitted DEBUG record)."""
         entry = make_config_entry(entry_id="e1", title="Account")
         hass = _make_hass([entry])
+        arm_map_links(hass)
 
         device = SimpleNamespace(
             id="devid",

@@ -350,7 +350,7 @@
           "delete_caches_on_remove": "Usuwa buforowane tokeny i metadane urządzeń podczas usuwania tego wpisu. Nie unieważnia to tokenu w Google; może on tam pozostać ważny.",
           "automatic_clock_search": "Gdy włączone (domyślnie wyłączone), integracja krótko (około 60 sekund) wyszukuje zegar beacona lokalizatora po tym, jak Google zgłosi dla niego nową datę parowania, a nie jest on przypisywany przez Bluetooth. Jeśli nic nie znajdzie, podczas gdy niedawny raport lokalizacji umieszcza lokalizator w domu (wymaga to włączonego jego przełącznika *Automatyczne odpytywanie lokalizacji*), naprawa prosi o umieszczenie go obok skanera Bluetooth; dopiero Twoje potwierdzenie uruchamia pełne wyszukiwanie, które może obciążać jeden rdzeń procesora przez kilka godzin, zależnie od systemu i urządzenia; naprawa podaje szacunek. Żadne wyszukiwanie niczego nie wysyła ani nie powtarza się samo. Gdy wyłączone, wyszukuje tylko akcja googlefindmy.recover_beacon_clock. Wyłączenie zamyka też jej otwarte naprawy. Wyszukiwanie wymaga lokalnego rozpoznawania Bluetooth włączonego dla co najmniej jednego konta; dopóki jest ono wyłączone dla wszystkich kont, żadne wyszukiwanie nie trwa, a naprawy wyszukiwania są usuwane do ponownego włączenia rozpoznawania.",
           "map_view_token_expiration": "Po włączeniu tokeny widoku mapy wygasają po 1 tygodniu. Po wyłączeniu (domyślnie) nie wygasają.",
-          "map_view_enabled": "Domyślnie włączone. Po wyłączeniu żądania widoku mapy są odrzucane jak przy nieprawidłowym tokenie, a linki urządzeń są usuwane. Nie unieważnia istniejących linków; jeśli link mógł wyciec, użyj 'Włącz wygasanie tokenu widoku mapy' (do dwóch tygodni, jeśli było już włączone).",
+          "map_view_enabled": "Domyślnie włączone. Po wyłączeniu żądania widoku mapy są odrzucane jak przy nieprawidłowym tokenie, a linki urządzeń są usuwane. Ponowne włączenie tworzy nowe linki; udostępnione wcześniej pozostają nieważne. Jeśli link mógł wyciec, naciśnij 'Odnów linki mapy' na urządzeniu konta.",
           "local_eid_resolution_enabled": "Domyślnie włączone. Przypisuje reklamy Bluetooth odbierane przez Home Assistant do Twoich trackerów. Wyłączenie oszczędza czas procesora i opłaca się, gdy w zasięgu trackerów nie ma adaptera ani proxy Bluetooth. Działa dopiero wtedy, gdy wyłączą je wszystkie konta tej integracji. Istniejące encje Bluetooth pozostają, ale zapisane wartości baterii są pokazywane najwyżej przez 7 dni, a Bermuda nie przypisuje już Twoich trackerów. Odzyskane zegary pozostają zapisane; wyuczone przypisania wygasają po 90 minutach bez odbioru i tworzą się ponownie przy następnym odbiorze. Automatyczne wyszukiwanie zegara beacona również go wymaga: dopóki jest ono wyłączone dla wszystkich kont, żadne wyszukiwanie nie trwa, a naprawy wyszukiwania są usuwane do ponownego włączenia rozpoznawania.",
           "contributor_mode": "Wybierz, jak urządzenie współpracuje z siecią Google (domyślnie Wszystkie obszary w trybie crowdsourcingu lub tylko obszary o dużym ruchu).",
           "secrets_extra_watch_paths": "Opcjonalne. Dodatkowe bezwzględne ścieżki do plików secrets.json, które integracja powinna obserwować w celu automatycznego wczytywania, po jednej w wierszu. Pozostaw puste, aby obserwować tylko domyślne lokalizacje.",
@@ -603,6 +603,9 @@
       },
       "reset_statistics": {
         "name": "Resetuj statystyki"
+      },
+      "renew_map_links": {
+        "name": "Odnów linki mapy"
       },
       "regenerate_fcm_token": {
         "name": "Regeneruj token FCM",

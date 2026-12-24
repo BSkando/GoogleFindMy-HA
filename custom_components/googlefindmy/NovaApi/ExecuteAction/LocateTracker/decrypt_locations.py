@@ -973,33 +973,6 @@ def _status_name_safe(code: Any) -> str:
             return str(code)
 
 
-def create_google_maps_link(latitude: float, longitude: float) -> str | None:
-    """Return a Google Maps link for valid coordinates, otherwise None.
-
-    Contract:
-    - Returns a valid URL string, or None if coordinates are invalid.
-    - Avoids mixing error strings with URLs at call sites.
-
-    Note: Keep this for developer diagnostics (debug level only elsewhere).
-    """
-    try:
-        lat_f = float(latitude)
-        lon_f = float(longitude)
-    except (TypeError, ValueError):
-        _LOGGER.debug(
-            "Invalid coordinate types for Maps link; skipping link generation"
-        )
-        return None
-
-    if not (_LAT_MIN <= lat_f <= _LAT_MAX and _LON_MIN <= lon_f <= _LON_MAX):
-        _LOGGER.debug(
-            "Out-of-bounds coordinates for Maps link; skipping link generation"
-        )
-        return None
-
-    return f"https://www.google.com/maps/search/?api=1&query={lat_f},{lon_f}"
-
-
 def _owner_key_gap_remedy(
     lookup: VaultOwnerKeyLookup | None, *, vault_key_used: bool
 ) -> OwnerKeyRemedy:
@@ -2819,9 +2792,6 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
                         "Parsed valid coordinates (altitude present: %s)",
                         altitude is not None,
                     )
-                    maps_link = create_google_maps_link(latitude, longitude)
-                    if maps_link:
-                        _LOGGER.debug("Google Maps Link: %s", maps_link)
 
                 status_name = _status_name_safe(loc.status)
                 payload = {

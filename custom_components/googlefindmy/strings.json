@@ -350,7 +350,7 @@
           "delete_caches_on_remove": "Remove cached tokens and device metadata when this entry is deleted. This does not end the token at Google; it may stay valid there.",
           "automatic_clock_search": "When enabled (off by default), the integration runs a short search (about 60 seconds) for a tracker's beacon clock after Google reports a new pairing date for it and it is not attributed over Bluetooth. If that finds nothing while a recent location report places the tracker at home (this needs the tracker's *Automatic location polling* switch on), a repair entry asks you to place it next to a Bluetooth scanner; only your confirmation starts the full search, which may load one CPU core for several hours, depending on the system and the device; the repair entry names the estimate. No search sends anything or repeats on its own. When disabled, only the action googlefindmy.recover_beacon_clock searches. Turning it off also closes its open repair entries. It needs Local Bluetooth resolution on for at least one account; while that is off for all accounts, no search runs and its repair entries are removed until it is on again.",
           "map_view_token_expiration": "When enabled, map view tokens expire after 1 week. When disabled (default), tokens do not expire.",
-          "map_view_enabled": "Enabled by default. When disabled, Map View requests are refused like an invalid token and device links are cleared. Does not rotate existing share links; if one may have leaked, use \"Enable map view token expiration\" (allow up to two weeks if it was already on).",
+          "map_view_enabled": "Enabled by default. When disabled, Map View requests are refused like an invalid token and device links are cleared. Turning it on again issues new links; links shared before stay invalid. If a link may have leaked, press \"Renew map links\" on the account's device.",
           "local_eid_resolution_enabled": "Enabled by default. Matches Bluetooth advertisements that Home Assistant hears to your trackers. Switching it off saves CPU time and is worthwhile when no Bluetooth adapter or proxy is in range of your trackers. It takes effect only once every account of this integration has it switched off. Existing Bluetooth entities stay, but stored battery values are shown for at most 7 days, and Bermuda no longer matches your trackers. Recovered beacon clocks stay stored; learned matches expire after 90 minutes without reception and form again at the next reception. The automatic beacon clock search needs it as well: while it is off for all accounts, no search runs and its repair entries are removed until it is on again.",
           "contributor_mode": "Choose how your device contributes to Google's network (All areas by default for crowdsourced reporting, or High-traffic areas only).",
           "secrets_extra_watch_paths": "Optional. Extra absolute paths to secrets.json files the integration should watch for automatic pickup, one per line. Leave empty to watch only the default locations.",
@@ -603,6 +603,9 @@
       },
       "reset_statistics": {
         "name": "Reset Statistics"
+      },
+      "renew_map_links": {
+        "name": "Renew map links"
       },
       "regenerate_fcm_token": {
         "name": "Regenerate FCM Token",

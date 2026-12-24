@@ -311,7 +311,6 @@ async def _build_world(
         "resolve_canonical": _test_resolver,
         "is_active_entry": lambda _entry: True,
         "primary_active_entry": lambda entries_list: None,
-        "opt": lambda _entry, _key, default=None: default,
         "soft_migrate_entry": world.soft_migrate,
     }
     await services.async_register_services(hass, ctx)

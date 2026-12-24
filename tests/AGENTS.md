@@ -48,6 +48,10 @@ The factory guarantees that `data` and `options` are always plain dicts
 either field — or set them to `None` — are the structural cause of the
 `AttributeError` failures fixed defensively in PR #172.
 
+Tests that need working map links put the stub into the state setup leaves behind
+with `tests.helpers.map_access.arm_map_links(hass)` and take the expected token
+from `share_token` or `expected_token` there, never from `map_access.py` itself.
+
 Use the full import path; do not re-export through
 `tests/helpers/__init__.py` (mirrors the convention for
 `install_config_entries_stubs`):

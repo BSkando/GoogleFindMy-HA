@@ -4,11 +4,9 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import logging
 import math
-import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from html import escape
@@ -23,16 +21,8 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
-from .const import (
-    DEFAULT_MAP_VIEW_ENABLED,
-    DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
-    DOMAIN,
-    OPT_MAP_VIEW_ENABLED,
-    OPT_MAP_VIEW_TOKEN_EXPIRATION,
-    WEEK_SECONDS,
-    map_token_hex_digest,
-    map_token_secret_seed,
-)
+from . import map_access
+from .const import DOMAIN
 from .ha_typing import HomeAssistantView
 from .map_i18n import format_showing, is_rtl, resolve_map_labels
 from .vendor.openlocationcode import encode as _encode_plus_code
@@ -576,86 +566,15 @@ def _html_response(
 # --------------------------- Token / Entry helpers ---------------------------
 
 
-def _entry_accept_tokens(
-    hass: HomeAssistant,
-    entry_id: str,
-    token_expiration_enabled: bool,
-) -> set[str]:
-    """Compute the accepted tokens for a given entry_id.
+def _denied_response() -> web.Response:
+    """Return the one refusal of the map page and of the redirect.
 
-    Contract (must match Buttons/Sensor/Tracker):
-      secret = map_token_secret_seed(...)
-      token  = map_token_hex_digest(secret)
-
-    For weekly tokens, accept the current and previous bucket (grace on week rollover).
-    For static tokens, accept only the static form.
+    Missing, wrong, expired and revoked token, Map View switched off, and no
+    usable installation secret all look the same, so a refusal confirms nothing
+    about the token.
     """
-    ha_uuid = str(hass.data.get("core.uuid", "ha"))
-    tokens: set[str] = set()
-    if token_expiration_enabled:
-        now = int(time.time())
-        current_secret = map_token_secret_seed(ha_uuid, entry_id, True, now=now)
-        prev_secret = map_token_secret_seed(
-            ha_uuid, entry_id, True, now=now - WEEK_SECONDS
-        )
-        tokens.add(map_token_hex_digest(current_secret))
-        tokens.add(map_token_hex_digest(prev_secret))
-    else:
-        secret = map_token_secret_seed(ha_uuid, entry_id, False)
-        tokens.add(map_token_hex_digest(secret))
-    return tokens
 
-
-def _resolve_entry_by_token(
-    hass: HomeAssistant, auth_token: str
-) -> tuple[ConfigEntry, set[str]] | tuple[None, None]:
-    """Return (entry, accepted_tokens) for the entry that matches the token, else (None, None).
-
-    We iterate over all config entries for this DOMAIN and compare the provided token
-    against the per-entry accepted token set (weekly/static as per options).
-
-    Every entry is compared, also after a match, and the first match is returned
-    once the loop is done. The time spent in this function therefore does not
-    depend on which entry the token belongs to or whether it belongs to any.
-    Two things stay observable: the number of entries, and the work the caller
-    does after a match. The caller checks whether Map View is enabled and
-    refuses a disabled entry with the same response as an invalid token, but
-    that check (and its debug log) runs only for a valid token, so the timing
-    of the refusal can tell the holder of a valid token that it is valid; it
-    tells nothing to somebody guessing.
-    """
-    found: tuple[ConfigEntry, set[str]] | None = None
-    for entry in hass.config_entries.async_entries(DOMAIN):
-        token_exp = entry.options.get(
-            OPT_MAP_VIEW_TOKEN_EXPIRATION,
-            entry.data.get(
-                OPT_MAP_VIEW_TOKEN_EXPIRATION, DEFAULT_MAP_VIEW_TOKEN_EXPIRATION
-            ),
-        )
-        accepted = _entry_accept_tokens(hass, entry.entry_id, bool(token_exp))
-        if _token_matches(auth_token, accepted) and found is None:
-            found = (entry, accepted)
-    if found is None:
-        return None, None
-    return found
-
-
-def _token_matches(auth_token: str, accepted: set[str]) -> bool:
-    """Return whether ``auth_token`` is one of ``accepted``, in constant time.
-
-    The token comes from the query string, so it is attacker-controlled. Each
-    accepted token is compared with ``hmac.compare_digest`` and every one is
-    compared, so the time spent does not depend on how much of a token matched.
-    The comparison runs on UTF-8 bytes: ``compare_digest`` raises ``TypeError``
-    for a ``str`` with non-ASCII characters, which would turn ``?token=%C3%A4`` into
-    a server error instead of a refusal. Unencodable code points (lone
-    surrogates) become ``?``, which never occurs in a hex token.
-    """
-    provided = auth_token.encode("utf-8", "replace")
-    matched = False
-    for candidate in accepted:
-        matched |= hmac.compare_digest(provided, candidate.encode("utf-8"))
-    return matched
+    return _html_response("Unauthorized", "Invalid authentication token.", status=401)
 
 
 def _is_map_view_enabled_for_entry(entry: ConfigEntry | None) -> bool:
@@ -668,13 +587,8 @@ def _is_map_view_enabled_for_entry(entry: ConfigEntry | None) -> bool:
     ``None`` (an entity without a config entry yet) reads as an entry without
     the option and returns ``DEFAULT_MAP_VIEW_ENABLED``.
     """
-    entry_options = getattr(entry, "options", {}) or {}
-    entry_data = getattr(entry, "data", {}) or {}
-    return bool(
-        entry_options.get(
-            OPT_MAP_VIEW_ENABLED,
-            entry_data.get(OPT_MAP_VIEW_ENABLED, DEFAULT_MAP_VIEW_ENABLED),
-        )
+    return map_access.is_map_view_enabled(
+        getattr(entry, "options", None), getattr(entry, "data", None)
     )
 
 
@@ -726,19 +640,13 @@ class GoogleFindMyMapView(HomeAssistantView):
 
     async def get(self, request: web.Request, device_id: str) -> web.Response:
         """Generate and serve a map for the device with history and filtering."""
-        # 1. Security Check (Keep existing logic)
-        auth_token = request.query.get("token")
-        if not auth_token:
-            return _html_response(
-                "Unauthorized", "Missing authentication token.", status=401
-            )
-
-        entry, _accepted = _resolve_entry_by_token(self.hass, auth_token)
-        if not entry:
+        # 1. Security check
+        entry = map_access.resolve_entry_by_token(
+            self.hass, request.query.get("token", "")
+        )
+        if entry is None:
             _LOGGER.debug("Map token mismatch for device_id=%r", device_id)
-            return _html_response(
-                "Unauthorized", "Invalid authentication token.", status=401
-            )
+            return _denied_response()
 
         # Defense in depth (see _is_map_view_enabled_for_entry). Reuse the exact
         # invalid-token response so a disabled-but-valid token can't be
@@ -749,9 +657,7 @@ class GoogleFindMyMapView(HomeAssistantView):
                 entry.entry_id,
                 device_id,
             )
-            return _html_response(
-                "Unauthorized", "Invalid authentication token.", status=401
-            )
+            return _denied_response()
 
         # 2. Resolve Device Name (Best effort from Coordinator)
         # We lazily resolve the coordinator to get the friendly name
@@ -1413,17 +1319,19 @@ class GoogleFindMyMapRedirectView(HomeAssistantView):
         - Avoids computing or persisting absolute base URLs.
         - RFC 9110 allows a URI reference in Location (relative is valid).
         """
-        # Require token but do not echo it back in logs.
-        auth_token = request.query.get("token")
-        if not auth_token:
-            return _html_response(
-                "Bad Request", "Missing authentication token.", status=400
-            )
-
         # aiohttp decodes the path parameter, so ``%2F``, ``%3F`` or ``%2E%2E``
         # arrive here as ``/``, ``?`` and ``..``.
         if device_id in _DOT_SEGMENTS:
             return _html_response("Bad Request", "Invalid device id.", status=400)
+
+        # Same check as the map page, so the redirect refuses what the page
+        # would refuse and confirms no token the page would not confirm.
+        entry = map_access.resolve_entry_by_token(
+            self.hass, request.query.get("token", "")
+        )
+        if entry is None or not _is_map_view_enabled_for_entry(entry):
+            _LOGGER.debug("Map redirect refused for device_id=%r", device_id)
+            return _denied_response()
 
         # Preserve all query parameters (incl. start/end/accuracy/token) in the redirect.
         # Build a relative URL so the browser keeps the current origin automatically.
@@ -1474,13 +1382,10 @@ class GoogleFindMyMapTilesTokenView(HomeAssistantView):
 
     async def get(self, request: web.Request) -> web.Response:
         """Return ``{"token": ...}`` for a valid share token, 401 or 404 otherwise."""
-        auth_token = request.headers.get(_MAP_TILES_TOKEN_HEADER)
-        if not auth_token:
-            return web.Response(status=401, headers=NO_STORE_HEADERS)
-        entry, _accepted = _resolve_entry_by_token(self.hass, auth_token)
-        if entry is None:
-            return web.Response(status=401, headers=NO_STORE_HEADERS)
-        if not _is_map_view_enabled_for_entry(entry):
+        entry = map_access.resolve_entry_by_token(
+            self.hass, request.headers.get(_MAP_TILES_TOKEN_HEADER, "")
+        )
+        if entry is None or not _is_map_view_enabled_for_entry(entry):
             # Same rule as the main map view: 401, not a distinguishable 404.
             return web.Response(status=401, headers=NO_STORE_HEADERS)
         token = _map_tiles_access_token(self.hass)

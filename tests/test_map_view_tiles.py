@@ -46,10 +46,9 @@ from custom_components.googlefindmy import map_view
 from custom_components.googlefindmy.const import (
     DOMAIN,
     OPT_MAP_VIEW_ENABLED,
-    map_token_hex_digest,
-    map_token_secret_seed,
 )
 from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.map_access import arm_map_links, share_token
 
 _MAP_TILES_PROBE = (
     pathlib.Path(__file__).resolve().parent
@@ -289,7 +288,7 @@ def test_core_token_is_not_logged(
 
 
 class _StubConfigEntries:
-    """Minimal ``config_entries`` for ``_resolve_entry_by_token``."""
+    """Minimal ``config_entries`` for ``resolve_entry_by_token``."""
 
     def __init__(self, entries: list[Any]) -> None:
         self._entries = entries
@@ -304,13 +303,9 @@ def _endpoint_hass(
     data: dict[str, Any] = {"core.uuid": "test-ha"}
     if map_tiles_tokens is not None:
         data["map_tiles"] = deque(map_tiles_tokens, maxlen=2)
-    return SimpleNamespace(data=data, config_entries=_StubConfigEntries(entries))
-
-
-def _share_token(hass: SimpleNamespace, entry: Any) -> str:
-    return map_token_hex_digest(
-        map_token_secret_seed(hass.data["core.uuid"], entry.entry_id, False)
-    )
+    hass = SimpleNamespace(data=data, config_entries=_StubConfigEntries(entries))
+    arm_map_links(hass)
+    return hass
 
 
 _HEADER = "X-GoogleFindMy-Map-Token"
@@ -338,7 +333,7 @@ async def test_token_endpoint_returns_newest_core_token() -> None:
     entry = make_config_entry(entry_id="entry-id")
     hass = _endpoint_hass(entries=[entry], map_tiles_tokens=[_OLD_TOKEN, _NEW_TOKEN])
 
-    response = await _call_endpoint(hass, {_HEADER: _share_token(hass, entry)})
+    response = await _call_endpoint(hass, {_HEADER: share_token(hass, entry)})
 
     assert response.status == 200
     assert response.content_type == "application/json"
@@ -358,9 +353,7 @@ async def test_token_endpoint_ignores_share_token_in_query() -> None:
     entry = make_config_entry(entry_id="entry-id")
     hass = _endpoint_hass(entries=[entry], map_tiles_tokens=[_NEW_TOKEN])
 
-    response = await _call_endpoint(
-        hass, {}, query={"token": _share_token(hass, entry)}
-    )
+    response = await _call_endpoint(hass, {}, query={"token": share_token(hass, entry)})
 
     assert response.status == 401
     assert response.body is None
@@ -401,7 +394,7 @@ async def test_token_endpoint_is_404_without_core_proxy() -> None:
     entry = make_config_entry(entry_id="entry-id")
     hass = _endpoint_hass(entries=[entry], map_tiles_tokens=None)
 
-    response = await _call_endpoint(hass, {_HEADER: _share_token(hass, entry)})
+    response = await _call_endpoint(hass, {_HEADER: share_token(hass, entry)})
 
     assert response.status == 404
     assert response.body is None
@@ -428,7 +421,7 @@ async def test_token_endpoint_refuses_identically_to_unknown_token_when_map_view
     )
     hass = _endpoint_hass(entries=[entry], map_tiles_tokens=[_NEW_TOKEN])
 
-    response = await _call_endpoint(hass, {_HEADER: _share_token(hass, entry)})
+    response = await _call_endpoint(hass, {_HEADER: share_token(hass, entry)})
     unknown_token_response = await _call_endpoint(hass, {_HEADER: "f" * 64})
 
     assert response.status == unknown_token_response.status == 401
@@ -457,7 +450,7 @@ async def test_token_endpoint_does_not_log_token(
     caplog.set_level(logging.DEBUG)
     entry = make_config_entry(entry_id="entry-id")
     hass = _endpoint_hass(entries=[entry], map_tiles_tokens=[_NEW_TOKEN])
-    share = _share_token(hass, entry)
+    share = share_token(hass, entry)
 
     response = await _call_endpoint(hass, {_HEADER: share})
 

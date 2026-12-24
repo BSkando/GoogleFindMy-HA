@@ -26,7 +26,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import time
 from collections.abc import (
     Awaitable,
     Callable,
@@ -60,18 +59,15 @@ else:  # pragma: no cover - fallback for environments with stubbed helpers
             __slots__ = ()
 
 
+from . import map_access
 from .const import (
     CONF_GOOGLE_EMAIL,
-    DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
     DOMAIN,
     INTEGRATION_VERSION,
-    OPT_MAP_VIEW_TOKEN_EXPIRATION,
     SERVICE_DEVICE_MANUFACTURER,
     SERVICE_DEVICE_MODEL,
     SERVICE_DEVICE_NAME,
     SERVICE_DEVICE_TRANSLATION_KEY,
-    map_token_hex_digest,
-    map_token_secret_seed,
     service_device_identifier,
 )
 from .coordinator import GoogleFindMyCoordinator
@@ -113,20 +109,6 @@ def resolve_coordinator(entry: ConfigEntry) -> GoogleFindMyCoordinator:
             return cast(GoogleFindMyCoordinator, coordinator)
 
     raise HomeAssistantError("googlefindmy coordinator not ready")
-
-
-def _entry_option(entry: ConfigEntry | None, key: str, default: Any) -> Any:
-    """Read an entry option with data fallback (mirrors ``__init__._opt``)."""
-
-    if entry is None:
-        return default
-    options = getattr(entry, "options", {})
-    if isinstance(options, Mapping) and key in options:
-        return options.get(key, default)
-    data = getattr(entry, "data", {})
-    if isinstance(data, Mapping):
-        return data.get(key, default)
-    return default
 
 
 def known_config_subentry_ids(entry: ConfigEntry) -> set[str]:
@@ -593,31 +575,18 @@ class GoogleFindMyDeviceEntity(GoogleFindMyEntity):
 
         return base_url.rstrip("/")
 
-    def _get_map_token(self) -> str:
-        """Generate a hardened map token (entry-scoped and optionally time-bound)."""
+    def _get_map_token(self) -> str | None:
+        """Return the share token for new map links of this entry, if any.
+
+        There is none before the entity is added to Home Assistant: ``hass`` is
+        still ``None`` then, and it holds the installation secret.
+        """
 
         config_entry = getattr(self.coordinator, "config_entry", None)
-
-        token_expiration_enabled = bool(
-            _entry_option(
-                config_entry,
-                OPT_MAP_VIEW_TOKEN_EXPIRATION,
-                DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
-            )
-        )
-
-        entry_id = getattr(config_entry, "entry_id", "") if config_entry else ""
-        ha_uuid = str(getattr(self.hass, "data", {}).get("core.uuid", "ha"))
-        if token_expiration_enabled:
-            seed = map_token_secret_seed(
-                ha_uuid,
-                entry_id,
-                True,
-                now=int(time.time()),
-            )
-        else:
-            seed = map_token_secret_seed(ha_uuid, entry_id, False)
-        return map_token_hex_digest(seed)
+        hass: HomeAssistant | None = self.hass
+        if config_entry is None or hass is None:
+            return None
+        return map_access.current_map_token(hass, config_entry)
 
     @staticmethod
     def _build_map_path(device_id: str, token: str, *, redirect: bool = False) -> str:
@@ -631,8 +600,9 @@ class GoogleFindMyDeviceEntity(GoogleFindMyEntity):
     ) -> str | None:
         """Return a stable configuration URL for the device if resolvable.
 
-        Returns None when Map View is disabled for this entry, rather than a
-        link to an endpoint that was never registered.
+        Returns None when Map View is disabled for this entry or when there is
+        no token to issue (see ``map_access.py``), rather than a link that
+        every request would be refused for.
         """
 
         config_entry = getattr(self.coordinator, "config_entry", None)
@@ -640,6 +610,8 @@ class GoogleFindMyDeviceEntity(GoogleFindMyEntity):
             return None
 
         token = self._get_map_token()
+        if token is None:
+            return None
         path = self._build_map_path(self.device_id, token, redirect=redirect)
 
         if not absolute:

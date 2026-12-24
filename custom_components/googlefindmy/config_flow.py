@@ -114,6 +114,7 @@ except ImportError:  # pragma: no cover - pre-2025.5 builds are below our floor
 
     OperationNotAllowed = type("OperationNotAllowed", (HomeAssistantError,), {})
 
+from . import map_access
 from .const import (
     CONF_GOOGLE_EMAIL,
     CONF_OAUTH_TOKEN,
@@ -6569,6 +6570,9 @@ class ConfigFlow(
                     for managed in managed_option_keys | {OPT_OPTIONS_SCHEMA_VERSION}:
                         existing_options.pop(managed, None)
                     existing_options.update(options_payload)
+                    existing_options = map_access.options_with_map_link_generation(
+                        entry_for_update, existing_options
+                    )
 
                     try:
                         self.hass.config_entries.async_update_entry(
@@ -9451,6 +9455,9 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             else:
                 new_options.pop(SECRETS_EXTRA_WATCH_PATHS, None)
             new_options[OPT_OPTIONS_SCHEMA_VERSION] = 2
+            new_options = map_access.options_with_map_link_generation(
+                entry, new_options
+            )
 
             # These options are read at setup time (poll interval, map view),
             # so they need a reload to take effect. Until
@@ -9564,10 +9571,6 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             for dev_id in to_restore:
                 ignored_map.pop(dev_id, None)
 
-            new_options = dict(entry.options)
-            new_options[OPT_IGNORED_DEVICES] = ignored_map
-            new_options[OPT_OPTIONS_SCHEMA_VERSION] = 2
-
             if to_restore:
                 await self._async_assign_devices_to_subentry(
                     entry, selected_key, to_restore
@@ -9652,6 +9655,11 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
                         entry.entry_id,
                     )
 
+            # Read after the await above: options written meanwhile, such as a new
+            # map link generation, must not be put back.
+            new_options = dict(entry.options)
+            new_options[OPT_IGNORED_DEVICES] = ignored_map
+            new_options[OPT_OPTIONS_SCHEMA_VERSION] = 2
             return self.async_create_entry(title="", data=new_options)
 
         return self.async_show_form(

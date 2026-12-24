@@ -7,7 +7,6 @@ Keep comments and docstrings in English; user-facing strings belong in translati
 
 from __future__ import annotations
 
-import hashlib
 import math
 import time
 from collections.abc import Mapping, Sequence
@@ -605,6 +604,10 @@ OPT_GOOGLE_HOME_FILTER_ENABLED: str = "google_home_filter_enabled"
 OPT_GOOGLE_HOME_FILTER_KEYWORDS: str = "google_home_filter_keywords"
 OPT_MAP_VIEW_TOKEN_EXPIRATION: str = "map_view_token_expiration"
 OPT_MAP_VIEW_ENABLED: str = "map_view_enabled"
+# Random value every map link of the entry is derived with; a new value revokes
+# the links issued so far (``map_access.py``). Managed by the integration, not by
+# a form. The key is absent from DEFAULT_OPTIONS on purpose: setup draws one.
+OPT_MAP_LINK_GENERATION: str = "map_link_generation"
 OPT_SEMANTIC_LOCATIONS: str = "semantic_locations"
 OPT_CONTRIBUTOR_MODE: str = "contributor_mode"
 OPT_IGNORED_DEVICES: str = "ignored_devices"
@@ -658,6 +661,7 @@ OPTION_KEYS: tuple[str, ...] = (
     OPT_GOOGLE_HOME_FILTER_KEYWORDS,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_MAP_VIEW_ENABLED,
+    OPT_MAP_LINK_GENERATION,
     OPT_LOCAL_EID_RESOLUTION_ENABLED,
     OPT_SEMANTIC_LOCATIONS,
     OPT_DELETE_CACHES_ON_REMOVE,
@@ -1545,10 +1549,10 @@ def map_token_secret_seed(
     expiration_enabled: bool,
     now: int | None = None,
 ) -> str:
-    """Return the secret seed string used to derive map-view tokens.
+    """Return the seed that binds a map-view token to an entry and a week.
 
-    Callers should pass the seed to :func:`map_token_hex_digest` to obtain the
-    user-facing token string used in map URLs and entity configuration links.
+    The seed is not confidential and is not a token. ``map_access.py`` keys it
+    with the installation secret to obtain the token used in map links.
 
     Args:
         ha_uuid: Home Assistant instance UUID (e.g., `hass.data["core.uuid"]`).
@@ -1568,17 +1572,6 @@ def map_token_secret_seed(
         week = now // WEEK_SECONDS
         return f"{safe_uuid}:{entry_id}:{week}"
     return f"{safe_uuid}:{entry_id}:static"
-
-
-def map_token_hex_digest(seed: str) -> str:
-    """Return the 16-character hex token derived from a seed value.
-
-    The helper generates a SHA-256 digest of ``seed`` and truncates it to the
-    first 16 hexadecimal characters, ensuring a consistent token format across
-    all components.
-    """
-
-    return hashlib.sha256(seed.encode()).hexdigest()[:16]
 
 
 # Options key holding an optional list of *additional* ``secrets.json`` paths the
@@ -1638,6 +1631,7 @@ __all__ = [
     "OPT_GOOGLE_HOME_FILTER_KEYWORDS",
     "OPT_MAP_VIEW_TOKEN_EXPIRATION",
     "OPT_MAP_VIEW_ENABLED",
+    "OPT_MAP_LINK_GENERATION",
     "OPT_LOCAL_EID_RESOLUTION_ENABLED",
     "OPTION_KEYS",
     "OPT_DELETE_CACHES_ON_REMOVE",
@@ -1761,7 +1755,6 @@ __all__ = [
     "ignored_choices_for_ui",
     "WEEK_SECONDS",
     "map_token_secret_seed",
-    "map_token_hex_digest",
     "SECRETS_EXTRA_WATCH_PATHS",
     "PHONE_ID_PREFIX",
     "PHONE_ID_HEX_LEN",
