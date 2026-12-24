@@ -14,6 +14,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -3537,7 +3538,56 @@ def test_driver_kwargs_empty_when_the_copy_fails(
     caplog.set_level(logging.WARNING, logger=chrome_driver.LOGGER.name)
 
     assert chrome_driver._driver_executable_kwargs() == {}
-    assert "Could not copy the system ChromeDriver" in caplog.text
+    assert "Could not prepare a copy of the system ChromeDriver" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("source_mode", "on_path"),
+    [(0o555, True), (0o644, False)],
+    ids=["read-only", "not-executable"],
+)
+def test_driver_copy_is_writable_and_executable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    source_mode: int,
+    on_path: bool,
+) -> None:
+    """Regression: the copy must not inherit a mode the patching or start fails on.
+
+    The mode bits are compared, not a write attempted: root may write anyway. A
+    driver without the execute bit is only found at a known path, not on PATH.
+    """
+    system_driver = _as_arm_linux(monkeypatch, tmp_path, on_path=on_path)
+    system_driver.chmod(source_mode)
+
+    copy = pathlib.Path(
+        chrome_driver._driver_executable_kwargs()["driver_executable_path"]
+    )
+    try:
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o700
+        assert stat.S_IMODE(system_driver.stat().st_mode) == source_mode
+    finally:
+        shutil.rmtree(copy.parent, ignore_errors=True)
+
+
+def test_driver_kwargs_empty_when_the_copy_cannot_be_made_writable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A refused chmod ends like a refused copy: a warning, no driver handed over."""
+    _as_arm_linux(monkeypatch, tmp_path)
+
+    def _refuse(_path: str, _mode: int) -> None:
+        raise PermissionError("chmod refused")
+
+    # copy2 calls os.chmod itself; copyfile leaves only the call under test.
+    monkeypatch.setattr(shutil, "copy2", shutil.copyfile)
+    monkeypatch.setattr(os, "chmod", _refuse)
+    caplog.set_level(logging.WARNING, logger=chrome_driver.LOGGER.name)
+
+    assert chrome_driver._driver_executable_kwargs() == {}
+    assert "chmod refused" in caplog.text
 
 
 def test_every_start_passes_the_native_driver_on_arm_linux(
