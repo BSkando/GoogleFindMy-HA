@@ -155,8 +155,9 @@ README of the integration describes (Option A or B).
   the very end, or when the app is stopped during step 3. Every app that maps `/share` can read it: import it soon.
 - The integration keeps the result in Home Assistant's own storage, so it is
   part of your backups. The token gives wide access to your Google account:
-  protect your backups. To withdraw it, remove the device this sign-in added
-  from the device list of your Google account.
+  protect your backups. Removing the device this sign-in added from the device
+  list of your Google account may not end this access; Google does not document
+  whether it does.
 - The log never shows a token, a key, an account address or anything you type.
 
 The app can write to `/share` and has no access to your configuration, to Home
