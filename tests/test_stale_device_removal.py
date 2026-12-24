@@ -729,10 +729,12 @@ async def test_removal_does_not_ignore_the_device(
     assert _belongs_to(back, w.eid)
     # Recorded, not asserted: core restores the old device id from its trash.
     logging.getLogger(__name__).info("restored same device id: %s", back.id == old_id)
-    # Core 2026.12 sets the component up here, which arms
-    # the restart watchdog; the entry never loads, so no unload cancels it.
+    # Core 2026.12 sets the component up here, which arms the restart watchdog and
+    # the scan for unused token files; the entry never loads, so no unload cancels
+    # them.
     root = sys.modules["custom_components.googlefindmy"]
     root._teardown_restart_required_check(hass, root._domain_data(hass))
+    root._teardown_orphan_scan(hass, root._domain_data(hass))
 
 
 _FOREIGN_ERRORS = ("RuntimeError", "ValueError", "KeyError", "HomeAssistantError")

@@ -1116,6 +1116,23 @@
           }
         }
       }
+    },
+    "orphaned_token_files": {
+      "title": "Ficheiros de token não utilizados de contas removidas",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Eliminar os ficheiros de token não utilizados",
+            "description": "A pasta `.storage` do Home Assistant contém ficheiros de token desta integração que não pertencem a nenhuma conta configurada. A integração já não os lê, mas cada um pode conter um token da Google cujo alcance vai muito além do Find Hub.\n\nFicheiros de token não utilizados: {count}\nÚltima escrita: de {oldest} a {newest}\nCópias danificadas (`.corrupt`) de qualquer conta: {corrupt_count}\n\nSelecione **Eliminar ficheiros** para eliminar os ficheiros de token não utilizados. Esta ação não pode ser anulada. Os ficheiros das contas configuradas são mantidos, incluindo os das contas desativadas. As cópias danificadas nunca são eliminadas aqui, porque uma delas pode ser a última forma de recuperar um início de sessão; elimine manualmente as de que não precisa.\n\nEliminar um ficheiro não termina o token na Google, e as cópias de segurança existentes continuam a contê-lo.\n\nSe uma conta desapareceu inesperadamente e a quer restaurar, feche esta janela sem eliminar nada. Se mantém os ficheiros de propósito, ignore esta reparação; ela volta a aparecer quando o conjunto de ficheiros mudar.",
+            "submit": "Eliminar ficheiros"
+          }
+        },
+        "abort": {
+          "files_not_deleted": "Ficheiros eliminados: {deleted}. Ficheiros que não foi possível eliminar: {failed}. Verifique se o Home Assistant pode escrever na pasta `.storage` e se o sistema de ficheiros não é só de leitura e, em seguida, abra novamente a reparação dos ficheiros de token não utilizados. Não alargue as permissões dos ficheiros.",
+          "nothing_to_delete": "Já não há ficheiros de token não utilizados. Esta reparação foi fechada.",
+          "storage_not_readable": "Não foi possível ler a pasta `.storage`, pelo que nada foi eliminado. Tente novamente mais tarde."
+        }
+      }
     }
   },
   "exceptions": {

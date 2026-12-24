@@ -1031,6 +1031,15 @@ Regression tests: `tests/test_phone_ring_paths.py`, `tests/test_phone_locate_flo
 * Only an entry with the option on creates the shared resolver and the BLE callback (`_ble_singletons_wanted` in `__init__.py`). Setup end and unload match both to the options; the global timers never depend on them.
 * Every reader of `hass.data[DOMAIN][DATA_EID_RESOLVER]` must accept a missing resolver.
 
+### Unused token file reminders
+
+* `orphaned_token_files.py` is, apart from the purge in `async_remove_entry`, the only code that deletes a token file without its entry. A file counts as unused only if no entry returned by `hass.config_entries.async_entries()` owns it: no domain argument, no `include_disabled=False` or `include_ignore=False`, and never `async_loaded_entries`. The file of a disabled account is its sign-in.
+* List the directory first and read the entries afterwards, and compare again right before each deletion is handed to the executor, with no other `await` in between: an entry exists before its file does.
+* `async_remove_entry` holds the entry (`async_hold_removed_entry`) before its first `await`; the scan it schedules at the end, also after an error, ends the hold under the lock. Home Assistant drops the entry from the list earlier, and a scan in between would replace the issue and lose "ignore".
+* Delete only what the dialog showed and what is still unused. `.corrupt` copies are counted, never deleted.
+* Issue, dialog and log carry numbers, dates and exception types, never a file name, an entry id or an account.
+* The issue id follows the set of files, so "ignore" lasts until the set changes. Do not delete the issue on unload; that would forget the choice at every reload.
+
 ### Import deferral reminder
 
 Heavyweight runtime dependencies (for example, browser drivers such as `undetected_chromedriver`) must be imported lazily inside

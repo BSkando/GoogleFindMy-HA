@@ -1116,6 +1116,23 @@
           }
         }
       }
+    },
+    "orphaned_token_files": {
+      "title": "Unused token files of removed accounts",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Delete unused token files",
+            "description": "The `.storage` folder of Home Assistant contains token files of this integration that belong to no configured account. The integration no longer reads them, but each can hold a Google token that reaches far beyond Find Hub.\n\nUnused token files: {count}\nLast written: {oldest} to {newest}\nDamaged copies (`.corrupt`) of any account: {corrupt_count}\n\nSelect **Delete files** to delete the unused token files. This cannot be undone. Files of configured accounts are kept, including disabled ones. Damaged copies are never deleted here, because one may be the last way to recover a sign-in; delete those you do not need by hand.\n\nDeleting a file does not end the token at Google, and existing backups still contain it.\n\nIf an account disappeared unexpectedly and you want to restore it, close this dialog without deleting. If you keep the files on purpose, ignore this repair; it returns when the set of files changes.",
+            "submit": "Delete files"
+          }
+        },
+        "abort": {
+          "files_not_deleted": "Deleted files: {deleted}. Files that could not be deleted: {failed}. Check that Home Assistant may write to the `.storage` folder and that the file system is not read-only, then open the repair for unused token files again. Do not loosen the permissions of the files.",
+          "nothing_to_delete": "There are no unused token files any more. This repair was closed.",
+          "storage_not_readable": "The `.storage` folder could not be read, so nothing was deleted. Try again later."
+        }
+      }
     }
   },
   "exceptions": {

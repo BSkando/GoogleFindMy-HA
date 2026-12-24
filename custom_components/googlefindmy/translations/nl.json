@@ -1116,6 +1116,23 @@
           }
         }
       }
+    },
+    "orphaned_token_files": {
+      "title": "Ongebruikte tokenbestanden van verwijderde accounts",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Ongebruikte tokenbestanden verwijderen",
+            "description": "De map `.storage` van Home Assistant bevat tokenbestanden van deze integratie die bij geen enkel geconfigureerd account horen. De integratie leest ze niet meer, maar elk bestand kan een Google-token bevatten dat veel verder reikt dan Find Hub.\n\nOngebruikte tokenbestanden: {count}\nLaatst geschreven: {oldest} tot {newest}\nBeschadigde kopieën (`.corrupt`) van alle accounts: {corrupt_count}\n\nSelecteer **Bestanden verwijderen** om de ongebruikte tokenbestanden te verwijderen. Dit kan niet ongedaan worden gemaakt. Bestanden van geconfigureerde accounts blijven behouden, ook die van uitgeschakelde accounts. Beschadigde kopieën worden hier nooit verwijderd, omdat een ervan de laatste manier kan zijn om een aanmelding te herstellen; verwijder zelf de kopieën die je niet nodig hebt.\n\nEen bestand verwijderen beëindigt het token bij Google niet, en bestaande back-ups bevatten het nog steeds.\n\nAls een account onverwacht is verdwenen en je het wilt herstellen, sluit dit venster dan zonder te verwijderen. Als je de bestanden bewust bewaart, negeer dan deze reparatie; ze verschijnt opnieuw wanneer de verzameling bestanden verandert.",
+            "submit": "Bestanden verwijderen"
+          }
+        },
+        "abort": {
+          "files_not_deleted": "Verwijderde bestanden: {deleted}. Bestanden die niet konden worden verwijderd: {failed}. Controleer of Home Assistant in de map `.storage` mag schrijven en of het bestandssysteem niet alleen-lezen is, en open daarna de reparatie voor ongebruikte tokenbestanden opnieuw. Verruim de rechten van de bestanden niet.",
+          "nothing_to_delete": "Er zijn geen ongebruikte tokenbestanden meer. Deze reparatie is gesloten.",
+          "storage_not_readable": "De map `.storage` kon niet worden gelezen, dus er is niets verwijderd. Probeer het later opnieuw."
+        }
+      }
     }
   },
   "exceptions": {

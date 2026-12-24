@@ -29,9 +29,16 @@ from .const import (
     DOMAIN,
     ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY,
     ISSUE_BEACON_CLOCK_NOT_FOUND_KEY,
+    ISSUE_ORPHANED_TOKEN_FILES_KEY,
 )
 from .coordinator import GoogleFindMyCoordinator
 from .local_eid_resolution import _local_eid_resolution_active
+from .orphaned_token_files import (
+    OrphanScan,
+    async_delete,
+    async_refresh_issue,
+    async_scan,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -315,6 +322,49 @@ class BeaconClockSearchRepairFlow(RepairsFlow):  # type: ignore[misc]
         )
 
 
+class OrphanedTokenFilesRepairFlow(RepairsFlow):  # type: ignore[misc]
+    """Delete the token files that no config entry owns, after confirmation."""
+
+    def __init__(self) -> None:
+        """Start without a list; the first step reads it from the disk."""
+        self._shown: OrphanScan | None = None
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Entry point: show the confirmation step."""
+        return await self.async_step_confirm()
+
+    async def async_step_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Show what is on disk now; delete only files that were shown."""
+        try:
+            if user_input is not None and self._shown is not None:
+                deleted, failed = await async_delete(self.hass, self._shown.orphans)
+                await async_refresh_issue(self.hass)
+                if failed:
+                    return self.async_abort(
+                        reason="files_not_deleted",
+                        description_placeholders={
+                            "deleted": str(deleted),
+                            "failed": str(failed),
+                        },
+                    )
+                return self.async_create_entry(data={})
+            self._shown = await async_scan(self.hass)
+        except OSError:
+            return self.async_abort(reason="storage_not_readable")
+        if not self._shown.orphans:
+            await async_refresh_issue(self.hass)
+            return self.async_abort(reason="nothing_to_delete")
+        return self.async_show_form(
+            step_id="confirm",
+            data_schema=vol.Schema({}),
+            description_placeholders=self._shown.placeholders,
+        )
+
+
 async def async_create_fix_flow(
     hass: HomeAssistant,
     issue_id: str,
@@ -337,6 +387,8 @@ async def async_create_fix_flow(
         return BeaconClockSearchRepairFlow(
             device_id_raw if isinstance(device_id_raw, str) else None
         )
+    if issue_id.startswith(f"{ISSUE_ORPHANED_TOKEN_FILES_KEY}_"):
+        return OrphanedTokenFilesRepairFlow()
     entry_id_raw = (data or {}).get("entry_id")
     entry_id = entry_id_raw if isinstance(entry_id_raw, str) else None
     return FcmReauthRepairFlow(entry_id)

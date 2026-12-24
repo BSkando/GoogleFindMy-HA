@@ -780,6 +780,7 @@ What that means in practice:
 - **Position in a zone:** Home Assistant counts the accuracy of a position as tolerance when it assigns a tracker to a zone, so a tracker can be "home" while its point lies outside the zone's circle. With `zone_snap_enabled` (default on) the tracker then shows the point inside the zone that the measurement still allows and that is closest to the point shown last. The point moves by no more than its accuracy, and only if Home Assistant would put it in exactly the same zones. Left as measured are points that already lie in the circle of a zone that is not passive, positions that reach into the zone by less than about a metre (0.1 % of the radius for large zones), points whose shift would make Home Assistant see other zones, some points at zones many kilometres wide, positions with an estimated accuracy, places you have assigned yourself and the home position set by the Google Home filter. When the tracker leaves the zone, the measured position is shown at once. While a point is moved, the attributes `measured_latitude` and `measured_longitude` hold the measurement; the Plus Code is always that of the measurement. Automations that compute distances from the tracker's coordinates can use these attributes or switch the option off.
 - **Manual refresh:** Call the `googlefindmy.locate_device` action to request fresh data outside the scheduled polling cycle.  The integration debounces requests to avoid repeated queries that would exceed the appropriate polling guidance.
 - **Repair flows:** When authentication expires or Google invalidates API tokens, the integration raises a [Home Assistant repair issue](https://developers.home-assistant.io/docs/core/platform/repairs/) that guides you through reauthentication without removing the config entry.
+- **Unused token files:** When the integration starts, once a day while an account is loaded and after an account is removed, it looks in `.storage` for its token files that belong to no configured account, for example from an account removed with `delete_caches_on_remove` off. If it finds any, a repair names their number and dates and deletes them once you confirm. Files of configured accounts are kept, including disabled ones; damaged copies (`.corrupt`) are only counted. Ignoring the repair hides it until the set of files changes. This needs an account that has been enabled at some point since Home Assistant last started; with only disabled accounts, or none, delete the files by hand.
 
 ### Optional: `gmpy2` for reports on SECP160r1 (advanced)
 
@@ -843,7 +844,7 @@ by map-label changes and there is no hassfest schema risk.
 
 1. Disable or delete related automations, dashboards, and notification flows that reference `googlefindmy` entities to prevent "entity not found" errors after removal.
 2. Open **Settings → Devices & Services → Integrations → Google Find My Device**.
-3. Use the **⋮ menu → Delete** action to remove the config entry.  Home Assistant will unload the entities. The stored token file is deleted if `delete_caches_on_remove` is on (the default); otherwise it stays in `.storage`. `.corrupt` copies of it always stay. Deleting the entry does not end the token at Google.
+3. Use the **⋮ menu → Delete** action to remove the config entry.  Home Assistant will unload the entities. The stored token file is deleted if `delete_caches_on_remove` is on (the default); otherwise it stays in `.storage`, and a [repair](https://www.home-assistant.io/integrations/repairs/) offers to delete it, provided an account has been enabled since Home Assistant last started. If no enabled account is left, that offer ends with the next restart of Home Assistant. `.corrupt` copies of it always stay. Deleting the entry does not end the token at Google.
 4. If you installed through HACS, remove the integration from HACS to stop future updates.  For manual installs, delete `custom_components/googlefindmy/` from your Home Assistant configuration directory.
 5. Restart Home Assistant to clear any cached services.  If you encounter lingering repairs, resolve them through the [Home Assistant Repairs dashboard](https://www.home-assistant.io/integrations/repairs/).
 
@@ -1323,13 +1324,16 @@ the trackers and sign in with it, as
 Whether everything works for trackers that are only shared with it has not been
 tested.
 
-**Files the integration does not touch.** The token files of disabled or removed
+**Files the integration does not touch on its own.** The token files of disabled or removed
 entries and `.corrupt` copies that already exist may keep their old permissions,
 usually readable by other local users. A `.corrupt` copy of
-`core.config_entries` can contain the credentials as well. Delete the files of
-removed entries and the `.corrupt` copies you do not need by hand. The
-integration does not change the permissions of dropped bundles (`secrets.json`
-on one of the watched paths below) either.
+`core.config_entries` can contain the credentials as well. A repair reports the
+token files of removed entries and deletes them once you confirm; with only
+disabled accounts, or none, since the last start of Home Assistant, delete them by
+hand. Files of disabled entries stay.
+Delete the `.corrupt` copies you do not need by hand. The integration does not
+change the permissions of dropped bundles (`secrets.json` on one of the watched
+paths below) either.
 
 `secrets.json` is **not** part of the running integration. It is produced by the
 manual command-line login, and if you paste its contents, no file by that name
@@ -1511,7 +1515,9 @@ documentation stops, this says so instead of guessing.
    the *delete caches on remove* option off, removing the entry keeps
    `.storage/googlefindmy_secrets_<entry_id>` on disk (`__init__.py` →
    `async_remove_entry`): turn the option back on before you remove the entry,
-   or delete that file yourself.
+   confirm the repair for unused token files afterwards (it needs an account
+   that has been enabled since Home Assistant last started), or delete that
+   file yourself.
 
 **The uncomfortable part, stated plainly:** steps 1 to 4 all act on account and
 token access. The two items that decrypt your location, `shared_key` and

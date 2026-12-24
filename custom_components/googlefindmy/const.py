@@ -1443,6 +1443,9 @@ ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY: str = "automatic_polling_default_off"
 ISSUE_BEACON_CLOCK_NOT_FOUND_KEY: str = "beacon_clock_not_found"
 ISSUE_BEACON_CLOCK_NEAR_SCANNER_KEY: str = "beacon_clock_near_scanner"
 ISSUE_BEACON_CLOCK_SEARCHING_KEY: str = "beacon_clock_searching"
+# Repair issue of token files without a config entry; the issue id carries a
+# digest of the set of files, so an ignored issue returns when the set changes.
+ISSUE_ORPHANED_TOKEN_FILES_KEY: str = "orphaned_token_files"
 
 
 def automatic_polling_notice_issue_id(entry_id: str) -> str:
@@ -1753,6 +1756,7 @@ __all__ = [
     "ISSUE_BEACON_CLOCK_NOT_FOUND_KEY",
     "ISSUE_BEACON_CLOCK_NEAR_SCANNER_KEY",
     "ISSUE_BEACON_CLOCK_SEARCHING_KEY",
+    "ISSUE_ORPHANED_TOKEN_FILES_KEY",
     "automatic_polling_notice_issue_id",
     "sound_buttons_removed_signal",
     "device_type_translation_key",

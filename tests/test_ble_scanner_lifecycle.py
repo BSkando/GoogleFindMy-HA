@@ -246,6 +246,27 @@ async def test_unload_of_last_loaded_entry_unregisters_exactly_once() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("other_is_loaded", [True, False])
+async def test_the_scan_for_unused_token_files_ends_with_the_last_entry(
+    other_is_loaded: bool,
+) -> None:
+    """The daily scan runs while an account is loaded, and not after that."""
+    unsub = Mock(name="unsub")
+    bucket: dict[str, Any] = {"orphan_scan_unsub": unsub}
+    state = ConfigEntryState.LOADED if other_is_loaded else ConfigEntryState.NOT_LOADED
+    hass = _hass_with_entries(
+        bucket,
+        _entry("entry_a", ConfigEntryState.UNLOAD_IN_PROGRESS),
+        _entry("entry_b", state),
+    )
+
+    await gfm._async_release_shared_singletons_if_last(hass, bucket, "entry_a")
+
+    assert unsub.call_count == (0 if other_is_loaded else 1)
+    assert ("orphan_scan_unsub" in bucket) is other_is_loaded
+
+
+@pytest.mark.asyncio
 async def test_unload_of_last_loaded_entry_stops_the_automatic_clock_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

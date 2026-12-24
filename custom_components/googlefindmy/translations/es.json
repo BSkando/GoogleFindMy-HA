@@ -1116,6 +1116,23 @@
           }
         }
       }
+    },
+    "orphaned_token_files": {
+      "title": "Archivos de token sin usar de cuentas eliminadas",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Eliminar los archivos de token sin usar",
+            "description": "La carpeta `.storage` de Home Assistant contiene archivos de token de esta integración que no pertenecen a ninguna cuenta configurada. La integración ya no los lee, pero cada uno puede contener un token de Google cuyo alcance va mucho más allá de Find Hub.\n\nArchivos de token sin usar: {count}\nÚltima escritura: de {oldest} a {newest}\nCopias dañadas (`.corrupt`) de cualquier cuenta: {corrupt_count}\n\nSelecciona **Eliminar archivos** para eliminar los archivos de token sin usar. Esta acción no se puede deshacer. Se conservan los archivos de las cuentas configuradas, incluidas las desactivadas. Las copias dañadas nunca se eliminan aquí, porque una de ellas puede ser la última forma de recuperar un inicio de sesión; elimina a mano las que no necesites.\n\nEliminar un archivo no invalida el token en Google, y las copias de seguridad existentes lo siguen conteniendo.\n\nSi una cuenta ha desaparecido de forma inesperada y quieres restaurarla, cierra este diálogo sin eliminar nada. Si conservas los archivos a propósito, ignora esta reparación; volverá a aparecer cuando cambie el conjunto de archivos.",
+            "submit": "Eliminar archivos"
+          }
+        },
+        "abort": {
+          "files_not_deleted": "Archivos eliminados: {deleted}. Archivos que no se pudieron eliminar: {failed}. Comprueba que Home Assistant pueda escribir en la carpeta `.storage` y que el sistema de archivos no sea de solo lectura; después, abre de nuevo la reparación de los archivos de token sin usar. No amplíes los permisos de los archivos.",
+          "nothing_to_delete": "Ya no hay archivos de token sin usar. Esta reparación se ha cerrado.",
+          "storage_not_readable": "No se pudo leer la carpeta `.storage`, por lo que no se eliminó nada. Inténtalo de nuevo más tarde."
+        }
+      }
     }
   },
   "exceptions": {

@@ -389,6 +389,7 @@ class _StubHass:
         self.state = CoreState.running
         self.bus = _StubBus()
         self.http = _StubHttp()
+        self.config = SimpleNamespace(components=set())
         self.config_entries = _StubConfigEntries(entry)
         self._tasks: list[asyncio.Task[Any]] = []
         self.services = _StubServices()

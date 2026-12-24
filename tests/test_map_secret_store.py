@@ -304,6 +304,7 @@ async def test_only_the_last_entry_takes_the_secret_with_it(
         entries.append(make_config_entry(entry_id="entry-other"))
     hass = SimpleNamespace(
         data={"googlefindmy": {"entries": {}, "device_owner_index": {}}},
+        config=SimpleNamespace(components=set()),
         config_entries=SimpleNamespace(
             async_entries=lambda _domain=None: list(entries)
         ),

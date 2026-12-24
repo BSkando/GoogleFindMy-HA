@@ -295,14 +295,19 @@ async def test_single_timer_across_multiple_setups(
     hass = _Hass()
     monkeypatch.setattr(gfm, "_ensure_runtime_imports", lambda: None)
 
-    counts = {"later": 0, "interval": 0}
+    counts = {"later": 0, "interval": 0, "orphan_scan": 0}
 
     def _fake_later(_hass: Any, _delay: Any, _cb: Any) -> Any:
         counts["later"] += 1
         return lambda: None
 
     def _fake_interval(_hass: Any, _cb: Any, _interval: Any) -> Any:
-        counts["interval"] += 1
+        # The daily scan for unused token files is armed next to the watchdog.
+        # Counting it apart keeps this test about the watchdog.
+        if getattr(_cb, "__name__", "") == "_scheduled_scan":
+            counts["orphan_scan"] += 1
+        else:
+            counts["interval"] += 1
         return lambda: None
 
     monkeypatch.setattr(gfm, "async_call_later", _fake_later)
@@ -316,6 +321,7 @@ async def test_single_timer_across_multiple_setups(
 
     assert counts["later"] == 1
     assert counts["interval"] == 1
+    assert counts["orphan_scan"] == 1  # armed once as well, not once per setup
     assert bucket["restart_check_registered"] is True
     assert callable(bucket["restart_check_initial_unsub"])
     assert callable(bucket["restart_check_unsub"])
@@ -402,14 +408,19 @@ async def test_ensure_rearms_watchdog_after_teardown(
     """
 
     hass = _Hass()
-    counts = {"later": 0, "interval": 0}
+    counts = {"later": 0, "interval": 0, "orphan_scan": 0}
 
     def _fake_later(_hass: Any, _delay: Any, _cb: Any) -> Any:
         counts["later"] += 1
         return lambda: None
 
     def _fake_interval(_hass: Any, _cb: Any, _interval: Any) -> Any:
-        counts["interval"] += 1
+        # The daily scan for unused token files is armed next to the watchdog.
+        # Counting it apart keeps this test about the watchdog.
+        if getattr(_cb, "__name__", "") == "_scheduled_scan":
+            counts["orphan_scan"] += 1
+        else:
+            counts["interval"] += 1
         return lambda: None
 
     monkeypatch.setattr(gfm, "async_call_later", _fake_later)
@@ -436,6 +447,12 @@ async def test_ensure_rearms_watchdog_after_teardown(
     assert (counts["later"], counts["interval"]) == (2, 2)
     assert callable(bucket["restart_check_initial_unsub"])
     assert callable(bucket["restart_check_unsub"])
+
+    # 5) The same holds for the scan, which has its own teardown.
+    assert counts["orphan_scan"] == 1
+    gfm._teardown_orphan_scan(hass, bucket)
+    await gfm._async_ensure_restart_required_check(hass, bucket)
+    assert (counts["orphan_scan"], counts["interval"]) == (2, 2)
 
 
 # --- HACS / Marketplace already own the restart notice (fork issue #1475) ---
