@@ -3,6 +3,8 @@
 
 * The repository URL users add in the add-on store appears identically in
   ``repository.yaml``, ``googlefindmy_login/DOCS.md`` and the root ``README.md``.
+* Every guide that names the app repository names both, the one of the stable and
+  the one of the development version, each with its button.
 * ``DOCS.md`` names the output file, has an "After use" section and quotes the
   UI label it refers to as it stands in ``strings.json`` (read from there, not
   copied into this test).
@@ -18,7 +20,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
+import pytest
 import yaml
 
 from custom_components.googlefindmy import discovery
@@ -54,6 +58,43 @@ def test_repository_url_is_the_same_everywhere() -> None:
     assert len(option_c) == 1
     assert f"`{url}`" in option_c[0]
     assert "googlefindmy_login/DOCS.md" in option_c[0]
+
+
+REPOSITORIES = ("BSkando/GoogleFindMy-HA", "jleinenbach/GoogleFindMy-HA")
+
+
+def _readme_paragraph(start: str) -> str:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    (paragraph,) = [line for line in readme.splitlines() if line.startswith(start)]
+    return paragraph
+
+
+@pytest.mark.parametrize("repository", REPOSITORIES)
+def test_every_guide_names_the_repository_of_either_version(repository: str) -> None:
+    """The app has to come from where the integration came from."""
+    guides = {
+        "sign-in app": _readme_paragraph("**Sign-in app for Home Assistant OS"),
+        "option C": _readme_paragraph("**Option C"),
+        "login docs": _docs(),
+        "sign-in docs": (ROOT / "googlefindmy_signin" / "DOCS.md").read_text(
+            encoding="utf-8"
+        ),
+    }
+    for name, text in guides.items():
+        assert f"`https://github.com/{repository}`" in text, name
+        assert "you installed the integration from" in text, name
+
+
+@pytest.mark.parametrize("repository", REPOSITORIES)
+@pytest.mark.parametrize(
+    "guide", ["README.md", "googlefindmy_login/DOCS.md", "googlefindmy_signin/DOCS.md"]
+)
+def test_every_guide_has_the_button_of_either_version(
+    guide: str, repository: str
+) -> None:
+    address = quote(f"https://github.com/{repository}", safe="")
+    text = (ROOT / guide).read_text(encoding="utf-8")
+    assert text.count(f"?repository_url={address})") == 1
 
 
 def test_docs_name_the_output_and_the_after_use_steps() -> None:

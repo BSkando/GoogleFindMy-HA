@@ -41,7 +41,16 @@ runs inside the add-on; you drive it from your browser through a noVNC viewer.
 
 ## Installation
 
-[![Open your Home Assistant instance and show the add app repository dialog with this repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FBSkando%2FGoogleFindMy-HA)
+Use the repository you installed the integration from:
+
+| You installed the integration from | Add this app repository | |
+|---|---|---|
+| BSkando (stable version, the HACS button of the README) | `https://github.com/BSkando/GoogleFindMy-HA` | [![Open your Home Assistant instance and show the add app repository dialog with the repository of BSkando pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FBSkando%2FGoogleFindMy-HA) |
+| jleinenbach (development version) | `https://github.com/jleinenbach/GoogleFindMy-HA` | [![Open your Home Assistant instance and show the add app repository dialog with the repository of jleinenbach pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjleinenbach%2FGoogleFindMy-HA) |
+
+Add only one of the two: with both, the store lists every app twice. If you already
+added the other one, you do not have to change it; the integration takes the
+result of either.
 
 The button opens your Home Assistant with this repository pre-filled. Without it:
 
