@@ -30,7 +30,7 @@ from base64 import b64decode, b64encode
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 
@@ -58,6 +58,7 @@ ASK_LIMIT_S = 15  # for one request of ours; meanwhile the page's may be answere
 COPY_LIMIT_S = 3  # for the answers still under way when step 3 ends
 PICTURE_LIMIT_S = 1.5  # for the first picture after a start of them
 PICTURE_TRIES = 10
+CLOSE_LIMIT_S = 5  # for the user's page, which may have stopped reading
 OUTLINED_BELOW = 1000  # numbers an outline shows; larger ones could be ids
 KEY_BYTES = 32
 # Languages whose characters the image has no font for; it would take 91 MB more.
@@ -669,10 +670,10 @@ class Browser:
             LOG.info("A page handed over something else than a result")
         elif "passkey" in result:
             self.spawn(self.tell(passkey=True))
-        elif (
-            self._receiver is None
-            or self._origins.get(params.get("executionContextId", 0)) != ACCOUNTS
-        ):
+        elif self._receiver is None:
+            # Google's page also says that it closes, after it handed over the key.
+            LOG.info("A result that nobody waits for")
+        elif self._origins.get(params.get("executionContextId", 0)) != ACCOUNTS:
             LOG.warning("A result from another page than Google's unlock page")
         else:
             self._results.put_nowait(result)
@@ -681,12 +682,20 @@ class Browser:
         """Follow the requests for the versions of the owner key (step 3)."""
         request = str(params.get("requestId"))
         if method == "Network.requestWillBeSent":
-            asked = VERSIONS_REQUEST.search(params["request"]["url"])
-            if asked and "FAvFKc" in re.split(",|%2C", asked[1]):
+            url = params["request"]["url"]
+            asked = VERSIONS_REQUEST.search(url)
+            if (
+                asked
+                and "FAvFKc" in re.split(",|%2C", asked[1])
+                and urlsplit(url)[:2] == urlsplit(FIND_HUB_URL)[:2]
+            ):
                 self._versions_asked.add(request)
+        elif request not in self._versions_asked:
+            return
         elif method == "Network.loadingFailed":
+            LOG.info("Step 3 of 3: a request for the versions failed")
             self._versions_asked.discard(request)
-        elif request in self._versions_asked:
+        else:
             self.spawn(self._take_versions(request))
 
     async def _take_versions(self, request: str) -> None:
@@ -697,6 +706,8 @@ class Browser:
                 if answer.get("base64Encoded"):
                     body = b64decode(body).decode("utf-8", "replace")
                 self.versions.put_nowait(body)
+            else:
+                LOG.info("Step 3 of 3: an answer to copy had no text")
         finally:
             self._versions_asked.discard(request)
 
@@ -757,13 +768,19 @@ class Browser:
         return await asyncio.wait_for(answer, 60)
 
     async def evaluate(self, script: str) -> Any:
-        """Return the value of a script in the page; of a promise, its result."""
-        answer = await self.send(
-            "Runtime.evaluate",
-            expression=script,
-            returnByValue=True,
-            awaitPromise=True,
-        )
+        """Return the value of a script in the page; of a promise, its result.
+
+        ``None`` also if a busy page gives none in time: that is not the end.
+        """
+        try:
+            answer = await self.send(
+                "Runtime.evaluate",
+                expression=script,
+                returnByValue=True,
+                awaitPromise=True,
+            )
+        except TimeoutError:
+            return None
         return answer.get("result", {}).get("value")
 
     async def tell(self, **message: Any) -> None:
@@ -807,6 +824,8 @@ class Browser:
                 await asyncio.wait_for(self._pictured.wait(), PICTURE_LIMIT_S)
                 return
             LOG.info("No picture from the browser; starting it again")
+        LOG.warning("The browser gives no picture")
+        await self.tell(no_picture=True)
 
     async def act(self, event: dict[str, Any]) -> None:
         """Pass one tap, drag, scroll or key of the viewer to the page."""
@@ -955,11 +974,8 @@ class Login:
         self.replaced.discard(page)
         self.page, browser.viewer = page, socket
         if before is not None:
-            # Without a word it would connect again and push this one out. A close
-            # code does not get through the proxies in between.
-            with contextlib.suppress(ConnectionError):
-                await before.send_json({"elsewhere": True})
-            await before.close()
+            # On its own: a phone that sleeps does not read, and this one would wait.
+            browser.spawn(self._send_away(before))
         await socket.send_json({**self.status, **self.fields})
         async for message in socket:
             if message.type is not WSMsgType.TEXT:
@@ -969,6 +985,14 @@ class Login:
             with contextlib.suppress(LoginFailed):
                 await self._take(json.loads(message.data))
         return socket
+
+    async def _send_away(self, before: web.WebSocketResponse) -> None:
+        """Close a page that a newer one replaced."""
+        # Without a word it would connect again and push the newer one out. A close
+        # code does not get through the proxies in between.
+        with contextlib.suppress(ConnectionError):
+            await before.send_json({"elsewhere": True})
+        await before.close()
 
     async def _take(self, event: dict[str, Any]) -> None:
         """Take one message of the page."""
@@ -1171,6 +1195,7 @@ class Login:
         """
         script = LIST_ACCOUNTS % json.dumps(ACCOUNTS)
         found: set[str] = set()
+        same = spelling_of(expected)
         try:
             async with asyncio.timeout(ACCOUNT_CHECK_LIMIT_S):
                 # Anything but text: no account page yet, or it is just leaving.
@@ -1181,7 +1206,10 @@ class Login:
             found = {spelling_of(address) for address in signed_in_addresses(answer)}
         except TimeoutError:
             pass
-        if not found <= {spelling_of(expected)}:
+        if same in found and len(found) > 1:
+            LOG.info("The browser is signed in to another account as well")
+            raise LoginFailed("two_accounts")
+        if not found <= {same}:
             LOG.info("The second sign-in was for another account")
             raise LoginFailed("other_account")
         LOG.info("Account of the second sign-in: %s", "same" if found else "not read")
@@ -1205,15 +1233,19 @@ class Login:
         return None
 
     async def _find_address(self) -> str:
-        for _ in range(10):
-            found = await self.browser.evaluate(FIND_ADDRESS)
-            if isinstance(found, str) and ADDRESS.fullmatch(found.strip()):
-                return found.strip()
-            await asyncio.sleep(0.3)
+        # The token does not last long; with a busy page, ask the user soon.
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(ASK_LIMIT_S):
+                for _ in range(10):
+                    found = await self.browser.evaluate(FIND_ADDRESS)
+                    if isinstance(found, str) and ADDRESS.fullmatch(found.strip()):
+                        return found.strip()
+                    await asyncio.sleep(0.3)
         await self.report(step=1, ask_address=True)
         while not self.address.done():
             with contextlib.suppress(TimeoutError):  # a busy page is not the end
-                await self.browser.evaluate("1")  # fails once the browser is gone
+                async with asyncio.timeout(ASK_LIMIT_S):
+                    await self.browser.evaluate("1")  # fails without a browser
             await asyncio.sleep(0.3)
         address = self.address.result()
         await self.report(step=1)  # a page opened from now on need not ask again
@@ -1254,7 +1286,8 @@ async def _clean_up(login: Login, runner: web.AppRunner) -> None:
 
     async def close_page() -> None:
         if login.browser.viewer is not None:
-            await login.browser.viewer.close()
+            async with asyncio.timeout(CLOSE_LIMIT_S):
+                await login.browser.viewer.close()
 
     for step in (login.browser.stop, close_page, runner.cleanup):
         try:

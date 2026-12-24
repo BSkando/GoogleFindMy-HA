@@ -4,7 +4,7 @@
 # image is published. The app writes /share/googlefindmy/secrets.json and cannot
 # read the Home Assistant configuration.
 name: Google Find My Device sign-in
-version: "0.1.0"
+version: "0.1.1"
 slug: googlefindmy_signin
 description: One-time Google sign-in for the Google Find My Device integration, on a page inside Home Assistant
 url: https://github.com/BSkando/GoogleFindMy-HA
