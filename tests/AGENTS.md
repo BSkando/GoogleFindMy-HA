@@ -141,12 +141,9 @@ the owning integration (`DOMAIN`), not the entity domain. The stub models
 active entries only; the core's trash (`deleted_entities`) is not modelled,
 which matches the core lookup, because `async_get_entity_id` never reads it.
 
-When patching Home Assistant network helpers, patch the module-level
-`get_url` import used by the integration (for example,
-`custom_components.googlefindmy.__init__.get_url`) rather than the
-function exported from `homeassistant.helpers.network` directly. Aligning
-stubs with the integration's import pattern prevents drift when
-resolving absolute URLs in tests.
+When patching Home Assistant network helpers, patch the name in the module
+that uses it (`custom_components.googlefindmy.map_websocket.get_url`, the only
+user) rather than the function exported from `homeassistant.helpers.network`.
 
 ### Tracker discovery gating expectations
 
@@ -612,7 +609,7 @@ than by a test: remove the early imports from
 teardown naming `device_tracker`. Testing that wiring from inside the session
 would require leaving a real leak behind. An earlier draft tried a runtime
 reproduction (dropping the consumers from `sys.modules` and re-importing them
-inside the window) and leaked `entity.get_url` into `test_metadata_helpers.py`
+inside the window) and leaked `entity.get_url` (an import that module had then) into `test_metadata_helpers.py`
 instead. Do not reintroduce that approach.
 
 ### No module stubs in `sys.modules` at import time

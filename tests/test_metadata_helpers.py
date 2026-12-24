@@ -1,24 +1,18 @@
 from __future__ import annotations
 
-import logging
 from types import SimpleNamespace
 
 import pytest
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.network import NoURLAvailableError
 
 import custom_components.googlefindmy as integration
-from custom_components.googlefindmy import map_access
 from custom_components.googlefindmy.const import (
     DOMAIN,
     OPT_MAP_VIEW_ENABLED,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
-    map_token_secret_seed,
 )
-from custom_components.googlefindmy.entity import GoogleFindMyDeviceEntity
 from tests.helpers.config_entries_stub import make_config_entry
 from tests.helpers.map_access import arm_map_links
-from tests.helpers.map_access import expected_token as expected_map_token
 
 
 @pytest.mark.asyncio
@@ -61,9 +55,6 @@ async def test_async_refresh_device_urls_updates_registry(
 ) -> None:
     """Refresh helper rebuilds configuration URLs for integration devices."""
 
-    fake_now = 1_209_600  # deterministic week bucket
-    base_url = "https://example.test"
-
     entry = make_config_entry(
         entry_id="entry-1",
         options={OPT_MAP_VIEW_TOKEN_EXPIRATION: True},
@@ -72,9 +63,6 @@ async def test_async_refresh_device_urls_updates_registry(
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
     arm_map_links(hass)
-
-    monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
-    monkeypatch.setattr(map_access.time, "time", lambda: fake_now)
 
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(
@@ -87,17 +75,69 @@ async def test_async_refresh_device_urls_updates_registry(
 
     await integration._async_refresh_device_urls(hass)
 
-    expected_token = expected_map_token(
-        map_token_secret_seed("ha-uuid", entry.entry_id, True, now=fake_now)
-    )
     assert device.configuration_url == (
-        f"{base_url}/api/googlefindmy/map/device-alpha?token={expected_token}"
+        "homeassistant://googlefindmy-map/entry-1/device-alpha"
     )
     update = registry.updated[-1]
     assert update["device_id"] == device.id
     assert update["configuration_url"] == device.configuration_url
     assert update["translation_placeholders"] in ({}, None)
     assert update["new_identifiers"] is None
+
+
+@pytest.mark.asyncio
+async def test_the_device_link_does_not_depend_on_the_order_of_identifiers() -> None:
+    """A device carries two identifiers in a set, whose order varies per start."""
+
+    entry = make_config_entry(entry_id="entry-1")
+    hass = SimpleNamespace(
+        data={"core.uuid": "ha-uuid"},
+        config_entries=SimpleNamespace(async_entries=lambda domain: [entry]),
+    )
+    pair = [(DOMAIN, "entry-1:tracker:device-alpha"), (DOMAIN, "entry-1:device-alpha")]
+    links = []
+    for order in (pair, pair[::-1]):
+        device = dr.async_get(hass).async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers=set(pair),
+            manufacturer="Google",
+            model="Nest",
+            name="Alpha",
+        )
+        device.identifiers = order  # type: ignore[assignment]
+        await integration._async_refresh_device_urls(hass)
+        links.append(device.configuration_url)
+
+    assert links == ["homeassistant://googlefindmy-map/entry-1/device-alpha"] * 2
+
+
+@pytest.mark.asyncio
+async def test_two_enabled_owners_give_the_same_link_in_any_order() -> None:
+    """Below Core 2026.8 the owners of a device come from a set."""
+
+    entries = [
+        make_config_entry(entry_id="entry-1"),
+        make_config_entry(entry_id="entry-2"),
+    ]
+    hass = SimpleNamespace(
+        data={"core.uuid": "ha-uuid"},
+        config_entries=SimpleNamespace(async_entries=lambda domain: entries),
+    )
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id="entry-1",
+        identifiers={(DOMAIN, "entry-1:device-alpha")},
+        manufacturer="Google",
+        model="Nest",
+        name="Alpha",
+    )
+    device.config_entry_id = None
+    for owners in (["entry-1", "entry-2"], ["entry-2", "entry-1"]):
+        device.config_entries = owners
+        device.configuration_url = None
+        await integration._async_refresh_device_urls(hass)
+        assert device.configuration_url == (
+            "homeassistant://googlefindmy-map/entry-1/device-alpha"
+        )
 
 
 @pytest.mark.asyncio
@@ -120,8 +160,6 @@ async def test_async_refresh_device_urls_clears_url_when_map_view_disabled(
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
     arm_map_links(hass)
-
-    monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
 
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(
@@ -168,9 +206,6 @@ async def test_async_refresh_device_urls_skips_an_already_empty_disabled_link(
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
     arm_map_links(hass)
-    monkeypatch.setattr(
-        integration, "get_url", lambda _hass, **kwargs: "https://example.test"
-    )
 
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(
@@ -197,11 +232,10 @@ async def test_async_refresh_device_urls_restores_the_link_after_re_enabling(
     """Turning Map View back on brings the device link back on the next refresh.
 
     The disabled entry leaves the device without a link; once the option is
-    on again (as after the options-flow reload), the refresh writes a fresh
-    tokenized URL instead of keeping the device link-less.
+    on again (as after the options-flow reload), the refresh writes it instead
+    of keeping the device link-less.
     """
 
-    base_url = "https://example.test"
     entry = make_config_entry(
         entry_id="entry-1",
         options={OPT_MAP_VIEW_ENABLED: False},
@@ -210,7 +244,6 @@ async def test_async_refresh_device_urls_restores_the_link_after_re_enabling(
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
     arm_map_links(hass)
-    monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
 
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(
@@ -227,11 +260,8 @@ async def test_async_refresh_device_urls_restores_the_link_after_re_enabling(
     entry.options[OPT_MAP_VIEW_ENABLED] = True
     await integration._async_refresh_device_urls(hass)
 
-    expected_token = expected_map_token(
-        map_token_secret_seed("ha-uuid", entry.entry_id, False)
-    )
     assert device.configuration_url == (
-        f"{base_url}/api/googlefindmy/map/device-alpha?token={expected_token}"
+        f"homeassistant://googlefindmy-map/{entry.entry_id}/device-alpha"
     )
 
 
@@ -242,11 +272,10 @@ async def test_async_refresh_device_urls_prefers_an_enabled_owner_of_a_shared_de
     """Below Core 2026.8 a disabled first owner does not clear a shared link.
 
     The device lists two owning entries (legacy ``config_entries``); the first
-    has Map View off, the second on. The refresh signs the link for the enabled
-    entry instead of clearing it.
+    has Map View off, the second on. The refresh writes the link to the map of the
+    enabled entry instead of clearing it.
     """
 
-    base_url = "https://example.test"
     disabled = make_config_entry(
         entry_id="entry-1", options={OPT_MAP_VIEW_ENABLED: False}
     )
@@ -258,7 +287,6 @@ async def test_async_refresh_device_urls_prefers_an_enabled_owner_of_a_shared_de
         async_entries=lambda domain: list(entries.values())
     )
     arm_map_links(hass)
-    monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
 
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(
@@ -275,260 +303,21 @@ async def test_async_refresh_device_urls_prefers_an_enabled_owner_of_a_shared_de
 
     await integration._async_refresh_device_urls(hass)
 
-    expected_token = expected_map_token(
-        map_token_secret_seed("ha-uuid", enabled.entry_id, False)
-    )
     assert device.configuration_url == (
-        f"{base_url}/api/googlefindmy/map/device-alpha?token={expected_token}"
+        f"homeassistant://googlefindmy-map/{enabled.entry_id}/device-alpha"
     )
-
-
-@pytest.mark.asyncio
-async def test_async_refresh_device_urls_clears_disabled_url_without_a_base_url(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A disabled entry's stale link is cleared even with no reachable HA URL.
-
-    Clearing ``configuration_url`` for a disabled entry needs no base URL to
-    compute anything, so it must not be skipped just because Home Assistant
-    has no external/internal URL configured -- and, since no *enabled* entry
-    needs a base URL here either, no "no reachable URL available" warning
-    should be logged.
-    """
-
-    entry = make_config_entry(
-        entry_id="entry-1",
-        options={OPT_MAP_VIEW_ENABLED: False},
-    )
-    hass = SimpleNamespace()
-    hass.data = {"core.uuid": "ha-uuid"}
-    hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
-    arm_map_links(hass)
-
-    def _no_url(_hass: object, **kwargs: object) -> str:
-        raise NoURLAvailableError
-
-    monkeypatch.setattr(integration, "get_url", _no_url)
-
-    registry = dr.async_get(hass)
-    device = registry.async_get_or_create(
-        config_entry_id=entry.entry_id,
-        identifiers={(DOMAIN, f"{entry.entry_id}:device-alpha")},
-        manufacturer="Google",
-        model="Nest",
-        name="Alpha",
-    )
-    registry.async_update_device(
-        device_id=device.id,
-        configuration_url="https://stale.example/api/googlefindmy/map/device-alpha?token=stale",
-    )
-
-    caplog.set_level(logging.DEBUG)
-    await integration._async_refresh_device_urls(hass)
-
-    update = registry.updated[-1]
-    assert update["device_id"] == device.id
-    assert update["configuration_url"] is None
-
-    warnings = [
-        record
-        for record in caplog.records
-        if record.levelno >= logging.WARNING and "reachable URL" in record.getMessage()
-    ]
-    assert warnings == [], (
-        "no enabled entry needs a base URL here, so no warning should fire"
-    )
-
-
-def test_device_configuration_url_warns_when_external_url_missing(
-    caplog: pytest.LogCaptureFixture,
-    stub_homeassistant_network,
-) -> None:
-    """Absolute URL resolution warns once and returns ``None`` when unavailable."""
-
-    stub_homeassistant_network(error=NoURLAvailableError("no external URL"))
-
-    hass = SimpleNamespace(data={"core.uuid": "ha-uuid"})
-    entity = SimpleNamespace(hass=hass, _base_url_warning_emitted=False)
-
-    caplog.set_level(logging.WARNING)
-
-    first_result = GoogleFindMyDeviceEntity._resolve_absolute_base_url(entity)
-    second_result = GoogleFindMyDeviceEntity._resolve_absolute_base_url(entity)
-
-    assert first_result is None
-    assert second_result is None
-
-    warnings = [
-        record
-        for record in caplog.records
-        if "Unable to resolve any Home Assistant URL for map view"
-        in record.getMessage()
-    ]
-    assert len(warnings) == 1
-    assert entity._base_url_warning_emitted is True
-
-
-@pytest.mark.asyncio
-async def test_periodic_refresh_follows_the_week_boundary(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Two week rollovers must leave the device page with a usable link.
-
-    The map accepts the current and the previous weekly bucket, so two rollovers
-    is the first moment at which a link written at setup is certainly stale.
-    """
-
-    base_url = "https://example.test"
-    week = 7 * 24 * 3600
-    now = {"value": 1_209_600}
-
-    entry = make_config_entry(
-        entry_id="entry-1",
-        options={OPT_MAP_VIEW_TOKEN_EXPIRATION: True},
-    )
-    hass = SimpleNamespace()
-    hass.data = {"core.uuid": "ha-uuid"}
-    hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
-    arm_map_links(hass)
-
-    monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
-    monkeypatch.setattr(map_access.time, "time", lambda: now["value"])
-
-    registry = dr.async_get(hass)
-    device = registry.async_get_or_create(
-        config_entry_id=entry.entry_id,
-        identifiers={(DOMAIN, f"{entry.entry_id}:device-alpha")},
-        manufacturer="Google",
-        model="Nest",
-        name="Alpha",
-    )
-
-    await integration._async_refresh_device_urls(hass)
-    at_setup = device.configuration_url
-
-    now["value"] += 2 * week
-    await integration._async_refresh_device_urls(hass, periodic=True)
-
-    expected = expected_map_token(
-        map_token_secret_seed("ha-uuid", entry.entry_id, True, now=now["value"])
-    )
-    assert device.configuration_url != at_setup
-    assert device.configuration_url == (
-        f"{base_url}/api/googlefindmy/map/device-alpha?token={expected}"
-    )
-
-
-@pytest.mark.asyncio
-async def test_periodic_refresh_reports_an_unreachable_url_once(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A daily timer must not turn a startup warning into a daily warning."""
-
-    hass = SimpleNamespace()
-    hass.data = {"core.uuid": "ha-uuid"}
-    hass.config_entries = SimpleNamespace(async_entries=lambda domain: [])
-    arm_map_links(hass)
-
-    def _no_url(_hass: object, **_kwargs: object) -> str:
-        raise NoURLAvailableError
-
-    monkeypatch.setattr(integration, "get_url", _no_url)
-
-    caplog.set_level(logging.DEBUG)
-    for _ in range(10):
-        await integration._async_refresh_device_urls(hass, periodic=True)
-
-    above_debug = [
-        record
-        for record in caplog.records
-        if record.levelno > logging.DEBUG
-        and "Skipping configuration URL refresh" in record.getMessage()
-    ]
-    assert len(above_debug) == 1
-
-    # A user-triggered refresh still reports every time: somebody is waiting.
-    caplog.clear()
-    await integration._async_refresh_device_urls(hass)
-    assert any(record.levelno == logging.WARNING for record in caplog.records)
-
-
-@pytest.mark.asyncio
-async def test_startup_state_is_recorded_so_the_first_tick_stays_quiet(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The startup run records the situation even though it always reports.
-
-    With the recording behind a short-circuiting ``or``, a startup that logged
-    the warning would not have stored it, and the first daily tick would have
-    logged the identical line again -- the very repetition the suppressor exists
-    to prevent.
-    """
-
-    hass = SimpleNamespace()
-    hass.data = {"core.uuid": "ha-uuid"}
-    hass.config_entries = SimpleNamespace(async_entries=lambda domain: [])
-    arm_map_links(hass)
-
-    def _no_url(_hass: object, **_kwargs: object) -> str:
-        raise NoURLAvailableError
-
-    monkeypatch.setattr(integration, "get_url", _no_url)
-
-    caplog.set_level(logging.DEBUG)
-    await integration._async_refresh_device_urls(hass)  # startup, reports
-    caplog.clear()
-    await integration._async_refresh_device_urls(hass, periodic=True)  # first tick
-
-    assert not [record for record in caplog.records if record.levelno > logging.DEBUG]
-
-
-@pytest.mark.asyncio
-async def test_periodic_refresh_reports_again_after_the_situation_changes(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Suppression must not swallow a *new* state, only a repeated one."""
-
-    hass = SimpleNamespace()
-    hass.data = {"core.uuid": "ha-uuid"}
-    hass.config_entries = SimpleNamespace(async_entries=lambda domain: [])
-    arm_map_links(hass)
-
-    state = {"url": "https://example.test"}
-
-    def _get_url(_hass: object, **kwargs: object) -> str:
-        if state["url"] is None:
-            raise NoURLAvailableError
-        return state["url"]
-
-    monkeypatch.setattr(integration, "get_url", _get_url)
-
-    caplog.set_level(logging.DEBUG)
-    await integration._async_refresh_device_urls(hass, periodic=True)
-    state["url"] = None
-    await integration._async_refresh_device_urls(hass, periodic=True)
-    await integration._async_refresh_device_urls(hass, periodic=True)
-
-    above_debug = [
-        record
-        for record in caplog.records
-        if record.levelno > logging.DEBUG
-        and "Skipping configuration URL refresh" in record.getMessage()
-    ]
-    assert len(above_debug) == 1
 
 
 @pytest.mark.asyncio
 async def test_refresh_device_urls_uses_the_owning_entry_not_the_first_domain_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The map token is derived from the entry that owns the device.
+    """The link names the entry that owns the device.
 
     Two config entries of this domain, and the device belongs to the second.
-    The map token is seeded per entry, so a pass that resolved the entry from
-    the domain list rather than from the device would mint a URL the map view
-    rejects.
+    The map view looks the device up in the entry of the link, so a pass that
+    resolved the entry from the domain list rather than from the device would
+    write a link that leads to the "not found" page.
 
     **What this pins and what it does not.** The pre-AP-16 code read the same
     ownership, through ``device.config_entries``; this test is therefore green
@@ -537,9 +326,6 @@ async def test_refresh_device_urls_uses_the_owning_entry_not_the_first_domain_en
     is swapped for the domain list -- the shape a whole-registry walk invites,
     because the entry is no longer sitting in the loop header.
     """
-
-    fake_now = 1_209_600
-    base_url = "https://example.test"
 
     first_entry = make_config_entry(
         entry_id="entry-first", options={OPT_MAP_VIEW_TOKEN_EXPIRATION: True}
@@ -555,9 +341,6 @@ async def test_refresh_device_urls_uses_the_owning_entry_not_the_first_domain_en
     )
     arm_map_links(hass)
 
-    monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
-    monkeypatch.setattr(map_access.time, "time", lambda: fake_now)
-
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(
         config_entry_id=owning_entry.entry_id,
@@ -569,15 +352,9 @@ async def test_refresh_device_urls_uses_the_owning_entry_not_the_first_domain_en
 
     await integration._async_refresh_device_urls(hass)
 
-    expected_token = expected_map_token(
-        map_token_secret_seed("ha-uuid", owning_entry.entry_id, True, now=fake_now)
+    assert device.configuration_url == (
+        "homeassistant://googlefindmy-map/entry-owner/device-alpha"
     )
-    wrong_token = expected_map_token(
-        map_token_secret_seed("ha-uuid", first_entry.entry_id, True, now=fake_now)
-    )
-    assert expected_token != wrong_token
-    assert device.configuration_url is not None
-    assert device.configuration_url.endswith(f"token={expected_token}")
 
 
 def test_migrate_legacy_unique_ids_scopes_the_service_device_to_this_entry(
@@ -641,13 +418,11 @@ async def test_async_refresh_device_urls_skips_a_device_with_malformed_identifie
 ) -> None:
     """A device whose identifiers cannot be read is skipped, the others refresh."""
 
-    base_url = "https://example.test"
     entry = make_config_entry(entry_id="entry-1", options={OPT_MAP_VIEW_ENABLED: True})
     hass = SimpleNamespace()
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
     arm_map_links(hass)
-    monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
 
     registry = dr.async_get(hass)
     broken = registry.async_get_or_create(
@@ -686,7 +461,6 @@ async def test_async_refresh_device_urls_survives_a_failing_clear(
     hass.data = {"core.uuid": "ha-uuid"}
     hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
     arm_map_links(hass)
-    monkeypatch.setattr(integration, "get_url", lambda _hass, **kwargs: base_url)
 
     registry = dr.async_get(hass)
     devices = [

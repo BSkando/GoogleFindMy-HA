@@ -7,14 +7,19 @@ import asyncio
 import json
 import logging
 import math
+import secrets
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from html import escape
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from aiohttp import web
+from aiohttp import hdrs, web
+from homeassistant.auth.models import User
+from homeassistant.auth.permissions.const import POLICY_READ
+from homeassistant.components.http import KEY_AUTHENTICATED, KEY_HASS_USER
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -24,6 +29,7 @@ from homeassistant.util import dt as dt_util
 from . import map_access
 from .const import DOMAIN
 from .ha_typing import HomeAssistantView
+from .location_row_markers import POSITION_SEEN_KEY
 from .map_i18n import format_showing, is_rtl, resolve_map_labels
 from .vendor.openlocationcode import encode as _encode_plus_code
 
@@ -103,6 +109,95 @@ _MAP_COPY_HELPER_JS = """
         }
 """
 
+# Script of the page while the map panel shows it in a sandboxed frame. The frame
+# has no address and no sign-in of its own, so it asks the panel by message
+# (``frontend/googlefindmy-map-panel.js``) for what the stand-alone page does with
+# its URL and share token. The nonce is new for every page; the panel receives it
+# in a response header, so both sides can tell the page the server built from
+# anything else that might run in the frame.
+_MAP_EMBED_BRIDGE_JS = """
+        var GFMY_NONCE = '__GFMY_NONCE__';
+        function gfmyAskPanel(type, params) {
+            // The page cannot name the origin of the window it is shown in. The
+            // message holds nothing but the filters or a tile, and the nonce.
+            window.parent.postMessage(
+                { type: 'gfmy-map:' + type, nonce: GFMY_NONCE, params: params }, '*');
+        }
+        window.addEventListener('message', function (event) {
+            var data = event.data;
+            if (event.source !== window.parent || !data || data.nonce !== GFMY_NONCE) {
+                return;
+            }
+            if (data.type === 'gfmy-map:tile-token') {
+                gfmyUseTileToken(data.token);
+            } else if (data.type === 'gfmy-map:osm-tile') {
+                gfmyShowOsmTile(data.tile, data.image);
+            } else if (data.type === 'gfmy-map:copy-public-link') {
+                gfmyOfferLink(data.url, document.getElementById('gfmy-copy-public'));
+            }
+        });
+        function gfmyOfferLink(link, button) {
+            var field = document.getElementById('gfmy-link');
+            field.hidden = false;
+            field.value = typeof link === 'string' ? link : GFMY_LABELS.link_unavailable;
+            // The field stays: where the browser refuses the clipboard, the
+            // link can still be copied by hand.
+            if (typeof link === 'string') { gfmyCopyToClipboard(link, button); }
+        }
+"""
+
+# A link in the page opens a tab: inside the frame it would replace the map.
+_MAP_EMBED_HEAD = """
+    <base target="_blank">
+    <style>
+        .controls { max-height: calc(100vh - 60px); overflow-y: auto; }
+        .gfmy-links { border-top: 1px solid #eee; margin-top: 5px; }
+        .gfmy-links p { font-size: 12px; color: #666; margin: 4px 0 10px; }
+        .gfmy-links button.gfmy-copied { background: #28a745; }
+        #gfmy-link { width: 100%; padding: 5px; }
+    </style>"""
+
+_MAP_EMBED_LINKS_JS = """
+        document.getElementById('gfmy-copy-dashboard').onclick = function () {
+            gfmyOfferLink(__GFMY_PANEL_PATH__, this);
+        };
+        var gfmyPublicButton = document.getElementById('gfmy-copy-public');
+        if (gfmyPublicButton) {
+            gfmyPublicButton.onclick = function () { gfmyAskPanel('copy-public-link'); };
+        }"""
+
+
+# The page can run before its new frame has a size, and Leaflet would then fit the
+# view to a map of 0x0 pixels. The observer reports the first real size.
+_MAP_EMBED_DRAW_JS = """new ResizeObserver(function (_entries, observer) {
+            var size = map.getContainer();
+            if (!size.clientWidth || !size.clientHeight) { return; }
+            observer.disconnect();
+            map.invalidateSize();
+            drawMap();
+        }).observe(map.getContainer());"""
+
+
+def _embed_links_html(labels: Mapping[str, str], embed: _Embed) -> str:
+    """Return the buttons that copy the panel link and, for admins, the share link."""
+
+    def button(name: str) -> str:
+        return (
+            f'<button id="gfmy-copy-{name}">{escape(labels[f"copy_{name}_link"])}'
+            f"</button>\n            <p>{escape(labels[f'{name}_link_hint'])}</p>"
+        )
+
+    buttons = [button("dashboard")]
+    if embed.offer_public_link:
+        buttons.append(button("public"))
+    return f"""
+        <details class="gfmy-links">
+            <summary>{escape(labels["links_summary"])}</summary>
+            {"".join(buttons)}
+            <input id="gfmy-link" readonly hidden onfocus="this.select()">
+        </details>"""
+
+
 # Tile layer of the map, in two variants. Defined as plain (non-f) strings so
 # their literal JS braces and the Leaflet placeholders ``{z}``/``{x}``/``{y}``/
 # ``{token}`` need no doubling; ``_tile_layer_js`` fills the ``__GFMY_*__``
@@ -117,6 +212,37 @@ _MAP_TILE_LAYER_OSM_JS = """L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/
             attribution: '__GFMY_ATTRIBUTION__',
             referrerPolicy: 'origin'
         }).addTo(map);"""
+
+# The same tiles inside the panel. OpenStreetMap answers a request without a
+# referrer with an "access blocked" image, and a sandboxed frame never sends one,
+# whatever the policy says. So the panel fetches each tile and hands the image over.
+_MAP_TILE_LAYER_OSM_EMBED_JS = """var gfmyAwaitedTiles = {};
+        new (L.GridLayer.extend({
+            createTile: function (coords, done) {
+                var img = document.createElement('img');
+                var key = [coords.z, coords.x, coords.y].join('/');
+                img.alt = '';
+                img.onload = function () {
+                    URL.revokeObjectURL(img.src);
+                    done(null, img);
+                };
+                (gfmyAwaitedTiles[key] = gfmyAwaitedTiles[key] || []).push(
+                    { img: img, done: done });
+                gfmyAskPanel('osm-tile', { tile: key });
+                return img;
+            }
+        }))({ attribution: '__GFMY_ATTRIBUTION__', maxZoom: 18 }).addTo(map);
+        function gfmyShowOsmTile(key, image) {
+            var awaited = gfmyAwaitedTiles[key] || [];
+            delete gfmyAwaitedTiles[key];
+            awaited.forEach(function (tile) {
+                if (image instanceof Blob) {
+                    tile.img.src = URL.createObjectURL(image);
+                } else {
+                    tile.done(new Error('no tile'), tile.img);
+                }
+            });
+        }"""
 
 # Proxy (Core >= 2026.9 with ``map_tiles``): tiles are fetched from this
 # instance, which forwards them to OpenStreetMap with an application
@@ -150,7 +276,12 @@ _MAP_TILE_LAYER_PROXY_JS = """var gfmyTileLayer = L.tileLayer('__GFMY_TILE_URL__
                 return;
             }
             gfmyLastTileTokenRefresh = now;
-            var shareToken = new URL(window.location).searchParams.get('token');
+__GFMY_REFRESH__        });"""
+
+
+# How the page gets a new tile token: the stand-alone page with its share token
+# from this integration, the embedded one from the panel, which asks Core for it.
+_MAP_TILE_REFRESH_JS = """            var shareToken = new URL(window.location).searchParams.get('token');
             if (!shareToken) {
                 return;
             }
@@ -177,15 +308,30 @@ _MAP_TILE_LAYER_PROXY_JS = """var gfmyTileLayer = L.tileLayer('__GFMY_TILE_URL__
                     }
                 })
                 .catch(function () {});
-        });"""
+"""
+_MAP_TILE_REFRESH_EMBED_JS = "            gfmyAskPanel('tile-token');\n"
+_MAP_TILE_USE_TOKEN_EMBED_JS = """
+        function gfmyUseTileToken(token) {
+            if (typeof token === 'string' && token !== gfmyTileLayer.options.token) {
+                gfmyTileLayer.options.token = token;
+                gfmyTileLayer.redraw();
+            }
+        }"""
 
 
-def _tile_layer_js(token: str | None) -> str:
+def _tile_layer_js(token: str | None, *, embedded: bool = False) -> str:
     """Return the tile layer script for the page: proxy with a token, else OSM."""
     if token is None:
-        return _MAP_TILE_LAYER_OSM_JS.replace("__GFMY_ATTRIBUTION__", _OSM_ATTRIBUTION)
+        script = _MAP_TILE_LAYER_OSM_EMBED_JS if embedded else _MAP_TILE_LAYER_OSM_JS
+        return script.replace("__GFMY_ATTRIBUTION__", _OSM_ATTRIBUTION)
+    script = _MAP_TILE_LAYER_PROXY_JS.replace(
+        "__GFMY_REFRESH__",
+        _MAP_TILE_REFRESH_EMBED_JS if embedded else _MAP_TILE_REFRESH_JS,
+    )
+    if embedded:
+        script += _MAP_TILE_USE_TOKEN_EMBED_JS
     return (
-        _MAP_TILE_LAYER_PROXY_JS.replace("__GFMY_TILE_URL__", _MAP_TILES_RASTER_URL)
+        script.replace("__GFMY_TILE_URL__", _MAP_TILES_RASTER_URL)
         .replace("__GFMY_ATTRIBUTION__", _OSM_ATTRIBUTION)
         .replace("__GFMY_MAX_NATIVE_ZOOM__", str(_MAP_TILES_RASTER_MAX_NATIVE_ZOOM))
         .replace("__GFMY_TILE_TOKEN__", json.dumps(token))
@@ -428,13 +574,11 @@ async def _async_prime_leaflet_cache(hass: HomeAssistant) -> None:
     carried no `integrity` attribute, so a compromise there would have been
     unnoticeable.
 
-    Embedding rather than registering a static path is deliberate: Home
-    Assistant's static paths are process-wide and cannot be unregistered, and
-    this integration registers none today, so serving the file would introduce a
-    mechanism (and a multi-entry collision) that the page does not need. The map
-    draws with `L.circleMarker` and uses no layers control, so the image assets
-    Leaflet's CSS references are never requested and nothing else has to be
-    served.
+    Embedding rather than serving the files is deliberate: a share link opens
+    without signing in, and the panel shows the page in a frame without an
+    origin, so a self-contained page works the same in both. The map draws with
+    `L.circleMarker` and uses no layers control, so the image assets Leaflet's
+    CSS references are never requested and nothing else has to be served.
 
     What embedding does NOT license is reading the files where the read lands:
     the first map request per process filled the cache from inside the request
@@ -577,10 +721,66 @@ def _denied_response() -> web.Response:
     return _html_response("Unauthorized", "Invalid authentication token.", status=401)
 
 
+def _not_found_response(hass: HomeAssistant) -> web.Response:
+    """Return the one refusal a signed-in user gets.
+
+    Unknown entry, unknown device, Map View switched off and a missing read
+    permission look the same, so a user cannot find out which devices exist.
+    """
+
+    language = _resolve_language(hass)
+    labels = resolve_map_labels(language)
+    return _html_response(
+        labels["not_found_title"],
+        labels["not_found_body"],
+        status=404,
+        language=language or "en",
+    )
+
+
+def _signed_in_user(request: web.Request) -> User | None:
+    """Return the user who sent the request with a Home Assistant sign-in.
+
+    Only the ``Authorization`` header counts. Home Assistant also accepts a
+    signature in the URL (``authSig``), which would turn a copied address into a
+    link that works without signing in; that is what share tokens are for, and
+    those can be revoked.
+    """
+
+    if (
+        hdrs.AUTHORIZATION not in request.headers
+        # Next to a signature the header may be anything: Home Assistant falls
+        # back to the signature if the header does not authenticate.
+        or "authSig" in request.query
+        or not request.get(KEY_AUTHENTICATED)
+    ):
+        return None
+    user: User | None = request.get(KEY_HASS_USER)
+    return user
+
+
+def find_map_entry(hass: HomeAssistant, entry_id: str) -> ConfigEntry | None:
+    """Return the entry of this integration with that id if its map is on."""
+
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.entry_id == entry_id:
+            return entry if _is_map_view_enabled_for_entry(entry) else None
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class _Embed:
+    """What the page needs to know when the map panel shows it."""
+
+    nonce: str
+    panel_path: str
+    offer_public_link: bool
+
+
 def _is_map_view_enabled_for_entry(entry: ConfigEntry | None) -> bool:
     """Return whether Map View is enabled for the resolved config entry.
 
-    Shared by every view that resolves an entry from a share token, since
+    Shared by every view that resolves an entry, since
     views stay registered process-wide (no unregister_view API) even after
     an entry turns the feature off.
 
@@ -623,11 +823,73 @@ def _map_tiles_access_token(hass: Any) -> str | None:
     return token
 
 
+def find_tracker(
+    hass: HomeAssistant, entry: ConfigEntry, device_id: str
+) -> tuple[str | None, er.RegistryEntry | None]:
+    """Return the tracker entity of a device: its id and its registry entry."""
+
+    registry = er.async_get(hass)
+    entity_id: str | None = None
+    entity_entry: er.RegistryEntry | None = None
+    # Try standard unique_id formats
+    possible_unique_ids = [
+        f"{entry.entry_id}:{device_id}",
+        f"{DOMAIN}_{entry.entry_id}_{device_id}",
+        f"{DOMAIN}_{device_id}",
+    ]
+
+    for uid in possible_unique_ids:
+        ent = registry.async_get_entity_id("device_tracker", DOMAIN, uid)
+        if not ent:
+            continue
+
+        registry_entry = getattr(registry, "async_get", lambda _eid: None)(ent)
+        if registry_entry and registry_entry.config_entry_id != entry.entry_id:
+            continue
+
+        entity_id = ent
+        entity_entry = registry_entry
+        break
+
+    # Fallback search by matching unique_id suffix if exact match fails
+    if not entity_id:
+        registry_entities = getattr(registry, "entities", None)
+        if registry_entities:
+            for entity in registry_entities.values():
+                if (
+                    entity.platform == DOMAIN
+                    and entity.config_entry_id == entry.entry_id
+                ):
+                    if entity.unique_id.endswith(
+                        f":{device_id}"
+                    ) or entity.unique_id.endswith(f"_{device_id}"):
+                        entity_id = entity.entity_id
+                        entity_entry = entity
+                        break
+
+    if not entity_entry and entity_id:
+        entity_entry = getattr(registry, "async_get", lambda _eid: None)(entity_id)
+
+    return entity_id, entity_entry
+
+
 # ------------------------------- Map View -----------------------------------
+
+# History shown without a filter. For a share link it is also the limit: whoever
+# holds one sees where the device was lately, not everything on record.
+_HISTORY_WINDOW = timedelta(days=7)
+# Tells the panel the nonce of the page (see _MAP_EMBED_BRIDGE_JS).
+_MAP_NONCE_HEADER = "X-GoogleFindMy-Map-Nonce"
 
 
 class GoogleFindMyMapView(HomeAssistantView):
-    """View to serve device location maps with token validation and history."""
+    """Serve the map of a device to signed-in users and to holders of a share link.
+
+    ``requires_auth`` stays off because a share link has to open without signing
+    in. A request that names an ``entry`` and carries a Home Assistant sign-in is
+    answered by the read permission of that user for the tracker entity; every
+    other request needs a valid share token.
+    """
 
     url = "/api/googlefindmy/map/{device_id}"
     name = "api:googlefindmy:map"
@@ -641,23 +903,38 @@ class GoogleFindMyMapView(HomeAssistantView):
     async def get(self, request: web.Request, device_id: str) -> web.Response:
         """Generate and serve a map for the device with history and filtering."""
         # 1. Security check
-        entry = map_access.resolve_entry_by_token(
-            self.hass, request.query.get("token", "")
-        )
-        if entry is None:
-            _LOGGER.debug("Map token mismatch for device_id=%r", device_id)
-            return _denied_response()
-
-        # Defense in depth (see _is_map_view_enabled_for_entry). Reuse the exact
-        # invalid-token response so a disabled-but-valid token can't be
-        # confirmed valid by a different refusal.
-        if not _is_map_view_enabled_for_entry(entry):
-            _LOGGER.debug(
-                "Map view disabled for entry=%s; refusing device_id=%r",
-                entry.entry_id,
-                device_id,
+        user = _signed_in_user(request) if "entry" in request.query else None
+        if user is not None:
+            entry = find_map_entry(self.hass, request.query["entry"])
+            if entry is None:
+                _LOGGER.debug("No map for this entry; device_id=%r", device_id)
+                return _not_found_response(self.hass)
+        else:
+            entry = map_access.resolve_entry_by_token(
+                self.hass, request.query.get("token", "")
             )
-            return _denied_response()
+            if entry is None:
+                _LOGGER.debug("Map token mismatch for device_id=%r", device_id)
+                return _denied_response()
+
+            # Defense in depth (see _is_map_view_enabled_for_entry). Reuse the
+            # exact invalid-token response so a disabled-but-valid token can't be
+            # confirmed valid by a different refusal.
+            if not _is_map_view_enabled_for_entry(entry):
+                _LOGGER.debug(
+                    "Map view disabled for entry=%s; refusing device_id=%r",
+                    entry.entry_id,
+                    device_id,
+                )
+                return _denied_response()
+
+        entity_id, entity_entry = find_tracker(self.hass, entry, device_id)
+        if user is not None and (
+            entity_id is None
+            or not user.permissions.check_entity(entity_id, POLICY_READ)
+        ):
+            _LOGGER.debug("No readable tracker for device_id=%r", device_id)
+            return _not_found_response(self.hass)
 
         # 2. Resolve Device Name (Best effort from Coordinator)
         # We lazily resolve the coordinator to get the friendly name
@@ -681,49 +958,7 @@ class GoogleFindMyMapView(HomeAssistantView):
                             device_name = raw_name.strip()
                         break
 
-        # 3. Find the Entity ID (for History Lookup)
-        registry = er.async_get(self.hass)
-        entity_id: str | None = None
-        entity_entry: er.RegistryEntry | None = None
-        # Try standard unique_id formats
-        possible_unique_ids = [
-            f"{entry.entry_id}:{device_id}",
-            f"{DOMAIN}_{entry.entry_id}_{device_id}",
-            f"{DOMAIN}_{device_id}",
-        ]
-
-        for uid in possible_unique_ids:
-            ent = registry.async_get_entity_id("device_tracker", DOMAIN, uid)
-            if not ent:
-                continue
-
-            registry_entry = getattr(registry, "async_get", lambda _eid: None)(ent)
-            if registry_entry and registry_entry.config_entry_id != entry.entry_id:
-                continue
-
-            entity_id = ent
-            entity_entry = registry_entry
-            break
-
-        # Fallback search by matching unique_id suffix if exact match fails
-        if not entity_id:
-            registry_entities = getattr(registry, "entities", None)
-            if registry_entities:
-                for entity in registry_entities.values():
-                    if (
-                        entity.platform == DOMAIN
-                        and entity.config_entry_id == entry.entry_id
-                    ):
-                        if entity.unique_id.endswith(
-                            f":{device_id}"
-                        ) or entity.unique_id.endswith(f"_{device_id}"):
-                            entity_id = entity.entity_id
-                            entity_entry = entity
-                            break
-
-        if not entity_entry and entity_id:
-            entity_entry = getattr(registry, "async_get", lambda _eid: None)(entity_id)
-
+        # 3. Name from the registry
         if entity_entry:
             # Registry stubs used in tests may omit device links; guard the lookup.
             device_id_attr = getattr(entity_entry, "device_id", None)
@@ -746,21 +981,28 @@ class GoogleFindMyMapView(HomeAssistantView):
 
         # 4. Parse Filters (Time & Accuracy)
         end_time = dt_util.utcnow()
-        start_time = end_time - timedelta(days=7)  # Default 7 days history
+        oldest_shared = start_time = end_time - _HISTORY_WINDOW
 
         try:
             if s_param := request.query.get("start"):
                 start_time = datetime.fromisoformat(s_param.replace("Z", "+00:00"))
             if e_param := request.query.get("end"):
                 end_time = datetime.fromisoformat(e_param.replace("Z", "+00:00"))
-        except ValueError:
-            pass  # Use defaults on error
+            if start_time.tzinfo is None:
+                start_time = start_time.replace(tzinfo=dt_util.UTC)
+            if end_time.tzinfo is None:
+                end_time = end_time.replace(tzinfo=dt_util.UTC)
+            # At the ends of the calendar the local time shown in the filters
+            # does not exist.
+            dt_util.as_local(start_time)
+            dt_util.as_local(end_time)
+        except (ValueError, OverflowError):
+            # Use the defaults for both
+            end_time = dt_util.utcnow()
+            start_time = end_time - _HISTORY_WINDOW
 
-        # Ensure timezones
-        if start_time.tzinfo is None:
-            start_time = start_time.replace(tzinfo=dt_util.UTC)
-        if end_time.tzinfo is None:
-            end_time = end_time.replace(tzinfo=dt_util.UTC)
+        if user is None:
+            start_time = max(start_time, oldest_shared)
 
         try:
             accuracy_filter = int(request.query.get("accuracy", 0))
@@ -881,6 +1123,23 @@ class GoogleFindMyMapView(HomeAssistantView):
                             if parsed_ts is not None:
                                 ts = parsed_ts
 
+                            # For a share link the age of the position counts,
+                            # which a newer report without one leaves behind
+                            # (``position_seen``). The recorder dates the state it
+                            # adds at the start of the range to that start, so
+                            # without a report time its age is unknown.
+                            if user is None:
+                                position_ts = parse_last_seen_timestamp(
+                                    state.attributes.get(POSITION_SEEN_KEY)
+                                )
+                                if position_ts is None:
+                                    position_ts = ts
+                                if min(ts, position_ts) < oldest_shared.timestamp() or (
+                                    parsed_ts is None
+                                    and state.last_updated <= start_time
+                                ):
+                                    continue
+
                             if ts in seen_timestamps:
                                 continue
 
@@ -956,14 +1215,28 @@ class GoogleFindMyMapView(HomeAssistantView):
                 language=language or "en",
             )
 
+        headers = dict(NO_STORE_HEADERS)
+        embed: _Embed | None = None
+        if user is not None and request.query.get("embed") == "1":
+            embed = _Embed(
+                nonce=secrets.token_hex(16),
+                panel_path=map_access.panel_path(entry.entry_id, device_id),
+                offer_public_link=user.is_admin
+                and map_access.current_map_token(self.hass, entry) is not None,
+            )
+            headers[_MAP_NONCE_HEADER] = embed.nonce
+
         html = self._generate_map_html(
-            device_name, locations, device_id, start_time, end_time, accuracy_filter
+            device_name,
+            locations,
+            device_id,
+            start_time,
+            end_time,
+            accuracy_filter,
+            embed=embed,
         )
         return web.Response(
-            text=html,
-            content_type="text/html",
-            charset="utf-8",
-            headers=NO_STORE_HEADERS,
+            text=html, content_type="text/html", charset="utf-8", headers=headers
         )
 
     def _generate_map_html(
@@ -974,8 +1247,14 @@ class GoogleFindMyMapView(HomeAssistantView):
         start_time: datetime,
         end_time: datetime,
         accuracy_filter: int,
+        *,
+        embed: _Embed | None = None,
     ) -> str:
-        """Generate rich HTML map with Leaflet, history markers, and filter controls."""
+        """Generate rich HTML map with Leaflet, history markers, and filter controls.
+
+        ``embed`` turns on what only the panel can use: the message bridge
+        instead of the page address, and the buttons that copy a link.
+        """
 
         # Calculate center
         center_lat = 0.0
@@ -1006,7 +1285,27 @@ class GoogleFindMyMapView(HomeAssistantView):
         language = _resolve_language(self.hass)
         labels = resolve_map_labels(language)
         labels_json = json.dumps(labels)
-        tile_layer_js = _tile_layer_js(_map_tiles_access_token(self.hass))
+        tile_layer_js = _tile_layer_js(
+            _map_tiles_access_token(self.hass), embedded=embed is not None
+        )
+        head_extra = links_html = bridge_js = links_js = ""
+        page_url_js = "window.location"
+        navigate_js = "window.location = url;"
+        draw_js = "drawMap();"
+        if embed is not None:
+            head_extra = _MAP_EMBED_HEAD
+            draw_js = _MAP_EMBED_DRAW_JS
+            links_html = _embed_links_html(labels, embed)
+            bridge_js = _MAP_EMBED_BRIDGE_JS.replace("__GFMY_NONCE__", embed.nonce)
+            links_js = _MAP_EMBED_LINKS_JS.replace(
+                "__GFMY_PANEL_PATH__", json.dumps(embed.panel_path)
+            )
+            # The address of the frame says nothing; the URL only collects the
+            # filters here.
+            page_url_js = "'https://map.invalid/'"
+            navigate_js = (
+                "gfmyAskPanel('navigate', Object.fromEntries(url.searchParams));"
+            )
         html_attrs = f'lang="{escape(language or "en")}"'
         if is_rtl(language):
             html_attrs += ' dir="rtl"'
@@ -1015,7 +1314,7 @@ class GoogleFindMyMapView(HomeAssistantView):
 <html {html_attrs}>
 <head>
     <title>{escape(device_name)} - {escape(labels["location_history"])}</title>
-    <meta charset="utf-8" />
+    <meta charset="utf-8" />{head_extra}
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>{_leaflet_asset("leaflet.css")}</style>
     <style>
@@ -1080,14 +1379,14 @@ class GoogleFindMyMapView(HomeAssistantView):
         </details>
         <div class="stats">
             {escape(format_showing(labels, len(locations)))}
-        </div>
+        </div>{links_html}
     </div>
     <div id="map"></div>
 
     <script>{_leaflet_asset("leaflet.js")}</script>
     <script>
         var map = L.map('map').setView([{center_lat}, {center_lon}], 13);
-        {tile_layer_js}
+        {bridge_js}{tile_layer_js}
 
         var locations = {locations_json};
         var markers = L.layerGroup().addTo(map);
@@ -1275,14 +1574,14 @@ class GoogleFindMyMapView(HomeAssistantView):
         }}
 
         function applyFilters() {{
-            var url = new URL(window.location);
+            var url = new URL({page_url_js});
             setDateParam(url, 'start');
             setDateParam(url, 'end');
             url.searchParams.set('accuracy', document.getElementById('accuracy').value);
-            window.location = url;
+            {navigate_js}
         }}
 
-        drawMap();
+        {draw_js}{links_js}
     </script>
 </body>
 </html>"""

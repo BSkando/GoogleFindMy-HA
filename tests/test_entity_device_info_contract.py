@@ -101,7 +101,7 @@ def _build_device_entity(
     stub_coordinator_factory: Callable[..., type[Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> GoogleFindMyDeviceEntity:
-    """Return a device entity with deterministic token generation."""
+    """Return a device entity of the entry ``device-entry``."""
 
     coordinator_cls = stub_coordinator_factory()
     coordinator = coordinator_cls(hass, cache=SimpleNamespace())
@@ -112,73 +112,8 @@ def _build_device_entity(
         subentry_identifier="tracker-subentry",
     )
     entity.hass = hass
-    monkeypatch.setattr(entity, "_get_map_token", lambda: "secure-token")
+    entity.coordinator.config_entry = make_config_entry(entry_id="device-entry")
     return entity
-
-
-def test_device_configuration_url_relative_default(
-    hass: HomeAssistant,
-    stub_coordinator_factory: Callable[..., type[Any]],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Relative URLs should be the default configuration link."""
-
-    entity = _build_device_entity(hass, stub_coordinator_factory, monkeypatch)
-
-    configuration_url = entity.device_configuration_url()
-
-    assert configuration_url.startswith("/")
-    assert "http://" not in configuration_url
-    assert "https://" not in configuration_url
-    assert "/redirect_map/" not in configuration_url
-
-
-def test_device_configuration_url_absolute_success(
-    hass: HomeAssistant,
-    stub_coordinator_factory: Callable[..., type[Any]],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Absolute URLs should include the resolved base URL when available."""
-
-    entity = _build_device_entity(hass, stub_coordinator_factory, monkeypatch)
-    monkeypatch.setattr(
-        entity, "_resolve_absolute_base_url", lambda: "https://external.domain"
-    )
-
-    configuration_url = entity.device_configuration_url(absolute=True)
-
-    assert (
-        configuration_url
-        == "https://external.domain/api/googlefindmy/map/device-1?token=secure-token"
-    )
-
-
-def test_device_configuration_url_absolute_failure(
-    hass: HomeAssistant,
-    stub_coordinator_factory: Callable[..., type[Any]],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Absolute URL resolution should return None when the base URL is unavailable."""
-
-    entity = _build_device_entity(hass, stub_coordinator_factory, monkeypatch)
-    monkeypatch.setattr(entity, "_resolve_absolute_base_url", lambda: None)
-
-    assert entity.device_configuration_url(absolute=True) is None
-
-
-def test_device_configuration_url_absolute_rejects_invalid_base_url(
-    hass: HomeAssistant,
-    stub_coordinator_factory: Callable[..., type[Any]],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Absolute URLs should be omitted when the base lacks a scheme."""
-
-    entity = _build_device_entity(hass, stub_coordinator_factory, monkeypatch)
-    monkeypatch.setattr(
-        entity, "_resolve_absolute_base_url", lambda: "example.local/home"
-    )
-
-    assert entity.device_configuration_url(absolute=True) is None
 
 
 def test_device_configuration_url_none_when_map_view_disabled(
@@ -190,8 +125,7 @@ def test_device_configuration_url_none_when_map_view_disabled(
 
     A disabled entry must not hand out a link to an endpoint that is
     deliberately refused for every request against it (see map_view.py's
-    ``_is_map_view_enabled_for_entry``) -- neither a relative link for the
-    local device page nor an absolute one for notifications.
+    ``_is_map_view_enabled_for_entry``).
     """
 
     entity = _build_device_entity(hass, stub_coordinator_factory, monkeypatch)
@@ -200,43 +134,20 @@ def test_device_configuration_url_none_when_map_view_disabled(
     )
 
     assert entity.device_configuration_url() is None
-    monkeypatch.setattr(
-        entity, "_resolve_absolute_base_url", lambda: "https://external.domain"
-    )
-    assert entity.device_configuration_url(absolute=True) is None
 
 
-def test_device_info_configuration_url_relative(
+def test_device_info_links_to_the_map_panel(
     hass: HomeAssistant,
     stub_coordinator_factory: Callable[..., type[Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """DeviceInfo should expose an absolute configuration URL when available."""
+    """The device page leads to the panel; the link holds no token."""
 
     entity = _build_device_entity(hass, stub_coordinator_factory, monkeypatch)
-    monkeypatch.setattr(
-        entity, "_resolve_absolute_base_url", lambda: "https://external.domain"
-    )
 
     configuration_url = entity.device_info.configuration_url
 
-    assert (
-        configuration_url
-        == "https://external.domain/api/googlefindmy/map/device-1?token=secure-token"
-    )
-
-
-def test_device_info_configuration_url_absent_without_base_url(
-    hass: HomeAssistant,
-    stub_coordinator_factory: Callable[..., type[Any]],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """DeviceInfo should omit the URL when Home Assistant cannot provide one."""
-
-    entity = _build_device_entity(hass, stub_coordinator_factory, monkeypatch)
-    monkeypatch.setattr(entity, "_resolve_absolute_base_url", lambda: None)
-
-    assert entity.device_info.configuration_url is None
+    assert configuration_url == "homeassistant://googlefindmy-map/device-entry/device-1"
 
 
 def test_device_info_omits_configuration_url_for_a_disabled_entry(
@@ -251,9 +162,6 @@ def test_device_info_omits_configuration_url_for_a_disabled_entry(
     """
 
     entity = _build_device_entity(hass, stub_coordinator_factory, monkeypatch)
-    monkeypatch.setattr(
-        entity, "_resolve_absolute_base_url", lambda: "https://external.domain"
-    )
     entity.coordinator.config_entry = make_config_entry(
         entry_id="device-entry", options={OPT_MAP_VIEW_ENABLED: False}
     )
@@ -263,7 +171,7 @@ def test_device_info_omits_configuration_url_for_a_disabled_entry(
         entry_id="device-entry", options={OPT_MAP_VIEW_ENABLED: True}
     )
     assert vars(entity.device_info)["configuration_url"] == (
-        "https://external.domain/api/googlefindmy/map/device-1?token=secure-token"
+        "homeassistant://googlefindmy-map/device-entry/device-1"
     )
 
 

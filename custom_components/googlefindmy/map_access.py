@@ -1,5 +1,10 @@
 # custom_components/googlefindmy/map_access.py
-"""Who may open a Map View link: installation secret, share tokens, revocation.
+"""Who may open the map, and the links that lead to it.
+
+There are two ways in. A signed-in Home Assistant user opens the panel under
+``panel_path``; the map view checks the read permission for the device. Anybody
+else needs a share link with a token. The device page links to the panel, so no
+token is written to the device registry, which every signed-in user can read.
 
 A share token is ``HMAC-SHA256(secret, "<seed>:<generation>")``:
 
@@ -14,7 +19,7 @@ A share token is ``HMAC-SHA256(secret, "<seed>:<generation>")``:
 
 This module is the only place that derives or compares a token. If the secret
 could not be read, or an entry has no generation, there is no token at all:
-nothing is issued and every request is refused.
+nothing is issued and every request that relies on a token is refused.
 """
 
 from __future__ import annotations
@@ -26,10 +31,10 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -40,9 +45,12 @@ from .const import (
     DEFAULT_MAP_VIEW_ENABLED,
     DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
     DOMAIN,
+    LEGACY_SERVICE_IDENTIFIER,
+    MAP_PANEL_URL_PATH,
     OPT_MAP_LINK_GENERATION,
     OPT_MAP_VIEW_ENABLED,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
+    SERVICE_DEVICE_IDENTIFIER_PREFIX,
     WEEK_SECONDS,
     map_token_secret_seed,
 )
@@ -323,8 +331,78 @@ def _token_matches(auth_token: str, accepted: set[str]) -> bool:
     return matched
 
 
+# ---------------------------------- Links -----------------------------------
+
+
+def panel_path(entry_id: str, device_id: str) -> str:
+    """Return the path of the map panel for a device. It carries no token."""
+
+    return (
+        f"/{MAP_PANEL_URL_PATH}/{quote(entry_id, safe='')}/{quote(device_id, safe='')}"
+    )
+
+
+def device_page_url(entry_id: str, device_id: str) -> str:
+    """Return the ``configuration_url`` of a device.
+
+    With the ``homeassistant://`` scheme the frontend opens the path in the same
+    tab and in the companion app, and no base URL has to be known.
+    """
+
+    return f"homeassistant:/{panel_path(entry_id, device_id)}"
+
+
+def public_link_path(
+    hass: HomeAssistant, entry: ConfigEntry, device_id: str
+) -> str | None:
+    """Return the path of the share link, which opens without signing in.
+
+    ``None`` if Map View is off for the entry or there is no token to issue.
+    """
+
+    if not is_map_view_enabled(entry.options, entry.data):
+        return None
+    token = current_map_token(hass, entry)
+    if token is None:
+        return None
+    return f"{_MAP_LINK_PATHS[0]}{quote(device_id, safe='')}?token={token}"
+
+
+def map_device_id(device: Any, entry_ids: Collection[str]) -> str | None:
+    """Return the device id the map view looks up for a registry device.
+
+    ``None`` for a device that is not a tracker of ours. The serial number is
+    the id the entity wrote. Without one it comes from the identifiers, less the
+    namespace of whichever of our entries they carry: below Core 2026.8 a shared
+    device can keep the identifier of another owner. One device has several
+    identifiers in a set, whose order changes with every start, so the shortest
+    is taken (the others add a subentry), and the link stays the same.
+    """
+
+    candidates: list[str] = []
+    for identifier in getattr(device, "identifiers", None) or ():
+        if identifier[0] != DOMAIN:
+            continue
+        value = str(identifier[1])
+        if value == LEGACY_SERVICE_IDENTIFIER or value.startswith(
+            SERVICE_DEVICE_IDENTIFIER_PREFIX
+        ):
+            return None
+        prefix, separator, remainder = value.partition(":")
+        candidates.append(remainder if separator and prefix in entry_ids else value)
+    if not any(candidates):
+        return None
+    serial = getattr(device, "serial_number", None)
+    if isinstance(serial, str) and serial:
+        return serial
+    return min(filter(None, candidates), key=lambda value: (len(value), value))
+
+
 def is_map_link(url: object) -> bool:
-    """Return whether ``url`` is a tokenized map link of this integration."""
+    """Return whether ``url`` is a map link of this integration.
+
+    Either the link to the panel or a tokenized one from an earlier version.
+    """
 
     if not isinstance(url, str):
         return False
@@ -332,6 +410,8 @@ def is_map_link(url: object) -> bool:
         parts = urlsplit(url)
     except ValueError:
         return False
+    if parts.scheme == "homeassistant" and parts.netloc == MAP_PANEL_URL_PATH:
+        return True
     return parts.path.startswith(_MAP_LINK_PATHS) and "token" in parse_qs(parts.query)
 
 

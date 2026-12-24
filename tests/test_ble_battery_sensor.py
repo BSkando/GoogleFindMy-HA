@@ -2029,8 +2029,6 @@ class TestBLEBatterySensorEdgeCases:
             coordinator=coordinator,
             resolver=resolver,
         )
-        # Stub _resolve_absolute_base_url to avoid network access
-        sensor._resolve_absolute_base_url = lambda: None
 
         info = sensor.device_info
         assert info is not None
@@ -2056,7 +2054,6 @@ class TestBLEBatterySensorEdgeCases:
         sensor.hass = _fake_hass()
         sensor._subentry_key = "core_tracking"
         sensor._subentry_identifier = "tracker"
-        sensor._base_url_warning_emitted = False
         sensor._device = device
         sensor._fallback_label = device.get("name")
 
@@ -2084,7 +2081,6 @@ class TestBLEBatterySensorEdgeCases:
         sensor.hass = _fake_hass()
         sensor._subentry_key = "core_tracking"
         sensor._subentry_identifier = "tracker"
-        sensor._base_url_warning_emitted = False
         sensor._device = device
         sensor._fallback_label = device.get("name")
 

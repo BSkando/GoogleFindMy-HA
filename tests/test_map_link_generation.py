@@ -213,7 +213,7 @@ def test_the_button_sits_on_the_service_device_of_its_account() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_button_revokes_the_links_and_rewrites_the_devices(
+async def test_the_button_revokes_the_links_and_leaves_the_devices_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     entry = make_config_entry(entry_id="entry-1")
@@ -221,7 +221,6 @@ async def test_the_button_revokes_the_links_and_rewrites_the_devices(
     hass = _hass(entry, other)
     arm_map_links(hass)
     old, kept = share_token(hass, entry), share_token(hass, other)
-    monkeypatch.setattr(integration, "get_url", lambda _hass, **_kw: _BASE)
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(
         config_entry_id="entry-1",
@@ -229,7 +228,7 @@ async def test_the_button_revokes_the_links_and_rewrites_the_devices(
         manufacturer="Google",
         model="Tag",
         name="A",
-        configuration_url=f"{_BASE}/api/googlefindmy/map/device-a?token={old}",
+        configuration_url=map_access.device_page_url("entry-1", "device-a"),
     )
     button = _button(hass, entry)
     assert button.available is True
@@ -241,9 +240,7 @@ async def test_the_button_revokes_the_links_and_rewrites_the_devices(
     assert new != old
     assert map_access.resolve_entry_by_token(hass, old) is None
     assert map_access.resolve_entry_by_token(hass, kept) is other
-    assert (
-        device.configuration_url == f"{_BASE}/api/googlefindmy/map/device-a?token={new}"
-    )
+    assert device.configuration_url == map_access.device_page_url("entry-1", "device-a")
 
 
 @pytest.mark.asyncio
@@ -264,15 +261,14 @@ def test_the_button_is_unavailable_without_an_entry() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_device_loses_its_link_while_there_is_no_token(
+async def test_the_refresh_replaces_a_tokenized_link_even_without_a_secret(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A link without a valid token would only lead to a refusal."""
+    """Every signed-in user can read the registry, so no token may stay there."""
 
     entry = make_config_entry(entry_id="entry-1")
     hass = _hass(entry)
     install_map_secret(hass, None)
-    monkeypatch.setattr(integration, "get_url", lambda _hass, **_kw: _BASE)
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(
         config_entry_id="entry-1",
@@ -285,9 +281,9 @@ async def test_a_device_loses_its_link_while_there_is_no_token(
 
     await integration._async_refresh_device_urls(hass)
 
-    # The registry stub records a ``None`` but does not apply it.
-    assert registry.updated[-1]["device_id"] == device.id
-    assert registry.updated[-1]["configuration_url"] is None
+    assert (
+        device.configuration_url == "homeassistant://googlefindmy-map/entry-1/device-a"
+    )
 
 
 @pytest.mark.asyncio
@@ -295,6 +291,8 @@ async def test_a_device_loses_its_link_while_there_is_no_token(
     ("url", "cleared"),
     [
         (f"{_BASE}/api/googlefindmy/map/device-a?token=old", True),
+        ("homeassistant://googlefindmy-map/entry-1/device-a", True),
+        ("homeassistant://config/devices", False),
         ("https://vendor.example/device", False),
         (None, False),
     ],
@@ -305,7 +303,6 @@ async def test_the_foreign_half_of_a_split_device_loses_only_our_link(
     """Core 2026.8 left a copy of our link on the other integration's device."""
 
     hass = _hass(make_config_entry(entry_id="entry-1"))
-    monkeypatch.setattr(integration, "get_url", lambda _hass, **_kw: _BASE)
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(
         config_entry_id="foreign-entry",
@@ -325,22 +322,40 @@ async def test_the_foreign_half_of_a_split_device_loses_only_our_link(
     assert all(w["device_id"] == device.id for w in written)
 
 
-def test_an_entity_without_a_token_offers_no_link() -> None:
+@pytest.mark.asyncio
+async def test_the_refresh_leaves_the_device_of_the_account_alone() -> None:
+    """The service device is no tracker, also if its other marks are missing."""
+
+    hass = _hass(make_config_entry(entry_id="entry-1"))
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
+        config_entry_id="entry-1",
+        identifiers={(const.DOMAIN, f"{const.SERVICE_DEVICE_IDENTIFIER_PREFIX}x")},
+        manufacturer="Google",
+        model="Service",
+        name="Service",
+        configuration_url="https://docs.example/",
+    )
+    writes = len(registry.updated)
+
+    await integration._async_refresh_device_urls(hass)
+
+    assert len(registry.updated) == writes
+
+
+def test_the_link_of_an_entity_needs_neither_hass_nor_a_token() -> None:
     from custom_components.googlefindmy.entity import (  # noqa: PLC0415
         GoogleFindMyDeviceEntity,
     )
 
     entity = GoogleFindMyDeviceEntity.__new__(GoogleFindMyDeviceEntity)
     entry = make_config_entry(entry_id="entry-1")
-    hass = _hass(entry)
-    entity.hass = hass
+    entity.hass = None
     entity.coordinator = SimpleNamespace(config_entry=entry)
-    entity._device = {"id": "device-a", "name": "A"}
+    entity._device = {"id": "device/a?", "name": "A"}
 
-    assert entity.device_configuration_url() is None
-    arm_map_links(hass)
     assert entity.device_configuration_url() == (
-        f"/api/googlefindmy/map/device-a?token={share_token(hass, entry)}"
+        "homeassistant://googlefindmy-map/entry-1/device%2Fa%3F"
     )
     entity.coordinator = SimpleNamespace(config_entry=None)
     assert entity.device_configuration_url() is None

@@ -767,39 +767,6 @@ def credentialed_config_entry_data() -> Callable[..., dict[str, Any]]:
 
 
 @pytest.fixture
-def stub_homeassistant_network(
-    monkeypatch: pytest.MonkeyPatch,
-) -> Callable[..., ModuleType]:
-    """Provide a configurable stub for Home Assistant network helpers."""
-
-    def _install(
-        *,
-        url: str | None = "https://example.local",
-        error: Exception | type[Exception] | None = None,
-    ) -> ModuleType:
-        network_module = install_homeassistant_network_stub(
-            monkeypatch,
-            get_url_result=url,
-            get_url_error=error,
-        )
-
-        monkeypatch.setattr(
-            "custom_components.googlefindmy.entity.get_url",
-            network_module.get_url,
-            raising=False,
-        )
-        monkeypatch.setattr(
-            "custom_components.googlefindmy.entity.NoURLAvailableError",
-            network_module.NoURLAvailableError,
-            raising=False,
-        )
-
-        return network_module
-
-    return _install
-
-
-@pytest.fixture
 def hass_executor_stub() -> Callable[..., SimpleNamespace]:
     """Return a factory that yields hass stubs with executor support."""
 
@@ -2689,6 +2656,8 @@ def _stub_homeassistant() -> None:
             return None
 
     http_module.HomeAssistantView = HomeAssistantView
+    http_module.KEY_AUTHENTICATED = "ha_authenticated"
+    http_module.KEY_HASS_USER = "hass_user"
     sys.modules["homeassistant.components.http"] = http_module
     setattr(components_pkg, "http", http_module)
 

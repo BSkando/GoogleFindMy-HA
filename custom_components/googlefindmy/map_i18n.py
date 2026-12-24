@@ -46,7 +46,9 @@ RTL_LANGUAGES: frozenset[str] = frozenset({"he"})
 # ``assets_unavailable_title`` / ``assets_unavailable_body`` belong to the
 # vendored-asset failure page (``map_view._html_response``), not to the map
 # itself: without them a non-English install would drop to an English page
-# exactly when something is already wrong.
+# exactly when something is already wrong. ``not_found_*`` belongs to the page a
+# signed-in user gets instead of a map; the ``*link*`` labels to the copy buttons
+# that only the map panel shows.
 MAP_LABELS: dict[str, dict[str, str]] = {
     "en": {
         "unknown_device": "Unknown Device",
@@ -73,6 +75,14 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "The map assets shipped with this integration could not be read. "
             "Reinstall the integration and reload Home Assistant."
         ),
+        "links_summary": "Copy a link",
+        "copy_dashboard_link": "Copy link for a dashboard",
+        "dashboard_link_hint": "For a dashboard button. Opens for signed-in users who may see this device.",
+        "copy_public_link": "Copy public link",
+        "public_link_hint": "Opens without signing in and shows the last 7 days. Whoever has the link can see where the device was.",
+        "link_unavailable": "No link available",
+        "not_found_title": "Map not found",
+        "not_found_body": "This map does not exist, or you do not have access to it.",
     },
     "de": {
         "unknown_device": "Unbekanntes Gerät",
@@ -99,6 +109,14 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "Die mit dieser Integration ausgelieferten Kartendateien konnten nicht "
             "gelesen werden. Installiere die Integration neu und lade Home Assistant neu."
         ),
+        "links_summary": "Link kopieren",
+        "copy_dashboard_link": "Link für Dashboard kopieren",
+        "dashboard_link_hint": "Für eine Schaltfläche im Dashboard. Öffnet sich für angemeldete Nutzer, die dieses Gerät sehen dürfen.",
+        "copy_public_link": "Öffentlichen Link kopieren",
+        "public_link_hint": "Öffnet sich ohne Anmeldung und zeigt die letzten 7 Tage. Wer den Link hat, sieht, wo das Gerät war.",  # codespell:ignore tage
+        "link_unavailable": "Kein Link verfügbar",
+        "not_found_title": "Karte nicht gefunden",
+        "not_found_body": "Diese Karte gibt es nicht, oder du hast keinen Zugriff darauf.",  # codespell:ignore oder
     },
     "es": {
         "unknown_device": "Dispositivo desconocido",
@@ -125,6 +143,14 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "No se pudieron leer los archivos del mapa incluidos en esta integración. "
             "Reinstala esta integración y recarga Home Assistant."
         ),
+        "links_summary": "Copiar un enlace",
+        "copy_dashboard_link": "Copiar enlace para un panel",
+        "dashboard_link_hint": "Para un botón en un panel. Se abre para usuarios con sesión iniciada que pueden ver este dispositivo.",
+        "copy_public_link": "Copiar enlace público",
+        "public_link_hint": "Se abre sin iniciar sesión y muestra los últimos 7 días. Quien tenga el enlace puede ver dónde estuvo el dispositivo.",
+        "link_unavailable": "Ningún enlace disponible",
+        "not_found_title": "Mapa no encontrado",
+        "not_found_body": "Este mapa no existe o no tienes acceso a él.",
     },
     "fr": {
         "unknown_device": "Appareil inconnu",  # codespell:ignore appareil
@@ -151,6 +177,14 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "Impossible de lire les fichiers de carte fournis avec cette intégration. "
             "Réinstallez cette intégration puis rechargez Home Assistant."
         ),
+        "links_summary": "Copier un lien",
+        "copy_dashboard_link": "Copier le lien pour un tableau de bord",  # codespell:ignore bord
+        "dashboard_link_hint": "Pour un bouton de tableau de bord. Fonctionne pour les utilisateurs connectés autorisés à voir cet appareil.",  # codespell:ignore bord,appareil
+        "copy_public_link": "Copier le lien public",
+        "public_link_hint": "Fonctionne sans connexion et montre les 7 derniers jours. Toute personne ayant ce lien peut voir où était cet appareil.",  # codespell:ignore connexion,appareil
+        "link_unavailable": "Aucun lien disponible",
+        "not_found_title": "Carte introuvable",
+        "not_found_body": "Cette carte est inexistante ou vous ne pouvez pas y accéder.",
     },
     "he": {
         "unknown_device": "מכשיר לא ידוע",
@@ -177,6 +211,14 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "לא ניתן לקרוא את קובצי המפה המצורפים לשילוב הזה. "
             "התקן מחדש את השילוב וטען מחדש את Home Assistant."
         ),
+        "links_summary": "העתקת קישור",
+        "copy_dashboard_link": "העתקת קישור ללוח מחוונים",
+        "dashboard_link_hint": "לכפתור בלוח מחוונים. נפתח למשתמשים מחוברים שמורשים לראות את המכשיר הזה.",
+        "copy_public_link": "העתקת קישור ציבורי",
+        "public_link_hint": "נפתח ללא התחברות ומציג את 7 הימים האחרונים. כל מי שמחזיק בקישור יכול לראות היכן היה המכשיר.",
+        "link_unavailable": "אין קישור זמין",
+        "not_found_title": "המפה לא נמצאה",
+        "not_found_body": "המפה הזו לא קיימת, או שאין לך גישה אליה.",
     },
     "it": {
         "unknown_device": "Dispositivo sconosciuto",
@@ -203,6 +245,14 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "I file della mappa forniti con questa integrazione non sono "
             "leggibili. Reinstalla questa integrazione e ricarica Home Assistant."
         ),
+        "links_summary": "Copia un link",
+        "copy_dashboard_link": "Copia link per una plancia",
+        "dashboard_link_hint": "Per un pulsante in una plancia. Si apre per utenti che hanno effettuato il login e possono vedere questo dispositivo.",
+        "copy_public_link": "Copia link pubblico",
+        "public_link_hint": "Si apre senza login e mostra gli ultimi 7 giorni. Chi ha il link può vedere dove si trovava il dispositivo.",
+        "link_unavailable": "Nessun link disponibile",
+        "not_found_title": "Mappa non trovata",
+        "not_found_body": "Questa mappa non esiste oppure non puoi visualizzarla.",
     },
     "nl": {
         "unknown_device": "Onbekend apparaat",
@@ -229,6 +279,14 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "De kaartbestanden die bij deze integratie worden meegeleverd, konden niet "
             "worden gelezen. Installeer deze integratie opnieuw en herlaad Home Assistant."
         ),
+        "links_summary": "Link kopiëren",
+        "copy_dashboard_link": "Link voor dashboard kopiëren",
+        "dashboard_link_hint": "Voor een knop op een dashboard. Opent voor aangemelde gebruikers die dit apparaat mogen zien.",
+        "copy_public_link": "Openbare link kopiëren",
+        "public_link_hint": "Opent zonder aanmelden en toont de laatste 7 dagen. Wie de link heeft, kan zien waar het apparaat was.",
+        "link_unavailable": "Geen link beschikbaar",
+        "not_found_title": "Kaart niet gevonden",
+        "not_found_body": "Deze kaart bestaat niet of je hebt er geen toegang toe.",
     },
     "pl": {
         "unknown_device": "Nieznane urządzenie",
@@ -255,6 +313,14 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "Nie można odczytać plików mapy dostarczonych z tą integracją. "
             "Zainstaluj ponownie tę integrację i przeładuj Home Assistant."
         ),
+        "links_summary": "Kopiuj link",
+        "copy_dashboard_link": "Kopiuj link do pulpitu",
+        "dashboard_link_hint": "Do przycisku na pulpicie. Otwiera się zalogowanym użytkownikom, którzy mogą widzieć to urządzenie.",
+        "copy_public_link": "Kopiuj link publiczny",
+        "public_link_hint": "Otwiera się bez logowania i pokazuje ostatnie 7 dni. Każdy, kto ma link, widzi, gdzie było urządzenie.",
+        "link_unavailable": "Brak dostępnego linku",
+        "not_found_title": "Nie znaleziono mapy",
+        "not_found_body": "Ta mapa nie istnieje lub nie masz do niej dostępu.",
     },
     "pt-BR": {
         "unknown_device": "Dispositivo desconhecido",
@@ -281,6 +347,14 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "Não foi possível ler os arquivos do mapa incluídos nesta integração. "
             "Reinstale esta integração e recarregue o Home Assistant."
         ),
+        "links_summary": "Copiar um link",
+        "copy_dashboard_link": "Copiar link para um painel",
+        "dashboard_link_hint": "Para um botão em um painel. Abre para usuários conectados que podem ver este dispositivo.",
+        "copy_public_link": "Copiar link público",
+        "public_link_hint": "Abre sem login e mostra os últimos 7 dias. Quem tiver o link pode ver onde o dispositivo esteve.",
+        "link_unavailable": "Nenhum link disponível",
+        "not_found_title": "Mapa não encontrado",
+        "not_found_body": "Este mapa não existe ou você não tem acesso a ele.",
     },
     "pt": {
         "unknown_device": "Dispositivo desconhecido",
@@ -307,6 +381,14 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "Não foi possível ler os ficheiros do mapa incluídos nesta integração. "
             "Reinstale esta integração e recarregue o Home Assistant."
         ),
+        "links_summary": "Copiar uma ligação",
+        "copy_dashboard_link": "Copiar ligação para um painel",
+        "dashboard_link_hint": "Para um botão num painel. Abre para utilizadores com sessão iniciada que podem ver este dispositivo.",
+        "copy_public_link": "Copiar ligação pública",
+        "public_link_hint": "Abre sem iniciar sessão e mostra os últimos 7 dias. Quem tiver a ligação pode ver onde o dispositivo esteve.",
+        "link_unavailable": "Nenhuma ligação disponível",
+        "not_found_title": "Mapa não encontrado",
+        "not_found_body": "Este mapa não existe ou não tem acesso a ele.",
     },
 }
 

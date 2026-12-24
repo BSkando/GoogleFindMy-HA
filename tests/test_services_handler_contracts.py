@@ -9,12 +9,10 @@ the registered handlers, and pin:
 * input validation (``device_id`` / ``request_uuid`` type + emptiness guards),
 * the ``_resolve_runtime_for_device_id`` outcomes (no active entry, resolver
   ``HomeAssistantError`` -> not-found, coordinator dispatch, suppressed ops),
-* token redaction in ``refresh_device_urls`` (the raw token-bearing URL is what
-  is handed to ``ctx["redact_url_token"]`` for logging),
 * the ``rebuild_registry`` payload-type guards (invalid entry_id / device_ids).
 
-Fixture note: ``dr.async_get`` and ``get_url`` are patched at the module level so
-handlers run without a live Home Assistant device registry / network helper.
+Fixture note: ``dr.async_get`` is patched at the module level so handlers run
+without a live Home Assistant device registry.
 """
 
 from __future__ import annotations
@@ -39,8 +37,6 @@ from custom_components.googlefindmy.services import (
     HomeAssistantError,
     ServiceValidationError,
 )
-from tests.helpers.config_entries_stub import make_config_entry
-from tests.helpers.map_access import arm_map_links
 from tests.helpers.service_doubles import FakeServiceCall, FakeServiceRegistry
 from tests.test_stop_sound_fresh_request_uuid import _DEV as HARNESS_DEVICE
 from tests.test_stop_sound_fresh_request_uuid import _PLAY as HARNESS_PLAY
@@ -83,7 +79,6 @@ def full_ctx() -> dict[str, Any]:
         "resolve_canonical": mock.Mock(return_value=("CANON", "Friendly Name")),
         "is_active_entry": mock.Mock(return_value=True),
         "primary_active_entry": mock.Mock(return_value=None),
-        "redact_url_token": mock.Mock(return_value="<redacted-url>"),
         "soft_migrate_entry": mock.AsyncMock(),
         "migrate_unique_ids": mock.AsyncMock(),
         "relink_button_devices": mock.AsyncMock(),
@@ -534,68 +529,6 @@ class TestResolverDispatch:
                 _FakeCall({"device_id": "dev1"})
             )
         assert excinfo.value.translation_key == "stop_sound_rejected"
-
-
-# ---------------------------------------------------------------------------
-# Token redaction contract (refresh_device_urls)
-# ---------------------------------------------------------------------------
-
-
-class TestRefreshUrlRedaction:
-    @pytest.mark.asyncio
-    async def test_redactor_receives_raw_token_url(
-        self,
-        full_ctx: dict[str, Any],
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """The refresh handler hands the *raw* token-bearing URL to
-        ``ctx["redact_url_token"]``; the persisted configuration_url carries the
-        token, and only the redactor's masked output reaches the log (the raw
-        token never appears in the emitted DEBUG record)."""
-        entry = make_config_entry(entry_id="e1", title="Account")
-        hass = _make_hass([entry])
-        arm_map_links(hass)
-
-        device = SimpleNamespace(
-            id="devid",
-            identifiers={(services.DOMAIN, "e1:CANON123")},
-            config_entries=["e1"],
-            serial_number=None,
-            name="Tag",
-            name_by_user=None,
-        )
-        update_mock = mock.Mock()
-        # The handler asks per config entry instead of scanning the whole
-        # registry, so the double answers that question rather than exposing a
-        # ``devices`` mapping.
-        fake_reg = SimpleNamespace(
-            async_update_device=update_mock,
-            async_entries_for_config_entry=lambda entry_id: (
-                [device] if entry_id in device.config_entries else []
-            ),
-        )
-        monkeypatch.setattr(services.dr, "async_get", lambda _h: fake_reg)
-        monkeypatch.setattr(services, "get_url", lambda *a, **k: "http://ha.local:8123")
-
-        redactor = mock.Mock(return_value="http://ha.local:8123/...?token=***")
-        full_ctx["redact_url_token"] = redactor
-        handlers = _register(hass, full_ctx)
-
-        with caplog.at_level("DEBUG", logger=services._LOGGER.name):
-            await handlers[services.SERVICE_REFRESH_DEVICE_URLS](_FakeCall({}))
-
-        # The device URL was updated with a token-bearing URL...
-        update_mock.assert_called_once()
-        written_url = update_mock.call_args.kwargs["configuration_url"]
-        assert "/api/googlefindmy/map/CANON123?token=" in written_url
-        # ...that exact raw URL is what the redactor was asked to mask...
-        redactor.assert_called_once_with(written_url)
-        # ...and the raw token must not leak into the emitted log record; only
-        # the redactor's masked output is logged.
-        raw_token = written_url.split("token=", 1)[1]
-        assert raw_token not in caplog.text
-        assert "token=***" in caplog.text
 
 
 # ---------------------------------------------------------------------------

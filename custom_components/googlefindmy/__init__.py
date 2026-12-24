@@ -67,7 +67,6 @@ from typing import (
     TypeVar,
     cast,
 )
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from weakref import WeakKeyDictionary
 
 import voluptuous as vol
@@ -117,7 +116,6 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
-from homeassistant.helpers.network import NoURLAvailableError, get_url
 
 if TYPE_CHECKING:
     from homeassistant.helpers.entity import Entity
@@ -589,6 +587,9 @@ def _ensure_runtime_imports() -> None:
     from .map_view import (
         GoogleFindMyMapView as _GoogleFindMyMapView,
     )
+
+    # Loaded here for ``async_setup``: this function runs off the event loop.
+    from .map_websocket import async_register_map_commands  # noqa: F401
     from .services import (  # noqa: E402
         async_register_services as _async_register_services,
     )
@@ -3119,11 +3120,10 @@ class GoogleFindMyDomainData(TypedDict, total=False):
     restart_check_registered: bool
     restart_check_unsub: Callable[[], None] | None
     restart_check_initial_unsub: Callable[[], None] | None
-    url_refresh_registered: bool
-    url_refresh_unsub: Callable[[], None] | None
-    url_refresh_state: str
     providers_registered: bool
     views_registered: bool
+    panel_registered: bool
+    panel_static_registered: bool
     map_access: MapAccessState
     _subentry_forward_helper_logs: set[str]
     _subentry_setup_history: dict[str, set[str]]
@@ -5940,44 +5940,6 @@ async def async_handle_manual_locate(
 # --- END: Helpers for resolution and manual locate -----------------------------
 
 
-def _redact_url_token(url: str) -> str:
-    """Return URL with any sensitive query parameter values redacted for logging."""
-
-    try:
-        parts = urlsplit(url)
-        q = parse_qsl(parts.query, keep_blank_values=True)
-        sensitive = {
-            "token",
-            "access_token",
-            "id_token",
-            "auth",
-            "key",
-            "apikey",
-            "api_key",
-            "signature",
-        }
-        redacted: list[tuple[str, str]] = []
-        for k, v in q:
-            if k.lower() in sensitive and v:
-                red_v = "****"
-                if len(v) > 4:
-                    red_v = f"{v[:2]}…{v[-2:]}"
-                redacted.append((k, red_v))
-            else:
-                redacted.append((k, v))
-        return urlunsplit(
-            (
-                parts.scheme,
-                parts.netloc,
-                parts.path,
-                urlencode(redacted, doseq=True),
-                parts.fragment,
-            )
-        )
-    except Exception:  # pragma: no cover
-        return url
-
-
 def _is_active_entry(entry: ConfigEntry) -> bool:
     """Return True if the entry is considered *active* for guard logic.
 
@@ -7858,53 +7820,6 @@ def _register_restart_required_check(
     )
 
 
-_URL_REFRESH_INTERVAL = timedelta(days=1)
-
-
-def _register_url_refresh_timer(
-    hass: HomeAssistant, bucket: GoogleFindMyDomainData
-) -> None:
-    """Refresh the device configuration URLs once a day.
-
-    Without this the URLs are rebuilt only during setup. With the weekly token
-    expiry enabled, an instance that runs across two week boundaries without a
-    restart or reload ends up with a dead Map View link on its own device page;
-    the map accepts the current and the previous week, so two boundaries is the
-    first point at which the stored link is certainly stale.
-
-    A run that changes nothing costs nothing: the device registry returns early
-    when the value is unchanged, and the periodic path reports an unreachable or
-    internal-only URL only when that situation *changes* (see
-    ``_async_refresh_device_urls``).
-    """
-
-    @callback
-    def _scheduled_refresh(_now: Any) -> None:
-        _async_create_task(
-            hass,
-            _async_refresh_device_urls(hass, periodic=True),
-            name=f"{DOMAIN}.refresh_device_urls",
-        )
-
-    bucket["url_refresh_unsub"] = async_track_time_interval(
-        hass, _scheduled_refresh, _URL_REFRESH_INTERVAL
-    )
-
-
-@callback
-def _teardown_url_refresh_timer(
-    hass: HomeAssistant, bucket: GoogleFindMyDomainData
-) -> None:
-    """Cancel the daily URL refresh (last-entry teardown)."""
-
-    unsub = bucket.pop("url_refresh_unsub", None)
-    if callable(unsub):
-        with suppress(Exception):
-            unsub()
-    bucket.pop("url_refresh_registered", None)
-    bucket.pop("url_refresh_state", None)
-
-
 @callback
 def _teardown_restart_required_check(
     hass: HomeAssistant, bucket: GoogleFindMyDomainData
@@ -7950,14 +7865,6 @@ async def _async_ensure_restart_required_check(
             _register_restart_required_check(hass, bucket)
             bucket["restart_check_registered"] = True
             _LOGGER.debug("Registered %s restart-required watchdog", DOMAIN)
-
-        url_refresh_registered = bucket.get("url_refresh_registered")
-        if not isinstance(url_refresh_registered, bool):
-            url_refresh_registered = False
-        if not url_refresh_registered:
-            _register_url_refresh_timer(hass, bucket)
-            bucket["url_refresh_registered"] = True
-            _LOGGER.debug("Registered %s daily map URL refresh", DOMAIN)
 
 
 def _log_ecdsa_acceleration(info: dict[str, str | None]) -> None:
@@ -8007,7 +7914,6 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
                 "resolve_canonical": _resolve_canonical_from_any,
                 "is_active_entry": _is_active_entry,
                 "primary_active_entry": _primary_active_entry,
-                "redact_url_token": _redact_url_token,
                 "soft_migrate_entry": _async_soft_migrate_data_to_options,
                 "migrate_unique_ids": _async_migrate_unique_ids,
                 "relink_button_devices": _async_relink_button_devices,
@@ -8017,6 +7923,9 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
                 "extract_normalized_email": _extract_email_from_entry,
             }
             await async_register_services(hass, svc_ctx)
+            from .map_websocket import async_register_map_commands  # noqa: PLC0415
+
+            async_register_map_commands(hass)
             bucket["services_registered"] = True
             _LOGGER.debug("Registered %s services at integration level", DOMAIN)
 
@@ -9263,8 +9172,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyConfigEntry) -> bool:
     _migrate_entry_identifier_namespaces(hass, entry)
     _register_automatic_polling_notice_cleanup(hass, entry)
     await _async_soft_migrate_data_to_options(hass, entry)
-    # Before the platforms: ``device_info`` writes the map link of each device,
-    # and without a secret and a link generation there is none to write.
+    # Before the map is reachable: without a secret and a link generation there
+    # is no public link to copy, and the links in use are refused.
     await map_access.async_load_map_secret(hass)
     map_access.async_ensure_map_link_generation(hass, entry)
     await _async_soft_migrate_poll_interval(hass, entry)
@@ -9724,6 +9633,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyConfigEntry) -> bool:
     # OPT_MAP_VIEW_ENABLED check turns away a since-disabled entry per-request.
     if _is_map_view_enabled_for_entry_fn(entry):
         _async_ensure_map_views_registered(hass, bucket)
+        if "frontend" in getattr(getattr(hass, "config", None), "components", ()):
+            # Imported only here and off the event loop: the module needs the
+            # frontend, which not every Home Assistant loads.
+            from homeassistant.helpers.importlib import (  # noqa: PLC0415
+                async_import_module,
+            )
+
+            map_panel = await async_import_module(hass, f"{__name__}.map_panel")
+            await map_panel.async_ensure_map_panel(hass, bucket)
 
     # Run duplicate self-healing asynchronously so it also executes on reloads.
     hass.async_create_task(
@@ -10030,45 +9948,13 @@ async def _async_normalize_device_names(hass: HomeAssistant) -> None:
         _LOGGER.debug("Device name normalization skipped due to: %s", err)
 
 
-@callback
-def _url_state_changed(hass: HomeAssistant, state: str) -> bool:
-    """Record the URL situation and return whether it differs from the last one.
+async def _async_refresh_device_urls(hass: HomeAssistant) -> None:
+    """Write the map link of every Google Find My device.
 
-    The marker lives in the typed domain bucket, next to the timer that reads it
-    and the teardown that clears it, rather than in a second top-level
-    ``hass.data`` key: one owner, one lifecycle.
+    The link leads to the map panel and holds no token, so it changes only when
+    Map View is switched. This also replaces the tokenized links that earlier
+    versions stored, which every signed-in user could read from the registry.
     """
-
-    bucket = _domain_data(hass)
-    previous: object = bucket.get("url_refresh_state")
-    bucket["url_refresh_state"] = state
-    return bool(previous != state)
-
-
-async def _async_refresh_device_urls(
-    hass: HomeAssistant, *, periodic: bool = False
-) -> None:
-    """Refresh configuration URLs for all Google Find My devices.
-
-    ``periodic`` marks the daily timer run. Those runs report an unreachable or
-    internal-only URL once per state change instead of once per run: the two
-    messages were written for a single startup, and a timer would otherwise turn
-    each of them into a daily line in every installation that has no external
-    URL. A user-triggered refresh (the ``refresh_device_urls`` service) keeps
-    reporting unconditionally, because there somebody is waiting for the answer.
-    """
-
-    def _report_once(state: str) -> bool:
-        """Record the state and return whether this run should log above debug.
-
-        The state is recorded on *every* run, the startup one included. Ordering
-        matters here: with the recording behind a short-circuiting ``or``, a
-        startup that logged the warning would not have stored it, and the first
-        daily tick would have logged the identical line again.
-        """
-
-        changed = _url_state_changed(hass, state)
-        return not periodic or changed
 
     domain_entries = {
         entry.entry_id: entry for entry in hass.config_entries.async_entries(DOMAIN)
@@ -10083,9 +9969,6 @@ async def _async_refresh_device_urls(
     dev_reg = dr.async_get(hass)
     updated_count = 0
 
-    # Resolved once so both passes below (clear disabled, then build enabled)
-    # share the same device -> owning-entry lookup.
-    resolved: list[tuple[dr.DeviceEntry, MyConfigEntry, str]] = []
     # Whole registry on purpose: this pass covers the map URL of every
     # GoogleFindMy device across all entries of the domain, and picks the owning
     # entry per device below.
@@ -10111,11 +9994,11 @@ async def _async_refresh_device_urls(
             # id. Below that core a device shared between two GoogleFindMy
             # entries can list both; an owner with Map View enabled wins, so a
             # disabled owner listed first cannot clear the link of an owner
-            # that still serves the map. Among equals the first owner in set
-            # iteration order wins, as before; it only seeds the map token.
-            owner_ids = [
-                cid for cid in device_owning_entry_ids(device) if cid in domain_entries
-            ]
+            # that still serves the map. Among equals the first entry of the
+            # domain wins, as in the ``refresh_device_urls`` service, so the link
+            # does not change between two starts.
+            owning = device_owning_entry_ids(device)
+            owner_ids = [cid for cid in domain_entries if cid in owning]
             entry_id = next(
                 (
                     cid
@@ -10136,114 +10019,20 @@ async def _async_refresh_device_urls(
                     updated_count += 1
                 continue
 
-            dev_id = next(
-                (
-                    ident[1]
-                    for ident in device.identifiers
-                    if len(ident) == 2 and ident[0] == DOMAIN
-                ),
-                None,
-            )
-            if not dev_id:
+            dev_id = map_access.map_device_id(device, domain_entries)
+            if dev_id is None:
                 continue
 
-            if ":" in dev_id:
-                dev_id = dev_id.split(":", 1)[1]
-
-            resolved.append((device, domain_entries[entry_id], dev_id))
-        except (TypeError, ValueError, IndexError):
-            continue
-
-    # Clearing the stale configuration_url of an entry that is disabled or has
-    # no token to issue needs no base URL, so it runs before that lookup --
-    # otherwise an install with no reachable HA URL would never get the link
-    # cleared.
-    enabled_items: list[tuple[dr.DeviceEntry, str, str]] = []
-    for device, entry, dev_id in resolved:
-        try:
-            auth_token = (
-                map_access.current_map_token(hass, entry)
-                if _is_map_view_enabled_for_entry_fn(entry)
+            new_config_url = (
+                map_access.device_page_url(entry_id, dev_id)
+                if _is_map_view_enabled_for_entry_fn(domain_entries[entry_id])
                 else None
             )
-            if auth_token is None:
-                # Clear any stale link rather than keep one that just refuses
-                # every request. Count only a real change; an
-                # already-empty link is not written by the registry.
-                if device.configuration_url is not None:
-                    dev_reg.async_update_device(
-                        device_id=device.id, configuration_url=None
-                    )
-                    updated_count += 1
-                continue
-
-            enabled_items.append((device, auth_token, dev_id))
-        except (TypeError, ValueError, IndexError):
-            continue
-
-    if resolved and not enabled_items:
-        # No resolved device gets a link, so skip the base-URL lookup entirely.
-        # With no devices at all, fall through so "no reachable URL" is still
-        # reported as before.
-        if updated_count:
-            _LOGGER.debug(
-                "Refreshed URLs for %d Google Find My device(s)", updated_count
-            )
-        return
-
-    try:
-        base_url = cast(
-            str,
-            get_url(
-                hass,
-                prefer_external=True,
-                allow_cloud=True,
-                allow_internal=True,
-            ),
-        )
-    except (HomeAssistantError, NoURLAvailableError) as err:
-        _LOGGER.log(
-            logging.WARNING if _report_once("no-url") else logging.DEBUG,
-            "Skipping configuration URL refresh; no reachable URL available: %s",
-            err,
-        )
-        return
-
-    if not base_url or "://" not in base_url:
-        _LOGGER.log(
-            logging.WARNING if _report_once("no-url") else logging.DEBUG,
-            "Skipping configuration URL refresh; no reachable URL available",
-        )
-        return
-
-    try:
-        internal_url = get_url(
-            hass,
-            allow_external=False,
-            allow_cloud=False,
-            allow_internal=True,
-        )
-    except (HomeAssistantError, NoURLAvailableError):
-        internal_url = None
-    if base_url.rstrip("/") == (internal_url or "").rstrip("/"):
-        _LOGGER.log(
-            logging.INFO if _report_once("internal-only") else logging.DEBUG,
-            "Using internal URL for map view links; "
-            "set an external URL in Home Assistant settings for remote access",
-        )
-    else:
-        _report_once("external")
-
-    base_url = base_url.rstrip("/")
-
-    for device, auth_token, dev_id in enabled_items:
-        try:
-            map_path = f"/api/googlefindmy/map/{dev_id}?token={auth_token}"
-            new_config_url = f"{base_url}{map_path}"
-            dev_reg.async_update_device(
-                device_id=device.id, configuration_url=new_config_url
-            )
-            updated_count += 1
+            if device.configuration_url != new_config_url:
+                dev_reg.async_update_device(
+                    device_id=device.id, configuration_url=new_config_url
+                )
+                updated_count += 1
         except (TypeError, ValueError, IndexError):
             continue
 
@@ -10724,10 +10513,7 @@ def _missing_shared_singletons(
     timers; without ``entry`` all of them are expected.
     """
     missing: set[str] = set()
-    if not (
-        domain_bucket.get("restart_check_registered") is True
-        and domain_bucket.get("url_refresh_registered") is True
-    ):
+    if domain_bucket.get("restart_check_registered") is not True:
         missing.add("timers")
     if entry is not None and not _is_local_eid_resolution_enabled_for_entry(entry):
         return missing
@@ -10814,7 +10600,8 @@ async def _async_release_shared_singletons_if_last(
     """Release the domain-wide singletons unless another entry is still LOADED.
 
     Released together: the automatic clock search, the EID resolver, the
-    restart watchdog, the daily URL refresh timer and the FMDN BLE callback.
+    restart watchdog, the map panel and the FMDN BLE callback. The panel stays
+    while another entry is setting up, which may have registered it already.
     Nothing in this function yields between the predicate and the last
     release (the timers go first, see ``_async_release_ble_singletons`` for
     the rest), so a setup that checks the resolver afterwards sees either all
@@ -10842,10 +10629,13 @@ async def _async_release_shared_singletons_if_last(
         if isinstance(resolver, GoogleFindMyEIDResolver):
             hass.async_create_task(resolver.async_refresh())
         return False
-    # Cancel the global restart watchdog (both timers) and clear its issue,
-    # and the daily URL refresh (Codex-P1 #1/#2); setup re-arms them.
+    # Cancel the global restart watchdog (both timers) and clear its issue
+    # (Codex-P1 #1/#2); setup re-arms it.
     _teardown_restart_required_check(hass, bucket)
-    _teardown_url_refresh_timer(hass, bucket)
+    if bucket.get("panel_registered") and not _another_entry_setting_up(hass, entry_id):
+        from .map_panel import async_remove_map_panel  # noqa: PLC0415
+
+        async_remove_map_panel(hass, bucket)
     await _async_release_ble_singletons(hass, bucket)
     return True
 

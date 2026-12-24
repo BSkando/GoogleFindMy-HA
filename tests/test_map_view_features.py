@@ -8,7 +8,7 @@ import re
 import sys
 from collections import deque
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import ModuleType, SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
@@ -31,6 +31,17 @@ from custom_components.googlefindmy.const import (
 )
 from tests.helpers.config_entries_stub import make_config_entry
 from tests.helpers.map_access import arm_map_links, share_token
+
+
+@pytest.fixture(autouse=True)
+def _no_history_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The samples have fixed dates.
+
+    ``test_map_view_access_gate.py`` tests the limit of the history that a share
+    link shows.
+    """
+
+    monkeypatch.setattr(map_view, "_HISTORY_WINDOW", timedelta(days=36500))
 
 
 class _StubConfigEntries:

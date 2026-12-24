@@ -50,7 +50,7 @@
         "default": "mdi:key-change"
       },
       "renew_map_links": {
-        "default": "mdi:link-variant"
+        "default": "mdi:link-variant-remove"
       }
     },
     "sensor": {

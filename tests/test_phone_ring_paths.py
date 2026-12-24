@@ -242,7 +242,6 @@ def _ctx(device_id: str) -> dict[str, Any]:
         "resolve_canonical": mock.Mock(return_value=(device_id, "Phone")),
         "is_active_entry": mock.Mock(return_value=True),
         "primary_active_entry": mock.Mock(return_value=None),
-        "redact_url_token": mock.Mock(return_value="<redacted-url>"),
         "soft_migrate_entry": mock.AsyncMock(),
         "migrate_unique_ids": mock.AsyncMock(),
         "relink_button_devices": mock.AsyncMock(),

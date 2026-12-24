@@ -613,6 +613,9 @@ OPT_MAP_VIEW_ENABLED: str = "map_view_enabled"
 # the links issued so far (``map_access.py``). Managed by the integration, not by
 # a form. The key is absent from DEFAULT_OPTIONS on purpose: setup draws one.
 OPT_MAP_LINK_GENERATION: str = "map_link_generation"
+# Path of the Home Assistant panel that shows the map to signed-in users. The
+# panel module repeats it (``frontend/googlefindmy-map-panel.js``).
+MAP_PANEL_URL_PATH: str = "googlefindmy-map"
 OPT_SEMANTIC_LOCATIONS: str = "semantic_locations"
 OPT_CONTRIBUTOR_MODE: str = "contributor_mode"
 OPT_IGNORED_DEVICES: str = "ignored_devices"
