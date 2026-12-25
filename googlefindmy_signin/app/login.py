@@ -58,6 +58,7 @@ ASK_LIMIT_S = 15  # for one request of ours; meanwhile the page's may be answere
 COPY_LIMIT_S = 3  # for the answers still under way when step 3 ends
 PICTURE_LIMIT_S = 1.5  # for the first picture after a start of them
 PICTURE_TRIES = 10
+SILENT_LIMIT_S = 3  # for Google's page to take one input, before the user is told
 CLOSE_LIMIT_S = 5  # for the user's page, which may have stopped reading
 OUTLINED_BELOW = 1000  # numbers an outline shows; larger ones could be ids
 KEY_BYTES = 32
@@ -614,10 +615,12 @@ class Browser:
             },
         )
 
-    def spawn(self, work: Any) -> None:
-        task = asyncio.ensure_future(work)
+    def spawn(self, work: Any) -> asyncio.Task[None]:
+        """Run something on its own, until ``stop`` at the latest."""
+        task: asyncio.Task[None] = asyncio.ensure_future(work)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     async def _read(self) -> None:
         async for message in self._socket:
@@ -937,6 +940,10 @@ class Login:
         self.skipped = asyncio.Event()
         self.note: dict[str, Any] = {}  # about step 3, for the last page
         self._unusable: set[str] = set()  # logged about copied answers, no numbers
+        # What the page sent for Google's page, with the time it came.
+        self._inputs: asyncio.Queue[tuple[float, dict[str, Any]]] = asyncio.Queue()
+        self._passing_on: asyncio.Task[None] | None = None
+        self._silent: dict[str, Any] = {}  # for a page opened while Google's hangs
 
     async def report(self, **status: Any) -> None:
         """Remember and show where the sign-in is."""
@@ -991,15 +998,78 @@ class Login:
         if before is not None:
             # On its own: a phone that sleeps does not read, and this one would wait.
             browser.spawn(self._send_away(before))
-        await socket.send_json({**self.status, **self.fields})
+        if self._passing_on is None:
+            self._passing_on = browser.spawn(self._pass_on())
+        await socket.send_json({**self.status, **self.fields, **self._silent})
         async for message in socket:
             if message.type is not WSMsgType.TEXT:
                 continue
-            # Without a browser the sign-in itself ends, and this connection has to
-            # be there for the page to hear why.
-            with contextlib.suppress(LoginFailed):
-                await self._take(json.loads(message.data))
+            event = json.loads(message.data)
+            if "address" in event or "skip" in event:
+                await self._answer(event)
+            else:
+                self._inputs.put_nowait((time.monotonic(), event))
         return socket
+
+    async def _pass_on(self) -> None:
+        """Pass the inputs on to Google's page, one after the other.
+
+        Apart from the connection, which has to be read all the time: it counts as
+        lost when the user's page is not heard, and Google's page can hang for
+        longer than that. A tap or scroll made meanwhile was meant for a picture
+        that is gone, and is dropped. After a dropped tap so are the keys until the
+        next one: they would land in another field, or as half a password. Typing
+        without a tap goes on where it was, and so does a drag that has begun.
+        """
+        drags = missed = False
+        answered = 0.0
+        while True:
+            since, event = await self._inputs.get()
+            if "move" in event or "release" in event:
+                if not drags:
+                    continue
+            elif "size" not in event:
+                gone = since < answered
+                if "tap" in event or "press" in event:
+                    missed = gone
+                if missed if "text" in event or "key" in event else gone:
+                    continue
+            drags = "press" in event or (drags and "release" not in event)
+            work = self.browser.spawn(self._hand_over(event))
+            done, _ = await asyncio.wait({work}, timeout=SILENT_LIMIT_S)
+            if done:
+                continue
+            LOG.info("Google's page does not respond")
+            self._tell_silent(True)
+            await asyncio.wait({work})
+            self._tell_silent(False)
+            answered = time.monotonic()
+
+    def _tell_silent(self, silent: bool) -> None:
+        """Tell the user's page whether Google's hangs, without waiting for it."""
+        self._silent = {"silent": True} if silent else {}
+        self.browser.spawn(self.browser.tell(silent=silent))
+
+    async def _hand_over(self, event: dict[str, Any]) -> None:
+        """Pass one input on and return once Google's page has taken it."""
+        try:
+            while True:
+                try:
+                    if event:
+                        await self._take(event)
+                    else:
+                        await self.browser.send("Runtime.evaluate", expression="1")
+                    return
+                except TimeoutError:
+                    # The browser still has the input, and the page gets it when it
+                    # goes on. But the button must not stay down, nor the picture stopped.
+                    if "tap" in event:
+                        event = {"release": event["tap"]}
+                    elif "size" not in event:
+                        event = {}
+        except Exception as err:  # noqa: BLE001 - the next input still has to pass
+            # Without a browser the sign-in itself ends and tells the user why.
+            LOG.warning("An input was not passed on: %s", type(err).__name__)
 
     async def _send_away(self, before: web.WebSocketResponse) -> None:
         """Close a page that a newer one replaced."""
@@ -1010,7 +1080,7 @@ class Login:
         await before.close()
 
     async def _take(self, event: dict[str, Any]) -> None:
-        """Take one message of the page."""
+        """Take one input of the page: its size, or something for Google's page."""
         browser = self.browser
         if "size" in event:
             width, height, scale = event["size"]
@@ -1023,17 +1093,19 @@ class Login:
             if self.opened.is_set() and self.status["step"]:
                 await browser.fit(*browser.size)
             self.opened.set()
-        elif "address" in event:
-            address = str(event["address"]).strip()
-            if not ADDRESS.fullmatch(address):
-                await browser.tell(not_an_address=True)
-            elif not self.address.done():
-                self.address.set_result(address)
-        elif "skip" in event:
-            if self.status["step"] == 3:  # noqa: PLR2004 - the last step
-                self.skipped.set()
         elif self.status["step"]:
             await browser.act(event)
+
+    async def _answer(self, event: dict[str, Any]) -> None:
+        """Take what is meant for the app itself; Google's page is not needed."""
+        if "address" in event:
+            address = str(event["address"]).strip()
+            if not ADDRESS.fullmatch(address):
+                await self.browser.tell(not_an_address=True)
+            elif not self.address.done():
+                self.address.set_result(address)
+        elif self.status["step"] == 3:  # noqa: PLR2004 - the last step
+            self.skipped.set()
 
     async def run(self) -> None:
         """Run the sign-in once the page has been opened."""

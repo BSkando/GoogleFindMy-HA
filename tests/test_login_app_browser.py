@@ -443,14 +443,29 @@ async def _sign_in(
         await asyncio.sleep(0.5)
         return before > 30 and before == await login.browser.evaluate("scrollY")
 
-    async def pad_is_known() -> bool:
-        """The user's page shows a picture and has heard where the pad is now.
+    async def reload() -> None:
+        """Load the user's page anew and return once the new one is there."""
+        before = await user.evaluate("page")
+        assert before, "without its name the old page would pass for the new one"
+        await user.send("Page.reload")
 
-        It hears of the pad first. A finger on the hidden picture reaches nothing.
+        async def is_new() -> bool:
+            return await user.evaluate("page") not in (None, before)
+
+        await _until(is_new, "the page opened anew")
+
+    async def pad_is_known() -> bool:
+        """The user's page has heard where the pad is now; a finger draws there.
+
+        It draws on the picture. Until that is there, a text is in its place, and
+        a finger on the text does nothing.
         """
         pad = await login.browser.evaluate(module.FIND_PAD)
-        return pad is not None and pad == await user.evaluate(
-            "view.hidden ? null : pad"
+        touched = "document.elementFromPoint(innerWidth / 2, innerHeight / 2)"
+        return (
+            pad is not None
+            and pad == await user.evaluate("pad")
+            and bool(await user.evaluate(f"{touched} === view"))
         )
 
     try:
@@ -509,10 +524,9 @@ async def _sign_in(
                 )
 
             await _until(asked, "the question for the address")
-            await user.send("Page.reload")
-            await asyncio.sleep(1)  # the first picture used to hide the question
+            await reload()
             await _until(asked, "the question after a reload")
-            await asyncio.sleep(1)
+            await asyncio.sleep(1)  # the first picture used to hide the question
             assert await asked()
             await shot("2-address")
 
@@ -555,8 +569,7 @@ async def _sign_in(
                 await show(frame)
 
             login.browser._show = show_late
-            await user.send("Page.reload")
-            await asyncio.sleep(1)
+            await reload()
         if pattern:
             await _until(pad_is_known, "the pad")
             if pattern == "touch":

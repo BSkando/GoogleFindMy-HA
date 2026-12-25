@@ -66,9 +66,9 @@ class CryptoStatus:
             owner-key version (``StaleOwnerKeyError``); re-pair that tracker. This
             is per-tracker and never triggers an account-wide reauth.
         OWNER_KEY_VERSION_UNAVAILABLE: A tracker needs a newer owner-key version
-            than Spot serves and the secrets bundle holds
-            (``OwnerKeyVersionUnavailableError``, issue #246). Per tracker; never
-            triggers an account-wide reauth.
+            than Spot serves, and the secrets bundle has no key that opens this
+            tracker (``OwnerKeyVersionUnavailableError``, issue #246). Per
+            tracker; never triggers an account-wide reauth.
     """
 
     UNKNOWN = "unknown"

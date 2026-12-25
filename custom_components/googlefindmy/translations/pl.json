@@ -1036,6 +1036,10 @@
       "title": "Brak wersji klucza właściciela w sejfie konta",
       "description": "Lokalizator wymaga wersji {required_version} klucza właściciela, ale Google udostępnia wersję {current_version}, a sejf kluczy tego konta Google nie zawierał tej wersji, gdy narzędzie logowania ostatnio go odczytało. Wersje w pakiecie: {bundle_versions}.\n\nGoogle może później dodać tę wersję do sejfu; dopiero logowanie po tym czasie może ją pobrać. Aby spróbować ponownie, uruchom narzędzie logowania (pomocnik logowania Docker lub `main.py`) i zaimportuj nowy plik `secrets.json`. Jeśli narzędzie nadal przechowuje plik `secrets.json` z wcześniejszego logowania, najpierw usuń ten plik lub uruchom narzędzie z opcją `--reauth` (pomocnik logowania Docker: `GFMY_ARGS=--reauth`); w przeciwnym razie użyje tego pliku ponownie i nie odczyta ponownie sejfu kluczy. W Home Assistant OS lub Supervised możesz też użyć aplikacji „Google Find My Device sign-in”: nie pomijaj w niej kroku 3. Do tego czasu położenie lokalizatora pozostanie niedostępne, chyba że Google zacznie udostępniać wersję {required_version}. Ten komunikat zniknie, gdy tylko lokalizator będzie można ponownie odszyfrować. Pozostałe lokalizatory nie są objęte problemem."
     },
+    "owner_key_version_key_mismatch": {
+      "title": "Klucz właściciela nie pasuje do lokalizatora",
+      "description": "Lokalizator wymaga wersji {required_version} klucza właściciela, ale Google udostępnia wersję {current_version}. Pakiet sekretów zawiera klucz tej wersji i można go otworzyć, ale nie pasuje on do tego lokalizatora. Wersje w pakiecie: {bundle_versions}.\n\nPrzyczyna nie jest znana. Nowe logowanie ponownie odczyta ten sam klucz i prawdopodobnie nie pomoże. Zgłoś to w projekcie na GitHubie. Nie publikuj tam pliku `secrets.json`, kluczy ani identyfikatorów. Ten komunikat zniknie, gdy tylko lokalizator będzie można ponownie odszyfrować lub zostanie usunięty."
+    },
     "beacon_clock_not_found": {
       "title": "Nie znaleziono zegara beacona dla {device}",
       "fix_flow": {

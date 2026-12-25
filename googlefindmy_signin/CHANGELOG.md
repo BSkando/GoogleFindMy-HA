@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.2
+
+- When a page of Google's hangs, the connection to your page no longer breaks. An
+  address you enter meanwhile is no longer lost, and **Skip this step** works.
+- If Google's page has not taken a tap or key after about three seconds, your
+  page says that it is not responding, until it goes on. Taps and scrolling
+  meanwhile are dropped: they were meant for a picture that is gone. After such a
+  tap, tap again before you type. Typing without a tap and a screen lock pattern
+  you have begun are kept.
+
 ## 0.1.1
 
 - The app ends in time, and a newly opened page is served at once, even if the

@@ -35,7 +35,7 @@ import re
 import time
 from binascii import Error as BinasciiError
 from binascii import unhexlify
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal, NamedTuple, TypeGuard
 
@@ -682,7 +682,8 @@ class _OwnerKeyRefreshState:
     last_claim_at: float = -math.inf
     resolver_last_claim_at: float = -math.inf
     refresh_confirmed: bool = False
-    open_gap_versions: set[int] = field(default_factory=set)
+    # version -> tracker key -> True if the key was present but did not fit
+    open_gaps: dict[int, dict[str | None, bool]] = field(default_factory=dict)
     resolved_versions: set[int] = field(default_factory=set)
 
 
@@ -778,20 +779,128 @@ def claim_owner_key_spot_refresh_by_clock(cache: object) -> bool:
     return False
 
 
-def record_owner_key_version_gap(cache: object, version: object) -> None:
-    """Add ``version`` to the open gap versions of the cache's scope (idempotent)."""
-    if _is_version(version):
-        _state_for(owner_key_scope(cache)).open_gap_versions.add(version)
+def _tracker_key(device_id: object) -> str | None:
+    """Return the register key of a tracker; ``None`` is the unknown tracker.
+
+    Lowercased, because the server may change the casing of an id between
+    responses, and without an entry prefix (``<entry>:<id>``), so the decrypt
+    path, the EID resolver and the device list name one tracker alike.
+    """
+    if not isinstance(device_id, str):
+        return None
+    return device_id.rsplit(":", 1)[-1].strip().lower() or None
 
 
-def record_owner_key_version_resolved(cache: object, version: object) -> None:
-    """Move ``version`` from open to resolved; a no-op unless it is open."""
+def _keep_owner_key_version_gaps(
+    state: _OwnerKeyRefreshState, keep: Callable[[int, str | None, bool], bool]
+) -> None:
+    """Drop every gap ``keep(version, tracker, mismatch)`` rejects.
+
+    A version that loses its last tracker moves from open to resolved.
+    """
+    for version, trackers in list(state.open_gaps.items()):
+        kept = {key: bad for key, bad in trackers.items() if keep(version, key, bad)}
+        if kept:
+            state.open_gaps[version] = kept
+        else:
+            del state.open_gaps[version]
+            state.resolved_versions.add(version)
+
+
+def record_owner_key_version_gap(
+    cache: object,
+    version: object,
+    *,
+    device_id: str | None = None,
+    mismatch: bool | None = None,
+) -> None:
+    """Open the gap of one tracker for ``version`` (idempotent).
+
+    ``mismatch`` says whether the key of ``version`` was present and did not fit
+    the tracker (True) or was missing (False). ``None`` means not known yet: it
+    keeps an earlier answer and counts as missing otherwise. A known tracker
+    needs one version at a time, so its gaps of other versions end here.
+    """
     if not _is_version(version):
         return
+    state = _state_for(owner_key_scope(cache))
+    tracker = _tracker_key(device_id)
+    trackers = state.open_gaps.setdefault(version, {})
+    trackers[tracker] = trackers.get(tracker, False) if mismatch is None else mismatch
+    # Reopened before its issue was deleted: the issue must stay.
+    state.resolved_versions.discard(version)
+    if tracker is not None:
+        _keep_owner_key_version_gaps(
+            state, lambda other, key, _bad: key != tracker or other == version
+        )
+
+
+def record_owner_key_version_resolved(
+    cache: object,
+    version: object,
+    *,
+    device_id: str | None = None,
+    key_available: bool = True,
+) -> None:
+    """Record that the tracker decrypted; ``version`` is the one it states.
+
+    A known tracker that opens misses no key, so all its gaps end, whatever
+    ``version`` is, even unset. The unknown tracker loses only its gap of
+    ``version``. If ``key_available``, the gap of ``version`` also ends for
+    every other tracker that missed the key; one the key does not fit stays open.
+    Pass ``key_available=False`` when the success did not need the key of
+    ``version`` (cached identity key, shared-key wrapping).
+    """
     state = _owner_key_refresh_state.get(owner_key_scope(cache))
-    if state is not None and version in state.open_gap_versions:
-        state.open_gap_versions.discard(version)
-        state.resolved_versions.add(version)
+    if state is None:
+        return
+    tracker = _tracker_key(device_id)
+
+    def _keep(other: int, key: str | None, bad: bool) -> bool:
+        if key == tracker:
+            return tracker is None and other != version
+        return other != version or bad or not key_available
+
+    _keep_owner_key_version_gaps(state, _keep)
+
+
+def end_owner_key_version_gap(
+    cache: object, version: object, *, device_id: str | None = None
+) -> None:
+    """Record that Spot serves ``version``, which the tracker needs now.
+
+    The tracker has no version gap any more, even if it keeps failing for
+    another reason. The unknown tracker loses only its gap of ``version``.
+    """
+    state = _owner_key_refresh_state.get(owner_key_scope(cache))
+    if state is None or not _is_version(version):
+        return
+    tracker = _tracker_key(device_id)
+    _keep_owner_key_version_gaps(
+        state,
+        lambda other, key, _bad: (
+            key != tracker or (tracker is None and other != version)
+        ),
+    )
+
+
+def forget_owner_key_version_gaps(scope: str, device_id: str) -> None:
+    """Drop the gaps of a tracker that was removed."""
+    state = _owner_key_refresh_state.get(scope)
+    tracker = _tracker_key(device_id)
+    if state is not None and tracker is not None:
+        _keep_owner_key_version_gaps(state, lambda _v, key, _bad: key != tracker)
+
+
+def retain_owner_key_version_gaps(scope: str, device_ids: Iterable[str]) -> None:
+    """Drop the gaps of trackers missing from a fresh, complete device list.
+
+    The unknown tracker is kept: no list can say that it is gone.
+    """
+    state = _owner_key_refresh_state.get(scope)
+    if state is not None:
+        listed = {None, *map(_tracker_key, device_ids)}
+        _keep_owner_key_version_gaps(state, lambda _v, key, _bad: key in listed)
 
 
 def consume_resolved_owner_key_versions(scope: str) -> tuple[int, ...]:
@@ -807,7 +916,7 @@ def consume_resolved_owner_key_versions(scope: str) -> tuple[int, ...]:
 def open_owner_key_version_gaps(scope: str) -> tuple[int, ...]:
     """Return the open gap versions of ``scope`` in order (read only)."""
     state = _owner_key_refresh_state.get(scope)
-    return tuple(sorted(state.open_gap_versions)) if state is not None else ()
+    return tuple(sorted(state.open_gaps)) if state is not None else ()
 
 
 def forget_owner_key_refresh_state(scope: str) -> None:

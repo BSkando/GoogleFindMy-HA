@@ -14,6 +14,9 @@
   #note { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 12px; padding: 24px; background: Canvas; }
   #note[hidden] { display: none; }
   #note input, #note button { font: inherit; padding: 10px; }
+  /* Over Google's page, so that its size stays the same. */
+  #silent { position: absolute; inset: 0 0 auto; margin: 0; background: #fbbc04; color: #202124; text-align: center; }
+  #silent:not(:empty) { padding: 8px 16px; }
   footer { order: 1; padding: 8px 16px; border-top: 1px solid #8884; font-size: 14px; text-align: center; }
   footer button { font: inherit; padding: 6px 12px; }
 </style>
@@ -25,6 +28,7 @@
   <img id="view" alt="Google's sign-in page" draggable="false" hidden>
   <input id="keys" aria-label="Type into Google's page" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
   <div id="note">Starting the sign-in. This takes a few seconds.</div>
+  <p id="silent" role="status"></p>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -60,6 +64,11 @@ const say = (text, ...more) => { note.replaceChildren(text, ...more); note.hidde
 const sayBlind = () => {
   view.hidden = true;
   say("Google's page sends no picture. Reload this page to try again.");
+};
+
+// Google's page hangs. The app drops taps then, and what is typed after one.
+const saySilent = silent => {
+  $("silent").textContent = silent ? "Google's page is not responding. Please wait, then tap again where you want to go on." : "";
 };
 
 function resize() {
@@ -140,8 +149,10 @@ function connect() {
       say("This sign-in is now open on another page. To go on here, reload this page.");
     }
     if (message.done || message.failed) finish(message);
+    if ("silent" in message || over) saySilent(message.silent && !over);
   };
   socket.onclose = () => {
+    saySilent(false);  // the app says it again to a new connection
     if (over) return;
     if (++misses > 20) {
       $("step").textContent = "Not connected";

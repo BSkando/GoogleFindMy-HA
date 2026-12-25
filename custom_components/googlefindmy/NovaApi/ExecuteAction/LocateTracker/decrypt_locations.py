@@ -73,6 +73,7 @@ from custom_components.googlefindmy.proto3_defaults import (
 )
 from custom_components.googlefindmy.ProtoDecoders.decoder import (
     _first_canonic_id,
+    canonic_id_entries,
     parse_device_update_protobuf,
     trackable_components_of,
 )
@@ -87,6 +88,7 @@ from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices.get_owner_k
     async_get_vault_owner_key,
     claim_owner_key_spot_refresh,
     confirm_owner_key_spot_refresh,
+    end_owner_key_version_gap,
     owner_key_spot_refresh_confirmed,
     record_owner_key_version_gap,
     record_owner_key_version_resolved,
@@ -263,6 +265,22 @@ def _extract_canonic_id(device_update_protobuf: Any) -> str | None:
                 return val
     except Exception:  # noqa: BLE001
         pass
+    return None
+
+
+def _listed_canonic_id(device_update_protobuf: Any) -> str | None:
+    """Return the first canonical ID as the device list reads it, by type.
+
+    Differs from ``_extract_canonic_id`` for a Fast Pair entry, whose id the
+    list takes from another field. Names the tracker in the version-gap
+    register, which is compared with the device list.
+    """
+    try:
+        for cid in canonic_id_entries(device_update_protobuf.deviceMetadata):
+            if isinstance(cid.id, str) and cid.id:
+                return cid.id
+    except Exception:  # noqa: BLE001 - an unreadable entry names no tracker
+        return None
     return None
 
 
@@ -457,18 +475,20 @@ class StaleOwnerKeyError(DecryptionError):
     """
 
 
-OwnerKeyRemedy = Literal["login", "vault"]
+OwnerKeyRemedy = Literal["login", "vault", "report"]
 
 
 class OwnerKeyVersionUnavailableError(DecryptionError):
     """Raised when the tracker needs an owner-key version that is not available.
 
     Issue #246: the tracker reports ``ownerKeyVersion`` N, Spot serves an older
-    version and the bundle field ``owner_key_versions`` holds no usable entry for
-    N. Neither a stale tracker (it is newer, not older) nor an account-wide
-    shared-key failure, so it inherits from neither class. ``remedy`` names the
-    fix: ``login`` (fresh secrets bundle) or ``vault`` (the vault lacks N). The
-    message carries numbers only, never keys, blobs, domains or the username.
+    version and the bundle field ``owner_key_versions`` holds no entry for N that
+    opens the tracker's identity key. Neither a stale tracker (it is newer, not
+    older) nor an account-wide shared-key failure, so it inherits from neither
+    class. ``remedy`` names the fix: ``login`` (fresh secrets bundle), ``vault``
+    (the vault lacks N) or ``report`` (the bundle's key of N opens but does not
+    fit this tracker). The message carries numbers only, never keys, blobs,
+    domains or the username.
     """
 
     def __init__(
@@ -978,15 +998,13 @@ def _owner_key_gap_remedy(
     """Map the vault outcome of a version gap to its remedy.
 
     ``vault`` only when the vault did not hold the version at the last vault read
-    that was imported (a later login may have failed to read it); every other
-    outcome is ``login``. Known limit: if the vault entry opened
-    (``vault_key_used``) but the identity key still does not decrypt with it, a
-    new login reads the same entry again and cannot help; there is no remedy
-    text for that case yet. The first branch states this case explicitly; it
-    returns what the fall-through would.
+    that was imported (a later login may have failed to read it). ``report``
+    when the vault entry opened (``vault_key_used``) but the identity key does
+    not decrypt with it: a new login reads the same entry again. Every other
+    outcome is ``login``.
     """
     if vault_key_used:
-        return "login"
+        return "report"
     if lookup is not None and lookup.status == "version_missing":
         return "vault"
     return "login"
@@ -1019,6 +1037,7 @@ async def async_retrieve_identity_key(
     *,
     cache: TokenCache,
     device_id: str | None = None,
+    tracker_id: str | None = None,
     _retry: bool = True,
 ) -> list[bytes]:  # noqa: PLR0912, PLR0915
     """Retrieve the device Ephemeral Identity Key (EIK) asynchronously.
@@ -1041,6 +1060,8 @@ async def async_retrieve_identity_key(
         device_registration: Tracker registration metadata containing the encrypted EIK.
         cache: Entry-scoped TokenCache used for owner key and username resolution.
         device_id: Optional canonical device ID used as AAD for envelope unwrap.
+        tracker_id: Canonical ID as the device list spells it; names the tracker
+            in the version-gap register. Defaults to ``device_id``.
 
     Raises:
         StaleOwnerKeyError: if tracker is encrypted with an older owner key.
@@ -1057,6 +1078,8 @@ async def async_retrieve_identity_key(
             "TokenCache instance is required to retrieve the tracker identity key."
         )
 
+    if tracker_id is None:
+        tracker_id = device_id
     owner_key_version = getattr(encrypted_user_secrets, "ownerKeyVersion", 0)
     # Set when the single-shot structural-defect re-derive below already forced a
     # fresh owner key. It makes the later blind-refresh path a no-op so the owner
@@ -1136,8 +1159,9 @@ async def async_retrieve_identity_key(
     # Owner-key version gap (issue #246): measured after the initial lookup or
     # the structural-defect re-derive, before the vault lookup and the refresh.
     # It is the only source of the mismatch condition; it drives the gap entry,
-    # the vault lookup, the refresh claim and the raise site, never the
-    # success record (that one checks the register instead).
+    # the vault lookup, the refresh claim and the raise site. A success is
+    # recorded without it; it only helps to decide whether that success also
+    # ends the gaps of other trackers (``key_available``).
     gap_entered = bool(
         owner_key_version
         and owner_key_info.version is not None
@@ -1153,7 +1177,7 @@ async def async_retrieve_identity_key(
     # force-refresh the owner key BEFORE attempting decryption, at most once per
     # poll cycle or every 300 s per account (claim_owner_key_spot_refresh).
     if gap_entered:
-        record_owner_key_version_gap(cache, owner_key_version)
+        record_owner_key_version_gap(cache, owner_key_version, device_id=tracker_id)
         gap_lookup = await async_get_vault_owner_key(
             cache=cache, version=owner_key_version
         )
@@ -1227,6 +1251,13 @@ async def async_retrieve_identity_key(
             owner_key_info.version is not None
             and owner_key_info.version < owner_key_version
         )
+
+    # Spot serves the needed version (or a newer one): no version gap any more.
+    # An unknown Spot version proves nothing.
+    spot_serves_version = not version_gap and owner_key_info.version is not None
+    if spot_serves_version:
+        end_owner_key_version_gap(cache, owner_key_version, device_id=tracker_id)
+    key_available = vault_key_used or spot_serves_version
 
     # Build key sources list (matches eid_resolver pattern: try owner + shared)
     key_sources: list[tuple[str, bytes]] = [("owner", owner_key_info.key)]
@@ -1321,14 +1352,27 @@ async def async_retrieve_identity_key(
     if candidates and vault_key_used:
         # The vault entry opened the EIK: the shared-key source failing to do
         # the same is expected, so skip the metadata call (no Spot call).
-        record_owner_key_version_resolved(cache, owner_key_version)
+        record_owner_key_version_resolved(
+            cache,
+            owner_key_version,
+            device_id=tracker_id,
+            key_available=key_available,
+        )
         return candidates
 
     if candidates and not decrypt_errors:
-        record_owner_key_version_resolved(cache, owner_key_version)
+        record_owner_key_version_resolved(
+            cache,
+            owner_key_version,
+            device_id=tracker_id,
+            key_available=key_available,
+        )
         return candidates
 
     if gap_entered and version_gap and not candidates:
+        record_owner_key_version_gap(
+            cache, owner_key_version, device_id=tracker_id, mismatch=vault_key_used
+        )
         raise OwnerKeyVersionUnavailableError(
             required_version=owner_key_version,
             current_version=spot_owner_key_version,
@@ -1406,6 +1450,7 @@ async def async_retrieve_identity_key(
                 device_registration,
                 cache=cache,
                 device_id=device_id,
+                tracker_id=tracker_id,
                 _retry=False,
             )
 
@@ -1452,13 +1497,19 @@ async def async_retrieve_identity_key(
                 device_registration,
                 cache=cache,
                 device_id=device_id,
+                tracker_id=tracker_id,
                 _retry=False,
             )
         except Exception as refresh_exc:  # noqa: BLE001
             _LOGGER.warning("Blind owner key refresh also failed: %s", refresh_exc)
 
     if candidates:
-        record_owner_key_version_resolved(cache, owner_key_version)
+        record_owner_key_version_resolved(
+            cache,
+            owner_key_version,
+            device_id=tracker_id,
+            key_available=key_available,
+        )
         return candidates
 
     _LOGGER.error(
@@ -1892,6 +1943,7 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
 
     # Extract canonical device ID for AAD envelope unwrap (matches eid_resolver)
     canonic_id = _extract_canonic_id(device_update_protobuf)
+    listed_id = _listed_canonic_id(device_update_protobuf) or canonic_id
     # One token per call: a poll and an FCM push each count as one poll for
     # the foreign-reading feedback threshold (three reports in two polls).
     poll_id = object()
@@ -2027,7 +2079,10 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
     # the happy path.
     try:
         retrieved_candidates = await async_retrieve_identity_key(
-            device_registration, cache=cache, device_id=canonic_id
+            device_registration,
+            cache=cache,
+            device_id=canonic_id,
+            tracker_id=listed_id,
         )
     except SpotApiEmptyResponseError as exc:
         # This handler is only reachable from the secondary async_get_eid_info()
@@ -2059,6 +2114,11 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
             raise
 
     if early_unwrapped_identity_key is not None:
+        # The tracker opens without the key of its stated version, so a gap that
+        # the lookup above opened for it must not keep the account's status.
+        record_owner_key_version_resolved(
+            cache, raw_owner_key_version, device_id=listed_id, key_available=False
+        )
         early_bytes = bytes(early_unwrapped_identity_key)
         if early_bytes not in retrieved_candidates:
             identity_key_candidates = [early_bytes] + retrieved_candidates

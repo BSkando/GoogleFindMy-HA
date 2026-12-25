@@ -1036,6 +1036,10 @@
       "title": "Versie van de eigenaarssleutel ontbreekt in de kluis van het account",
       "description": "Een tracker heeft versie {required_version} van de eigenaarssleutel nodig, maar Google levert versie {current_version} en de sleutelkluis van dit Google-account bevatte deze versie niet toen de inlogtool hem voor het laatst las. Versies in de bundel: {bundle_versions}.\n\nGoogle kan deze versie later aan de kluis toevoegen; alleen een aanmelding daarna kan hem ophalen. Om het opnieuw te proberen, voer je de inlogtool uit (Docker-inloghulp of `main.py`) en importeer je het nieuwe `secrets.json`. Bewaart de tool nog een `secrets.json` van een eerdere aanmelding, verwijder dat bestand dan eerst of start de tool met `--reauth` (Docker-inloghulp: `GFMY_ARGS=--reauth`); anders gebruikt hij het bestand opnieuw en leest hij de sleutelkluis niet opnieuw. Op Home Assistant OS of Supervised kan het ook met de app \"Google Find My Device sign-in\": sla stap 3 daarvan niet over. Tot die tijd blijven de locaties van de tracker onbeschikbaar, tenzij Google versie {required_version} gaat leveren. Deze melding verdwijnt zodra de tracker weer ontsleuteld kan worden. Andere trackers worden niet beïnvloed."
     },
+    "owner_key_version_key_mismatch": {
+      "title": "Eigenaarssleutel past niet bij een tracker",
+      "description": "Een tracker heeft versie {required_version} van de eigenaarssleutel nodig, maar Google levert versie {current_version}. De geheimenbundel bevat de sleutel van deze versie en die kan worden geopend, maar hij past niet bij deze tracker. Versies in de bundel: {bundle_versions}.\n\nDe oorzaak is niet bekend. Een nieuwe aanmelding leest dezelfde sleutel opnieuw en helpt waarschijnlijk niet. Meld dit in het project op GitHub. Plaats daar niet je `secrets.json`, sleutels of identificatiegegevens. Deze melding verdwijnt zodra de tracker weer ontsleuteld kan worden of is verwijderd."
+    },
     "beacon_clock_not_found": {
       "title": "Geen beaconklok gevonden voor {device}",
       "fix_flow": {
