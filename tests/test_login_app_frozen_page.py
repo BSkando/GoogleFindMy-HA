@@ -197,9 +197,14 @@ async def test_a_dropped_tap_counts_until_the_next_one(
 
 
 @pytest.mark.asyncio
-async def test_a_slow_page_loses_nothing(socket_enabled: None) -> None:
+async def test_a_slow_page_loses_nothing(
+    monkeypatch: pytest.MonkeyPatch, socket_enabled: None
+) -> None:
     """Inputs may have to wait: only a page that hangs has a picture that is gone."""
-    login = _load().Login(allowed="127.0.0.1")
+    module = _load()
+    # Never reached: a slow computer must not make the page look like a hanging one.
+    monkeypatch.setattr(module, "SILENT_LIMIT_S", 2 * PATIENCE_S)
+    login = module.Login(allowed="127.0.0.1")
     google = _HangingPage(login, "scroll")
     inputs = [{"scroll": [*AT, 9]}, {"tap": AT}, {"text": "a"}, {"key": "Enter"}]
     async with _connected(login) as (_, page):

@@ -386,6 +386,8 @@ async def _sign_in(
     # Never reached before PATIENCE_S: at its end the app looks at the answers once
     # more, and a wait that misses them would pass that way.
     module.VERSIONS_LIMIT_S = 3 if step3 == "timeout" else 2 * PATIENCE_S
+    # Nor this one: the app would take a slow page for a hanging one and drop inputs.
+    module.SILENT_LIMIT_S = 2 * PATIENCE_S
     module.PORT = _free_port()
     module.exchange_token = lambda address, token, _id: (
         f"aas_et/{address}/{token}",
