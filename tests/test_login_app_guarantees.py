@@ -50,6 +50,7 @@ async def _client(login: Any) -> AsyncIterator[Any]:
         async with test_utils.TestClient(test_utils.TestServer(app)) as client:
             yield client
     finally:
+        await login.browser.stop()  # and what it runs for the page
         _stop_heartbeats_of_closed_sockets()
 
 
