@@ -1236,15 +1236,15 @@ def test_terminate_matching_processes_tolerates_permission_errors(
 # budgets are staggered on purpose: equal budgets would let the outermost fire
 # first every time, which kills only the outermost process and leaves the two
 # inner ones orphaned -- still signalling, and without their own diagnosis.
-_PGREP_VISIBILITY_TIMEOUT = 30.0
-_PROBE_CHAIN_TIMEOUT = 60
+_PGREP_VISIBILITY_TIMEOUT = 120.0
+_PROBE_CHAIN_TIMEOUT = 240
 _RELAY_TIMEOUT = _PROBE_CHAIN_TIMEOUT - 10
 _CLEANUP_TIMEOUT = _PROBE_CHAIN_TIMEOUT - 20
 _KILL_PROBE_DIR = pathlib.Path(__file__).resolve().parent / "fixtures" / "kill_probe"
 # The stranger has to stay alive until the cleanup asks pgrep, which is at worst
-# the visibility wait plus the outer chain budget. The two ``wait(timeout=10)``
-# calls afterwards only wait for its *death* and add nothing here. ``ceil``
-# rather than ``int`` so a fractional visibility budget cannot shrink the margin.
+# the visibility wait plus the outer chain budget. The two ``wait`` calls
+# afterwards only wait for its *death* and add nothing here. ``ceil`` rather
+# than ``int`` so a fractional visibility budget cannot shrink the margin.
 _STRANGER_LIFETIME = math.ceil(_PGREP_VISIBILITY_TIMEOUT) + _PROBE_CHAIN_TIMEOUT + 60
 
 
@@ -1431,11 +1431,11 @@ def test_terminate_matching_processes_spares_its_own_grandparent() -> None:
         assert report.get("signalled") == 1, (
             f"the stranger should have been signalled exactly once, report={report}"
         )
-        assert stranger.wait(timeout=10) != 0
+        assert stranger.wait(timeout=_PGREP_VISIBILITY_TIMEOUT) != 0
     finally:
         if stranger.poll() is None:  # pragma: no cover - cleanup path
             stranger.kill()
-            stranger.wait(timeout=10)
+            stranger.wait(timeout=_PGREP_VISIBILITY_TIMEOUT)
 
 
 # ---------------------------------------------------------------------------

@@ -153,7 +153,7 @@ def _run_step(
         [bash, "-e", str(script)],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        timeout=30,
+        timeout=120,
         check=False,
         cwd=workdir,
         env=env,

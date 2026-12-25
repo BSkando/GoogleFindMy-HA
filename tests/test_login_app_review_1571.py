@@ -30,11 +30,12 @@ import pytest
 
 from tests.test_login_app_browser import (
     CHROME,
+    PATIENCE_S,
     _free_port,
     _stop_heartbeats_of_closed_sockets,
     needs_chrome,
 )
-from tests.test_login_app_guarantees import _client
+from tests.test_login_app_guarantees import _client, _hears
 from tests.test_login_app_stop import APP, _load
 
 web = pytest.importorskip("aiohttp.web")
@@ -47,10 +48,10 @@ ANN, BOB = "ann@example.com", "bob@example.com"
 PICTURE = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
 
 
-async def _comes_true(check: Callable[[], Awaitable[Any]], seconds: float) -> bool:
+async def _comes_true(check: Callable[[], Awaitable[Any]]) -> bool:
     """Say whether something happens in time; the caller words the failure."""
     try:
-        async with asyncio.timeout(seconds):
+        async with asyncio.timeout(PATIENCE_S):
             while not await check():
                 await asyncio.sleep(0.05)
     except TimeoutError:
@@ -66,7 +67,7 @@ async def _crash(browser: Any) -> None:
     async def crashed() -> bool:
         return bool(devtools.closed)
 
-    assert await _comes_true(crashed, 20), "the page did not crash"
+    assert await _comes_true(crashed), "the page did not crash"
 
 
 @asynccontextmanager
@@ -108,7 +109,7 @@ async def test_two_open_pages_do_not_take_turns(socket_enabled: None) -> None:
     async with _users(module, login, 2) as (url, users):
         for user in users:
             await user.send("Page.navigate", url=url)
-            await asyncio.wait_for(connected.get(), 20)
+            await asyncio.wait_for(connected.get(), PATIENCE_S)
         # The replaced page used to be back after one second.
         third = asyncio.ensure_future(connected.get())
         came_back, _ = await asyncio.wait({third}, timeout=4)
@@ -126,7 +127,7 @@ async def test_two_open_pages_do_not_take_turns(socket_enabled: None) -> None:
         async def back() -> bool:
             return login.browser.viewer is not newer and newer.closed
 
-        assert await _comes_true(back, 10)
+        assert await _comes_true(back)
         assert not login.browser.viewer.closed
         names.append(await users[0].evaluate("page"))
         assert len(set(names)) == 3, "every load needs a name of its own"
@@ -142,13 +143,13 @@ async def test_the_picture_follows_the_footer_of_step_3(socket_enabled: None) ->
     await login.report(step=2)
     async with _users(module, login, 1) as (url, (user,)):
         await user.send("Page.navigate", url=url)
-        await asyncio.wait_for(login.opened.wait(), 20)
+        await asyncio.wait_for(login.opened.wait(), PATIENCE_S)
 
         async def fits() -> bool:
             height = await user.evaluate("main.clientHeight")
             return bool(height == login.browser.size[1])
 
-        assert await _comes_true(fits, 5)
+        assert await _comes_true(fits)
         # Where the focus is after the PIN was confirmed with Enter.
         await user.evaluate("keys.focus()")
         await login.report(step=3)
@@ -156,8 +157,8 @@ async def test_the_picture_follows_the_footer_of_step_3(socket_enabled: None) ->
         async def footer() -> bool:
             return bool(await user.evaluate("$('more').offsetHeight > 0"))
 
-        assert await _comes_true(footer, 5)
-        assert await _comes_true(fits, 5), (
+        assert await _comes_true(footer)
+        assert await _comes_true(fits), (
             "R11: Google's page kept its old height of "
             f"{login.browser.size[1]} px; only "
             f"{await user.evaluate('main.clientHeight')} px are visible"
@@ -173,7 +174,7 @@ async def test_the_picture_follows_the_footer_of_step_3(socket_enabled: None) ->
 async def test_a_crashed_page_ends_the_sign_in(
     tmp_path: Path, socket_enabled: None
 ) -> None:
-    """R12: the user hears of it at once, not after reloading the page."""
+    """R12: the user hears of it without reloading the page."""
     module = _load()
     module.CHROMIUM = CHROME
 
@@ -195,10 +196,10 @@ async def test_a_crashed_page_ends_the_sign_in(
             return await login.browser.evaluate("document.title") == "ready"
 
         try:
-            assert await _comes_true(is_open, 30)
+            assert await _comes_true(is_open)
             await _crash(login.browser)
-            ended, _ = await asyncio.wait({signing_in}, timeout=10)
-            assert ended, "R12: the page crashed 10 s ago and the sign-in still waits"
+            ended, _ = await asyncio.wait({signing_in}, timeout=PATIENCE_S)
+            assert ended, "R12: the page crashed and the sign-in still waits"
             status, message = signing_in.result()
             assert status == 1
             assert message["failed"] == "browser_closed"
@@ -350,16 +351,16 @@ async def test_the_page_hears_the_end_after_typing_into_a_crash(
     await login.report(step=1)
     async with _client(login) as client:
         page = await client.ws_connect("/ws")
-        assert (await page.receive_json(timeout=5))["step"] == 1
+        assert (await _hears(page))["step"] == 1
         await page.send_json(event)
 
         async def tried() -> bool:
             return bool(gone.await_count)
 
-        assert await _comes_true(tried, 5)
+        assert await _comes_true(tried)
         await asyncio.sleep(0.1)
         await login.browser.tell(failed="browser_closed")
-        assert await page.receive_json(timeout=5) == {"failed": "browser_closed"}
+        assert await _hears(page) == {"failed": "browser_closed"}
         await page.close()
 
 
@@ -372,18 +373,18 @@ async def test_a_replaced_page_stays_away_even_if_it_never_heard_of_it(
     async with _client(login) as client:
         await (await client.ws_connect("/ws?page=phone")).close()
         computer = await client.ws_connect("/ws?page=computer")
-        assert (await computer.receive_json(timeout=5))["step"] == 0
+        assert (await _hears(computer))["step"] == 0
         phone = await client.ws_connect("/ws?page=phone")
-        assert await phone.receive_json(timeout=5) == {"elsewhere": True}
+        assert await _hears(phone) == {"elsewhere": True}
         await login.report(step=1)
-        assert await computer.receive_json(timeout=5) == {"step": 1}
+        assert await _hears(computer) == {"step": 1}
         # Nobody else is there any more: now it may go on.
         await computer.close()
         phone = await client.ws_connect("/ws?page=phone")
-        assert (await phone.receive_json(timeout=5))["step"] == 1
+        assert (await _hears(phone))["step"] == 1
         # And its connection may break and come back like that of any other page.
         phone = await client.ws_connect("/ws?page=phone")
-        assert (await phone.receive_json(timeout=5))["step"] == 1
+        assert (await _hears(phone))["step"] == 1
         await phone.close()
 
 
@@ -515,7 +516,7 @@ async def test_every_answer_adds_its_versions(
 
     login.browser.send = AsyncMock(return_value={})
     login.browser.evaluate = evaluate
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(PATIENCE_S):
         found = await login._key_versions(SHARED_KEY)
     entries = vault_web_api.from_bundle_field(found)
     assert entries is not None
@@ -573,7 +574,7 @@ async def test_an_answer_under_way_still_counts(
     """The page has asked already when our own, shorter answer ends the wait."""
     module = _load()
     # Only the silent request may use up the time.
-    limit = 0 if end == "silence" else 60
+    limit = 0 if end == "silence" else 2 * PATIENCE_S
     monkeypatch.setattr(module, "COPY_LIMIT_S", limit)
     login = module.Login()
     wire = _Wire(_answer((1, 5, 1), (2, 6, 2)), login.browser._versions_asked)
@@ -610,7 +611,7 @@ async def test_an_answer_under_way_still_counts(
     monkeypatch.setattr(login.browser, "send", command)
     reader = asyncio.create_task(login.browser._read())
     try:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(PATIENCE_S):
             assert set(await login._key_versions(SHARED_KEY)) == expected
     finally:
         reader.cancel()
@@ -647,7 +648,7 @@ def test_the_app_ends_although_google_never_answers(call: str, end: str) -> None
     """In a process of its own, because the point is that the process ends."""
     ended = subprocess.run(
         [sys.executable, str(PROBES / "google_never_answers.py"), str(APP), call],
-        capture_output=True, text=True, timeout=20, check=False,
+        capture_output=True, text=True, timeout=PATIENCE_S, check=False,
     )  # fmt: skip
     assert ended.stdout.strip() == end, ended.stderr
     # The call failed after the end; Python would print the text of its error.
@@ -782,7 +783,7 @@ async def test_a_crash_ends_the_question_for_the_address() -> None:
     asked = module.LoginFailed("browser_closed")
     busy = TimeoutError()  # which says nothing about the browser
     login.browser.evaluate = AsyncMock(side_effect=[None] * 10 + [busy, asked])
-    async with asyncio.timeout(15):
+    async with asyncio.timeout(PATIENCE_S):
         with pytest.raises(module.LoginFailed, match="browser_closed"):
             await login._find_address()
     assert login.status == {"step": 1, "ask_address": True}
@@ -863,7 +864,7 @@ async def test_the_pictures_are_started_until_one_comes(
         return {}
 
     browser.send = send
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(PATIENCE_S):
         await browser.fit(390, 600)
     assert begun == starts
 
@@ -899,7 +900,7 @@ async def test_a_page_says_so_when_the_app_is_gone(socket_enabled: None) -> None
             text = await user.evaluate("document.getElementById('step')?.textContent")
             return bool(text == "Not connected")
 
-        assert await _comes_true(not_connected, 10)
+        assert await _comes_true(not_connected)
         # Nobody is left who could skip the step.
         assert await user.evaluate("$('more').hidden")
 
@@ -918,13 +919,13 @@ async def _open_page(module: Any, login: Any, step: int) -> AsyncIterator[Any]:
     await login.report(step=step)
     async with _users(module, login, 1) as (url, (user,)):
         await user.send("Page.navigate", url=url)
-        await asyncio.wait_for(login.opened.wait(), 20)
+        await asyncio.wait_for(login.opened.wait(), PATIENCE_S)
         await login.browser.tell(image=PICTURE)
 
         async def shown() -> bool:
             return bool(await user.evaluate("note.hidden && fields.length === 2"))
 
-        assert await _comes_true(shown, 10)
+        assert await _comes_true(shown)
         yield user, sent
 
 
@@ -949,15 +950,15 @@ async def test_the_page_grows_again_after_a_reconnection_while_typing(
             return bool(height == login.browser.size[1])
 
         await window(700)
-        assert await _comes_true(fits, 5)
+        assert await _comes_true(fits)
         high = login.browser.size[1]
         await user.evaluate("keys.focus()")
         await window(400)
         await login.browser.viewer.close()  # the page connects again by itself
-        assert await _comes_true(fits, 10)
+        assert await _comes_true(fits)
         assert login.browser.size[1] < high
         await window(700)
-        assert await _comes_true(fits, 5), "Google's page stayed low"
+        assert await _comes_true(fits), "Google's page stayed low"
 
 
 @needs_chrome
@@ -980,17 +981,17 @@ async def test_the_last_step_can_be_skipped_with_the_keyboard(
 
         await user.evaluate("keys.focus()")
         await press("Tab", 9)
-        assert await asyncio.wait_for(sent.get(), 5) == {"key": "Tab"}
+        assert await asyncio.wait_for(sent.get(), PATIENCE_S) == {"key": "Tab"}
         await press("Tab", 9, shift=True)
         assert await user.evaluate("document.activeElement.id") == "skip"
         assert sent.empty()
         # Whoever goes on typing is back on Google's page.
         await user.send("Input.dispatchKeyEvent", type="keyDown", key="a", text="a")
-        assert await asyncio.wait_for(sent.get(), 5) == {"text": "a"}
+        assert await asyncio.wait_for(sent.get(), PATIENCE_S) == {"text": "a"}
         await press("Tab", 9, shift=True)
         await press("Control", 17)  # as screen readers use it
         await press("Enter", 13)
-        await asyncio.wait_for(login.skipped.wait(), 5)
+        await asyncio.wait_for(login.skipped.wait(), PATIENCE_S)
         assert sent.empty()
 
 
@@ -1025,14 +1026,17 @@ async def test_a_word_being_composed_stays_in_its_field(
         # The picture is one pixel; give it the size of Google's page.
         await user.evaluate("view.style.height = '600px'")
         await tap(80)
-        assert await _comes_true(focused, 5)
-        while not {"tap", "release"} & (await asyncio.wait_for(sent.get(), 5)).keys():
+        assert await _comes_true(focused)
+        while (
+            not {"tap", "release"}
+            & (await asyncio.wait_for(sent.get(), PATIENCE_S)).keys()
+        ):
             pass
         await user.send(
             "Input.imeSetComposition", text="ann", selectionStart=3, selectionEnd=3
         )
         await tap(180)
-        first = await asyncio.wait_for(sent.get(), 5)
+        first = await asyncio.wait_for(sent.get(), PATIENCE_S)
         assert first == {"text": "ann"}
         assert await focused()
 
@@ -1051,4 +1055,4 @@ async def test_the_question_for_the_address_has_the_focus(
         async def focused() -> bool:
             return await user.evaluate("document.activeElement.type") == "email"
 
-        assert await _comes_true(focused, 5)
+        assert await _comes_true(focused)

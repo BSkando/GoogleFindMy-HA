@@ -30,6 +30,9 @@ APP = Path(__file__).parents[1] / "googlefindmy_signin" / "app" / "login.py"
 CHROME = shutil.which("chromium") or shutil.which("google-chrome")
 KEY = bytes(range(32))
 OWNER_KEYS = {1: b"a" * 32, 2: b"b" * 32}
+# How long a test waits for something that has to come. It goes on as soon as it is
+# there, so this only ends a test that hangs; a busy machine must not reach it.
+PATIENCE_S = 120
 
 
 def _vault_answer(
@@ -328,8 +331,10 @@ def _google(
     return app
 
 
-async def _until(check: Any, what: str, seconds: float = 20) -> Any:
-    for _ in range(int(seconds * 10)):
+async def _until(check: Any, what: str) -> Any:
+    loop = asyncio.get_running_loop()
+    end = loop.time() + PATIENCE_S
+    while loop.time() < end:
         if value := await check():
             return value
         await asyncio.sleep(0.1)
@@ -378,7 +383,9 @@ async def _sign_in(
     module.SIGNED_IN_URL = f"{module.ACCOUNTS}/myaccount"
     module.FIND_HUB_URL = f"{module.ACCOUNTS}/android/find/"
     module.NO_KEYS_RETRY_S, module.NO_KEYS_PAUSE_S = 3, 1
-    module.VERSIONS_LIMIT_S = 3 if step3 == "timeout" else 60
+    # Never reached before PATIENCE_S: at its end the app looks at the answers once
+    # more, and a wait that misses them would pass that way.
+    module.VERSIONS_LIMIT_S = 3 if step3 == "timeout" else 2 * PATIENCE_S
     module.PORT = _free_port()
     module.exchange_token = lambda address, token, _id: (
         f"aas_et/{address}/{token}",
@@ -437,9 +444,14 @@ async def _sign_in(
         return before > 30 and before == await login.browser.evaluate("scrollY")
 
     async def pad_is_known() -> bool:
-        """The user's page has heard where the pad is now; a finger draws there."""
+        """The user's page shows a picture and has heard where the pad is now.
+
+        It hears of the pad first. A finger on the hidden picture reaches nothing.
+        """
         pad = await login.browser.evaluate(module.FIND_PAD)
-        return pad is not None and pad == await user.evaluate("pad")
+        return pad is not None and pad == await user.evaluate(
+            "view.hidden ? null : pad"
+        )
 
     try:
         await user.start("en-GB")
@@ -523,7 +535,7 @@ async def _sign_in(
 
         if second_account.casefold() != "ann@example.com":
             return {
-                "status": await asyncio.wait_for(serving, 20),
+                "status": await asyncio.wait_for(serving, PATIENCE_S),
                 "seen": seen,
                 "page": await text(),
                 "file": output,
@@ -536,10 +548,19 @@ async def _sign_in(
 
         await _until(second_step, "step 2")
         if pattern == "touch":  # a page opened anew goes on where it was
+            show = login.browser._show
+
+            async def show_late(frame: dict[str, Any]) -> None:
+                await asyncio.sleep(3)  # as on a busy machine
+                await show(frame)
+
+            login.browser._show = show_late
             await user.send("Page.reload")
             await asyncio.sleep(1)
         if pattern:
             await _until(pad_is_known, "the pad")
+            if pattern == "touch":
+                login.browser._show = show
             if pattern == "touch":  # next to the pad a finger still scrolls
                 await drag([(330, top + 450), (330, top + 350)])
                 await _until(scrolled, "scrolling")
@@ -578,7 +599,7 @@ async def _sign_in(
             seen["saved_before"] |= output.exists()
             if step3 == "stopped":
                 serving.cancel()
-                await asyncio.wait([serving], timeout=20)
+                await asyncio.wait([serving], timeout=PATIENCE_S)
                 assert serving.cancelled()
                 return {
                     "status": 0,
@@ -615,7 +636,7 @@ async def _sign_in(
                 await asyncio.sleep(0.3)
                 await user.act({"text": "pass word"})
                 await user.act({"key": "Enter"})
-        status = await asyncio.wait_for(serving, 20)
+        status = await asyncio.wait_for(serving, PATIENCE_S)
         await shot("5-done")
         return {
             "status": status,

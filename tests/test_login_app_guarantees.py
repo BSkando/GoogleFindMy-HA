@@ -24,6 +24,7 @@ import pytest
 
 from tests.test_login_app_browser import (
     CHROME,
+    PATIENCE_S,
     _free_port,
     _stop_heartbeats_of_closed_sockets,
     needs_chrome,
@@ -39,6 +40,11 @@ ADDRESS = "ann@example.com"
 ACCOUNT_TOKEN = "aas_et/account-token"
 SIGN_IN_TOKEN = "oauth2_4/once"
 SHARED_KEY = bytes(range(32)).hex()
+
+
+async def _hears(page: Any) -> Any:
+    """Return the next message; every ping would start a timeout of its own again."""
+    return await asyncio.wait_for(page.receive_json(), PATIENCE_S)
 
 
 @asynccontextmanager
@@ -106,13 +112,13 @@ async def test_a_newer_page_takes_over(socket_enabled: None) -> None:
     login = _load().Login(allowed="127.0.0.1")
     async with _client(login) as client:
         older = await client.ws_connect("/ws")
-        assert (await older.receive_json(timeout=5))["step"] == 0
+        assert (await _hears(older))["step"] == 0
         newer = await client.ws_connect("/ws")
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(PATIENCE_S):
             async for _message in older:  # whatever it is told before
                 pass
         assert older.closed
-        assert (await newer.receive_json(timeout=5))["step"] == 0
+        assert (await _hears(newer))["step"] == 0
         assert not newer.closed
         await newer.close()
 
@@ -309,7 +315,7 @@ async def test_the_sign_in_has_a_time_limit(tmp_path: Path) -> None:
     assert module.TIME_LIMIT_S == 15 * 60  # as DOCS.md promises
     module.TIME_LIMIT_S = 0.01
     login = module.Login(output=tmp_path / "secrets.json")
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(PATIENCE_S):
         assert await module._finish(login) == (1, {"failed": "too_long"})
     assert not login.output.exists()
 
@@ -326,7 +332,7 @@ async def test_a_lost_browser_ends_step_2() -> None:
 
     browser._socket = nothing_more()
     await browser._read()
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(PATIENCE_S):
         with pytest.raises(module.LoginFailed, match="browser_closed"):
             await browser.find_hub_key()
 
@@ -337,7 +343,7 @@ async def test_closing_googles_page_ends_step_2() -> None:
     module = _load()
     browser = module.Browser()
     browser._results.put_nowait({"closed": True})
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(PATIENCE_S):
         with pytest.raises(module.LoginFailed, match="cancelled"):
             await browser.find_hub_key()
 
@@ -391,7 +397,7 @@ async def _page_of_google() -> AsyncIterator[tuple[Any, Any, int]]:
 
 async def _open(browser: Any, url: str) -> None:
     await browser.send("Page.navigate", url=url)
-    async with asyncio.timeout(20):
+    async with asyncio.timeout(PATIENCE_S):
         while not await browser.evaluate(
             f"location.href === '{url}' && document.title === 'ready'"
         ):
@@ -429,7 +435,7 @@ async def test_a_phone_keyboard_does_not_resize_googles_page(
             await user.start("en")
             await window(700)
             await user.send("Page.navigate", url=str(client.make_url("/")))
-            async with asyncio.timeout(20):
+            async with asyncio.timeout(PATIENCE_S):
                 await login.opened.wait()
                 while login.browser.size[1] != await user.evaluate("main.clientHeight"):
                     pass

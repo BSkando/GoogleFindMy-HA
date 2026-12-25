@@ -46,8 +46,10 @@ printf '%s' "${BASH_SOURCE[0]}" > "$out.script"
 env -0 > "$out.env"
 cat > "$out.stdin"
 if [ -n "${GFMY_TEST_SLEEP:-}" ]; then
-  trap 'echo term > "$out.signal"; exit 143' TERM
-  sleep 30 &
+  sleep 300 &
+  # Ended as well: it would hold the output open, and the test waits for that.
+  trap 'echo term > "$out.signal"; kill "$!"; exit 143' TERM
+  : > "$out.ready"
   wait "$!"
 fi
 exit "${GFMY_TEST_EXIT:-0}"
@@ -598,7 +600,7 @@ def test_novnc_url_survives_the_entrypoint_hardening(
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=True,
     ).stdout.splitlines()
     assert shown == [url, url_host, "1"]
@@ -658,18 +660,21 @@ def test_sigterm_reaches_the_entrypoint(addon: AddonFixture) -> None:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        start_new_session=True,
     )
     try:
-        deadline = time.monotonic() + 30
-        while not addon.recorded(".stdin").exists():
+        deadline = time.monotonic() + 120
+        while not addon.recorded(".ready").exists():
             assert time.monotonic() < deadline, "entrypoint stub did not start"
             time.sleep(0.05)
         time.sleep(0.2)
-        proc.send_signal(signal.SIGTERM)
-        proc.communicate(timeout=30)
+        # Not send_signal: that would note an early end, and nothing would be cleaned up.
+        os.kill(proc.pid, signal.SIGTERM)
+        proc.communicate(timeout=120)
     finally:
-        if proc.poll() is None:
-            proc.kill()
+        if proc.returncode is None:
+            # With its children: one that lives on would hold the output open.
+            os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
     assert proc.returncode == 143
     assert addon.recorded(".signal").read_text(encoding="utf-8").strip() == "term"
@@ -780,7 +785,7 @@ def test_the_add_on_log_offers_only_add_on_remedies(
         ["bash", "-c", f"_login_ran=1\n{block}\nnotice_partial_bundle 1\n"],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
         env={**env, "PATH": "/usr/bin:/bin", "GOOGLEFINDMY_SECRETS_PATH": str(partial)},
     )

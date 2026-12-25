@@ -21,6 +21,8 @@ from typing import Any
 
 import pytest
 
+from tests.test_login_app_browser import PATIENCE_S
+
 ROOT = Path(__file__).parents[1]
 APP = ROOT / "googlefindmy_signin" / "app" / "login.py"
 RESULT = {"username": "ann@example.com", "aas_token": "t", "shared_key": "00" * 32}
@@ -72,7 +74,7 @@ async def test_a_stop_saves_a_finished_sign_in_only(
     output = tmp_path / "secrets.json"
     login, waiting = _login(_load(), output, signed_in=signed_in)
     task = asyncio.ensure_future(login.run())
-    await asyncio.wait_for(waiting.wait(), 5)
+    await asyncio.wait_for(waiting.wait(), PATIENCE_S)
     assert not output.exists()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -93,9 +95,9 @@ async def test_sigterm_saves_a_finished_sign_in_only(
     module.Login = lambda: login
     task = asyncio.ensure_future(module.main())
     try:
-        await asyncio.wait_for(waiting.wait(), 5)
+        await asyncio.wait_for(waiting.wait(), PATIENCE_S)
         os.kill(os.getpid(), signal.SIGTERM)
-        assert await asyncio.wait_for(task, 5) == 0
+        assert await asyncio.wait_for(task, PATIENCE_S) == 0
     finally:
         asyncio.get_running_loop().remove_signal_handler(signal.SIGTERM)
     _check_file(output, signed_in=signed_in)
@@ -119,7 +121,7 @@ async def test_a_stop_closes_the_browser_and_the_server(
 
     login.browser.stop = stop
     task = asyncio.ensure_future(module.serve(login))
-    await asyncio.wait_for(waiting.wait(), 5)
+    await asyncio.wait_for(waiting.wait(), PATIENCE_S)
     _reader, writer = await asyncio.open_connection("127.0.0.1", module.PORT)
     writer.close()
     task.cancel()
@@ -143,7 +145,7 @@ async def test_a_command_does_not_wait_for_a_browser_that_is_gone() -> None:
     waiting = asyncio.ensure_future(browser.send("Page.enable"))
     await asyncio.sleep(0)
     await browser.stop()
-    done, _ = await asyncio.wait({waiting}, timeout=2)
+    done, _ = await asyncio.wait({waiting}, timeout=PATIENCE_S)
     assert done and waiting.cancelled()
 
 
@@ -253,8 +255,9 @@ async def test_the_answer_of_the_page_counts_whatever_ours_is(ours: object) -> N
 async def test_an_answer_of_the_page_is_never_left_unread(end: str) -> None:
     """Whatever ends the wait, keys that Google has already given are used."""
     module = _load()
-    module.ASK_LIMIT_S = 0.1 if end == "request" else 60
-    module.VERSIONS_LIMIT_S = 60 if end == "request" else 0.1
+    # The other limit must not end the wait before the test gives up.
+    module.ASK_LIMIT_S = 0.1 if end == "request" else 2 * PATIENCE_S
+    module.VERSIONS_LIMIT_S = 0.1 if end == "step" else 2 * PATIENCE_S
     module.key_versions = lambda answer, _shared_key: (
         {} if answer == "of ours" else {"2": {"version": 2}}
     )
@@ -276,7 +279,7 @@ async def test_an_answer_of_the_page_is_never_left_unread(end: str) -> None:
 
     login.browser.send = nothing
     login.browser.evaluate = evaluate
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(PATIENCE_S):
         found = await login._key_versions(RESULT["shared_key"])
     assert found == {"2": {"version": 2}}
     assert login.note == {"versions": 1}

@@ -355,14 +355,14 @@ def test_login_cmd_is_checked_out_with_crlf_line_ends(tmp_path: Path) -> None:
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": str(global_config),
     }
-    subprocess.run([git, "init", "-q", str(repo)], check=True, env=env, timeout=30)
+    subprocess.run([git, "init", "-q", str(repo)], check=True, env=env, timeout=120)
     result = subprocess.run(
         [git, "-C", str(repo), "check-attr", "text", "eol", "--", path],
         check=True,
         capture_output=True,
         text=True,
         env=env,
-        timeout=30,
+        timeout=120,
     )
     attrs = dict(
         line.rsplit(": ", 2)[1:] for line in result.stdout.splitlines() if line
