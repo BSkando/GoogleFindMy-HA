@@ -1,9 +1,8 @@
 # tests/test_map_view_token_resolution.py
-"""Resolving a share token compares it against every config entry.
+"""Resolving a share token compares it against every entry and every link.
 
-``resolve_entry_by_token`` must not return at the first matching entry: the
-time it spends would then tell which entry a token belongs to and whether it
-matched any.
+``resolve_public_access`` must not return at the first match: the time it spends
+would then tell what a token belongs to and whether it matched anything.
 The tests count the comparisons for every position of the match and for no
 match at all.
 """
@@ -21,7 +20,13 @@ from custom_components.googlefindmy.const import (
     OPT_MAP_VIEW_ENABLED,
 )
 from tests.helpers.config_entries_stub import make_config_entry
-from tests.helpers.map_access import arm_map_links, share_token
+from tests.helpers.map_access import (
+    arm_map_links,
+    install_map_links,
+    link_token,
+    make_link,
+    share_token,
+)
 
 
 class _StubConfigEntries:
@@ -53,13 +58,24 @@ def _entries(count: int) -> list[Any]:
     ]
 
 
-@pytest.mark.parametrize("position", [0, 1, 2, None], ids=["1st", "2nd", "3rd", "none"])
-def test_every_entry_is_compared_wherever_the_match_is(
+@pytest.mark.parametrize("position", [0, 1, 2, 3, 4, None])
+def test_everything_is_compared_wherever_the_match_is(
     monkeypatch: pytest.MonkeyPatch, position: int | None
 ) -> None:
     entries = _entries(3)
     hass = _StubHass(entries)
-    token = "0" * 64 if position is None else share_token(hass, entries[position])
+    links = [
+        make_link("a" * 32, entry_id="entry-2"),
+        make_link("b" * 32, entry_id="entry-0"),
+    ]
+    install_map_links(hass, *links)
+    expected: Any = [
+        *(map_access.PublicAccess(entry, None) for entry in entries),
+        map_access.PublicAccess(entries[2], "device-a"),
+        map_access.PublicAccess(entries[0], "device-a"),
+    ]
+    tokens = [share_token(hass, entry) for entry in entries]
+    tokens += [link_token(link.link_id) for link in links]
 
     calls: list[set[str]] = []
     real = map_access._token_matches
@@ -69,15 +85,13 @@ def test_every_entry_is_compared_wherever_the_match_is(
         return real(auth_token, accepted)
 
     monkeypatch.setattr(map_access, "_token_matches", _counting)
-    resolved = map_access.resolve_entry_by_token(hass, token)  # type: ignore[arg-type]
+    token = "0" * 64 if position is None else tokens[position]
+    resolved = map_access.resolve_public_access(hass, token)  # type: ignore[arg-type]
 
-    assert len(calls) == len(entries)
-    if position is None:
-        assert resolved is None
-    else:
-        # The entry with Map View off (position 1) resolves as well; refusing
-        # it is the caller's job.
-        assert resolved is entries[position]
+    assert len(calls) == len(entries) + len(links)
+    # The entry with Map View off (position 1) resolves as well; refusing it is the
+    # caller's job.
+    assert resolved == (None if position is None else expected[position])
 
 
 def test_the_first_match_wins_when_two_entries_accept_the_token(
@@ -92,6 +106,6 @@ def test_the_first_match_wins_when_two_entries_accept_the_token(
         lambda _hass, entry: shared if entry.entry_id != "entry-0" else {"e" * 64},
     )
 
-    resolved = map_access.resolve_entry_by_token(hass, "f" * 64)  # type: ignore[arg-type]
+    resolved = map_access.resolve_public_access(hass, "f" * 64)  # type: ignore[arg-type]
 
-    assert resolved is entries[1]
+    assert resolved == map_access.PublicAccess(entries[1], None)

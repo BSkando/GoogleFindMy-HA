@@ -90,6 +90,7 @@ def test_the_values_behind_the_map_links_are_redacted() -> None:
     payload = {
         "effective_config": {"map_link_generation": _SECRET, "map_view_enabled": True},
         "googlefindmy_map_secret": {"secret": _SECRET},
+        "googlefindmy_map_links": {"links": [{"name": _SECRET}]},
     }
 
     redacted = _redact(payload)

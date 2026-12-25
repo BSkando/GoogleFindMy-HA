@@ -30,6 +30,7 @@ from homeassistant.components.button import ButtonEntityDescription
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import (
+    HomeAssistantError,
     ServiceValidationError,
     Unauthorized,
     UnknownUser,
@@ -177,7 +178,8 @@ REGENERATE_ADM_TOKEN_DESCRIPTION = ButtonEntityDescription(
     entity_category=EntityCategory.CONFIG,
 )
 
-# Entity description for revoking and reissuing the map links of an entry
+# Entity description for revoking the public map links of an entry. The key is from
+# a version that issued new links instead; the entity ids depend on it.
 RENEW_MAP_LINKS_DESCRIPTION = ButtonEntityDescription(
     key="renew_map_links",
     translation_key="renew_map_links",
@@ -1108,7 +1110,8 @@ class GoogleFindMyRenewMapLinksButton(
 ):
     """Button to revoke every public map link of the account.
 
-    The links on the device pages carry no token and stay as they are.
+    Single links are revoked in the share dialog of the map. The links on the device
+    pages carry no token and stay as they are.
     """
 
     entity_description = RENEW_MAP_LINKS_DESCRIPTION
@@ -1148,7 +1151,7 @@ class GoogleFindMyRenewMapLinksButton(
 
     @property
     def available(self) -> bool:
-        """Return whether there are map links to renew.
+        """Return whether there can be public links to revoke.
 
         Independent of the last update from Google: a leaked link must stay
         revocable while the account cannot be reached.
@@ -1163,7 +1166,7 @@ class GoogleFindMyRenewMapLinksButton(
         return self.service_device_info(include_subentry_identifier=True)
 
     async def async_press(self) -> None:
-        """Draw a new link generation."""
+        """Revoke the public links."""
 
         # Home Assistant records the press timestamp before calling this
         # method, so the button state changes even when the press is rejected.
@@ -1172,8 +1175,11 @@ class GoogleFindMyRenewMapLinksButton(
         entry = self._map_entry()
         if entry is None:
             return
-        map_access.async_renew_map_links(self.hass, entry)
-        _LOGGER.info("Map links renewed via button for entry %s", entry.entry_id)
+        if not await map_access.async_revoke_public_links(self.hass, entry):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="map_links_not_saved"
+            )
+        _LOGGER.info("Public map links revoked for entry %s", entry.entry_id)
 
 
 class GoogleFindMyButtonEntity(

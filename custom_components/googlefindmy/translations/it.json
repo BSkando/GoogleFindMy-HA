@@ -132,7 +132,6 @@
           "google_home_filter_enabled": "Filtra dispositivi Google Home",
           "google_home_filter_keywords": "Parole chiave del filtro (separate da virgole)",
           "enable_stats_entities": "Crea entità statistiche",
-          "map_view_token_expiration": "Abilita scadenza dei token della vista mappa",
           "map_view_enabled": "Abilita la vista mappa"
         },
         "data_description": {
@@ -333,7 +332,7 @@
           "enable_stats_entities": "Crea entità statistiche",
           "delete_caches_on_remove": "Elimina cache alla rimozione dell’elemento",
           "automatic_clock_search": "Cerca automaticamente l'orologio beacon di un tracker",
-          "map_view_token_expiration": "Abilita scadenza dei token della vista mappa",
+          "map_view_token_expiration": "Scadenza dei link pubblici meno recenti",
           "map_view_enabled": "Abilita la vista mappa",
           "local_eid_resolution_enabled": "Risoluzione Bluetooth locale",
           "contributor_mode": "Modalità di contributo posizione",
@@ -349,8 +348,8 @@
           "zone_snap_enabled": "Quando è attivo (impostazione predefinita), la posizione mostrata resta all'interno della zona a cui Home Assistant assegna il tracker. Vale solo se il punto misurato si trova fuori dal cerchio di quella zona e in nessun'altra zona (le zone passive non contano), e solo per posizioni misurate con una precisione misurata, non per precisioni stimate o luoghi impostati da te. Il punto viene spostato al massimo della sua precisione, verso il punto della zona più vicino all'ultimo mostrato. Stato e precisione restano invariati e la misura rimane disponibile negli attributi measured_latitude e measured_longitude. Quando il tracker lascia la zona, viene mostrata la posizione misurata.",
           "delete_caches_on_remove": "Elimina i token memorizzati in cache e i metadati dei dispositivi quando questa voce viene rimossa. Questo non revoca il token presso Google; lì può restare valido.",
           "automatic_clock_search": "Se attivata (disattivata per impostazione predefinita), l'integrazione esegue una breve ricerca (circa 60 secondi) dell'orologio beacon di un tracker dopo che Google ha segnalato una nuova data di accoppiamento per esso e non viene attribuito tramite Bluetooth. Se non trova nulla mentre un rapporto di posizione recente colloca il tracker a casa (serve che il suo interruttore *Polling automatico della posizione* sia attivo), una riparazione chiede di metterlo accanto a uno scanner Bluetooth; solo la tua conferma avvia la ricerca completa, che può caricare un core della CPU per diverse ore, a seconda del sistema e del dispositivo; la riparazione indica la stima. Nessuna ricerca invia qualcosa o si ripete da sola. Se disattivata, cerca solo l'azione googlefindmy.recover_beacon_clock. Disattivarla chiude anche le sue riparazioni aperte. La ricerca richiede la risoluzione Bluetooth locale attiva per almeno un account; finché è disattivata per tutti gli account, non viene eseguita alcuna ricerca e le sue riparazioni vengono rimosse fino a quando la risoluzione non viene riattivata.",
-          "map_view_token_expiration": "Se abilitato, i token della vista mappa scadono dopo 1 settimana. Se disabilitato (predefinito), non scadono.",
-          "map_view_enabled": "Abilitata per impostazione predefinita. Se disabilitata, la mappa non può essere aperta e le pagine dei dispositivi non hanno un link alla mappa. I link pubblici condivisi in precedenza restano non validi anche dopo la riattivazione. Se un link pubblico potrebbe essere trapelato, premere 'Rinnova i link della mappa' sul dispositivo dell'account.",
+          "map_view_token_expiration": "Vale solo per i link pubblici copiati da una versione precedente. Se abilitata, scadono da una a due settimane dopo essere stati copiati. Se disabilitata, funzionano finché non vengono revocati. I nuovi link hanno una propria scadenza, scelta nella finestra Condividi della mappa.",
+          "map_view_enabled": "Abilitata per impostazione predefinita. Se disabilitata, la mappa non può essere aperta e le pagine dei dispositivi non hanno un link alla mappa. I link pubblici condivisi in precedenza restano non validi anche dopo la riattivazione. I link pubblici si creano e si revocano uno per uno nella finestra Condividi della mappa; 'Revoca tutti i link pubblici della mappa' sul dispositivo dell'account li revoca tutti.",
           "local_eid_resolution_enabled": "Abilitata per impostazione predefinita. Associa ai tuoi tracker gli annunci Bluetooth ricevuti da Home Assistant. Disattivarla fa risparmiare tempo di CPU e conviene quando nessun adattatore o proxy Bluetooth è nel raggio dei tuoi tracker. Ha effetto solo quando tutti gli account di questa integrazione l'hanno disattivata. Le entità Bluetooth esistenti restano, ma i valori della batteria salvati vengono mostrati per 7 giorni al massimo e Bermuda non associa più i tuoi tracker. Gli orologi recuperati restano salvati; le associazioni apprese scadono dopo 90 minuti senza ricezione e si riformano alla ricezione successiva. Anche la ricerca automatica dell'orologio beacon ne ha bisogno: finché è disattivata per tutti gli account, non viene eseguita alcuna ricerca e le sue riparazioni vengono rimosse finché non viene riattivata.",
           "contributor_mode": "Scegli come il dispositivo contribuisce alla rete di Google (per impostazione predefinita Tutte le aree per un contributo collaborativo oppure solo Aree ad alto traffico).",
           "secrets_extra_watch_paths": "Facoltativo. Percorsi assoluti aggiuntivi ai file secrets.json che l'integrazione deve monitorare per l'importazione automatica, uno per riga. Lascia vuoto per monitorare solo le posizioni predefinite.",
@@ -605,7 +604,7 @@
         "name": "Reimposta statistiche"
       },
       "renew_map_links": {
-        "name": "Rinnova i link della mappa"
+        "name": "Revoca tutti i link pubblici della mappa"
       },
       "regenerate_fcm_token": {
         "name": "Rigenera token FCM",
@@ -1233,6 +1232,9 @@
     },
     "poll_interval_not_whole_minutes": {
       "message": "L’intervallo di polling della posizione deve essere un numero intero di minuti; {value} non lo è."
+    },
+    "map_links_not_saved": {
+      "message": "I link pubblici della mappa non funzionano più, ma non è stato possibile salvare la modifica. Dopo un riavvio potrebbero funzionare di nuovo. Premere di nuovo il pulsante; i dettagli sono nel registro."
     }
   },
   "system_health": {

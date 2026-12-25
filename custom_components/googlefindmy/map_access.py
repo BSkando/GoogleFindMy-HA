@@ -3,23 +3,29 @@
 
 There are two ways in. A signed-in Home Assistant user opens the panel under
 ``panel_path``; the map view checks the read permission for the device. Anybody
-else needs a share link with a token. The device page links to the panel, so no
+else needs a public link with a token. The device page links to the panel, so no
 token is written to the device registry, which every signed-in user can read.
 
-A share token is ``HMAC-SHA256(secret, "<seed>:<generation>")``:
+There are two kinds of public link:
 
-* The *secret* is 32 random bytes per installation, kept in a private Home
-  Assistant store. Without it a token cannot be computed, not even by somebody
-  who knows the instance UUID and the config entry id.
-* The *seed* (``const.map_token_secret_seed``) binds the token to one config
-  entry and, with token expiration on, to a week.
-* The *generation* is a random value in the options of the config entry.
-  Drawing a new one revokes every link issued for that entry and leaves the
-  links of other entries alone.
+* A link an administrator created. It has a record in ``map_links.py`` with the one
+  device it opens, a name and usually an expiry. Its token is
+  ``HMAC-SHA256(secret, "link:<link id>")``.
+* An *older link* from a version before those records. All of them that belong to
+  one config entry share a token, ``HMAC-SHA256(secret, "<seed>:<generation>")``,
+  which opens every device of the entry. The *seed*
+  (``const.map_token_secret_seed``) names the entry and, with token expiration on,
+  a week; the *generation* is a random value in the options of the entry. Older
+  links work until somebody revokes them, which removes the generation. No version
+  with this module issues them any more, and an entry without a generation has none.
+
+The *secret* is 32 random bytes per installation, kept in a private Home Assistant
+store. Without it a token cannot be computed, not even by somebody who knows the
+instance UUID, the config entry id and the ids of the links.
 
 This module is the only place that derives or compares a token. If the secret
-could not be read, or an entry has no generation, there is no token at all:
-nothing is issued and every request that relies on a token is refused.
+could not be read there is no token at all: nothing is issued and every request
+that relies on a token is refused.
 """
 
 from __future__ import annotations
@@ -41,6 +47,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 
+from . import map_links
 from .const import (
     DEFAULT_MAP_VIEW_ENABLED,
     DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
@@ -197,7 +204,7 @@ def is_map_view_enabled(
 
 
 def _token_expiration_enabled(entry: ConfigEntry) -> bool:
-    """Return whether tokens of ``entry`` expire; shared by issue and check."""
+    """Return whether the older links of ``entry`` expire."""
 
     return bool(
         entry.options.get(
@@ -218,66 +225,118 @@ def _link_generation(entry: ConfigEntry) -> str | None:
     return None
 
 
-def new_map_link_generation() -> str:
-    """Return a fresh random link generation (128 bits, hex)."""
+def has_older_links(entry: ConfigEntry) -> bool:
+    """Return whether links from before the link records may still open the map.
 
-    return secrets.token_hex(16)
-
-
-def options_with_map_link_generation(
-    entry: ConfigEntry, new_options: Mapping[str, Any]
-) -> dict[str, Any]:
-    """Return ``new_options``, with a new generation if they turn Map View on.
-
-    Called by every flow that saves ``map_view_enabled``. Turning Map View off
-    and on again must not bring a link back that was shared before; saving any
-    other change must not revoke one.
+    Nobody recorded whether such a link was ever passed on.
     """
 
-    options = dict(new_options)
-    if is_map_view_enabled(options, entry.data) and not is_map_view_enabled(
-        entry.options, entry.data
-    ):
-        options[OPT_MAP_LINK_GENERATION] = new_map_link_generation()
-    return options
-
-
-@callback
-def async_renew_map_links(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Revoke every map link of ``entry`` by drawing a new generation."""
-
-    hass.config_entries.async_update_entry(
-        entry,
-        options={**entry.options, OPT_MAP_LINK_GENERATION: new_map_link_generation()},
+    return (
+        is_map_view_enabled(entry.options, entry.data)
+        and _link_generation(entry) is not None
     )
 
 
-@callback
-def async_ensure_map_link_generation(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Give an entry with Map View on a generation if it has no usable one.
+def older_links_expire(entry: ConfigEntry) -> bool:
+    """Return whether the older links of ``entry`` end by themselves."""
 
-    Covers new entries and entries from before generations existed. Not a
-    config entry version bump, which would block a downgrade.
+    return _token_expiration_enabled(entry)
+
+
+# -------------------------------- Revoking ----------------------------------
+
+
+@callback
+def async_revoke_older_links(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Revoke the older links of ``entry`` by removing its generation.
+
+    From ``entry.data`` too: setup copies options it finds there back.
     """
 
-    if (
-        is_map_view_enabled(entry.options, entry.data)
-        and _link_generation(entry) is None
+    changes = {
+        name: {k: v for k, v in stored.items() if k != OPT_MAP_LINK_GENERATION}
+        for name, stored in (("options", entry.options), ("data", entry.data))
+        if OPT_MAP_LINK_GENERATION in stored
+    }
+    if changes:
+        hass.config_entries.async_update_entry(entry, **changes)
+
+
+async def async_revoke_public_links(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Revoke every public link of ``entry``; return whether that is saved."""
+
+    async_revoke_older_links(hass, entry)
+    _count, saved = await map_links.async_revoke_links(hass, entry_id=entry.entry_id)
+    return saved
+
+
+async def async_apply_map_view_switch(
+    hass: HomeAssistant, entry: ConfigEntry, new_options: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Return the options to save, and revoke the public links if Map View is off.
+
+    Called by every flow that saves ``map_view_enabled``. Turning Map View off and
+    on again must not bring back a link that was shared before; saving any other
+    change must not revoke one. The links also go when Map View is turned on: a
+    version that kept them while it was off may have saved the old state.
+
+    A failed write of the link store does not keep Map View on. The links are
+    refused at once, and setup repeats the write while Map View is off.
+    """
+
+    options = dict(new_options)
+    if is_map_view_enabled(options, entry.data) and is_map_view_enabled(
+        entry.options, entry.data
     ):
-        async_renew_map_links(hass, entry)
+        return options
+    await async_revoke_public_links(hass, entry)
+    options.pop(OPT_MAP_LINK_GENERATION, None)
+    return options
+
+
+async def async_prepare_public_links(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Load the public links, once the secret was loaded, for the setup of ``entry``.
+
+    Changes the options only if Map View is off for the entry.
+    """
+
+    secret = _map_secret(hass)
+    if secret is not None:
+        await map_links.async_load_links(hass, _keyed_hash(secret, "map_links store"))
+    if not is_map_view_enabled(entry.options, entry.data):
+        await async_revoke_public_links(hass, entry)
 
 
 # --------------------------------- Tokens -----------------------------------
 
 
-def _derive_map_token(secret: bytes, seed: str, generation: str) -> str:
-    """Return the share token (64 hex characters)."""
+@dataclass(frozen=True, slots=True)
+class PublicAccess:
+    """What a valid token opens. ``device_id`` is ``None`` for an older link."""
 
-    return hmac.new(secret, f"{seed}:{generation}".encode(), hashlib.sha256).hexdigest()
+    entry: ConfigEntry
+    device_id: str | None
+
+    def allows(self, device_id: str) -> bool:
+        """Return whether the link opens the map of ``device_id``."""
+
+        return self.device_id is None or self.device_id == device_id
+
+
+def _keyed_hash(secret: bytes, message: str) -> str:
+    """Return the HMAC of ``message`` (64 hex characters)."""
+
+    return hmac.new(secret, message.encode(), hashlib.sha256).hexdigest()
+
+
+def _link_token(secret: bytes, link: map_links.MapLink) -> str:
+    """Return the token of a public link that has a record."""
+
+    return _keyed_hash(secret, f"link:{link.link_id}")
 
 
 def _tokens_at(hass: HomeAssistant, entry: ConfigEntry, *times: int) -> list[str]:
-    """Return the tokens of ``entry`` valid at ``times``, or none at all."""
+    """Return the older tokens of ``entry`` valid at ``times``, or none at all."""
 
     secret = _map_secret(hass)
     generation = _link_generation(entry)
@@ -286,23 +345,17 @@ def _tokens_at(hass: HomeAssistant, entry: ConfigEntry, *times: int) -> list[str
     ha_uuid = str(hass.data.get("core.uuid", "ha"))
     expires = _token_expiration_enabled(entry)
     return [
-        _derive_map_token(
+        _keyed_hash(
             secret,
-            map_token_secret_seed(ha_uuid, entry.entry_id, expires, now=moment),
-            generation,
+            map_token_secret_seed(ha_uuid, entry.entry_id, expires, now=moment)
+            + f":{generation}",
         )
         for moment in (times if expires else times[:1])
     ]
 
 
-def current_map_token(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
-    """Return the token to put into a new link, or ``None`` if there is none."""
-
-    return next(iter(_tokens_at(hass, entry, int(time.time()))), None)
-
-
 def _accepted_map_tokens(hass: HomeAssistant, entry: ConfigEntry) -> set[str]:
-    """Return the tokens accepted for ``entry``.
+    """Return the older tokens accepted for ``entry``.
 
     With expiration on: the current and the previous week, so a link does not
     die on the week boundary. Otherwise the one static token.
@@ -352,20 +405,17 @@ def device_page_url(entry_id: str, device_id: str) -> str:
     return f"homeassistant:/{panel_path(entry_id, device_id)}"
 
 
-def public_link_path(
-    hass: HomeAssistant, entry: ConfigEntry, device_id: str
-) -> str | None:
-    """Return the path of the share link, which opens without signing in.
+def public_link_path(hass: HomeAssistant, link: map_links.MapLink) -> str | None:
+    """Return the path that opens ``link`` without signing in.
 
-    ``None`` if Map View is off for the entry or there is no token to issue.
+    ``None`` if there is no secret to derive its token with.
     """
 
-    if not is_map_view_enabled(entry.options, entry.data):
+    secret = _map_secret(hass)
+    if secret is None:
         return None
-    token = current_map_token(hass, entry)
-    if token is None:
-        return None
-    return f"{_MAP_LINK_PATHS[0]}{quote(device_id, safe='')}?token={token}"
+    device = quote(link.device_id, safe="")
+    return f"{_MAP_LINK_PATHS[0]}{device}?token={_link_token(secret, link)}"
 
 
 def map_device_id(device: Any, entry_ids: Collection[str]) -> str | None:
@@ -415,23 +465,31 @@ def is_map_link(url: object) -> bool:
     return parts.path.startswith(_MAP_LINK_PATHS) and "token" in parse_qs(parts.query)
 
 
-def resolve_entry_by_token(hass: HomeAssistant, auth_token: str) -> ConfigEntry | None:
-    """Return the config entry a share token belongs to, or ``None``.
+def resolve_public_access(hass: HomeAssistant, auth_token: str) -> PublicAccess | None:
+    """Return what a token opens, or ``None`` if it is not valid.
 
-    Every entry is compared, also after a match, and the first match is returned
-    once the loop is done. The time spent in this function therefore does not
-    depend on which entry the token belongs to or whether it belongs to any.
-    Two things stay observable: the number of entries, and the work the caller
-    does after a match. The caller checks whether Map View is enabled and
-    refuses a disabled entry with the same response as an invalid token, but
-    that check (and its debug log) runs only for a valid token, so the timing
-    of the refusal can tell the holder of a valid token that it is valid; it
-    tells nothing to somebody guessing.
+    Every entry and every link is compared, also after a match, and the first match
+    is returned once the loops are done. The time spent in this function therefore
+    does not depend on what the token belongs to or whether it belongs to anything.
+    Two things stay observable: the number of entries and links, and the work the
+    caller does after a match. The caller checks whether the link opens the
+    requested device and whether Map View is enabled, and refuses with the same
+    response as for an invalid token. Those checks (and their debug log) run only
+    for a valid token, so the timing of the refusal can tell the holder of a valid
+    token that it is valid; it tells nothing to somebody guessing.
     """
 
-    found: ConfigEntry | None = None
-    for entry in hass.config_entries.async_entries(DOMAIN):
+    entries = {e.entry_id: e for e in hass.config_entries.async_entries(DOMAIN)}
+    found: PublicAccess | None = None
+    for entry in entries.values():
         matches = _token_matches(auth_token, _accepted_map_tokens(hass, entry))
         if matches and found is None:
-            found = entry
+            found = PublicAccess(entry, None)
+    secret = _map_secret(hass)
+    if secret is None:
+        return None
+    for link in map_links.active_links(hass):
+        matches = _token_matches(auth_token, {_link_token(secret, link)})
+        if matches and found is None and link.entry_id in entries:
+            found = PublicAccess(entries[link.entry_id], link.device_id)
     return found

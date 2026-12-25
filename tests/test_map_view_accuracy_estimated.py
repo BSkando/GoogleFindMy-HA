@@ -67,8 +67,10 @@ def _wire_view(
     )
     monkeypatch.setattr(
         map_view.map_access,
-        "resolve_entry_by_token",
-        lambda _hass, token: entry if token == "valid" else None,
+        "resolve_public_access",
+        lambda _hass, token: (
+            map_view.map_access.PublicAccess(entry, None) if token == "valid" else None
+        ),
         raising=False,
     )
     monkeypatch.setattr(

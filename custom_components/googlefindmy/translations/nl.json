@@ -132,7 +132,6 @@
           "google_home_filter_enabled": "Google Home-apparaten filteren",
           "google_home_filter_keywords": "Filtertrefwoorden (kommagescheiden)",
           "enable_stats_entities": "Statistiekentiteiten aanmaken",
-          "map_view_token_expiration": "Kaartweergave-tokenverloopdatum inschakelen",
           "map_view_enabled": "Kaartweergave inschakelen"
         },
         "data_description": {
@@ -333,7 +332,7 @@
           "enable_stats_entities": "Statistiekentiteiten aanmaken",
           "delete_caches_on_remove": "Caches verwijderen bij verwijderen item",
           "automatic_clock_search": "De beaconklok van een tracker automatisch zoeken",
-          "map_view_token_expiration": "Kaartweergave-tokenverloopdatum inschakelen",
+          "map_view_token_expiration": "Vervaltijd voor oudere openbare links",
           "map_view_enabled": "Kaartweergave inschakelen",
           "local_eid_resolution_enabled": "Lokale Bluetooth-herkenning",
           "contributor_mode": "Locatiebijdragermodus",
@@ -349,8 +348,8 @@
           "zone_snap_enabled": "Wanneer dit is ingeschakeld (standaard), blijft de getoonde positie binnen de zone waaraan Home Assistant de tracker toewijst. Dit geldt alleen als het gemeten punt buiten de cirkel van die zone en in geen enkele andere zone ligt (passieve zones tellen niet mee), en alleen voor gemeten posities met een gemeten nauwkeurigheid, niet voor geschatte nauwkeurigheden of plaatsen die je zelf hebt ingesteld. Het punt verschuift hoogstens met zijn nauwkeurigheid, naar de plek in de zone die het dichtst bij het laatst getoonde punt ligt. Status en nauwkeurigheid blijven ongewijzigd en de meting blijft beschikbaar in de attributen measured_latitude en measured_longitude. Verlaat de tracker de zone, dan wordt de gemeten positie getoond.",
           "delete_caches_on_remove": "Verwijder gecachete tokens en apparaatmetadata wanneer dit item wordt verwijderd. Dit beëindigt het token bij Google niet; het kan daar geldig blijven.",
           "automatic_clock_search": "Indien ingeschakeld (standaard uitgeschakeld) zoekt de integratie kort (ongeveer 60 seconden) naar de beaconklok van een tracker nadat Google een nieuwe koppelingsdatum voor hem meldt en hij niet via Bluetooth wordt toegewezen. Als dat niets oplevert terwijl een recent locatierapport de tracker thuis plaatst (daarvoor moet zijn schakelaar *Automatische locatie-polling* aan staan), vraagt een reparatie om hem naast een Bluetooth-scanner te leggen; pas jouw bevestiging start de volledige zoekactie, die één CPU-kern enkele uren kan belasten, afhankelijk van het systeem en het apparaat; de reparatie noemt de schatting. Geen enkele zoekactie verzendt iets of herhaalt zichzelf. Indien uitgeschakeld zoekt alleen de actie googlefindmy.recover_beacon_clock. Uitschakelen sluit ook de openstaande reparaties ervan. Het zoeken vereist dat lokale Bluetooth-herkenning voor minstens één account is ingeschakeld; zolang die voor alle accounts is uitgeschakeld, loopt er geen zoekactie en worden de reparaties ervan verwijderd tot de herkenning weer is ingeschakeld.",
-          "map_view_token_expiration": "Indien ingeschakeld, verlopen kaartweergavetokens na 1 week. Indien uitgeschakeld (standaard), verlopen tokens niet.",
-          "map_view_enabled": "Standaard ingeschakeld. Indien uitgeschakeld kan de kaart niet worden geopend en hebben de apparaatpagina's er geen link naar. Eerder gedeelde openbare links blijven ook na opnieuw inschakelen ongeldig. Als een openbare link mogelijk is gelekt, druk op 'Kaartlinks vernieuwen' bij het apparaat van het account.",
+          "map_view_token_expiration": "Geldt alleen voor openbare links die uit een eerdere versie zijn gekopieerd. Indien ingeschakeld, verlopen ze één tot twee weken na het kopiëren. Indien uitgeschakeld, werken ze tot je ze intrekt. Nieuwe links hebben een eigen vervaltijd, die je kiest in het venster Delen van de kaart.",
+          "map_view_enabled": "Standaard ingeschakeld. Indien uitgeschakeld kan de kaart niet worden geopend en hebben de apparaatpagina's er geen link naar. Eerder gedeelde openbare links blijven ook na opnieuw inschakelen ongeldig. Openbare links maak je en trek je één voor één in via het venster Delen van de kaart; 'Alle openbare kaartlinks intrekken' bij het apparaat van het account trekt ze allemaal in.",
           "local_eid_resolution_enabled": "Standaard ingeschakeld. Koppelt Bluetooth-advertenties die Home Assistant ontvangt aan je trackers. Uitschakelen bespaart CPU-tijd en loont als er geen Bluetooth-adapter of -proxy binnen bereik van je trackers is. Het werkt pas als alle accounts van deze integratie de herkenning hebben uitgeschakeld. Bestaande Bluetooth-entiteiten blijven, maar opgeslagen batterijwaarden worden hooguit 7 dagen getoond en Bermuda koppelt je trackers niet meer. Teruggevonden klokken blijven opgeslagen; geleerde koppelingen vervallen na 90 minuten zonder ontvangst en ontstaan bij de volgende ontvangst opnieuw. Ook het automatisch zoeken naar de beaconklok heeft deze nodig: zolang deze voor alle accounts is uitgeschakeld, loopt er geen zoekactie en worden de reparaties ervan verwijderd tot deze weer is ingeschakeld.",
           "contributor_mode": "Kies hoe je apparaat bijdraagt aan het Google-netwerk (standaard Alle gebieden voor crowdsourced rapportage, of alleen drukbezochte gebieden).",
           "secrets_extra_watch_paths": "Optioneel. Extra absolute paden naar secrets.json-bestanden die de integratie moet bewaken voor automatische overname, één per regel. Laat leeg om alleen de standaardlocaties te bewaken.",
@@ -605,7 +604,7 @@
         "name": "Statistieken resetten"
       },
       "renew_map_links": {
-        "name": "Kaartlinks vernieuwen"
+        "name": "Alle openbare kaartlinks intrekken"
       },
       "regenerate_fcm_token": {
         "name": "FCM-token opnieuw genereren",
@@ -1233,6 +1232,9 @@
     },
     "poll_interval_not_whole_minutes": {
       "message": "Het locatie-pollinginterval moet een geheel aantal minuten zijn; {value} is dat niet."
+    },
+    "map_links_not_saved": {
+      "message": "De openbare kaartlinks werken niet meer, maar dit kon niet worden opgeslagen. Na een herstart kunnen ze weer werken. Druk nogmaals op de knop; details staan in het logboek."
     }
   },
   "system_health": {
