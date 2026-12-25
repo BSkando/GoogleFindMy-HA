@@ -109,8 +109,12 @@ import ordering intact. The helper picks `pytest-homeassistant` (Python 3.14.2
 and later) or the retired `pytest-homeassistant-custom-component` (declared
 floor) and refuses to import when both are installed, because pytest would
 then load two plugins with the same fixtures; `tests/test_ha_plugin_selection.py`
-pins that choice. The skip guard avoids littering files with inline import
-fallbacks and ensures `ruff` continues to enforce top-level grouping.
+pins that choice. The Home Assistant plugin also overrides the `aiohttp_client`
+fixture of `pytest-aiohttp`, so `addopts` in `pyproject.toml` switches that
+plugin off (`-p no:aiohttp`); its other fixtures (`aiohttp_server`,
+`aiohttp_raw_server`) are therefore not available. The skip guard avoids
+littering files with inline import fallbacks and ensures `ruff` continues to
+enforce top-level grouping.
 
 When stubbing coordinators with asynchronous fixtures, reuse the shared
 pytest event loop instead of creating ad-hoc loops so teardown waits do
