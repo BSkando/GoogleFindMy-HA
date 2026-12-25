@@ -87,6 +87,7 @@ async def _users(module: Any, login: Any, count: int) -> AsyncIterator[Any]:
                     await user.stop()
                 if login.browser.viewer is not None:
                     await login.browser.viewer.close()
+                await login.browser.stop()  # and what it runs for the page
     finally:
         _stop_heartbeats_of_closed_sockets()
 

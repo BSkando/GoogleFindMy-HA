@@ -88,6 +88,7 @@ DIGEST_INPUTS = ("Dockerfile", "app/login.py", "app/page.html", "config.yaml")
 PINNED_BUILD_DIGESTS = {
     "0.1.0": "a16aa9b26c587a2767d89ae08ce42104874268bb261e3a445d4c09c8902659b5",
     "0.1.1": "20b39e579e3ca36f4d03665fb997b2925c9359d23f6e6aaf90b4615c740474f0",
+    "0.1.2": "2eaacdb8e974a133c19f6ae297f3a0e1a9c52ec0a0291c2fd5655bde0b45b792",
 }
 
 
