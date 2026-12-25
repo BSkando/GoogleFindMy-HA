@@ -19,7 +19,8 @@ class FakeElement {
 globalThis.HTMLElement = class {
   isConnected = false;
   attachShadow() {
-    const parts = { main: new FakeElement("main"), back: new FakeElement("button"), reload: new FakeElement("button") };
+    const parts = { main: new FakeElement("main"), dialog: new FakeElement("dialog") };
+    for (const id of ["back", "reload", "share"]) parts[id] = new FakeElement("button");
     this.shadowRoot = { getElementById: (id) => parts[id], querySelector: (name) => parts[name] };
     return this.shadowRoot;
   }
@@ -88,7 +89,8 @@ beforeEach(() => {
   asked = []; sent = []; listeners = {};
   answers = {
     "map_tiles/access_token": () => ({ token: "tile" }),
-    "googlefindmy/map/public_link": () => ({ path: "/api/x?token=t", url: null }),
+    // The share dialog has its own tests; here the user may not see the device.
+    "googlefindmy/map/share_info": () => { throw new Error("not_found"); },
   };
   globalThis.addEventListener = (type, listener) => { listeners[type] = listener; };
   globalThis.removeEventListener = (type) => { delete listeners[type]; };
@@ -232,15 +234,12 @@ test("the panel fetches a tile for the frame and names its origin", async () => 
   }
 });
 
-test("the share link comes from the server, completed if it has no address", async () => {
-  const { frame } = await opened();
-  const type = "gfmy-map:copy-public-link";
-  assert.equal((await say(frame, { type }))[0][0].url, "https://ha.example/api/x?token=t");
-  assert.deepEqual(sent, [{ type: "googlefindmy/map/public_link", entry_id: "entry-1", device_id: "device-a" }]);
-  answers["googlefindmy/map/public_link"] = () => ({ path: "/p", url: "https://out.example/p" });
-  assert.equal((await say(frame, { type }))[1][0].url, "https://out.example/p");
-  answers["googlefindmy/map/public_link"] = () => { throw new Error("unauthorized"); };
-  assert.equal((await say(frame, { type }))[2][0].url, null);
+test("the frame gets no public link", async () => {
+  const { panel, frame } = await opened();
+  sent = [];
+  assert.deepEqual(await say(frame, { type: "gfmy-map:copy-public-link" }), []);
+  assert.deepEqual(sent, []);
+  assert.equal(panel.shadowRoot.getElementById("share").hidden, true);
 });
 
 test("filters go into the address and load the page again", async () => {
@@ -264,10 +263,10 @@ test("the first load is the page itself, the second ends the trust", async () =>
 test("an answer is dropped if the frame went elsewhere meanwhile", async () => {
   const { frame } = await opened();
   let give;
-  answers["googlefindmy/map/public_link"] = () => new Promise((resolve) => { give = resolve; });
-  await say(frame, { type: "gfmy-map:copy-public-link" });
+  answers["map_tiles/access_token"] = () => new Promise((resolve) => { give = resolve; });
+  await say(frame, { type: "gfmy-map:tile-token" });
   frame.listeners.load();
-  give({ path: "/p", url: null });
+  give({ token: "tile" });
   await settle();
   assert.deepEqual(frame.contentWindow.sent, []);
 });

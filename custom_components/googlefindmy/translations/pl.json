@@ -132,7 +132,6 @@
           "google_home_filter_enabled": "Filtruj urządzenia Google Home",
           "google_home_filter_keywords": "Słowa kluczowe filtra (oddzielone przecinkami)",
           "enable_stats_entities": "Twórz encje statystyczne",
-          "map_view_token_expiration": "Włącz wygasanie tokenu widoku mapy",
           "map_view_enabled": "Włącz widok mapy"
         },
         "data_description": {
@@ -333,7 +332,7 @@
           "enable_stats_entities": "Twórz encje statystyczne",
           "delete_caches_on_remove": "Usuń pamięć podręczną podczas usuwania wpisu",
           "automatic_clock_search": "Automatycznie wyszukuj zegar beacona lokalizatora",
-          "map_view_token_expiration": "Włącz wygasanie tokenu widoku mapy",
+          "map_view_token_expiration": "Wygasanie starszych linków publicznych",
           "map_view_enabled": "Włącz widok mapy",
           "local_eid_resolution_enabled": "Lokalne rozpoznawanie Bluetooth",
           "contributor_mode": "Tryb raportowania lokalizacji",
@@ -349,8 +348,8 @@
           "zone_snap_enabled": "Gdy opcja jest włączona (domyślnie), pokazywana pozycja pozostaje w strefie, do której Home Assistant przypisuje lokalizator. Dotyczy to tylko sytuacji, gdy zmierzony punkt leży poza okręgiem tej strefy i w żadnej innej strefie (strefy pasywne się nie liczą), oraz tylko zmierzonych pozycji ze zmierzoną dokładnością, a nie dokładności szacowanych ani miejsc ustawionych przez ciebie. Punkt jest przesuwany najwyżej o swoją dokładność, do miejsca w strefie położonego najbliżej ostatnio pokazanego punktu. Stan i dokładność pozostają bez zmian, a pomiar jest nadal dostępny w atrybutach measured_latitude i measured_longitude. Gdy lokalizator opuści strefę, pokazywana jest zmierzona pozycja.",
           "delete_caches_on_remove": "Usuwa buforowane tokeny i metadane urządzeń podczas usuwania tego wpisu. Nie unieważnia to tokenu w Google; może on tam pozostać ważny.",
           "automatic_clock_search": "Gdy włączone (domyślnie wyłączone), integracja krótko (około 60 sekund) wyszukuje zegar beacona lokalizatora po tym, jak Google zgłosi dla niego nową datę parowania, a nie jest on przypisywany przez Bluetooth. Jeśli nic nie znajdzie, podczas gdy niedawny raport lokalizacji umieszcza lokalizator w domu (wymaga to włączonego jego przełącznika *Automatyczne odpytywanie lokalizacji*), naprawa prosi o umieszczenie go obok skanera Bluetooth; dopiero Twoje potwierdzenie uruchamia pełne wyszukiwanie, które może obciążać jeden rdzeń procesora przez kilka godzin, zależnie od systemu i urządzenia; naprawa podaje szacunek. Żadne wyszukiwanie niczego nie wysyła ani nie powtarza się samo. Gdy wyłączone, wyszukuje tylko akcja googlefindmy.recover_beacon_clock. Wyłączenie zamyka też jej otwarte naprawy. Wyszukiwanie wymaga lokalnego rozpoznawania Bluetooth włączonego dla co najmniej jednego konta; dopóki jest ono wyłączone dla wszystkich kont, żadne wyszukiwanie nie trwa, a naprawy wyszukiwania są usuwane do ponownego włączenia rozpoznawania.",
-          "map_view_token_expiration": "Po włączeniu tokeny widoku mapy wygasają po 1 tygodniu. Po wyłączeniu (domyślnie) nie wygasają.",
-          "map_view_enabled": "Domyślnie włączone. Po wyłączeniu mapy nie można otworzyć, a strony urządzeń nie mają do niej linku. Udostępnione wcześniej linki publiczne pozostają nieważne także po ponownym włączeniu. Jeśli link publiczny mógł wyciec, naciśnij 'Odnów linki mapy' na urządzeniu konta.",
+          "map_view_token_expiration": "Dotyczy tylko linków publicznych skopiowanych z wcześniejszej wersji. Po włączeniu wygasają od jednego do dwóch tygodni po skopiowaniu. Po wyłączeniu działają, dopóki ich nie unieważnisz. Nowe linki mają własny termin ważności, wybierany w oknie Udostępnij na mapie.",
+          "map_view_enabled": "Domyślnie włączone. Po wyłączeniu mapy nie można otworzyć, a strony urządzeń nie mają do niej linku. Udostępnione wcześniej linki publiczne pozostają nieważne także po ponownym włączeniu. Linki publiczne tworzy się i unieważnia pojedynczo w oknie Udostępnij na mapie; 'Unieważnij wszystkie publiczne linki mapy' na urządzeniu konta unieważnia wszystkie.",
           "local_eid_resolution_enabled": "Domyślnie włączone. Przypisuje reklamy Bluetooth odbierane przez Home Assistant do Twoich trackerów. Wyłączenie oszczędza czas procesora i opłaca się, gdy w zasięgu trackerów nie ma adaptera ani proxy Bluetooth. Działa dopiero wtedy, gdy wyłączą je wszystkie konta tej integracji. Istniejące encje Bluetooth pozostają, ale zapisane wartości baterii są pokazywane najwyżej przez 7 dni, a Bermuda nie przypisuje już Twoich trackerów. Odzyskane zegary pozostają zapisane; wyuczone przypisania wygasają po 90 minutach bez odbioru i tworzą się ponownie przy następnym odbiorze. Automatyczne wyszukiwanie zegara beacona również go wymaga: dopóki jest ono wyłączone dla wszystkich kont, żadne wyszukiwanie nie trwa, a naprawy wyszukiwania są usuwane do ponownego włączenia rozpoznawania.",
           "contributor_mode": "Wybierz, jak urządzenie współpracuje z siecią Google (domyślnie Wszystkie obszary w trybie crowdsourcingu lub tylko obszary o dużym ruchu).",
           "secrets_extra_watch_paths": "Opcjonalne. Dodatkowe bezwzględne ścieżki do plików secrets.json, które integracja powinna obserwować w celu automatycznego wczytywania, po jednej w wierszu. Pozostaw puste, aby obserwować tylko domyślne lokalizacje.",
@@ -605,7 +604,7 @@
         "name": "Resetuj statystyki"
       },
       "renew_map_links": {
-        "name": "Odnów linki mapy"
+        "name": "Unieważnij wszystkie publiczne linki mapy"
       },
       "regenerate_fcm_token": {
         "name": "Regeneruj token FCM",
@@ -1233,6 +1232,9 @@
     },
     "poll_interval_not_whole_minutes": {
       "message": "Interwał odpytywania lokalizacji musi być całkowitą liczbą minut; {value} nią nie jest."
+    },
+    "map_links_not_saved": {
+      "message": "Publiczne linki mapy już nie działają, ale nie udało się tego zapisać. Po ponownym uruchomieniu mogłyby znów działać. Naciśnij przycisk jeszcze raz; szczegóły są w dzienniku."
     }
   },
   "system_health": {

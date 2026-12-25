@@ -148,6 +148,7 @@ except ImportError:  # pragma: no cover - legacy Home Assistant builds
 from . import (
     diagnostics,  # noqa: F401
     map_access,
+    map_links,
 )
 
 # Token cache (entry-scoped HA Store-backed cache + registry/facade)
@@ -247,6 +248,7 @@ from .local_eid_resolution import (
     _local_eid_resolution_active,
 )
 from .map_access import MapAccessState
+from .map_links import MapLinksState
 from .phone_identity import is_phone_id
 from .SpotApi.spot_grpc_transport import SPOT_GRPC_TRANSPORT
 
@@ -3125,6 +3127,7 @@ class GoogleFindMyDomainData(TypedDict, total=False):
     panel_registered: bool
     panel_static_registered: bool
     map_access: MapAccessState
+    map_links: MapLinksState
     _subentry_forward_helper_logs: set[str]
     _subentry_setup_history: dict[str, set[str]]
     pending_reconfigure_device_list_refresh: set[str]
@@ -9172,10 +9175,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyConfigEntry) -> bool:
     _migrate_entry_identifier_namespaces(hass, entry)
     _register_automatic_polling_notice_cleanup(hass, entry)
     await _async_soft_migrate_data_to_options(hass, entry)
-    # Before the map is reachable: without a secret and a link generation there
-    # is no public link to copy, and the links in use are refused.
+    # Before the map is reachable: without the secret and the store of the links
+    # every public link is refused.
     await map_access.async_load_map_secret(hass)
-    map_access.async_ensure_map_link_generation(hass, entry)
+    await map_access.async_prepare_public_links(hass, entry)
     await _async_soft_migrate_poll_interval(hass, entry)
     await _async_migrate_unique_ids(hass, entry)
     await _async_relink_button_devices(hass, entry)
@@ -11307,9 +11310,12 @@ async def async_remove_entry(hass: HomeAssistant, entry: MyConfigEntry) -> None:
         hass, DOMAIN, automatic_polling_notice_issue_id(entry.entry_id)
     )
 
-    # The beacon clock anchors, the clock search issues and stores, and the map
-    # link secret are kept per domain, not per entry: they go with the last
-    # entry. The entry being removed may still be listed here, so it is left out
+    # The public map links of this entry; the others stay valid.
+    await map_links.async_revoke_links(hass, entry_id=entry.entry_id)
+
+    # The beacon clock anchors, the clock search issues and stores, the map link
+    # secret and the store of the public links are kept per domain, not per entry:
+    # they go with the last entry. The entry being removed may still be listed here, so it is left out
     # by id. An
     # ignored entry is listed too but holds no devices, so it keeps nothing.
     # It is filtered here by its source
@@ -11324,6 +11330,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: MyConfigEntry) -> None:
         await async_remove_clock_anchors(hass)
         await async_remove_clock_search_data(hass)
         await map_access.async_remove_map_secret(hass)
+        await map_links.async_remove_links_store(hass)
 
     # Owner-key version issues (issue #246) carry entry and version in their id;
     # no poll or push will run again to retire them.

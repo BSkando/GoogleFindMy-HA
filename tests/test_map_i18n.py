@@ -9,12 +9,19 @@ the minimal plural helper, and RTL detection.
 
 from __future__ import annotations
 
+import re
+
+import pytest
+
 from custom_components.googlefindmy import map_i18n
 from custom_components.googlefindmy.map_i18n import (
     MAP_LABELS,
+    SHARE_LABELS,
     format_showing,
     is_rtl,
+    resolve_locale,
     resolve_map_labels,
+    resolve_share_labels,
 )
 
 _EXPECTED_LOCALES = {"de", "en", "es", "fr", "he", "it", "nl", "pl", "pt-BR", "pt"}
@@ -217,3 +224,67 @@ def test_assets_unavailable_resolves_via_language_lookup() -> None:
         == MAP_LABELS["pt-BR"]["assets_unavailable_body"]
     )
     assert resolve_map_labels("xx")["assets_unavailable_title"] == "Map unavailable"
+
+
+# ------------------------------- Share dialog -------------------------------
+
+# The names of the dashboard card and its action in Home Assistant 2026.12.
+_CARD_AND_ACTION = {
+    "en": ("Shortcut", "Navigate"),
+    "de": ("Verkn\u00fcpfung", "Navigieren"),
+    "es": ("Acceso directo", "Navegar"),
+    "fr": ("Raccourci", "Naviguer"),
+    "he": (
+        "\u05e7\u05d9\u05e6\u05d5\u05e8 \u05d3\u05e8\u05da",
+        "\u05e0\u05d5\u05d5\u05d8",
+    ),
+    "it": ("Combinazione rapida", "Vai a"),  # codespell:ignore vai
+    "nl": ("Snelkoppeling", "Navigeer"),
+    "pl": ("Skr\u00f3t", "Przejd\u017a"),
+    "pt-BR": ("Atalho", "Navegar"),
+    "pt": ("Atalho", "Navegar"),
+}
+
+
+def test_the_share_labels_are_complete_plain_text_in_every_locale() -> None:
+    assert set(SHARE_LABELS) == _EXPECTED_LOCALES
+    english = SHARE_LABELS["en"]
+    for locale, labels in SHARE_LABELS.items():
+        assert list(labels) == list(english), locale
+        for key, value in labels.items():
+            assert value.strip(), (locale, key)
+            assert not set(value) & set("'<>&\""), (locale, key)
+            placeholders = re.findall(r"\{\w+\}", value)
+            assert placeholders == re.findall(r"\{\w+\}", english[key]), (locale, key)
+
+
+@pytest.mark.parametrize("locale", sorted(_EXPECTED_LOCALES - {"en"}))
+def test_the_share_labels_are_translated(locale: str) -> None:
+    same = {k for k, v in SHARE_LABELS[locale].items() if v == SHARE_LABELS["en"][k]}
+    assert same <= {"name"}
+
+
+@pytest.mark.parametrize("locale", sorted(_EXPECTED_LOCALES))
+def test_the_dashboard_hint_names_the_card_as_home_assistant_does(locale: str) -> None:
+    hint = SHARE_LABELS[locale]["dashboard_hint"]
+    assert all(name in hint for name in _CARD_AND_ACTION[locale])
+
+
+@pytest.mark.parametrize("locale", sorted(_EXPECTED_LOCALES))
+def test_the_hint_for_a_public_link_names_the_shared_history(locale: str) -> None:
+    assert "7" in SHARE_LABELS[locale]["public_hint"]
+
+
+def test_the_share_labels_resolve_like_those_of_the_map() -> None:
+    assert [resolve_locale(x) for x in ("PT-br", "pt-PT", "de-AT", "xx", None)] == [
+        "pt-BR",
+        "pt",
+        "de",
+        "en",
+        "en",
+    ]
+    labels = resolve_share_labels("de-DE")
+    assert labels["share"] == "Teilen"
+    assert labels["unknown_device"] == MAP_LABELS["de"]["unknown_device"]
+    labels["share"] = "TAMPERED"
+    assert resolve_share_labels("de")["share"] == "Teilen"

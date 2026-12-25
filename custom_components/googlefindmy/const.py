@@ -609,9 +609,10 @@ OPT_GOOGLE_HOME_FILTER_ENABLED: str = "google_home_filter_enabled"
 OPT_GOOGLE_HOME_FILTER_KEYWORDS: str = "google_home_filter_keywords"
 OPT_MAP_VIEW_TOKEN_EXPIRATION: str = "map_view_token_expiration"
 OPT_MAP_VIEW_ENABLED: str = "map_view_enabled"
-# Random value every map link of the entry is derived with; a new value revokes
-# the links issued so far (``map_access.py``). Managed by the integration, not by
-# a form. The key is absent from DEFAULT_OPTIONS on purpose: setup draws one.
+# Random value the older public map links of the entry are derived with, those from
+# before every link had a record of its own (``map_links.py``). Never drawn any
+# more; removing it revokes them (``map_access.py``). The key is absent from
+# DEFAULT_OPTIONS on purpose: an entry without it has no older links.
 OPT_MAP_LINK_GENERATION: str = "map_link_generation"
 # Path of the Home Assistant panel that shows the map to signed-in users. The
 # panel module repeats it (``frontend/googlefindmy-map-panel.js``).
@@ -796,8 +797,9 @@ DEFAULT_GOOGLE_HOME_FILTER_KEYWORDS: str = (
 )
 GOOGLE_HOME_SPAM_THRESHOLD_MINUTES: int = 15  # debounce for repeated detections
 
-# Map View token behavior
-# Default remains "no expiration" for backwards compatibility.
+# Whether the older public map links of an entry expire. Do not change it: an entry
+# without a stored value would lose links that were passed on as permanent. New
+# links carry an expiry of their own (``map_links.py``).
 DEFAULT_MAP_VIEW_TOKEN_EXPIRATION: bool = False
 # Map View feature switch. Defaults to enabled, preserving existing behavior.
 DEFAULT_MAP_VIEW_ENABLED: bool = True

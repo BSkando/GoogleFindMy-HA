@@ -2645,8 +2645,10 @@ def test_hass_data_layout(
 
             monkeypatch.setattr(
                 map_view_module.map_access,
-                "resolve_entry_by_token",
-                lambda _hass, _token: entry,
+                "resolve_public_access",
+                lambda _hass, _token: map_view_module.map_access.PublicAccess(
+                    entry, None
+                ),
             )
 
             class _StubEntityRegistry:

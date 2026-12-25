@@ -132,7 +132,6 @@
           "google_home_filter_enabled": "Google-Home-Geräte filtern",
           "google_home_filter_keywords": "Filter-Schlüsselwörter (kommagetrennt)",
           "enable_stats_entities": "Statistik-Entitäten erstellen",
-          "map_view_token_expiration": "Ablauf von Kartenansicht-Tokens aktivieren",
           "map_view_enabled": "Kartenansicht aktivieren"
         },
         "data_description": {
@@ -333,7 +332,7 @@
           "enable_stats_entities": "Statistik-Entitäten erstellen",
           "delete_caches_on_remove": "Caches beim Entfernen löschen",
           "automatic_clock_search": "Beacon-Uhr eines Trackers automatisch suchen",
-          "map_view_token_expiration": "Ablauf von Kartenansicht-Tokens aktivieren",
+          "map_view_token_expiration": "Ablauf für ältere öffentliche Links",
           "map_view_enabled": "Kartenansicht aktivieren",
           "local_eid_resolution_enabled": "Lokale Bluetooth-Auflösung",
           "contributor_mode": "Modus für Standortmeldungen",
@@ -349,8 +348,8 @@
           "zone_snap_enabled": "Wenn aktiviert (Standard), bleibt die angezeigte Position innerhalb der Zone, der Home Assistant den Tracker zuordnet. Das gilt nur, wenn der gemessene Punkt außerhalb des Kreises dieser Zone und auch in keiner anderen Zone liegt (passive Zonen zählen nicht), und nur für gemessene Positionen mit gemessener Genauigkeit, nicht für geschätzte Genauigkeiten oder von dir hinterlegte Orte. Der Punkt wird höchstens um seine Genauigkeit verschoben, und zwar an die Stelle in der Zone, die dem zuletzt angezeigten Punkt am nächsten liegt. Zustand und Genauigkeit bleiben unverändert, und die Messung steht weiterhin in den Attributen measured_latitude und measured_longitude. Verlässt der Tracker die Zone, wird die gemessene Position angezeigt.",
           "delete_caches_on_remove": "Löscht zwischengespeicherte Tokens und Gerätemetadaten, wenn dieser Eintrag entfernt wird. Das Token bei Google wird dadurch nicht beendet; es kann dort gültig bleiben.",
           "automatic_clock_search": "Wenn aktiviert (Vorgabe: aus), sucht die Integration die Beacon-Uhr eines Trackers kurz (etwa 60 Sekunden), nachdem Google ein neues Kopplungsdatum für ihn meldet und er nicht per Bluetooth zugeordnet wird. Findet sie nichts, während ein aktueller Standortbericht den Tracker zu Hause zeigt (dafür muss sein Schalter *Automatische Standortabfragen* eingeschaltet sein), bittet ein Reparatureintrag, den Tracker neben einen Bluetooth-Scanner zu legen; erst deine Bestätigung startet die vollständige Suche, die einen CPU-Kern je nach System und Gerät mehrere Stunden belasten kann; der Reparatureintrag nennt die Schätzung. Keine Suche sendet etwas oder wiederholt sich von selbst. Wenn deaktiviert, sucht nur die Aktion googlefindmy.recover_beacon_clock. Das Ausschalten schließt auch ihre offenen Reparatureinträge. Die Suche braucht die lokale Bluetooth-Auflösung bei mindestens einem Konto; solange diese bei allen Konten ausgeschaltet ist, läuft keine Suche, und ihre Reparatureinträge werden entfernt, bis die Auflösung wieder eingeschaltet ist.",
-          "map_view_token_expiration": "Wenn aktiviert, laufen die Token für die Kartenansicht nach 1 Woche ab. Wenn deaktiviert (Standard), laufen die Token nicht ab.",
-          "map_view_enabled": "Standardmäßig aktiviert. Wenn deaktiviert, lässt sich die Karte nicht öffnen und die Geräteseiten haben keinen Link zu ihr. Früher geteilte öffentliche Links bleiben auch nach dem erneuten Aktivieren ungültig. Könnte ein öffentlicher Link in falsche Hände geraten sein, drücke 'Kartenlinks erneuern' am Gerät des Kontos.",
+          "map_view_token_expiration": "Gilt nur für öffentliche Links, die aus einer früheren Version kopiert wurden. Wenn aktiviert, laufen sie ein bis zwei Wochen nach dem Kopieren ab. Wenn deaktiviert, gelten sie, bis du sie sperrst. Neue Links haben einen eigenen Ablauf, der im Teilen-Dialog der Karte gewählt wird.",
+          "map_view_enabled": "Standardmäßig aktiviert. Wenn deaktiviert, lässt sich die Karte nicht öffnen und die Geräteseiten haben keinen Link zu ihr. Früher geteilte öffentliche Links bleiben auch nach dem erneuten Aktivieren ungültig. Öffentliche Links werden im Teilen-Dialog der Karte einzeln angelegt und gesperrt; 'Alle öffentlichen Kartenlinks sperren' am Gerät des Kontos sperrt alle.",
           "local_eid_resolution_enabled": "Standardmäßig aktiviert. Ordnet Bluetooth-Signale, die Home Assistant empfängt, deinen Trackern zu. Ausschalten spart Rechenzeit und lohnt sich, wenn kein Bluetooth-Adapter oder Proxy in Reichweite deiner Tracker ist. Es wirkt erst, wenn alle Konten dieser Integration die Auflösung ausgeschaltet haben. Vorhandene Bluetooth-Entitäten bleiben bestehen, gespeicherte Akkuwerte werden aber höchstens 7 Tage angezeigt, und Bermuda ordnet deine Tracker nicht mehr zu. Wiedergefundene Uhren bleiben gespeichert; gelernte Zuordnungen verfallen nach 90 Minuten ohne Empfang und bilden sich beim nächsten Empfang neu. Auch die automatische Suche der Beacon-Uhr braucht sie: Solange sie bei allen Konten ausgeschaltet ist, läuft keine Suche, und deren Reparatureinträge werden entfernt, bis sie wieder eingeschaltet ist.",
           "contributor_mode": "Lege fest, wie dein Gerät zum Google-Netzwerk beiträgt (standardmäßig Alle Bereiche für Crowdsourcing oder nur stark frequentierte Bereiche).",
           "secrets_extra_watch_paths": "Optional. Zusätzliche absolute Pfade zu secrets.json-Dateien, die die Integration zur automatischen Übernahme überwachen soll, einer pro Zeile. Leer lassen, um nur die Standardorte zu überwachen.",
@@ -605,7 +604,7 @@
         "name": "Statistiken zurücksetzen"
       },
       "renew_map_links": {
-        "name": "Kartenlinks erneuern"
+        "name": "Alle öffentlichen Kartenlinks sperren"
       },
       "regenerate_fcm_token": {
         "name": "FCM-Token neu generieren",
@@ -1233,6 +1232,9 @@
     },
     "poll_interval_not_whole_minutes": {
       "message": "Das Standort-Abfrageintervall muss eine ganze Zahl von Minuten sein; {value} ist es nicht."
+    },
+    "map_links_not_saved": {
+      "message": "Die öffentlichen Kartenlinks gelten nicht mehr, aber das konnte nicht gespeichert werden. Nach einem Neustart könnten sie wieder gelten. Drücke den Knopf noch einmal; Einzelheiten stehen im Protokoll."
     }
   },
   "system_health": {

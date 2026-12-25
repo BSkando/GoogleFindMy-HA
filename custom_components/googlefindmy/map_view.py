@@ -9,7 +9,6 @@ import logging
 import math
 import secrets
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from html import escape
 from pathlib import Path
@@ -132,18 +131,8 @@ _MAP_EMBED_BRIDGE_JS = """
                 gfmyUseTileToken(data.token);
             } else if (data.type === 'gfmy-map:osm-tile') {
                 gfmyShowOsmTile(data.tile, data.image);
-            } else if (data.type === 'gfmy-map:copy-public-link') {
-                gfmyOfferLink(data.url, document.getElementById('gfmy-copy-public'));
             }
         });
-        function gfmyOfferLink(link, button) {
-            var field = document.getElementById('gfmy-link');
-            field.hidden = false;
-            field.value = typeof link === 'string' ? link : GFMY_LABELS.link_unavailable;
-            // The field stays: where the browser refuses the clipboard, the
-            // link can still be copied by hand.
-            if (typeof link === 'string') { gfmyCopyToClipboard(link, button); }
-        }
 """
 
 # A link in the page opens a tab: inside the frame it would replace the map.
@@ -151,21 +140,25 @@ _MAP_EMBED_HEAD = """
     <base target="_blank">
     <style>
         .controls { max-height: calc(100vh - 60px); overflow-y: auto; }
-        .gfmy-links { border-top: 1px solid #eee; margin-top: 5px; }
-        .gfmy-links p { font-size: 12px; color: #666; margin: 4px 0 10px; }
-        .gfmy-links button.gfmy-copied { background: #28a745; }
-        #gfmy-link { width: 100%; padding: 5px; }
     </style>"""
 
-_MAP_EMBED_LINKS_JS = """
-        document.getElementById('gfmy-copy-dashboard').onclick = function () {
-            gfmyOfferLink(__GFMY_PANEL_PATH__, this);
-        };
-        var gfmyPublicButton = document.getElementById('gfmy-copy-public');
-        if (gfmyPublicButton) {
-            gfmyPublicButton.onclick = function () { gfmyAskPanel('copy-public-link'); };
-        }"""
-
+# On a phone the open filters cover most of the map, so the page starts with them
+# folded. This runs right behind the element, before the map is drawn. A new frame
+# can have no size yet; then the first real size decides. Later changes, such as
+# turning the phone, leave the filters as the user has them.
+_MAP_FOLD_FILTERS_JS = """
+            (function () {
+                function fold() {
+                    if (!window.innerWidth) { return; }
+                    window.removeEventListener('resize', fold);
+                    if (window.innerWidth < 600) {
+                        document.querySelector('.controls details').open = false;
+                    }
+                }
+                window.addEventListener('resize', fold);
+                fold();
+            })();
+        """
 
 # The page can run before its new frame has a size, and Leaflet would then fit the
 # view to a map of 0x0 pixels. The observer reports the first real size.
@@ -176,26 +169,6 @@ _MAP_EMBED_DRAW_JS = """new ResizeObserver(function (_entries, observer) {
             map.invalidateSize();
             drawMap();
         }).observe(map.getContainer());"""
-
-
-def _embed_links_html(labels: Mapping[str, str], embed: _Embed) -> str:
-    """Return the buttons that copy the panel link and, for admins, the share link."""
-
-    def button(name: str) -> str:
-        return (
-            f'<button id="gfmy-copy-{name}">{escape(labels[f"copy_{name}_link"])}'
-            f"</button>\n            <p>{escape(labels[f'{name}_link_hint'])}</p>"
-        )
-
-    buttons = [button("dashboard")]
-    if embed.offer_public_link:
-        buttons.append(button("public"))
-    return f"""
-        <details class="gfmy-links">
-            <summary>{escape(labels["links_summary"])}</summary>
-            {"".join(buttons)}
-            <input id="gfmy-link" readonly hidden onfocus="this.select()">
-        </details>"""
 
 
 # Tile layer of the map, in two variants. Defined as plain (non-f) strings so
@@ -768,15 +741,6 @@ def find_map_entry(hass: HomeAssistant, entry_id: str) -> ConfigEntry | None:
     return None
 
 
-@dataclass(frozen=True, slots=True)
-class _Embed:
-    """What the page needs to know when the map panel shows it."""
-
-    nonce: str
-    panel_path: str
-    offer_public_link: bool
-
-
 def _is_map_view_enabled_for_entry(entry: ConfigEntry | None) -> bool:
     """Return whether Map View is enabled for the resolved config entry.
 
@@ -915,12 +879,14 @@ class GoogleFindMyMapView(HomeAssistantView):
                 _LOGGER.debug("No map for this entry; device_id=%r", device_id)
                 return _not_found_response(self.hass)
         else:
-            entry = map_access.resolve_entry_by_token(
+            access = map_access.resolve_public_access(
                 self.hass, request.query.get("token", "")
             )
-            if entry is None:
+            # A link for another device is refused like a wrong token.
+            if access is None or not access.allows(device_id):
                 _LOGGER.debug("Map token mismatch for device_id=%r", device_id)
                 return _denied_response()
+            entry = access.entry
 
             # Defense in depth (see _is_map_view_enabled_for_entry). Reuse the
             # exact invalid-token response so a disabled-but-valid token can't be
@@ -1221,15 +1187,10 @@ class GoogleFindMyMapView(HomeAssistantView):
             )
 
         headers = dict(NO_STORE_HEADERS)
-        embed: _Embed | None = None
+        nonce: str | None = None
         if user is not None and request.query.get("embed") == "1":
-            embed = _Embed(
-                nonce=secrets.token_hex(16),
-                panel_path=map_access.panel_path(entry.entry_id, device_id),
-                offer_public_link=user.is_admin
-                and map_access.current_map_token(self.hass, entry) is not None,
-            )
-            headers[_MAP_NONCE_HEADER] = embed.nonce
+            nonce = secrets.token_hex(16)
+            headers[_MAP_NONCE_HEADER] = nonce
 
         html = self._generate_map_html(
             device_name,
@@ -1238,7 +1199,7 @@ class GoogleFindMyMapView(HomeAssistantView):
             start_time,
             end_time,
             accuracy_filter,
-            embed=embed,
+            nonce=nonce,
         )
         return web.Response(
             text=html, content_type="text/html", charset="utf-8", headers=headers
@@ -1253,12 +1214,12 @@ class GoogleFindMyMapView(HomeAssistantView):
         end_time: datetime,
         accuracy_filter: int,
         *,
-        embed: _Embed | None = None,
+        nonce: str | None = None,
     ) -> str:
         """Generate rich HTML map with Leaflet, history markers, and filter controls.
 
-        ``embed`` turns on what only the panel can use: the message bridge
-        instead of the page address, and the buttons that copy a link.
+        With a ``nonce`` the page is for the panel: it uses the message bridge
+        instead of the page address.
         """
 
         # Calculate center
@@ -1291,20 +1252,16 @@ class GoogleFindMyMapView(HomeAssistantView):
         labels = resolve_map_labels(language)
         labels_json = json.dumps(labels)
         tile_layer_js = _tile_layer_js(
-            _map_tiles_access_token(self.hass), embedded=embed is not None
+            _map_tiles_access_token(self.hass), embedded=nonce is not None
         )
-        head_extra = links_html = bridge_js = links_js = ""
+        head_extra = bridge_js = ""
         page_url_js = "window.location"
         navigate_js = "window.location = url;"
         draw_js = "drawMap();"
-        if embed is not None:
+        if nonce is not None:
             head_extra = _MAP_EMBED_HEAD
             draw_js = _MAP_EMBED_DRAW_JS
-            links_html = _embed_links_html(labels, embed)
-            bridge_js = _MAP_EMBED_BRIDGE_JS.replace("__GFMY_NONCE__", embed.nonce)
-            links_js = _MAP_EMBED_LINKS_JS.replace(
-                "__GFMY_PANEL_PATH__", json.dumps(embed.panel_path)
-            )
+            bridge_js = _MAP_EMBED_BRIDGE_JS.replace("__GFMY_NONCE__", nonce)
             # The address of the frame says nothing; the URL only collects the
             # filters here.
             page_url_js = "'https://map.invalid/'"
@@ -1382,9 +1339,10 @@ class GoogleFindMyMapView(HomeAssistantView):
             </div>
             <button onclick="applyFilters()">{escape(labels["apply_filters"])}</button>
         </details>
+        <script>{_MAP_FOLD_FILTERS_JS}</script>
         <div class="stats">
             {escape(format_showing(labels, len(locations)))}
-        </div>{links_html}
+        </div>
     </div>
     <div id="map"></div>
 
@@ -1586,7 +1544,7 @@ class GoogleFindMyMapView(HomeAssistantView):
             {navigate_js}
         }}
 
-        {draw_js}{links_js}
+        {draw_js}
     </script>
 </body>
 </html>"""
@@ -1630,10 +1588,14 @@ class GoogleFindMyMapRedirectView(HomeAssistantView):
 
         # Same check as the map page, so the redirect refuses what the page
         # would refuse and confirms no token the page would not confirm.
-        entry = map_access.resolve_entry_by_token(
+        access = map_access.resolve_public_access(
             self.hass, request.query.get("token", "")
         )
-        if entry is None or not _is_map_view_enabled_for_entry(entry):
+        if (
+            access is None
+            or not access.allows(device_id)
+            or not _is_map_view_enabled_for_entry(access.entry)
+        ):
             _LOGGER.debug("Map redirect refused for device_id=%r", device_id)
             return _denied_response()
 
@@ -1686,10 +1648,11 @@ class GoogleFindMyMapTilesTokenView(HomeAssistantView):
 
     async def get(self, request: web.Request) -> web.Response:
         """Return ``{"token": ...}`` for a valid share token, 401 or 404 otherwise."""
-        entry = map_access.resolve_entry_by_token(
+        # The request names no device, so any valid link will do.
+        access = map_access.resolve_public_access(
             self.hass, request.headers.get(_MAP_TILES_TOKEN_HEADER, "")
         )
-        if entry is None or not _is_map_view_enabled_for_entry(entry):
+        if access is None or not _is_map_view_enabled_for_entry(access.entry):
             # Same rule as the main map view: 401, not a distinguishable 404.
             return web.Response(status=401, headers=NO_STORE_HEADERS)
         token = _map_tiles_access_token(self.hass)

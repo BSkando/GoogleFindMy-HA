@@ -163,6 +163,7 @@ from .const import (
     # Options (non-secret runtime settings)
     OPT_LOCAL_EID_RESOLUTION_ENABLED,
     OPT_LOCATION_POLL_INTERVAL,
+    OPT_MAP_LINK_GENERATION,
     OPT_MAP_VIEW_ENABLED,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_OPTIONS_SCHEMA_VERSION,
@@ -6435,7 +6436,6 @@ class ConfigFlow(
             vol.Optional(OPT_DEVICE_POLL_DELAY): vol.All(
                 vol.Coerce(int), vol.Range(min=1, max=60)
             ),
-            vol.Optional(OPT_MAP_VIEW_TOKEN_EXPIRATION): bool,
             vol.Optional(OPT_MAP_VIEW_ENABLED): bool,
         }
         if OPT_GOOGLE_HOME_FILTER_ENABLED is not None:
@@ -6451,7 +6451,6 @@ class ConfigFlow(
         defaults: dict[str, Any] = {
             OPT_LOCATION_POLL_INTERVAL: DEFAULT_LOCATION_POLL_INTERVAL,
             OPT_DEVICE_POLL_DELAY: DEFAULT_DEVICE_POLL_DELAY,
-            OPT_MAP_VIEW_TOKEN_EXPIRATION: DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
             OPT_MAP_VIEW_ENABLED: DEFAULT_MAP_VIEW_ENABLED,
             OPT_DELETE_CACHES_ON_REMOVE: DEFAULT_DELETE_CACHES_ON_REMOVE,
             OPT_AUTOMATIC_CLOCK_SEARCH: DEFAULT_AUTOMATIC_CLOCK_SEARCH,
@@ -6600,9 +6599,11 @@ class ConfigFlow(
                     for managed in managed_option_keys | {OPT_OPTIONS_SCHEMA_VERSION}:
                         existing_options.pop(managed, None)
                     existing_options.update(options_payload)
-                    existing_options = map_access.options_with_map_link_generation(
-                        entry_for_update, existing_options
+                    existing_options = await map_access.async_apply_map_view_switch(
+                        self.hass, entry_for_update, existing_options
                     )
+                    if OPT_MAP_LINK_GENERATION not in existing_options:
+                        merged_data.pop(OPT_MAP_LINK_GENERATION, None)
 
                     try:
                         self.hass.config_entries.async_update_entry(
@@ -7115,7 +7116,6 @@ class ConfigFlow(
         for opt_key in (
             OPT_LOCATION_POLL_INTERVAL,
             OPT_DEVICE_POLL_DELAY,
-            OPT_MAP_VIEW_TOKEN_EXPIRATION,
             OPT_MAP_VIEW_ENABLED,
             OPT_CONTRIBUTOR_MODE,
             OPT_GOOGLE_HOME_FILTER_ENABLED,
@@ -9398,7 +9398,8 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             vol.Optional(OPT_DEVICE_POLL_DELAY),
             vol.All(vol.Coerce(int), vol.Range(min=1, max=60)),
         )
-        _register(vol.Optional(OPT_MAP_VIEW_TOKEN_EXPIRATION), bool)
+        if map_access.has_older_links(entry):
+            _register(vol.Optional(OPT_MAP_VIEW_TOKEN_EXPIRATION), bool)
         _register(vol.Optional(OPT_MAP_VIEW_ENABLED), bool)
         _register(vol.Optional(OPT_LOCAL_EID_RESOLUTION_ENABLED), bool)
         _register(vol.Optional(OPT_DELETE_CACHES_ON_REMOVE), bool)
@@ -9485,8 +9486,8 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             else:
                 new_options.pop(SECRETS_EXTRA_WATCH_PATHS, None)
             new_options[OPT_OPTIONS_SCHEMA_VERSION] = 2
-            new_options = map_access.options_with_map_link_generation(
-                entry, new_options
+            new_options = await map_access.async_apply_map_view_switch(
+                self.hass, entry, new_options
             )
 
             # These options are read at setup time (poll interval, map view),

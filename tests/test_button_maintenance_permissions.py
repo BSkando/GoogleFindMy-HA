@@ -30,6 +30,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.map_access import enable_map_links, install_map_links
 
 PACKAGE = "custom_components.googlefindmy"
 TOKEN_REFRESH = f"{PACKAGE}.Auth.token_refresh"
@@ -204,13 +205,14 @@ def _world(
         return _World(button, [token_refresh.fcm])
 
     if cls_name == MAP_BUTTON:
+        install_map_links(hass)
         update_entry = MagicMock()
         hass.config_entries = SimpleNamespace(
             async_update_entry=update_entry, async_entries=lambda _domain: []
         )
-        button.coordinator = SimpleNamespace(
-            hass=hass, config_entry=make_config_entry(entry_id=ENTRY_ID)
-        )
+        entry = make_config_entry(entry_id=ENTRY_ID)
+        enable_map_links(entry)
+        button.coordinator = SimpleNamespace(hass=hass, config_entry=entry)
         return _World(button, [update_entry])
 
     button.coordinator = SimpleNamespace(

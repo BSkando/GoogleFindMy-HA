@@ -1447,7 +1447,6 @@ async def test_async_step_reconfigure_legacy_update_preserves_options(
                 # The form takes minutes: 10 min are stored as 600 s.
                 OPT_LOCATION_POLL_INTERVAL: 10,
                 OPT_DEVICE_POLL_DELAY: 5,
-                OPT_MAP_VIEW_TOKEN_EXPIRATION: True,
             }
         )
         return initial, result
@@ -1467,11 +1466,12 @@ async def test_async_step_reconfigure_legacy_update_preserves_options(
     assert "options" not in fallback_kwargs
     assert fallback_kwargs["data"][CONF_OAUTH_TOKEN] == "new-token"
     assert fallback_kwargs["data"][CONF_GOOGLE_EMAIL] == "existing@example.com"
-    assert fallback_kwargs["data"][OPT_MAP_VIEW_TOKEN_EXPIRATION] is True
+    assert fallback_kwargs["data"][OPT_MAP_VIEW_TOKEN_EXPIRATION] is False
 
     assert entry.options[OPT_OPTIONS_SCHEMA_VERSION] == 2
     assert entry.options[OPT_LOCATION_POLL_INTERVAL] == 600
-    assert entry.options[OPT_MAP_VIEW_TOKEN_EXPIRATION] is True
+    # This form does not ask for it, so the choice made before stays.
+    assert entry.options[OPT_MAP_VIEW_TOKEN_EXPIRATION] is False
     assert hass.config_entries.reloaded == [entry.entry_id]
 
 
