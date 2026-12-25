@@ -4443,7 +4443,9 @@ class GoogleFindMyEIDResolver:
                         self._decryption_status[identity.registry_id] = (
                             envelope.metadata.get("status", "")
                         )
-                        self._record_resolved_owner_key_version(identity, cache)
+                        self._record_resolved_owner_key_version(
+                            identity, cache, owner_key_info
+                        )
                         return envelope
                     continue
                 except Exception:  # noqa: BLE001
@@ -4459,23 +4461,36 @@ class GoogleFindMyEIDResolver:
 
                     result = DecryptionResult(key=bytes(decrypted), metadata=metadata)
                     self._decryption_status[identity.registry_id] = metadata["status"]
-                    self._record_resolved_owner_key_version(identity, cache)
+                    self._record_resolved_owner_key_version(
+                        identity, cache, owner_key_info
+                    )
                     return result
 
         return None
 
     @staticmethod
     def _record_resolved_owner_key_version(
-        identity: DeviceIdentity, cache: TokenCache
+        identity: DeviceIdentity, cache: TokenCache, owner_key_info: OwnerKeyInfo
     ) -> None:
-        """Move the tracker's owner-key version from open to resolved (issue #246).
+        """End the tracker's owner-key version gaps (issue #246).
 
-        Called at every successful return. The register only records a version
-        that is open, so a success on an already healed cache changes nothing.
+        Called at every successful return, also without a stated version. The
+        register only changes for open gaps, so a success on an already healed
+        cache changes nothing. A success while ``owner_key_info`` is older than
+        the needed version, or while either version is unknown, says nothing
+        about other trackers.
         The resolver never opens a gap and never raises a Repairs issue.
         """
-        if identity.owner_key_version is not None:
-            record_owner_key_version_resolved(cache, identity.owner_key_version)
+        needed = identity.owner_key_version
+        served = owner_key_info.version
+        record_owner_key_version_resolved(
+            cache,
+            needed,
+            device_id=identity.canonical_id,
+            key_available=(
+                needed is not None and served is not None and served >= needed
+            ),
+        )
 
     def _unwrap_aesgcm_envelope(
         self,

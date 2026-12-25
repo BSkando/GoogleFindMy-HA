@@ -569,7 +569,7 @@ async def test_push_without_cycle_throttled_by_clock(
 async def test_vault_key_found_but_eik_fails_keeps_shared_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Vault key opens, the EIK does not -> login remedy, no Spot call at all."""
+    """Vault key opens, the EIK does not -> report remedy, no Spot call at all."""
     world = make_vault_world(versions=(1, 2), spot_version=1)
     spot = _install(monkeypatch, world)
 
@@ -586,7 +586,7 @@ async def test_vault_key_found_but_eik_fails_keeps_shared_key(
     with pytest.raises(OwnerKeyVersionUnavailableError) as ei:
         await _dl.async_retrieve_identity_key(registration, cache=cache)
 
-    assert ei.value.remedy == "login"
+    assert ei.value.remedy == "report"
     assert ei.value.required_version == 2
     assert ei.value.current_version == 1
     assert ei.value.bundle_versions == (1, 2)

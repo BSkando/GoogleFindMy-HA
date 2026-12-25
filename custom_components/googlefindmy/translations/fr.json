@@ -1036,6 +1036,10 @@
       "title": "Version de la clé de propriétaire absente du coffre du compte",
       "description": "Un traceur a besoin de la version {required_version} de la clé de propriétaire, mais Google fournit la version {current_version} et le coffre de clés de ce compte Google ne contenait pas cette version lors de sa dernière lecture par l'outil de connexion. Versions dans le lot : {bundle_versions}.\n\nGoogle peut ajouter cette version au coffre plus tard ; seule une connexion ultérieure pourra alors la récupérer. Pour réessayer, exécutez l'outil de connexion (assistant de connexion Docker ou `main.py`) et importez le nouveau `secrets.json`. Si l'outil conserve encore un `secrets.json` d'une connexion précédente, supprimez d'abord ce fichier ou lancez l'outil avec `--reauth` (assistant de connexion Docker : `GFMY_ARGS=--reauth`) ; sinon, il réutilise le fichier et ne relit pas le coffre de clés. Sous Home Assistant OS ou Supervised, l'application « Google Find My Device sign-in » le fait aussi : n'ignorez pas son étape 3. D'ici là, les positions du traceur restent indisponibles, sauf si Google commence à fournir la version {required_version}. Ce problème disparaît dès que le traceur peut de nouveau être déchiffré. Les autres traceurs ne sont pas concernés."
     },
+    "owner_key_version_key_mismatch": {
+      "title": "La clé de propriétaire ne correspond pas à un traceur",
+      "description": "Un traceur a besoin de la version {required_version} de la clé de propriétaire, mais Google fournit la version {current_version}. Le lot de secrets contient la clé de cette version et elle peut être ouverte, mais elle ne correspond pas à ce traceur. Versions dans le lot : {bundle_versions}.\n\nLa cause n'est pas connue. Une nouvelle connexion relit la même clé et n'aidera probablement pas. Veuillez signaler ce problème dans le projet sur GitHub. N'y publiez ni votre `secrets.json`, ni clés, ni identifiants. Ce problème disparaît dès que le traceur peut de nouveau être déchiffré ou a été supprimé."
+    },
     "beacon_clock_not_found": {
       "title": "Aucune horloge de balise trouvée pour {device}",
       "fix_flow": {

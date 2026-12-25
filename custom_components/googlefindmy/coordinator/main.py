@@ -3305,6 +3305,7 @@ class GoogleFindMyCoordinator(
             return
 
         self._forget_device_positions(device_id)
+        self._forget_owner_key_version_gaps(device_id)
         # A device re-added under the same id starts its sound-button count anew.
         sound_misses = getattr(self, "_sound_button_misses", None)
         if isinstance(sound_misses, dict):
