@@ -18,8 +18,20 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from tests.helpers.ha_plugin import MockConfigEntry
-from tests.helpers.map_access import LINK_GENERATION, MAP_SECRET, FakeMapRequest
+from tests.helpers.map_access import (
+    LINK_GENERATION,
+    MAP_SECRET,
+    FakeMapRequest,
+    share_token,
+)
+
+try:
+    from tests.helpers.ha_plugin import MockConfigEntry
+except ImportError:  # pragma: no cover - optional test dependency
+    pytest.skip(
+        "a Home Assistant pytest plugin is required for the map access tests",
+        allow_module_level=True,
+    )
 
 _PKG = "custom_components.googlefindmy"
 _DOMAIN = "googlefindmy"
@@ -66,6 +78,7 @@ class _World:
         self.hass, self.map_view, self.map_access = hass, map_view, map_access
         self.entry = self.add_entry("entry-1")
         self.add_tracker(self.entry, _DEVICE, "tag_a")
+        hass.data["core.uuid"] = "test-instance"
         hass.data.setdefault(_DOMAIN, {})["map_access"] = map_access.MapAccessState(
             secret=MAP_SECRET
         )
@@ -100,9 +113,9 @@ class _World:
 
     @property
     def token(self) -> str:
-        token = self.map_access.current_map_token(self.hass, self.entry)
-        assert token is not None
-        return str(token)
+        """Return the expected token, computed without the module under test."""
+
+        return share_token(self.hass, self.entry)
 
     def record(self, monkeypatch: pytest.MonkeyPatch, *states: Any) -> list[datetime]:
         """Let the recorder return ``states``; collect the start it is asked for."""
