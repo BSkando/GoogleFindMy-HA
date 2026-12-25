@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 else:
     RestoreEntityType = HARestoreEntity
 
-from . import EntityRecoveryManager, _async_refresh_device_urls, map_access
+from . import EntityRecoveryManager, map_access
 from .const import (
     DOMAIN,
     SERVICE_LOCATE_DEVICE,
@@ -1106,7 +1106,10 @@ class GoogleFindMyStatsResetButton(
 class GoogleFindMyRenewMapLinksButton(
     _CoordinatorRefreshServiceMixin, GoogleFindMyEntity, ButtonEntity
 ):
-    """Button to revoke every map link of the account and issue new ones."""
+    """Button to revoke every public map link of the account.
+
+    The links on the device pages carry no token and stay as they are.
+    """
 
     entity_description = RENEW_MAP_LINKS_DESCRIPTION
     _attr_has_entity_name = True
@@ -1160,7 +1163,7 @@ class GoogleFindMyRenewMapLinksButton(
         return self.service_device_info(include_subentry_identifier=True)
 
     async def async_press(self) -> None:
-        """Draw a new link generation, then write the new links to the devices."""
+        """Draw a new link generation."""
 
         # Home Assistant records the press timestamp before calling this
         # method, so the button state changes even when the press is rejected.
@@ -1170,8 +1173,6 @@ class GoogleFindMyRenewMapLinksButton(
         if entry is None:
             return
         map_access.async_renew_map_links(self.hass, entry)
-        # This write reloads nothing, so the device links are rewritten here.
-        await _async_refresh_device_urls(self.hass)
         _LOGGER.info("Map links renewed via button for entry %s", entry.entry_id)
 
 

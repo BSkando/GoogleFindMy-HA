@@ -21,14 +21,19 @@ MAP_SECRET = bytes(range(32))
 LINK_GENERATION = "0123456789abcdef" * 2
 
 
-class FakeMapRequest:
-    """The two parts of a request the map views read."""
+class FakeMapRequest(dict[str, Any]):
+    """The parts of a request the map views read.
+
+    The mapping itself holds what the authentication middleware of Home Assistant
+    leaves on a request.
+    """
 
     def __init__(
         self,
         query: Mapping[str, str] | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> None:
+        super().__init__()
         self.query = dict(query or {})
         self.headers = dict(headers or {})
 

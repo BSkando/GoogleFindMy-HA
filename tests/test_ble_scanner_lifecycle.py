@@ -121,7 +121,7 @@ def _bluetooth_hass(bucket: dict[str, Any]) -> SimpleNamespace:
     )
 
 
-_TIMER_FLAGS = {"restart_check_registered": True, "url_refresh_registered": True}
+_TIMER_FLAGS = {"restart_check_registered": True}
 
 
 # --------------------------------------------------------------------------- #
@@ -979,3 +979,35 @@ async def test_a_resolver_released_during_the_refresh_is_replaced_by_the_restore
     restored = bucket[gfm.DATA_CLOCK_AUTO_SEARCH]
     assert restored.resolver is bucket[DATA_EID_RESOLVER] is constructed[1]
     assert restored.started == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("other", "removed"),
+    [
+        (None, 1),
+        (ConfigEntryState.SETUP_RETRY, 1),
+        (ConfigEntryState.LOADED, 0),
+        # It may have found the panel registered already and relies on it.
+        (ConfigEntryState.SETUP_IN_PROGRESS, 0),
+    ],
+)
+async def test_the_map_panel_goes_with_the_last_entry(
+    monkeypatch: pytest.MonkeyPatch, other: ConfigEntryState | None, removed: int
+) -> None:
+    """Unloading removes the panel unless another entry uses it or may use it."""
+    remove = Mock(name="async_remove_map_panel")
+    monkeypatch.setitem(
+        sys.modules,
+        f"{gfm.__name__}.map_panel",
+        SimpleNamespace(async_remove_map_panel=remove),
+    )
+    bucket: dict[str, Any] = {"panel_registered": True}
+    entries = [_entry("entry_a", ConfigEntryState.UNLOAD_IN_PROGRESS)]
+    if other is not None:
+        entries.append(_entry("entry_b", other))
+    hass = _hass_with_entries(bucket, *entries)
+
+    await gfm._async_release_shared_singletons_if_last(hass, bucket, "entry_a")
+
+    assert remove.call_count == removed

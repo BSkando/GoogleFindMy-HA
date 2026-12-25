@@ -12,6 +12,8 @@ TRANSLATIONS_PATH = (
     REPO_ROOT / "custom_components" / "googlefindmy" / "translations" / "en.json"
 )
 
+from custom_components.googlefindmy import button
+
 
 def test_icons_file_covers_entity_translation_keys() -> None:
     """Icons metadata should exist for each translated entity."""
@@ -86,3 +88,16 @@ def test_icons_file_covers_entity_translation_keys() -> None:
             assert isinstance(icon, str) and icon, (
                 f"State '{state}' icon empty for {domain}.{key}"
             )
+
+
+def test_each_button_has_the_same_icon_in_the_code_and_in_the_file() -> None:
+    """The file wins in the frontend, so a different icon in the code is dead."""
+
+    icons = json.loads(ICONS_PATH.read_text(encoding="utf-8"))["entity"]["button"]
+    in_code = {
+        description.translation_key: description.icon
+        for description in vars(button).values()
+        if isinstance(description, button.ButtonEntityDescription)
+    }
+    assert "renew_map_links" in in_code
+    assert in_code == {key: icon["default"] for key, icon in icons.items()}

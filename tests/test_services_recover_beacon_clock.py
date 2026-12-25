@@ -115,7 +115,6 @@ class _Harness:
             "resolve_canonical": lambda _hass, device_id: (device_id, device_id),
             "is_active_entry": lambda _entry: True,
             "primary_active_entry": lambda entries: entries[0] if entries else None,
-            "redact_url_token": lambda url: url,
             "soft_migrate_entry": lambda *_args: None,
         }
 

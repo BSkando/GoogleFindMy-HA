@@ -1080,15 +1080,13 @@ async def test_parent_unload_of_one_of_two_entries_keeps_ble_callback() -> None:
 
 
 def _arm_global_timers(bucket: dict[str, Any]) -> dict[str, Mock]:
-    """Store mock handles for the restart watchdog and the URL refresh timer."""
+    """Store mock handles for the restart watchdog."""
     handles = {
         "restart_check_initial_unsub": Mock(name="restart_initial"),
         "restart_check_unsub": Mock(name="restart_interval"),
-        "url_refresh_unsub": Mock(name="url_refresh"),
     }
     bucket.update(handles)
     bucket["restart_check_registered"] = True
-    bucket["url_refresh_registered"] = True
     return handles
 
 
@@ -1104,7 +1102,7 @@ def _arm_global_timers(bucket: dict[str, Any]) -> dict[str, Mock]:
 async def test_parent_unload_releases_global_timers_and_spot_unless_other_loaded(
     monkeypatch: pytest.MonkeyPatch, other_state: Any, released: bool, spot_closed: bool
 ) -> None:
-    """Watchdog, URL timer and SPOT transport follow the LOADED predicate.
+    """Watchdog and SPOT transport follow the LOADED predicate.
 
     An entry in SETUP_RETRY stays in the entries bucket, but Home Assistant
     never unloads it, so it must not keep the global singletons alive. An

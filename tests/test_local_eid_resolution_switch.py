@@ -42,7 +42,7 @@ from tests.test_hass_data_layout import _prepare_async_setup_entry_harness
 
 KEY = "local_eid_resolution_enabled"
 UNSUB = "ble_scanner_unsub"
-TIMERS = {"restart_check_registered": True, "url_refresh_registered": True}
+TIMERS = {"restart_check_registered": True}
 PACKAGE = "custom_components.googlefindmy"
 PLUGIN_COMMON = f"{ha_plugin.PLUGIN}.common"
 SCANNER_MODULE = f"{PACKAGE}.fmdn_finder.ble_scanner"
@@ -484,8 +484,8 @@ async def test_disable_by_reload_releases_resolver_keeps_timers(world: _World) -
     await world.start(a)
     await world.start(b)
     torn: list[str] = []
-    for name in ("_teardown_restart_required_check", "_teardown_url_refresh_timer"):
-        setattr(world.mod, name, lambda *_args, _name=name: torn.append(_name))
+    name = "_teardown_restart_required_check"
+    setattr(world.mod, name, lambda *_args: torn.append(name))
 
     await _reload_with(world, a, False)
 

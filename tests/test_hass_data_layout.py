@@ -4151,7 +4151,6 @@ def test_service_no_active_entry_placeholders(
             "resolve_canonical": lambda _hass, device_id: (device_id, device_id),
             "is_active_entry": lambda entry: getattr(entry, "active", False),
             "primary_active_entry": lambda entries_list: None,
-            "redact_url_token": lambda token: token,
             "soft_migrate_entry": AsyncMock(),
         }
 
@@ -4492,3 +4491,52 @@ async def test_the_subentry_unload_runs_through_the_same_release(
     assert integration.claim_pending_entry_reload(hass, "parent-entry") is False, (
         "a subentry unload must not release the parent entry's latch"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("components", "enabled", "expected"),
+    [({"frontend"}, True, 1), (set(), True, 0), ({"frontend"}, False, 0)],
+)
+async def test_setup_registers_the_map_panel_and_its_command(
+    monkeypatch: pytest.MonkeyPatch,
+    stub_coordinator_factory: Callable[..., type[Any]],
+    components: set[str],
+    enabled: bool,
+    expected: int,
+) -> None:
+    """The panel needs the frontend and an entry whose map is on."""
+
+    harness = _prepare_async_setup_entry_harness(
+        monkeypatch, stub_coordinator_factory, asyncio.get_running_loop()
+    )
+    integration, hass, entry = harness.integration, harness.hass, harness.entry
+    entry.data[DATA_SECRET_BUNDLE] = {"username": "user@example.com"}
+    harness.cache.values = {integration.username_string: "user@example.com"}
+    entry.options[OPT_MAP_VIEW_ENABLED] = enabled
+    hass.config = SimpleNamespace(components=components)
+
+    package = integration.__name__
+    commands: list[Any] = []
+    monkeypatch.setitem(
+        sys.modules,
+        f"{package}.map_websocket",
+        SimpleNamespace(async_register_map_commands=commands.append),
+    )
+    panel = SimpleNamespace(async_ensure_map_panel=AsyncMock())
+    importlib_helper = ModuleType("homeassistant.helpers.importlib")
+    load = AsyncMock(return_value=panel)
+    importlib_helper.async_import_module = load
+    monkeypatch.setitem(
+        sys.modules, "homeassistant.helpers.importlib", importlib_helper
+    )
+
+    assert await integration.async_setup(hass, {}) is True
+    assert await integration.async_setup(hass, {}) is True
+    assert commands == [hass]
+
+    assert await integration.async_setup_entry(hass, entry) is True
+    assert panel.async_ensure_map_panel.await_count == expected
+    if expected:
+        load.assert_awaited_once_with(hass, f"{package}.map_panel")
+        panel.async_ensure_map_panel.assert_awaited_once_with(hass, hass.data[DOMAIN])

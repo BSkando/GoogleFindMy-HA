@@ -823,7 +823,6 @@ async def test_a_service_call_locates_an_owned_phone_with_action_4(
         "resolve_canonical": mock.Mock(return_value=("cid-own", "Phone")),
         "is_active_entry": mock.Mock(return_value=True),
         "primary_active_entry": mock.Mock(return_value=None),
-        "redact_url_token": mock.Mock(return_value="<redacted-url>"),
         "soft_migrate_entry": mock.AsyncMock(),
         "migrate_unique_ids": mock.AsyncMock(),
         "relink_button_devices": mock.AsyncMock(),
