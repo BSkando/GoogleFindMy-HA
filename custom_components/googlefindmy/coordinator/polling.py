@@ -1037,7 +1037,7 @@ class PollingOperations(_MixinBase):
             self._delete_resolved_owner_key_version_issues()
 
     def _retain_owner_key_version_gaps(self, fresh_list_ids: set[str]) -> None:
-        """Drop the version gaps of trackers that left the account (fresh list)."""
+        """Drop the version gaps of trackers a complete, fresh list no longer has."""
         scope = self._owner_key_version_scope()
         if scope is not None:
             retain_owner_key_version_gaps(scope, fresh_list_ids)
@@ -1758,7 +1758,6 @@ class PollingOperations(_MixinBase):
                     fresh_list_ids = {dev["id"] for dev in filtered_devices}
                     # A listed id may be dropped and logged again later.
                     self._dropped_push_ids.difference_update(fresh_list_ids)
-                    self._retain_owner_key_version_gaps(fresh_list_ids)
 
                 # The reported actions drive the sound buttons as soon as the
                 # list is fresh and not empty. An entry without a usable id says
@@ -1775,6 +1774,9 @@ class PollingOperations(_MixinBase):
                     )
                     is None
                 )
+                # Only a complete list shows that a tracker is gone.
+                if fresh_list_ids and complete_list:
+                    self._retain_owner_key_version_gaps(fresh_list_ids)
 
             # Presence is fed by the device list, pushes and manual locates,
             # not by the poll cadence, so its lifetime follows the device

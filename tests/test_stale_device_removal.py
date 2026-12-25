@@ -624,6 +624,32 @@ async def test_only_a_fresh_list_ends_the_version_gap_of_an_unlisted_tracker(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["dropped_candidates", "canonicless_warn"])
+async def test_an_incomplete_list_keeps_the_version_gap_of_an_unlisted_tracker(
+    hass: Any, gfmy: ModuleType, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """A tracker the list dropped as unreadable is not gone (issue #1470)."""
+    from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices import (
+        get_owner_key as gok,
+    )
+
+    w = _World(hass, monkeypatch)
+    await w.fresh([_dev("AAAA"), _dev("BBBB")])
+    gok.record_owner_key_version_gap(
+        SimpleNamespace(entry_id=w.eid), 2, device_id="BBBB"
+    )
+    if reason == "dropped_candidates":
+        await w.fresh([_dev("AAAA"), {"id": "", "name": "unreadable"}])
+    else:
+        w.counts(total=1, benign=0, warn=1)
+        await w.fresh([_dev("AAAA")])
+        w.counts(total=0, benign=0, warn=0)
+    assert gok.open_owner_key_version_gaps(w.eid) == (2,)
+    await w.fresh([_dev("AAAA")])
+    assert gok.open_owner_key_version_gaps(w.eid) == ()
+
+
+@pytest.mark.asyncio
 async def test_cached_cycles_never_count(
     hass: Any, gfmy: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:

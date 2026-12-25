@@ -893,7 +893,7 @@ def forget_owner_key_version_gaps(scope: str, device_id: str) -> None:
 
 
 def retain_owner_key_version_gaps(scope: str, device_ids: Iterable[str]) -> None:
-    """Drop the gaps of trackers missing from a fresh, non-empty device list.
+    """Drop the gaps of trackers missing from a fresh, complete device list.
 
     The unknown tracker is kept: no list can say that it is gone.
     """
