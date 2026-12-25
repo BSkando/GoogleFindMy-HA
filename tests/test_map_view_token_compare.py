@@ -1,7 +1,7 @@
 # tests/test_map_view_token_compare.py
 """The share token is compared in constant time and never raises.
 
-``resolve_entry_by_token`` decides who may read a map. The token is taken
+``resolve_public_access`` decides who may read a map. The token is taken
 from the query string, so the comparison must not leak through its timing how
 much of a guess matched, and no token, however odd, may turn the refusal into
 a server error. ``hmac.compare_digest`` raises ``TypeError`` for a ``str`` with
@@ -67,7 +67,9 @@ def test_valid_token_resolves_its_entry_through_compare_digest(
         return real(a, b)
 
     monkeypatch.setattr(map_access.hmac, "compare_digest", _recording)
-    assert map_access.resolve_entry_by_token(hass, token) is entry
+    assert map_access.resolve_public_access(hass, token) == (
+        map_access.PublicAccess(entry, None)
+    )
     assert (token.encode("utf-8"), token.encode("utf-8")) in calls
 
 
@@ -78,7 +80,7 @@ def test_valid_token_resolves_its_entry_through_compare_digest(
 )
 def test_any_wrong_token_is_refused_without_raising(guess: str) -> None:
     hass, _entry, _token = _setup()
-    assert map_access.resolve_entry_by_token(hass, guess) is None
+    assert map_access.resolve_public_access(hass, guess) is None
 
 
 _ACCEPTED = ("a" * 64, "b" * 64, "c" * 64)

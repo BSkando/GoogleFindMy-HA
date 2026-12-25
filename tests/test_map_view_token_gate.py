@@ -162,7 +162,6 @@ async def test_nothing_is_served_without_a_loaded_secret(
     await _assert_refused(call, hass, token)
     del hass.data[DOMAIN]
     await _assert_refused(call, hass, token)
-    assert map_access.current_map_token(hass, entry) is None
 
 
 @pytest.mark.asyncio
@@ -176,7 +175,6 @@ async def test_nothing_is_served_without_a_usable_generation(
     entry.options = {"map_link_generation": generation}
     seed = map_token_secret_seed("test-ha", "entry-id", False)
     await _assert_refused(call, hass, expected_token(seed, str(generation)))
-    assert map_access.current_map_token(hass, entry) is None
 
 
 @pytest.mark.asyncio
@@ -198,14 +196,15 @@ async def test_expiring_tokens_live_for_this_week_and_the_last(
 
 
 @pytest.mark.parametrize("expires", [False, True])
-def test_the_issued_token_is_the_documented_one_and_is_accepted(expires: bool) -> None:
+def test_an_older_token_opens_the_whole_entry(expires: bool) -> None:
     entry = _entry(map_view_token_expiration=expires)
     hass = _hass(entry)
-    issued = map_access.current_map_token(hass, entry)
-    seed = map_token_secret_seed("test-ha", "entry-id", expires, now=_NOW)
-    assert issued == expected_token(seed)
-    assert len(issued) == 64
-    assert map_access.resolve_entry_by_token(hass, issued) is entry
+    issued = expected_token(
+        map_token_secret_seed("test-ha", "entry-id", expires, now=_NOW)
+    )
+    assert map_access.resolve_public_access(hass, issued) == (
+        map_access.PublicAccess(entry, None)
+    )
 
 
 def test_switching_expiration_on_ends_the_static_token() -> None:
@@ -213,7 +212,7 @@ def test_switching_expiration_on_ends_the_static_token() -> None:
     hass = _hass(entry)
     static = share_token(hass, entry)
     entry.options = {**entry.options, "map_view_token_expiration": True}
-    assert map_access.resolve_entry_by_token(hass, static) is None
+    assert map_access.resolve_public_access(hass, static) is None
 
 
 def test_a_token_belongs_to_one_entry_and_one_installation() -> None:
@@ -223,9 +222,11 @@ def test_a_token_belongs_to_one_entry_and_one_installation() -> None:
     hass = _hass(first, second)
     token = share_token(hass, second)
     assert token != share_token(hass, first)
-    assert map_access.resolve_entry_by_token(hass, token) is second
+    assert map_access.resolve_public_access(hass, token) == (
+        map_access.PublicAccess(second, None)
+    )
     install_map_secret(hass, b"\x01" * 32)
-    assert map_access.resolve_entry_by_token(hass, token) is None
+    assert map_access.resolve_public_access(hass, token) is None
 
 
 def test_a_new_generation_revokes_one_entry_only() -> None:
@@ -233,8 +234,10 @@ def test_a_new_generation_revokes_one_entry_only() -> None:
     hass = _hass(first, second)
     revoked, kept = share_token(hass, first), share_token(hass, second)
     enable_map_links(first, "f" * 32)
-    assert map_access.resolve_entry_by_token(hass, revoked) is None
-    assert map_access.resolve_entry_by_token(hass, kept) is second
+    assert map_access.resolve_public_access(hass, revoked) is None
+    assert map_access.resolve_public_access(hass, kept) == (
+        map_access.PublicAccess(second, None)
+    )
 
 
 @pytest.mark.parametrize(

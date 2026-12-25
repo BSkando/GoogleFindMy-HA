@@ -132,7 +132,6 @@
           "google_home_filter_enabled": "Filtrer les appareils Google Home",
           "google_home_filter_keywords": "Mots-clés du filtre (séparés par des virgules)",
           "enable_stats_entities": "Créer des entités de statistiques",
-          "map_view_token_expiration": "Activer l’expiration du jeton de la vue carte",
           "map_view_enabled": "Activer la vue carte"
         },
         "data_description": {
@@ -333,7 +332,7 @@
           "enable_stats_entities": "Créer des entités de statistiques",
           "delete_caches_on_remove": "Supprimer les caches lors de la suppression de l’entrée",
           "automatic_clock_search": "Rechercher automatiquement l'horloge de balise d'un traceur",
-          "map_view_token_expiration": "Activer l’expiration du jeton de la vue carte",
+          "map_view_token_expiration": "Expiration des anciens liens publics",
           "map_view_enabled": "Activer la vue carte",
           "local_eid_resolution_enabled": "Résolution Bluetooth locale",
           "contributor_mode": "Mode de contribution de localisation",
@@ -349,8 +348,8 @@
           "zone_snap_enabled": "Lorsque cette option est activée (par défaut), la position affichée reste dans la zone à laquelle Home Assistant rattache le traceur. Cela ne s'applique que si le point mesuré se trouve en dehors du cercle de cette zone et dans aucune autre zone (les zones passives ne comptent pas), et uniquement aux positions mesurées avec une précision mesurée, pas aux précisions estimées ni aux lieux que vous avez définis. Le point est déplacé au maximum de sa précision, vers l'endroit de la zone le plus proche du dernier point affiché. L'état et la précision restent inchangés, et la mesure reste disponible dans les attributs measured_latitude et measured_longitude. Lorsque le traceur quitte la zone, la position mesurée est affichée.",
           "delete_caches_on_remove": "Supprime les jetons mis en cache et les métadonnées des appareils lors de la suppression de cette entrée. Cela ne révoque pas le jeton chez Google ; il peut y rester valide.",
           "automatic_clock_search": "Si activée (désactivée par défaut), l'intégration effectue une courte recherche (environ 60 secondes) de l'horloge de balise d'un traceur après que Google a signalé une nouvelle date d'appairage pour lui et qu'il n'est pas attribué par Bluetooth. Si elle ne trouve rien alors qu'un rapport de position récent place le traceur à la maison (cela exige que son interrupteur *Interrogation automatique de position* soit activé), une réparation vous demande de le placer à côté d'un scanner Bluetooth ; seule votre confirmation lance la recherche complète, qui peut charger un cœur de processeur plusieurs heures, selon le système et l'appareil ; la réparation indique l'estimation. Aucune recherche n'envoie quoi que ce soit ni ne se répète d'elle-même. Si désactivée, seule l'action googlefindmy.recover_beacon_clock effectue une recherche. La désactiver ferme aussi ses réparations ouvertes. La recherche nécessite que la résolution Bluetooth locale soit activée pour au moins un compte ; tant qu'elle est désactivée pour tous les comptes, aucune recherche ne s'exécute et ses réparations sont supprimées jusqu'à ce que la résolution soit réactivée.",
-          "map_view_token_expiration": "Lorsqu'elle est activée, les jetons de la vue carte expirent après 1 semaine. Lorsqu'elle est désactivée (par défaut), ils n'expirent pas.",
-          "map_view_enabled": "Activée par défaut. Si désactivée, la carte ne peut pas être ouverte et les pages des appareils n'ont pas de lien vers elle. Les liens publics partagés auparavant restent invalides après la réactivation. Si un lien public a pu fuiter, appuyez sur « Renouveler les liens de carte » sur l'appareil du compte.",
+          "map_view_token_expiration": "Ne concerne que les liens publics copiés depuis une version antérieure. Si activée, ils expirent une à deux semaines après avoir été copiés. Si désactivée, ils fonctionnent jusqu'à leur révocation. Les nouveaux liens ont leur propre expiration, choisie dans la fenêtre Partager de la carte.",
+          "map_view_enabled": "Activée par défaut. Si désactivée, la carte ne peut pas être ouverte et les pages des appareils n'ont pas de lien vers elle. Les liens publics partagés auparavant restent invalides après la réactivation. Les liens publics sont créés et révoqués un par un dans la fenêtre Partager de la carte ; « Révoquer tous les liens publics de carte » sur l'appareil du compte les révoque tous.",
           "local_eid_resolution_enabled": "Activée par défaut. Associe à vos traceurs les annonces Bluetooth que Home Assistant reçoit. La désactiver économise du temps processeur et se justifie lorsqu’aucun adaptateur ou proxy Bluetooth n’est à portée de vos traceurs. Cela ne prend effet que lorsque tous les comptes de cette intégration l’ont désactivée. Les entités Bluetooth existantes sont conservées, mais les niveaux de batterie enregistrés ne s’affichent que pendant 7 jours au maximum, et Bermuda n’associe plus vos traceurs. Les horloges retrouvées restent enregistrées ; les associations apprises expirent après 90 minutes sans réception et se reforment à la réception suivante. La recherche automatique de l’horloge de balise en a également besoin : tant qu’elle est désactivée pour tous les comptes, aucune recherche ne s’exécute et les réparations de la recherche sont supprimées jusqu’à ce qu’elle soit réactivée.",
           "contributor_mode": "Choisissez comment votre appareil contribue au réseau Google (par défaut Toutes les zones pour une contribution participative ou uniquement les zones à forte affluence).",
           "secrets_extra_watch_paths": "Facultatif. Chemins absolus supplémentaires vers des fichiers secrets.json que l'intégration doit surveiller pour une prise en charge automatique, un par ligne. Laissez vide pour ne surveiller que les emplacements par défaut.",
@@ -605,7 +604,7 @@
         "name": "Réinitialiser les statistiques"
       },
       "renew_map_links": {
-        "name": "Renouveler les liens de carte"
+        "name": "Révoquer tous les liens publics de carte"
       },
       "regenerate_fcm_token": {
         "name": "Régénérer le jeton FCM",
@@ -1250,6 +1249,9 @@
     },
     "poll_interval_not_whole_minutes": {
       "message": "L’intervalle d’interrogation de position doit être un nombre entier de minutes ; {value} ne l’est pas."
+    },
+    "map_links_not_saved": {
+      "message": "Les liens publics de carte ne fonctionnent plus, mais ce changement n'a pas pu être enregistré. Après un redémarrage, ils pourraient fonctionner de nouveau. Appuyez encore une fois sur le bouton ; le journal donne des détails."
     }
   },
   "system_health": {

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import sys
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import datetime, timedelta
 from types import ModuleType, SimpleNamespace
@@ -22,6 +23,7 @@ from tests.helpers.map_access import (
     LINK_GENERATION,
     MAP_SECRET,
     FakeMapRequest,
+    link_token,
     share_token,
 )
 
@@ -96,14 +98,21 @@ class _World:
         return entry
 
     def add_tracker(self, entry: Any, device_id: str, object_id: str) -> None:
+        from homeassistant.helpers import device_registry as dr
         from homeassistant.helpers import entity_registry as er
 
+        device = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={(_DOMAIN, f"{entry.entry_id}:{device_id}")},
+            name=f"Name of {device_id}",
+        )
         er.async_get(self.hass).async_get_or_create(
             "device_tracker",
             _DOMAIN,
             f"{entry.entry_id}:tracker:{device_id}",
             suggested_object_id=object_id,
             config_entry=entry,
+            device_id=device.id,
         )
 
     def set_options(self, **options: Any) -> None:
@@ -476,8 +485,9 @@ async def test_the_panel_gets_a_page_that_asks_by_message(
     assert "/api/googlefindmy/map_tiles_token" not in page
     assert world.token not in page
     assert "__GFMY" not in page
-    # ``json.dumps`` of the path, for the button that copies the panel link.
-    assert '"/googlefindmy-map/entry-1/device-a"' in page
+    # Links are the business of the panel; the page knows none.
+    assert "gfmy-links" not in page
+    assert "/googlefindmy-map/" not in page
 
 
 @pytest.mark.asyncio
@@ -494,20 +504,6 @@ async def test_without_a_tile_proxy_the_panel_fetches_the_tiles(
 
 
 @pytest.mark.asyncio
-async def test_only_an_admin_is_offered_the_share_link(
-    world: _World, admin: Get, reader: Get
-) -> None:
-    async def _buttons(get: Get) -> list[str]:
-        page = await (await get(entry="entry-1", embed="1")).text()
-        return re.findall(r'<button id="gfmy-copy-(\w+)"', page)
-
-    assert await _buttons(admin) == ["dashboard", "public"]
-    assert await _buttons(reader) == ["dashboard"]
-    world.hass.data[_DOMAIN]["map_access"].secret = None
-    assert await _buttons(admin) == ["dashboard"]
-
-
-@pytest.mark.asyncio
 async def test_a_page_outside_the_panel_has_no_bridge(
     world: _World, admin: Get, nobody: Get
 ) -> None:
@@ -519,62 +515,325 @@ async def test_a_page_outside_the_panel_has_no_bridge(
         assert response.status == 200
         assert _NONCE not in response.headers
         assert "GFMY_NONCE" not in page
-        assert "gfmy-copy-dashboard" not in page
         assert "window.location = url;" in page
         assert "__GFMY" not in page
 
 
-@pytest.mark.asyncio
-async def test_a_device_id_cannot_leave_the_script(world: _World, admin: Get) -> None:
-    world.add_tracker(world.entry, "x</b>\"'", "tag_x")
-    response = await admin("x%3C%2Fb%3E%22%27", entry="entry-1", embed="1")
-    assert response.status == 200
-    assert '"/googlefindmy-map/entry-1/x%3C%2Fb%3E%22%27"' in await response.text()
-
-
 # -------------------------------- WebSocket ---------------------------------
+
+_SHARE = "googlefindmy/map/share_info"
+_LIST = "googlefindmy/map/links/list"
+_CREATE = "googlefindmy/map/links/create"
+_REVOKE = "googlefindmy/map/links/revoke"
+_REVOKE_OLDER = "googlefindmy/map/links/revoke_older"
+_REVOKE_ALL = "googlefindmy/map/links/revoke_all"
+_NEW = {"entry_id": "entry-1", "device_id": _DEVICE, "name": "Holiday", "days": 7}
 
 
 @pytest.fixture
-async def ask(world: _World, hass_ws_client: Any) -> Get:
+async def ask(world: _World, hass_ws_client: Any, hass_storage: Any) -> Get:
+    """Send a command; as an administrator unless a token is given."""
+
     from homeassistant.components import websocket_api
 
     from custom_components.googlefindmy import map_websocket
 
     assert await websocket_api.async_setup(world.hass, {})
     map_websocket.async_register_map_commands(world.hass)
+    await world.map_access.async_prepare_public_links(world.hass, world.entry)
 
-    async def _ask(token: str | None = None, **data: str) -> Any:
+    async def _ask(command: str, token: str | None = None, **data: Any) -> Any:
         client = await (
             hass_ws_client(world.hass, token) if token else hass_ws_client(world.hass)
         )
-        await client.send_json_auto_id(
-            {
-                "type": "googlefindmy/map/public_link",
-                "entry_id": "entry-1",
-                "device_id": _DEVICE,
-                **data,
-            }
-        )
+        await client.send_json_auto_id({"type": command, **data})
         return await client.receive_json()
 
     return _ask
 
 
+async def _create(ask: Get, **changes: Any) -> str:
+    answer = await ask(_CREATE, **{**_NEW, **changes})
+    assert answer["success"], answer
+    return str(answer["result"]["link_id"])
+
+
+async def _list(ask: Get) -> dict[str, Any]:
+    return dict((await ask(_LIST))["result"])
+
+
 @pytest.mark.asyncio
-async def test_the_share_link_opens_the_map(
+@pytest.mark.parametrize(
+    ("command", "data"),
+    [
+        (_LIST, {}),
+        (_CREATE, _NEW),
+        (_REVOKE, {"link_id": "a" * 32}),
+        (_REVOKE_OLDER, {"entry_id": "entry-1"}),
+        (_REVOKE_ALL, {}),
+    ],
+)
+async def test_only_an_admin_manages_public_links(
+    world: _World,
+    ask: Get,
+    hass_read_only_user: Any,
+    hass_read_only_access_token: str,
+    command: str,
+    data: dict[str, Any],
+) -> None:
+    hass_read_only_user.mock_policy({"entities": {"all": True}})
+    answer = await ask(command, hass_read_only_access_token, **data)
+    assert answer["error"]["code"] == "unauthorized"
+    assert world.entry.options["map_link_generation"] == LINK_GENERATION
+    assert (await _list(ask))["links"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_share_dialog_of_a_user_and_of_an_admin(
+    world: _World,
+    ask: Get,
+    hass_read_only_user: Any,
+    hass_read_only_access_token: str,
+) -> None:
+    target = {"entry_id": "entry-1", "device_id": _DEVICE}
+    hass_read_only_user.mock_policy({"entities": {}})
+    refused = await ask(_SHARE, hass_read_only_access_token, **target)
+    assert refused["error"]["code"] == "not_found"
+    hass_read_only_user.mock_policy({"entities": {"entity_ids": {_TRACKER: True}}})
+    for token, admin_rights in ((hass_read_only_access_token, False), (None, True)):
+        info = (await ask(_SHARE, token, language="de-DE", **target))["result"]
+        labels = info.pop("labels")
+        assert labels["share"] == "Teilen"
+        assert info == {
+            "language": "de",
+            "rtl": False,
+            "entry_id": "entry-1",
+            "device_id": _DEVICE,
+            "device_name": f"Name of {_DEVICE}",
+            "dashboard_path": f"/googlefindmy-map/entry-1/{_DEVICE}",
+            "can_manage": admin_rights,
+        }
+    world.hass.config.language = "he"
+    info = (await ask(_SHARE, **target))["result"]
+    assert (info["language"], info["rtl"]) == ("he", True)
+
+
+@pytest.mark.asyncio
+async def test_every_missing_device_is_the_same_error(world: _World, ask: Get) -> None:
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
+    second = world.add_entry("entry-2")
+    world.add_tracker(second, "device-b", "tag_b")
+    er.async_get(world.hass).async_get_or_create(
+        "device_tracker", _DOMAIN, "entry-1:tracker:lone", config_entry=world.entry
+    )
+    service = dr.async_get(world.hass).async_get_or_create(
+        config_entry_id="entry-1", identifiers={("other", "x")}
+    )
+    er.async_get(world.hass).async_get_or_create(
+        "device_tracker",
+        _DOMAIN,
+        "entry-1:tracker:foreign",
+        config_entry=world.entry,
+        device_id=service.id,
+    )
+    expected = (await ask(_SHARE, entry_id="unknown", device_id=_DEVICE))["error"]
+    assert expected["code"] == "not_found"
+
+    async def _both(entry_id: str, device_id: str) -> None:
+        target = {"entry_id": entry_id, "device_id": device_id}
+        assert (await ask(_SHARE, **target))["error"] == expected
+        assert (await ask(_CREATE, **{**_NEW, **target}))["error"] == expected
+
+    for device_id in ("no-such-device", "device-b", "lone", "foreign"):
+        await _both("entry-1", device_id)
+    world.set_options(map_view_enabled=False)
+    await _both("entry-1", _DEVICE)
+
+
+@pytest.mark.asyncio
+async def test_a_tracker_whose_device_is_gone_gets_no_link(
+    world: _World, ask: Get, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entity can still name a device that was just removed."""
+
+    from homeassistant.helpers import device_registry as dr
+
+    registry = dr.async_get(world.hass)
+    assert (await ask(_SHARE, entry_id="entry-1", device_id=_DEVICE))["success"]
+    monkeypatch.setattr(type(registry), "async_get", lambda _self, _device_id: None)
+    answer = await ask(_CREATE, **_NEW)
+    assert answer["error"]["code"] == "not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_tracker_that_its_own_id_does_not_lead_back_to_gets_no_link(
+    world: _World, ask: Get
+) -> None:
+    """A link for an ambiguous id could open the map of another device."""
+
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
+    entity = er.async_get(world.hass).async_get(_TRACKER)
+    dr.async_get(world.hass).async_update_device(
+        entity.device_id, new_identifiers={(_DOMAIN, "entry-1:renamed")}
+    )
+    answer = await ask(_CREATE, **_NEW)
+    assert answer["error"]["code"] == "not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_created_link_opens_its_device_only(
     world: _World, ask: Get, nobody: Get
 ) -> None:
-    world.hass.config.external_url = "https://ha.example"
-    answer = await ask()
-    path = f"/api/googlefindmy/map/{_DEVICE}?token={world.token}"
-    assert answer["result"] == {"path": path, "url": f"https://ha.example{path}"}
+    world.hass.config.external_url = "https://ha.example/"
+    world.add_tracker(world.entry, "device-b", "tag_b")
+    before = int(time.time())
+    link_id = await _create(ask, name=" Oma,\n Urlaub ")
+    listed = await _list(ask)
+
+    assert listed["available"] is True
+    assert listed["base_url"] == "https://ha.example"
+    assert before <= listed["now"] <= time.time()
+    (link,) = listed["links"]
+    created, path = link["created_at"], link["path"]
+    assert before <= created <= time.time()
+    assert link == {
+        "link_id": link_id,
+        "entry_id": "entry-1",
+        "account": world.entry.title,
+        "device_id": _DEVICE,
+        "device_name": f"Name of {_DEVICE}",
+        "name": "Oma, Urlaub",
+        "created_at": created,
+        "expires_at": created + 7 * 86400,
+        "path": f"/api/googlefindmy/map/{_DEVICE}?token={link_token(link_id)}",
+        "revoked": False,
+    }
     client = nobody.__closure__[0].cell_contents  # type: ignore[attr-defined]
-    assert (await client.get(answer["result"]["path"])).status == 200
+    assert (await client.get(path)).status == 200
+    token = link_token(link_id)
+    assert (await nobody("device-b", token=token)).status == 401
+    assert (await nobody("device-b", token=world.token)).status == 200
 
 
 @pytest.mark.asyncio
-async def test_the_share_link_without_a_known_address(
+@pytest.mark.parametrize("spelling", [_DEVICE, f"tracker:{_DEVICE}"])
+async def test_every_spelling_of_a_device_id_becomes_the_same_link(
+    world: _World, ask: Get, spelling: str
+) -> None:
+    await _create(ask, device_id=spelling)
+    (link,) = (await _list(ask))["links"]
+    assert link["device_id"] == _DEVICE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"days": 0},
+        {"days": 8},
+        {"days": 7.0},
+        {"days": "7"},
+        {"name": " "},
+        {"name": "x" * 65},
+        {"name": 5},
+    ],
+)
+async def test_an_unusable_name_or_duration_is_refused(
+    ask: Get, changes: dict[str, Any]
+) -> None:
+    answer = await ask(_CREATE, **{**_NEW, **changes})
+    assert answer["error"]["code"] == "invalid_format"
+    assert (await _list(ask))["links"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_duration_has_to_be_named(ask: Get) -> None:
+    data = {key: value for key, value in _NEW.items() if key != "days"}
+    assert (await ask(_CREATE, **data))["error"]["code"] == "invalid_format"
+    await _create(ask, days=None)
+    (link,) = (await _list(ask))["links"]
+    assert link["expires_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_links_are_revoked_one_by_one(
+    world: _World, ask: Get, nobody: Get
+) -> None:
+    first, second = await _create(ask, name="A"), await _create(ask, name="B")
+    assert (await ask(_REVOKE, link_id=first))["result"] == {"saved": True}
+    assert (await nobody(token=link_token(first))).status == 401
+    assert (await nobody(token=link_token(second))).status == 200
+    assert (await nobody(token=world.token)).status == 200
+    assert (await ask(_REVOKE, link_id=first))["error"]["code"] == "not_found"
+    assert [link["name"] for link in (await _list(ask))["links"]] == ["B"]
+
+
+@pytest.mark.asyncio
+async def test_older_links_are_listed_and_revoked_per_account(
+    world: _World, ask: Get, nobody: Get
+) -> None:
+    second = world.add_entry("entry-2", map_view_token_expiration=True)
+    world.add_tracker(second, "device-b", "tag_b")
+    world.add_entry("entry-3", map_link_generation=None)
+    kept = await _create(ask)
+    assert (await _list(ask))["older"] == [
+        {"entry_id": "entry-1", "account": world.entry.title, "expires": False},
+        {"entry_id": "entry-2", "account": second.title, "expires": True},
+    ]
+    older = world.token
+    answer = await ask(_REVOKE_OLDER, entry_id="entry-1")
+    assert answer["result"] == {"saved": True}
+    assert (await nobody(token=older)).status == 401
+    assert (await nobody(token=link_token(kept))).status == 200
+    assert [x["entry_id"] for x in (await _list(ask))["older"]] == ["entry-2"]
+    for entry_id in ("entry-1", "entry-3", "unknown"):
+        answer = await ask(_REVOKE_OLDER, entry_id=entry_id)
+        assert answer["error"]["code"] == "not_found"
+
+
+@pytest.mark.asyncio
+async def test_everything_is_revoked_for_all_accounts(
+    world: _World, ask: Get, nobody: Get
+) -> None:
+    second = world.add_entry("entry-2")
+    world.add_tracker(second, "device-b", "tag_b")
+    first = await _create(ask)
+    await _create(ask, entry_id="entry-2", device_id="device-b")
+    older = world.token
+    assert (await ask(_REVOKE_ALL))["result"] == {"saved": True}
+    listed = await _list(ask)
+    assert listed["links"] == listed["older"] == []
+    for token in (first, link_token(first), older):
+        assert (await nobody(token=token)).status == 401
+
+
+@pytest.mark.asyncio
+async def test_a_failed_write_is_reported(
+    world: _World, ask: Get, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from custom_components.googlefindmy import map_links
+
+    link_id = await _create(ask)
+
+    async def _fail(*_args: Any) -> bool:
+        return False
+
+    with monkeypatch.context() as broken:
+        broken.setattr(map_links, "_async_save", _fail)
+        assert (await ask(_CREATE, **_NEW))["error"]["code"] == "not_saved"
+        assert (await ask(_REVOKE, link_id=link_id))["result"] == {"saved": False}
+        (link,) = (await _list(ask))["links"]
+        assert (link["link_id"], link["path"], link["revoked"]) == (link_id, None, True)
+    assert (await ask(_REVOKE, link_id=link_id))["result"] == {"saved": True}
+    assert (await _list(ask))["links"] == []
+
+
+@pytest.mark.asyncio
+async def test_links_that_could_not_be_read_are_not_shown_as_none(
     world: _World, ask: Get, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from homeassistant.helpers.network import NoURLAvailableError
@@ -585,40 +844,24 @@ async def test_the_share_link_without_a_known_address(
         raise NoURLAvailableError
 
     monkeypatch.setattr(map_websocket, "get_url", _no_url)
-    result = (await ask())["result"]
-    assert result["url"] is None
-    assert result["path"].endswith(f"?token={world.token}")
+    world.hass.data[_DOMAIN]["map_links"].loaded = False
+    listed = await _list(ask)
+    assert listed["available"] is False
+    assert listed["base_url"] is None
+    assert (await ask(_CREATE, **_NEW))["error"]["code"] == "unavailable"
 
 
 @pytest.mark.asyncio
-async def test_only_an_admin_gets_the_share_link(
-    ask: Get, hass_read_only_access_token: str
-) -> None:
-    answer = await ask(hass_read_only_access_token)
-    assert answer["error"]["code"] == "unauthorized"
+async def test_a_link_outlives_its_device_in_the_list(world: _World, ask: Get) -> None:
+    """Otherwise nobody could revoke it before the device comes back."""
 
+    from homeassistant.helpers import entity_registry as er
 
-@pytest.mark.asyncio
-async def test_every_missing_share_link_is_the_same_error(
-    world: _World, ask: Get
-) -> None:
-    expected = (await ask(entry_id="unknown"))["error"]
-    assert expected["code"] == "not_found"
-    assert (await ask(device_id="no-such-device"))["error"] == expected
-    world.set_options(map_link_generation="")
-    assert (await ask())["error"] == expected
-    world.set_options(map_link_generation=LINK_GENERATION, map_view_enabled=False)
-    assert (await ask())["error"] == expected
-    world.set_options(map_view_enabled=True)
-    world.hass.data[_DOMAIN]["map_access"].secret = None
-    assert (await ask())["error"] == expected
-
-
-def test_no_link_is_built_for_a_map_that_is_off(world: _World) -> None:
-    """The command asks for the entry first; the link itself checks as well."""
-
-    world.set_options(map_view_enabled=False)
-    assert world.map_access.public_link_path(world.hass, world.entry, _DEVICE) is None
+    await _create(ask)
+    er.async_get(world.hass).async_remove(_TRACKER)
+    (link,) = (await _list(ask))["links"]
+    assert link["device_name"] is None
+    assert link["account"] == world.entry.title
 
 
 # ---------------------------------- Panel -----------------------------------

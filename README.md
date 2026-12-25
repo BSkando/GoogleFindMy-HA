@@ -297,9 +297,9 @@ Accessible via the ⚙️ cogwheel button on the main Google Find My Device Inte
 | `enable_stats_entities` | true | toggle | Exposes the "Google Find My Integration" statistics entity (polling status, counters, etc.). |
 | `google_home_filter_enabled` | true | toggle | Enables or disables Google Home device location filtering. |
 | `google_home_filter_keywords` | nest,google,home,mini,hub,display,chromecast,speaker | text input | Comma-separated keywords used to filter out location data from Google Home devices. |
-| `map_view_token_expiration` | false | toggle | Lets public map links expire. See [Public link expiry](#public-link-expiry-map_view_token_expiration). |
+| `map_view_token_expiration` | false | toggle | Lets public map links from an earlier version expire (*Expiry for older public links* in the form, shown only while an account has such links). See [Older public links](#older-public-links-map_view_token_expiration). |
 | `map_view_enabled` | true | toggle | Enables the map of this entry; while it is off, the map cannot be opened and the device pages have no link to it. Turning it on again brings the links on the device pages back; public links shared before stay invalid. |
-| `map_link_generation` | set by the integration | - | Random value that the public map links of this entry are derived with. Not a form field: the *Renew map links* button replaces it, see [Revoking public links](#revoking-public-links). |
+| `map_link_generation` | none | - | Random value that the [older public links](#older-public-links-map_view_token_expiration) of this entry are derived with. Not a form field: revoking the older links removes it, and no new one is created. |
 | `local_eid_resolution_enabled` | true | toggle | Matches the Bluetooth advertisements that Home Assistant hears to your trackers (*Local Bluetooth resolution* in the form). Switching it off saves CPU time; it takes effect once all accounts have it switched off. The automatic beacon clock search (`automatic_clock_search`) needs it. See [Switching off local Bluetooth resolution](#switching-off-local-bluetooth-resolution). |
 | `semantic_locations` | none | - | User-defined semantic location zones (managed via a dedicated options flow step). |
 | `delete_caches_on_remove` | true | toggle | Removes stored authentication caches when the integration is deleted. |
@@ -591,8 +591,9 @@ filters you can go back as far as the recorder keeps the history.
 
 **From a dashboard, also for users without administrator rights.** Home
 Assistant shows device pages to administrators only. To give other users the
-map, open it once yourself, unfold **Copy a link** and press **Copy link for a
-dashboard**. Use the copied path in a button card:
+map, open it once yourself, press **Share** at the top and copy the **Link for a
+dashboard**. In the dashboard editor, add a *Shortcut* card with the action
+*Navigate* and paste the copied path. In YAML a button card does the same:
 
 ```yaml
 type: button
@@ -603,41 +604,62 @@ tap_action:
   navigation_path: /googlefindmy-map/<entry>/<device>   # the copied path
 ```
 
-**With a public link.** Administrators also see **Copy public link**. That link
-opens the map *without signing in*, for example for somebody who has no Home
-Assistant account. It shows the last 7 days at most, whatever filter is set.
-Whoever has the link can see where the device was, so pass it on with care.
-Public links created before the panel existed keep working, with the same limit.
+**With a public link.** A public link opens the map *without signing in*, for
+example for somebody who has no Home Assistant account. Administrators create one
+under **Share** > **Create public link**, with a name that tells later whom it is
+for, and with an end: after 1, 7 (preselected) or 30 days, or only when it is
+revoked. The link opens the map of this one device and shows the last 7 days at
+most, whatever filter is set. Whoever has it can see where the device was and can
+pass it on.
 
-### Public link expiry (`map_view_token_expiration`)
-
-With this option **off** (the default), a public link keeps working until you
-[revoke it](#revoking-public-links).
-
-With it **on**, the token in the link rotates weekly and the map accepts the
-current and the previous one, so a public link works for one to two weeks. Copy
-a new one from the map afterwards. The links on the device pages and dashboards
-have no token and do not expire.
+Without a public link the map opens only for signed-in users.
 
 ### Revoking public links
 
-If a public link may have reached the wrong person, press **Renew map links** on
-the *Google Find My Integration* device of the account (administrators only).
-Every public link of that account issued so far stops working at once. The links
-on the device pages and dashboards are not affected, and the public links of your
-other accounts stay valid. Turning **Enable map view** off and on again has the
-same effect.
+**Share** lists the public links of the device with their creation date and expiry;
+**All public links** lists those of all devices and accounts. There an administrator
+can copy a link again, revoke a single one, or revoke all of them. A revoked link
+stops working at once, and the others go on working.
 
-**After updating from a version whose device pages showed a link with a token**,
-press **Renew map links** once for each account. Until then every user of this
-Home Assistant could read that link, and a copy of it still works.
+The button **Revoke all public map links** on the *Google Find My Integration* device
+does the same for every link of one account; an automation can press it. Turning
+**Enable map view** off revokes the public links of the account too, and turning it on
+again does not bring them back. The links on the device pages and dashboards contain
+no token and are never affected.
 
-If the log says that the *map access store* could not be read or written, or has
-unexpected content, all public links are refused and nothing is overwritten. Reload
-the integration, or restore `.storage/googlefindmy_map_secret` from a backup. If
-the file is damaged so badly that Home Assistant itself moves it aside (its log
-names the `.corrupt` copy), a new secret is created and all earlier public
-links stop working. The map inside Home Assistant does not need this store.
+If the list says that a link is *revoked, but not saved yet*, the link does not work,
+but Home Assistant could not write the change to the disk. Fix the cause (often a full
+disk) and press **Try again**; otherwise the link can work again after a restart.
+
+If the public links or the *map access store* could not be read or have unexpected
+content (see the log), all public links are refused and nothing is overwritten. Reload
+the integration, or restore `.storage/googlefindmy_map_links` and
+`.storage/googlefindmy_map_secret` from the same backup. If a file is damaged so badly
+that Home Assistant itself moves it aside (its log names the `.corrupt` copy), the
+public links in it are lost and have to be created again. Restoring a backup brings
+back links that were revoked after it was made. The map inside Home Assistant needs
+neither file.
+
+### Older public links (`map_view_token_expiration`)
+
+What becomes of a public link that was copied from the map before links could be
+managed one by one depends on the version it was copied from:
+
+* **1.15.54 or 1.15.55:** it goes on working, with the settings you had. It opens the map
+  of every device of its account, and nobody recorded which ones were passed on. That
+  is why **Share** shows one line, *Older links*, for the whole account. There you can
+  revoke them together once you have replaced those you still need.
+* **1.15.53 or earlier**, which includes the stable version 1.15.50: it no longer works,
+  because it could be computed by somebody who knew two ids of the installation. Create
+  a new public link.
+
+The option **Expiry for older public links** applies to these links only. While it is
+**off** (the default), they work until you revoke them. With it **on**, an older link works
+for one to two weeks after it was copied. The integration never changes this setting.
+
+If you go back to 1.15.55, the links created here do not open there, and that version
+issues links of the older kind again. After the next update the line *Older links* is
+back for that reason, also if you had revoked them before.
 
 ### Google Home filter behavior
 
@@ -732,9 +754,9 @@ starts directly carries that user's context and is checked like a direct call.
 - **Maintenance actions** (`refresh_device_urls`, `rebuild_device_registry`,
   `rebuild_registry`) are for administrators only.
 - **Maintenance buttons** (Reset statistics, Regenerate FCM token, Regenerate ADM token,
-  Renew map links) are for administrators only when a user presses them; automations and scripts without
+  Revoke all public map links) are for administrators only when a user presses them; automations and scripts without
   a user are not affected. Other users get an "Unauthorized" error and nothing is reset,
-  regenerated or renewed, although the "last pressed" time still changes. The four buttons are
+  regenerated or revoked, although the "last pressed" time still changes. The four buttons are
   configuration entities: they are listed under "Configuration" on the device page and
   are not targets of actions aimed at a whole device or area. Existing installations
   move them there on the next restart of Home Assistant.
@@ -1309,8 +1331,9 @@ same conditions:
 | The pasted bundle and the OAuth token | Also the config entry (`.storage/core.config_entries`) | On **initial setup** they are moved into the token cache on the first successful start and removed from the entry. Three cases keep them there indefinitely: a setup that fails before that point, a first start that imports a legacy `Auth/secrets.json` into the token cache, and any later credential replacement (reauth or the options flow), because `config_flow.py` → `_persist_secrets_bundle` writes them back and the reload then finds a primed cache and skips the removal (`__init__.py`, the `legacy_cache_primed` branch). Confirming a newly found bundle for an account that is already set up (`discovery_overwrite`) is such a replacement too. Home Assistant decides the permissions of `.storage/core.config_entries`, and `0600` does not apply to it: by default other local users can read this copy (`0644`). To get rid of the copy after a replacement, delete the entry and add it again: the first start of a new entry moves the credentials out of it. If there is a legacy `Auth/secrets.json`, remove it before you add the entry again, and copy its contents first if you have no other copy: you paste them during setup. You then have to set the options of the entry again, and changes you made to its entities can be lost. The diagnostics download redacts the copy |
 | AAS master token; the ADM and SPOT tokens derived from it; FCM push identity, the shared key and the owner key | Same per-entry storage file; the imported bundle is also in the config entry after a credential replacement, with the AAS token, both keys, the FCM push identity and any ADM token it contained | Refreshed automatically; the long-lived ones are what make the integration work after a restart. In the config entry only the FCM push identity is kept up to date |
 | When each tracker was last asked for its location (one wall-clock time per tracker id, key `poll_anchor_at`) | Same per-entry storage file | Lets a restart continue each tracker's own schedule instead of asking every tracker at once; a removed tracker drops out at the next save, which follows the next poll cycle |
-| The token of a public map link | Not stored: derived on demand from the map link secret (next row), the instance UUID, the entry id and the entry's `map_link_generation` when an administrator copies a [public link](#opening-the-map). The link on the device page contains no token | Treat a public link as long-lived bearer material: it works without Home Assistant's login, so whoever holds it sees where the device was in the last 7 days. The token authenticates the **config entry**, not one device (`map_access.py` → `resolve_entry_by_token`), so a recipient who knows another device id of the same account can substitute it in the path and see that device too. With the default `map_view_token_expiration` (off) the token is valid until you [revoke it](#revoking-public-links). On Core 2026.9 or newer a page opened with this token can also fetch the current map tiles access token of Core's `map_tiles` proxy (`/api/googlefindmy/map_tiles_token`, same share-token check as the page itself, with the share token sent in the `X-GoogleFindMy-Map-Token` request header rather than in the URL, so it does not land in access logs), which grants nothing but the tile and map resources of that proxy (raster and vector tiles, TileJSON, glyphs, sprites; as of Core 2026.9), rotates every 30 minutes and is already embedded in the page's HTML |
+| The token of a public map link | Not stored: derived on demand from the map link secret (next row) and the random id of the link when an administrator opens the list of [public links](#revoking-public-links). The link on the device page contains no token | Treat a public link as long-lived bearer material: it works without Home Assistant's login, so whoever holds it sees where the device was in the last 7 days. The token opens the map of one device (`map_access.py` → `resolve_public_access`) until the link expires or is [revoked](#revoking-public-links). An [older link](#older-public-links-map_view_token_expiration) opens the map of every device of its config entry instead, also if somebody replaces the device id in the address. On Core 2026.9 or newer a page opened with this token can also fetch the current map tiles access token of Core's `map_tiles` proxy (`/api/googlefindmy/map_tiles_token`, same share-token check as the page itself, with the share token sent in the `X-GoogleFindMy-Map-Token` request header rather than in the URL, so it does not land in access logs), which grants nothing but the tile and map resources of that proxy (raster and vector tiles, TileJSON, glyphs, sprites; as of Core 2026.9), rotates every 30 minutes and is already embedded in the page's HTML |
 | The map link secret (32 random bytes) | `.storage/googlefindmy_map_secret`, one file for all accounts, readable by the Home Assistant user only | Created on the first start, never logged and not part of the diagnostics download. It stays until the last account is removed, and it travels with a backup, so public links keep working after a restore. Without it no public link can be computed |
+| The public map links: a random id, the config entry and device they belong to, name, creation date and expiry | `.storage/googlefindmy_map_links`, one file for all accounts, readable by the Home Assistant user only | Written when an administrator creates or revokes a link. It contains no token: without the map link secret the file opens no map. The record of an expired link, which no longer works, leaves the file at the next change; those of an account with the account, and the file with the last account. The diagnostics download holds only the number of links |
 
 **Backups contain these credentials.** Home Assistant writes `.storage` in clear
 text ([discussion](https://github.com/home-assistant/architecture/discussions/556))

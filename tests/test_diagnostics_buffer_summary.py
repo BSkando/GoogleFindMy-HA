@@ -24,6 +24,7 @@ from custom_components.googlefindmy.const import (
     OPT_LOCATION_POLL_INTERVAL,
 )
 from tests.helpers import drain_loop
+from tests.helpers.map_access import install_map_links, link_token, make_link
 from tests.helpers.single_owner_device_registry import SingleOwnerDeviceRegistry
 
 
@@ -224,6 +225,13 @@ def test_diagnostics_merge_entry_data_and_options(
         diagnostics.er, "async_get", lambda _hass: SimpleNamespace(entities={})
     )
 
+    install_map_links(
+        hass,
+        make_link("a" * 32, entry_id=entry.entry_id, name="Grandma", device_id="tag-x"),
+        make_link("b" * 32, entry_id=entry.entry_id),
+        make_link("c" * 32, entry_id="another"),
+    )
+
     payload = _run(diagnostics.async_get_config_entry_diagnostics(hass, entry))
 
     effective_config = payload["effective_config"]
@@ -244,6 +252,10 @@ def test_diagnostics_merge_entry_data_and_options(
     assert config_summary["enable_stats_entities"] is False
     assert config_summary["google_home_filter_keywords_count"] == 3
     assert config_summary["ignored_devices_count"] == 2
+    # Of the public map links only their number, and only those of this entry.
+    assert config_summary["map_links_count"] == 2
+    for private in ("Grandma", "tag-x", "a" * 32, link_token("a" * 32)):
+        assert private not in str(payload)
     assert "movement_threshold" not in config_summary
 
 

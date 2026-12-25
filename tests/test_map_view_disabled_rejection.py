@@ -89,7 +89,8 @@ async def test_map_view_refuses_a_disabled_token_like_an_invalid_one() -> None:
     # Control: the refused token is genuine for the entry, so the identical
     # 401 comes from the toggle, not from a token the view could not resolve.
     token = share_token(hass, entry)
-    assert map_access.resolve_entry_by_token(hass, token) is entry
+    access = map_access.resolve_public_access(hass, token)
+    assert access is not None and access.entry is entry
 
 
 @pytest.mark.asyncio

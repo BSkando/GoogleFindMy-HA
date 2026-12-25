@@ -132,7 +132,6 @@
           "google_home_filter_enabled": "Filtrar dispositivos Google Home",
           "google_home_filter_keywords": "Palabras clave del filtro (separadas por comas)",
           "enable_stats_entities": "Crear entidades de estadísticas",
-          "map_view_token_expiration": "Activar caducidad del token de la vista de mapa",
           "map_view_enabled": "Activar la vista de mapa"
         },
         "data_description": {
@@ -333,7 +332,7 @@
           "enable_stats_entities": "Crear entidades de estadísticas",
           "delete_caches_on_remove": "Borrar cachés al eliminar la entrada",
           "automatic_clock_search": "Buscar automáticamente el reloj de baliza de un rastreador",
-          "map_view_token_expiration": "Activar caducidad del token de la vista de mapa",
+          "map_view_token_expiration": "Caducidad de los enlaces públicos antiguos",
           "map_view_enabled": "Activar la vista de mapa",
           "local_eid_resolution_enabled": "Resolución local por Bluetooth",
           "contributor_mode": "Modo de contribución de ubicaciones",
@@ -349,8 +348,8 @@
           "zone_snap_enabled": "Cuando está activado (predeterminado), la posición mostrada permanece dentro de la zona a la que Home Assistant asigna el rastreador. Solo se aplica cuando el punto medido está fuera del círculo de esa zona y en ninguna otra zona (las zonas pasivas no cuentan), y solo a posiciones medidas con una precisión medida, no a precisiones estimadas ni a lugares que hayas definido tú. El punto se desplaza como máximo tanto como su precisión, hasta el lugar de la zona más cercano al último punto mostrado. El estado y la precisión no cambian, y la medición sigue disponible en los atributos measured_latitude y measured_longitude. Cuando el rastreador sale de la zona, se muestra la posición medida.",
           "delete_caches_on_remove": "Borra los tokens almacenados en caché y los metadatos de los dispositivos cuando se elimina esta entrada. Esto no anula el token en Google; puede seguir siendo válido allí.",
           "automatic_clock_search": "Si está activada (desactivada de forma predeterminada), la integración realiza una búsqueda breve (unos 60 segundos) del reloj de baliza de un rastreador después de que Google informe de una nueva fecha de emparejamiento para él y de que no se atribuya por Bluetooth. Si no encuentra nada mientras un informe de ubicación reciente sitúa el rastreador en casa (para ello debe estar activado su interruptor *Sondeo automático de ubicación*), una reparación te pide que lo coloques junto a un escáner Bluetooth; solo tu confirmación inicia la búsqueda completa, que puede cargar un núcleo de CPU varias horas, según el sistema y el dispositivo; la reparación indica la estimación. Ninguna búsqueda envía nada ni se repite por sí sola. Si está desactivada, solo busca la acción googlefindmy.recover_beacon_clock. Al desactivarla también se cierran sus reparaciones abiertas. La búsqueda necesita la resolución local por Bluetooth activada en al menos una cuenta; mientras esté desactivada en todas las cuentas, no se ejecuta ninguna búsqueda y sus reparaciones se eliminan hasta que la resolución vuelva a activarse.",
-          "map_view_token_expiration": "Si está activado, los tokens de la vista de mapa caducan tras 1 semana. Si está desactivado (por defecto), no caducan.",
-          "map_view_enabled": "Activado por defecto. Si está desactivado, el mapa no se puede abrir y las páginas de los dispositivos no tienen enlace a él. Los enlaces públicos compartidos antes siguen sin ser válidos al volver a activarlo. Si un enlace público pudo filtrarse, pulsa 'Renovar enlaces del mapa' en el dispositivo de la cuenta.",
+          "map_view_token_expiration": "Solo se aplica a los enlaces públicos copiados de una versión anterior. Si está activado, caducan entre una y dos semanas después de copiarlos. Si está desactivado, funcionan hasta que los revoques. Los enlaces nuevos tienen su propia caducidad, que se elige en el diálogo Compartir del mapa.",
+          "map_view_enabled": "Activado por defecto. Si está desactivado, el mapa no se puede abrir y las páginas de los dispositivos no tienen enlace a él. Los enlaces públicos compartidos antes siguen sin ser válidos al volver a activarlo. Los enlaces públicos se crean y revocan uno a uno en el diálogo Compartir del mapa; 'Revocar todos los enlaces públicos del mapa' en el dispositivo de la cuenta los revoca todos.",
           "local_eid_resolution_enabled": "Activada por defecto. Asocia los anuncios Bluetooth que recibe Home Assistant con tus rastreadores. Desactivarla ahorra tiempo de CPU y merece la pena si no hay ningún adaptador ni proxy Bluetooth al alcance de tus rastreadores. Solo surte efecto cuando todas las cuentas de esta integración la tienen desactivada. Las entidades Bluetooth existentes se conservan, pero los valores de batería guardados se muestran durante 7 días como máximo, y Bermuda deja de asociar tus rastreadores. Los relojes recuperados siguen guardados; las asociaciones aprendidas caducan tras 90 minutos sin recepción y se crean de nuevo con la siguiente recepción. La búsqueda automática del reloj de baliza también la necesita: mientras esté desactivada en todas las cuentas, no se ejecuta ninguna búsqueda y sus reparaciones se eliminan hasta que vuelva a activarse.",
           "contributor_mode": "Elige cómo contribuye tu dispositivo a la red de Google (Todas las zonas por defecto para aportes colaborativos o solo Zonas de alto tránsito).",
           "secrets_extra_watch_paths": "Opcional. Rutas absolutas adicionales a archivos secrets.json que la integración debe vigilar para recogerlos automáticamente, una por línea. Déjalo vacío para vigilar solo las ubicaciones predeterminadas.",
@@ -605,7 +604,7 @@
         "name": "Restablecer estadísticas"
       },
       "renew_map_links": {
-        "name": "Renovar enlaces del mapa"
+        "name": "Revocar todos los enlaces públicos del mapa"
       },
       "regenerate_fcm_token": {
         "name": "Regenerar token FCM",
@@ -1250,6 +1249,9 @@
     },
     "poll_interval_not_whole_minutes": {
       "message": "El intervalo de sondeo de ubicación debe ser un número entero de minutos; {value} no lo es."
+    },
+    "map_links_not_saved": {
+      "message": "Los enlaces públicos del mapa ya no funcionan, pero el cambio no se pudo guardar. Tras un reinicio podrían volver a funcionar. Pulsa el botón de nuevo; el registro tiene los detalles."
     }
   },
   "system_health": {

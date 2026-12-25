@@ -281,7 +281,7 @@ def test_the_state_does_not_print_the_secret(map_access: ModuleType) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("other_remains", [False, True])
-async def test_only_the_last_entry_takes_the_secret_with_it(
+async def test_only_the_last_entry_takes_the_stores_with_it(
     monkeypatch: pytest.MonkeyPatch, other_remains: bool
 ) -> None:
     """Links of the accounts that stay must keep working."""
@@ -295,7 +295,16 @@ async def test_only_the_last_entry_takes_the_secret_with_it(
     async def _no_fcm_release(_hass: Any, _entry: Any = None) -> None:
         return None
 
+    revoked: list[str] = []
+
+    async def _revoke(_hass: Any, *, entry_id: str) -> tuple[int, bool]:
+        assert removed == []
+        revoked.append(entry_id)
+        return 1, True
+
     monkeypatch.setattr(integration.map_access, "async_remove_map_secret", _remove)
+    monkeypatch.setattr(integration.map_links, "async_remove_links_store", _remove)
+    monkeypatch.setattr(integration.map_links, "async_revoke_links", _revoke)
     monkeypatch.setattr(integration, "_async_release_shared_fcm", _no_fcm_release)
     monkeypatch.setattr(integration, "_unregister_instance", lambda _entry_id: None)
     entry = make_config_entry(entry_id="entry-remove")
@@ -312,4 +321,5 @@ async def test_only_the_last_entry_takes_the_secret_with_it(
 
     await integration.async_remove_entry(hass, entry)
 
-    assert removed == ([] if other_remains else [hass])
+    assert removed == ([] if other_remains else [hass, hass])
+    assert revoked == ["entry-remove"]

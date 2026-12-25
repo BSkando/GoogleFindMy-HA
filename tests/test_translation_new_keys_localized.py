@@ -33,6 +33,11 @@ from custom_components.googlefindmy.const import (
 _ROOT = Path(__file__).resolve().parents[1] / "custom_components" / "googlefindmy"
 
 NEW_KEYS: tuple[str, ...] = (
+    "exceptions.map_links_not_saved.message",
+    "entity.button.renew_map_links.name",
+    "options.step.settings.data.map_view_token_expiration",
+    "options.step.settings.data_description.map_view_token_expiration",
+    "options.step.settings.data_description.map_view_enabled",
     "entity.switch.automatic_location_polling.name",
     "issues.owner_key_version_login_required.title",
     "issues.owner_key_version_login_required.description",

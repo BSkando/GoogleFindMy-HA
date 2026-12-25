@@ -18,7 +18,7 @@ from custom_components.googlefindmy import config_flow
 from custom_components.googlefindmy.const import (
     OPT_CONTRIBUTOR_MODE,
     OPT_IGNORED_DEVICES,
-    OPT_MAP_VIEW_TOKEN_EXPIRATION,
+    OPT_SHOW_LOCATION_AGE,
     SERVICE_SUBENTRY_KEY,
     SUBENTRY_TYPE_HUB,
     SUBENTRY_TYPE_SERVICE,
@@ -49,9 +49,10 @@ class _ManagerStub:
         self.scheduled_reloads: list[str] = []
         self.setup_calls: list[str] = []
 
-    def async_update_entry(self, entry: _EntryStub, *, data: dict[str, Any]) -> None:
+    def async_update_entry(self, entry: _EntryStub, **changes: Any) -> None:
         assert entry is self.entry
-        entry.data = data
+        for name, value in changes.items():
+            setattr(entry, name, value)
 
     def async_update_subentry(  # noqa: PLR0913
         self,
@@ -487,7 +488,7 @@ async def test_settings_schedules_the_reload_its_options_need() -> None:
     entry.add_subentry(key=TRACKER_SUBENTRY_KEY, title="Core")
     flow = await _build_flow(entry)
 
-    result = await flow.async_step_settings({OPT_MAP_VIEW_TOKEN_EXPIRATION: True})
+    result = await flow.async_step_settings({OPT_SHOW_LOCATION_AGE: True})
 
     assert result["type"] == "create_entry"
     manager = flow.hass.config_entries  # type: ignore[assignment]
@@ -512,13 +513,13 @@ async def test_settings_stands_down_but_still_writes_the_options(
     flow = await _build_flow(entry)
     _claim_latch(flow.hass, entry.entry_id)
 
-    result = await flow.async_step_settings({OPT_MAP_VIEW_TOKEN_EXPIRATION: True})
+    result = await flow.async_step_settings({OPT_SHOW_LOCATION_AGE: True})
 
     assert result["type"] == "create_entry"
     manager = flow.hass.config_entries  # type: ignore[assignment]
     assert manager.scheduled_reloads == []
     assert manager.reloads == []
-    assert result["data"][OPT_MAP_VIEW_TOKEN_EXPIRATION] is True
+    assert result["data"][OPT_SHOW_LOCATION_AGE] is True
     assert manager.updated == []
     assert any(
         "were saved without scheduling a reload" in record.message
@@ -561,7 +562,7 @@ async def test_settings_skips_the_reload_when_nothing_changed() -> None:
     """
 
     user_input = {
-        OPT_MAP_VIEW_TOKEN_EXPIRATION: True,
+        OPT_SHOW_LOCATION_AGE: True,
         OPT_CONTRIBUTOR_MODE: "high_traffic",
     }
     options, subentry_data, subentry_title = await _settled_settings_state(user_input)
@@ -597,7 +598,7 @@ async def test_settings_reloads_for_an_entry_without_any_subentry() -> None:
     assert entry.subentries == {}
     flow = await _build_flow(entry)
 
-    result = await flow.async_step_settings({OPT_MAP_VIEW_TOKEN_EXPIRATION: True})
+    result = await flow.async_step_settings({OPT_SHOW_LOCATION_AGE: True})
 
     assert result["type"] == "create_entry"
     manager = flow.hass.config_entries  # type: ignore[assignment]

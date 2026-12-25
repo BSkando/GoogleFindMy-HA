@@ -45,6 +45,7 @@ from custom_components.googlefindmy.const import (
     OPT_CONTRIBUTOR_MODE,
     OPT_IGNORED_DEVICES,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
+    OPT_SHOW_LOCATION_AGE,
     SECRETS_EXTRA_WATCH_PATHS,
     TRACKER_SUBENTRY_KEY,
 )
@@ -79,7 +80,7 @@ def _shown_keys(result: dict[str, Any]) -> set[str]:
     return {str(marker) for marker in result["data_schema"].schema}
 
 
-def _expected_settings_keys() -> set[str]:
+def _expected_settings_keys(*, older_links: bool = True) -> set[str]:
     """Return the option fields the settings form must keep offering.
 
     Spelled out field by field rather than read from production, and mirrors
@@ -92,7 +93,8 @@ def _expected_settings_keys() -> set[str]:
     keys = {
         config_flow.OPT_LOCATION_POLL_INTERVAL,
         config_flow.OPT_DEVICE_POLL_DELAY,
-        config_flow.OPT_MAP_VIEW_TOKEN_EXPIRATION,
+        # Only for an entry that has public links from an earlier version.
+        *([config_flow.OPT_MAP_VIEW_TOKEN_EXPIRATION] if older_links else []),
         config_flow.OPT_MAP_VIEW_ENABLED,
         config_flow.OPT_LOCAL_EID_RESOLUTION_ENABLED,
         config_flow.OPT_DELETE_CACHES_ON_REMOVE,
@@ -234,7 +236,7 @@ async def test_settings_form_offers_no_feature_group_field() -> None:
     result = await flow.async_step_settings()
 
     assert result["step_id"] == "settings"
-    assert _shown_keys(result) == _expected_settings_keys()
+    assert _shown_keys(result) == _expected_settings_keys(older_links=False)
 
 
 @pytest.mark.parametrize("with_selector", [True, False], ids=["selector", "plain"])
@@ -269,12 +271,12 @@ async def test_settings_change_writes_no_subentry_and_reloads_once() -> None:
     flow = await _build_flow(entry)
 
     result = await flow.async_step_settings(
-        {OPT_MAP_VIEW_TOKEN_EXPIRATION: True, OPT_CONTRIBUTOR_MODE: "high_traffic"}
+        {OPT_SHOW_LOCATION_AGE: True, OPT_CONTRIBUTOR_MODE: "high_traffic"}
     )
 
     assert result["type"] == "create_entry"
     # Presence: the options are stored account-wide.
-    assert result["data"][OPT_MAP_VIEW_TOKEN_EXPIRATION] is True
+    assert result["data"][OPT_SHOW_LOCATION_AGE] is True
     assert result["data"][OPT_CONTRIBUTOR_MODE] == "high_traffic"
     manager = flow.hass.config_entries  # type: ignore[assignment]
     # Presence: the reload the options need, both sides (``tests/AGENTS.md`` 8).
@@ -334,7 +336,7 @@ async def test_settings_confirm_without_edit_neither_writes_nor_reloads_even_wit
     """
 
     user_input = {
-        OPT_MAP_VIEW_TOKEN_EXPIRATION: True,
+        OPT_SHOW_LOCATION_AGE: True,
         OPT_CONTRIBUTOR_MODE: "high_traffic",
     }
     throwaway = _EntryStub()
@@ -487,6 +489,7 @@ async def test_a_stale_subentry_key_is_rejected_by_the_form_schema() -> None:
     """
 
     entry = _EntryStub()
+    entry.options = {"map_link_generation": "ab" * 16}
     entry.add_subentry(key=TRACKER_SUBENTRY_KEY, title="Core")
     flow = await _build_flow(entry)
     schema = (await flow.async_step_settings())["data_schema"]

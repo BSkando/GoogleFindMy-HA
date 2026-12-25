@@ -288,7 +288,7 @@ def test_core_token_is_not_logged(
 
 
 class _StubConfigEntries:
-    """Minimal ``config_entries`` for ``resolve_entry_by_token``."""
+    """Minimal ``config_entries`` for ``resolve_public_access``."""
 
     def __init__(self, entries: list[Any]) -> None:
         self._entries = entries

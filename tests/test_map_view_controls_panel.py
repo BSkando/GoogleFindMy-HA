@@ -15,15 +15,19 @@ Two defects are locked down here against regression:
    real "close"). The device name (``<h3>``) and the point-count (``.stats``)
    stay OUTSIDE the widget so system state is readable while collapsed.
 
-The panel defaults to ``<details open>`` (minimal variant): the current desktop
-behavior is preserved and the user collapses on demand, which is the natural
-order because the filter must be operated before the map underneath is wanted.
+The panel is delivered as ``<details open>``. A script right behind it folds it on a
+screen narrower than 600px, where the open filters cover most of the map.
 """
 
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+
+import pytest
 
 from custom_components.googlefindmy import map_view
 
@@ -145,6 +149,55 @@ def test_details_is_open_by_default_across_languages() -> None:
     for language in ("en", "de", "he", None):
         html = _render(language)
         assert "<details open>" in html
+
+
+@pytest.mark.parametrize(
+    ("widths", "still_open"),
+    [
+        ([390], False),
+        ([599], False),
+        ([600], True),
+        ([1280], True),
+        # A new frame has no size yet; the first real one decides.
+        ([0, 0, 390], False),
+        ([0, 1280], True),
+        # Turning the phone later does not touch what the user opened.
+        ([1280, 390], True),
+        ([0, 1280, 390], True),
+    ],
+)
+def test_the_filters_start_folded_on_a_narrow_screen(
+    widths: list[int], still_open: bool
+) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    html = _render()
+    after_details = html[html.index("</details>") + len("</details>") :].lstrip()
+    assert after_details.startswith("<script>")
+    script = after_details[len("<script>") : after_details.index("</script>")]
+    program = f"""
+        const details = {{ open: true }}, listeners = new Set();
+        const widths = {json.dumps(widths)};
+        globalThis.window = {{
+            innerWidth: widths.shift(),
+            addEventListener: (type, call) => type === 'resize' && listeners.add(call),
+            removeEventListener: (type, call) => listeners.delete(call),
+        }};
+        globalThis.document = {{
+            querySelector: (name) => name === '.controls details' ? details : null,
+        }};
+        {script}
+        for (const width of widths) {{
+            window.innerWidth = width;
+            for (const call of [...listeners]) call();
+        }}
+        console.log(details.open);
+    """
+    result = subprocess.run(  # noqa: S603 - fixed arguments
+        [node, "-e", program], capture_output=True, text=True, timeout=60, check=True
+    )
+    assert result.stdout.strip() == str(still_open).lower()
 
 
 def test_input_ids_are_unchanged_so_apply_filters_still_binds() -> None:
