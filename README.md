@@ -649,17 +649,24 @@ managed one by one depends on the version it was copied from:
   of every device of its account, and nobody recorded which ones were passed on. That
   is why **Share** shows one line, *Older links*, for the whole account. There you can
   revoke them together once you have replaced those you still need.
-* **1.15.53 or earlier**, which includes the stable version 1.15.50: it no longer works,
-  because it could be computed by somebody who knew two ids of the installation. Create
-  a new public link.
+* **Stable version 1.12.0 or earlier, or development version 1.15.53 or earlier:** it no
+  longer works, because it could be computed by somebody who knew two ids of the
+  installation. Create a new public link.
 
-The option **Expiry for older public links** applies to these links only. While it is
-**off** (the default), they work until you revoke them. With it **on**, an older link works
-for one to two weeks after it was copied. The integration never changes this setting.
+Stable releases and development versions are numbered separately, so a stable release
+after 1.12.0 can have a lower number than 1.15.53. Public links created under **Share**
+are not meant here; they work until they expire or are revoked.
+
+The option **Expiry for older public links** applies only to links copied from 1.15.54 or
+1.15.55. While it is **off** (the default), they work until you revoke them. With it
+**on**, such a link works for one to two weeks after it was copied. The integration never changes this setting.
 
 If you go back to 1.15.55, the links created here do not open there, and that version
 issues links of the older kind again. After the next update the line *Older links* is
 back for that reason, also if you had revoked them before.
+
+If you go back to 1.12.0 or earlier, the links created here do not open there either, and
+links copied from such a version work again until you update.
 
 ### Google Home filter behavior
 
@@ -1560,7 +1567,8 @@ leaked `aas_token` is not documented.
 
 Use GitHub's private vulnerability reporting (the *Security* tab of this
 repository, *Report a vulnerability*) for anything with an attacker in it, and a
-normal issue — one per item — for hardening suggestions.
+normal issue — one per item — for hardening suggestions. If this repository does not
+offer private reporting, see [SECURITY.md](SECURITY.md).
 
 ## Contributing
 

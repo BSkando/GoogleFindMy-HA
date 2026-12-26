@@ -4,25 +4,24 @@
 
 | Version | Supported |
 | --- | --- |
-| Latest `v1.7.x` release | Yes |
-| Older `1.7` releases | Fixes land in the next `1.7` release, not as backports |
-| Anything older | No |
+| Newest release of this repository, including pre-releases | Yes |
+| Anything older | No, please update to the newest release |
 
 This is a Home Assistant custom integration installed through HACS. "Supported"
-means: a confirmed security issue is fixed on the `1.7` development branch and
-ships with the next release from it. There is no long-term support branch.
+means: a confirmed security issue is fixed on the `main` branch and ships with
+the next release. Fixes are not backported to older releases, and there is no
+long-term support branch.
 
 ## Reporting a vulnerability
 
-Use **GitHub private vulnerability reporting**: open the
-[Security tab](../../security) of this repository and choose *Report a
-vulnerability*. That creates a private draft advisory visible only to you and
-the maintainers. It is enabled on this repository; no email address, no
-external form, no account anywhere else.
+Use **GitHub private vulnerability reporting** if this repository offers it: open
+the [Security tab](../../security) and choose *Report a vulnerability*. That
+creates a private draft advisory visible only to you and the maintainers; no
+email address, no external form, no account anywhere else.
 
-If the button is not there, you are looking at a fork or mirror where the
-setting is off. In that case open a normal issue **without** exploit details and
-say that you have something to report privately.
+If the button is not there, the setting is off in this repository. In that case
+open a normal issue **without** exploit details and say that you have something
+to report privately.
 
 What helps, in rough order of usefulness:
 
