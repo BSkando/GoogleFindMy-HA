@@ -2611,6 +2611,7 @@ async def test_the_removal_of_an_entry_keeps_the_anchors_for_remaining_entries(
         )
     hass = SimpleNamespace(
         data={DOMAIN: {"entries": {}, "device_owner_index": {}}},
+        config=SimpleNamespace(components=set()),
         config_entries=SimpleNamespace(
             async_entries=lambda domain=None: (
                 list(entries) if domain in (None, DOMAIN) else []

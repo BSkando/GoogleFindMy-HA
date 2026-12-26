@@ -1119,6 +1119,23 @@
           }
         }
       }
+    },
+    "orphaned_token_files": {
+      "title": "Arquivos de token não utilizados de contas removidas",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Excluir os arquivos de token não utilizados",
+            "description": "A pasta `.storage` do Home Assistant contém arquivos de token desta integração que não pertencem a nenhuma conta configurada. A integração não os lê mais, mas cada um pode conter um token do Google cujo alcance vai muito além do Find Hub.\n\nArquivos de token não utilizados: {count}\nÚltima gravação: de {oldest} a {newest}\nCópias danificadas (`.corrupt`) de qualquer conta: {corrupt_count}\n\nSelecione **Excluir arquivos** para excluir os arquivos de token não utilizados. Esta ação não pode ser desfeita. Os arquivos das contas configuradas são mantidos, inclusive os das contas desativadas. As cópias danificadas nunca são excluídas aqui, porque uma delas pode ser a última forma de recuperar um login; exclua manualmente as de que você não precisa.\n\nExcluir um arquivo não encerra o token no Google, e os backups existentes ainda o contêm.\n\nSe uma conta desapareceu inesperadamente e você quer restaurá-la, feche esta janela sem excluir nada. Se você mantém os arquivos de propósito, ignore este reparo; ele volta a aparecer quando o conjunto de arquivos mudar.",
+            "submit": "Excluir arquivos"
+          }
+        },
+        "abort": {
+          "files_not_deleted": "Arquivos excluídos: {deleted}. Arquivos que não puderam ser excluídos: {failed}. Verifique se o Home Assistant pode gravar na pasta `.storage` e se o sistema de arquivos não é somente leitura e, em seguida, abra novamente o reparo dos arquivos de token não utilizados. Não afrouxe as permissões dos arquivos.",
+          "nothing_to_delete": "Não há mais arquivos de token não utilizados. Este reparo foi fechado.",
+          "storage_not_readable": "Não foi possível ler a pasta `.storage`, portanto nada foi excluído. Tente novamente mais tarde."
+        }
+      }
     }
   },
   "exceptions": {

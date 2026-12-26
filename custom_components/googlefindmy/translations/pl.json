@@ -1119,6 +1119,23 @@
           }
         }
       }
+    },
+    "orphaned_token_files": {
+      "title": "Nieużywane pliki tokenów usuniętych kont",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Usuwanie nieużywanych plików tokenów",
+            "description": "Folder `.storage` w Home Assistant zawiera pliki tokenów tej integracji, które nie należą do żadnego skonfigurowanego konta. Integracja już ich nie odczytuje, ale każdy z nich może zawierać token Google o zasięgu znacznie szerszym niż Find Hub.\n\nNieużywane pliki tokenów: {count}\nOstatni zapis: od {oldest} do {newest}\nUszkodzone kopie (`.corrupt`) dowolnego konta: {corrupt_count}\n\nWybierz **Usuń pliki**, aby usunąć nieużywane pliki tokenów. Tej operacji nie można cofnąć. Pliki skonfigurowanych kont zostają zachowane, także kont wyłączonych. Uszkodzone kopie nigdy nie są tu usuwane, ponieważ jedna z nich może być ostatnim sposobem na odzyskanie logowania; te, których nie potrzebujesz, usuń ręcznie.\n\nUsunięcie pliku nie unieważnia tokena w Google, a istniejące kopie zapasowe nadal go zawierają.\n\nJeśli konto zniknęło nieoczekiwanie i chcesz je przywrócić, zamknij to okno bez usuwania. Jeśli celowo zachowujesz te pliki, zignoruj tę naprawę; pojawi się ponownie, gdy zmieni się zestaw plików.",
+            "submit": "Usuń pliki"
+          }
+        },
+        "abort": {
+          "files_not_deleted": "Usunięte pliki: {deleted}. Pliki, których nie udało się usunąć: {failed}. Sprawdź, czy Home Assistant może zapisywać w folderze `.storage` i czy system plików nie jest tylko do odczytu, a następnie ponownie otwórz naprawę dotyczącą nieużywanych plików tokenów. Nie rozluźniaj uprawnień plików.",
+          "nothing_to_delete": "Nie ma już nieużywanych plików tokenów. Ta naprawa została zamknięta.",
+          "storage_not_readable": "Nie udało się odczytać folderu `.storage`, więc nic nie zostało usunięte. Spróbuj ponownie później."
+        }
+      }
     }
   },
   "exceptions": {

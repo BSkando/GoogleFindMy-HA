@@ -1119,6 +1119,23 @@
           }
         }
       }
+    },
+    "orphaned_token_files": {
+      "title": "Unbenutzte Token-Dateien entfernter Konten",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Unbenutzte Token-Dateien löschen",
+            "description": "Der Ordner `.storage` von Home Assistant enthält Token-Dateien dieser Integration, die zu keinem eingerichteten Konto gehören. Die Integration liest sie nicht mehr, aber jede kann ein Google-Token enthalten, das weit über Find Hub hinausreicht.\n\nUnbenutzte Token-Dateien: {count}\nZuletzt geschrieben: {oldest} bis {newest}\nBeschädigte Kopien (`.corrupt`) aller Konten: {corrupt_count}\n\nWähle **Dateien löschen**, um die unbenutzten Token-Dateien zu löschen. Das lässt sich nicht rückgängig machen. Dateien eingerichteter Konten bleiben erhalten, auch die deaktivierter Konten. Beschädigte Kopien werden hier nie gelöscht, weil eine davon der letzte Weg sein kann, eine Anmeldung zu retten; lösche von Hand, was du davon nicht brauchst.\n\nDas Löschen einer Datei beendet das Token bei Google nicht, und vorhandene Backups enthalten es weiterhin.\n\nWenn ein Konto unerwartet verschwunden ist und du es wiederherstellen willst, schließe diesen Dialog, ohne zu löschen. Wenn du die Dateien absichtlich behältst, ignoriere diese Reparatur; sie erscheint wieder, sobald sich die Menge der Dateien ändert.",
+            "submit": "Dateien löschen"
+          }
+        },
+        "abort": {
+          "files_not_deleted": "Gelöschte Dateien: {deleted}. Dateien, die nicht gelöscht werden konnten: {failed}. Prüfe, ob Home Assistant in den Ordner `.storage` schreiben darf und das Dateisystem nicht schreibgeschützt ist, und öffne dann die Reparatur für unbenutzte Token-Dateien erneut. Lockere die Zugriffsrechte der Dateien nicht.",
+          "nothing_to_delete": "Es gibt keine unbenutzten Token-Dateien mehr. Diese Reparatur wurde geschlossen.",
+          "storage_not_readable": "Der Ordner `.storage` konnte nicht gelesen werden, deshalb wurde nichts gelöscht. Versuche es später erneut."
+        }
+      }
     }
   },
   "exceptions": {

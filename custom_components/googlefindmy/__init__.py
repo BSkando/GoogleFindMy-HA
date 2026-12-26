@@ -249,6 +249,7 @@ from .local_eid_resolution import (
 )
 from .map_access import MapAccessState
 from .map_links import MapLinksState
+from .orphaned_token_files import async_hold_removed_entry, async_refresh_issue
 from .phone_identity import is_phone_id
 from .SpotApi.spot_grpc_transport import SPOT_GRPC_TRANSPORT
 
@@ -3119,6 +3120,7 @@ class GoogleFindMyDomainData(TypedDict, total=False):
     nova_refcount: int
     services_lock: asyncio.Lock
     services_registered: bool
+    orphan_scan_unsub: Callable[[], None] | None
     restart_check_registered: bool
     restart_check_unsub: Callable[[], None] | None
     restart_check_initial_unsub: Callable[[], None] | None
@@ -7823,6 +7825,38 @@ def _register_restart_required_check(
     )
 
 
+_ORPHAN_SCAN_INTERVAL = timedelta(days=1)
+
+
+def _register_orphan_scan(hass: HomeAssistant, bucket: GoogleFindMyDomainData) -> None:
+    """Look for token files without an entry now and once a day."""
+
+    @callback
+    def _scheduled_scan(_now: Any = None) -> None:
+        _async_create_task(
+            hass, async_refresh_issue(hass), name=f"{DOMAIN}.orphaned_token_files"
+        )
+
+    _scheduled_scan()
+    bucket["orphan_scan_unsub"] = async_track_time_interval(
+        hass, _scheduled_scan, _ORPHAN_SCAN_INTERVAL
+    )
+
+
+@callback
+def _teardown_orphan_scan(hass: HomeAssistant, bucket: GoogleFindMyDomainData) -> None:
+    """Cancel the daily scan for unused token files (last-entry teardown).
+
+    Its issue stays: deleting it would forget that the user ignored it, on
+    every reload of the only entry.
+    """
+
+    unsub = bucket.pop("orphan_scan_unsub", None)
+    if callable(unsub):
+        with suppress(Exception):
+            unsub()
+
+
 @callback
 def _teardown_restart_required_check(
     hass: HomeAssistant, bucket: GoogleFindMyDomainData
@@ -7843,12 +7877,14 @@ def _teardown_restart_required_check(
 async def _async_ensure_restart_required_check(
     hass: HomeAssistant, bucket: GoogleFindMyDomainData
 ) -> None:
-    """Idempotently arm the global restart-required watchdog.
+    """Idempotently arm the restart-required watchdog and the token file scan.
 
     Called from both ``async_setup`` (component load) and ``async_setup_entry``
     (each parent entry load). The shared services lock plus the
     ``restart_check_registered`` idempotent flag keep a single timer pair even
-    across racey startups or multiple config entries (Codex-P1 #6).
+    across racey startups or multiple config entries (Codex-P1 #6). For the scan,
+    its cancel handle ``orphan_scan_unsub`` is that flag; ``_teardown_orphan_scan``
+    drops it on the final unload, and the next entry setup arms the scan again.
 
     Re-arming from ``async_setup_entry`` is what restores the watchdog after a
     last-entry reload: ``_teardown_restart_required_check`` cancels the timers and
@@ -7868,6 +7904,10 @@ async def _async_ensure_restart_required_check(
             _register_restart_required_check(hass, bucket)
             bucket["restart_check_registered"] = True
             _LOGGER.debug("Registered %s restart-required watchdog", DOMAIN)
+
+        if not callable(bucket.get("orphan_scan_unsub")):
+            _register_orphan_scan(hass, bucket)
+            _LOGGER.debug("Registered %s daily scan for unused token files", DOMAIN)
 
 
 def _log_ecdsa_acceleration(info: dict[str, str | None]) -> None:
@@ -10603,8 +10643,9 @@ async def _async_release_shared_singletons_if_last(
     """Release the domain-wide singletons unless another entry is still LOADED.
 
     Released together: the automatic clock search, the EID resolver, the
-    restart watchdog, the map panel and the FMDN BLE callback. The panel stays
-    while another entry is setting up, which may have registered it already.
+    restart watchdog, the daily scan for unused token files, the map panel and
+    the FMDN BLE callback. The panel stays while another entry is setting up,
+    which may have registered it already.
     Nothing in this function yields between the predicate and the last
     release (the timers go first, see ``_async_release_ble_singletons`` for
     the rest), so a setup that checks the resolver afterwards sees either all
@@ -10635,6 +10676,7 @@ async def _async_release_shared_singletons_if_last(
     # Cancel the global restart watchdog (both timers) and clear its issue
     # (Codex-P1 #1/#2); setup re-arms it.
     _teardown_restart_required_check(hass, bucket)
+    _teardown_orphan_scan(hass, bucket)
     if bucket.get("panel_registered") and not _another_entry_setting_up(hass, entry_id):
         from .map_panel import async_remove_map_panel  # noqa: PLC0415
 
@@ -11132,7 +11174,32 @@ def _async_delete_owner_key_version_issues(
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: MyConfigEntry) -> None:
-    """Handle removal of a config entry and purge persisted caches if requested."""
+    """Clean up after a removed config entry, then look for unused token files."""
+
+    # First, before anything yields: Home Assistant no longer lists the entry.
+    # The scan below ends the hold.
+    if DOMAIN in hass.config.components:
+        async_hold_removed_entry(hass, entry.entry_id)
+    try:
+        await _async_clean_up_removed_entry(hass, entry)
+    finally:
+        # A file that is still there now belongs to no entry any more.
+        # Only while the integration is loaded: otherwise Home Assistant opens
+        # its generic confirmation for the issue, which reports success and
+        # deletes nothing. As a task, because Home Assistant saves the removal
+        # only after this function returns.
+        if DOMAIN in hass.config.components:
+            _async_create_task(
+                hass,
+                async_refresh_issue(hass, removed_entry_id=entry.entry_id),
+                name=f"{DOMAIN}.orphaned_token_files",
+            )
+
+
+async def _async_clean_up_removed_entry(
+    hass: HomeAssistant, entry: MyConfigEntry
+) -> None:
+    """Release what the entry held and purge persisted caches if requested."""
 
     _ensure_runtime_imports()
 

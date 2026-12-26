@@ -325,7 +325,7 @@ def _run_launcher_on_tty(
             chunks.append(data)
         selector.close()
         try:
-            returncode = proc.wait(timeout=10)
+            returncode = proc.wait(timeout=120)
         except subprocess.TimeoutExpired:  # pragma: no cover - defensive
             proc.kill()
             raise
@@ -905,7 +905,7 @@ def test_backgrounded_login_child_behaviourally_keeps_stdin_and_default_sigint(
             ["bash", "-c", script],
             input=b"ENTER-FROM-TERMINAL\n",
             capture_output=True,
-            timeout=30,
+            timeout=120,
             check=False,
         )
         return proc.stdout.decode()

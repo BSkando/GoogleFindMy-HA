@@ -1119,6 +1119,23 @@
           }
         }
       }
+    },
+    "orphaned_token_files": {
+      "title": "Fichiers de jeton inutilisés de comptes supprimés",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Supprimer les fichiers de jeton inutilisés",
+            "description": "Le dossier `.storage` de Home Assistant contient des fichiers de jeton de cette intégration qui n'appartiennent à aucun compte configuré. L'intégration ne les lit plus, mais chacun peut contenir un jeton Google dont la portée dépasse largement Find Hub.\n\nFichiers de jeton inutilisés : {count}\nDernière écriture : du {oldest} au {newest}\nCopies endommagées (`.corrupt`) de tous les comptes : {corrupt_count}\n\nSélectionnez **Supprimer les fichiers** pour supprimer les fichiers de jeton inutilisés. Cette action est irréversible. Les fichiers des comptes configurés sont conservés, y compris ceux des comptes désactivés. Les copies endommagées ne sont jamais supprimées ici, car l'une d'elles peut être le dernier moyen de récupérer une connexion ; supprimez à la main celles dont vous n'avez pas besoin.\n\nSupprimer un fichier ne met pas fin au jeton chez Google, et les sauvegardes existantes le contiennent toujours.\n\nSi un compte a disparu de façon inattendue et que vous voulez le restaurer, fermez cette boîte de dialogue sans rien supprimer. Si vous conservez les fichiers volontairement, ignorez cette réparation ; elle réapparaîtra lorsque l'ensemble des fichiers changera.",
+            "submit": "Supprimer les fichiers"
+          }
+        },
+        "abort": {
+          "files_not_deleted": "Fichiers supprimés : {deleted}. Fichiers qui n'ont pas pu être supprimés : {failed}. Vérifiez que Home Assistant peut écrire dans le dossier `.storage` et que le système de fichiers n'est pas en lecture seule, puis rouvrez la réparation des fichiers de jeton inutilisés. N'assouplissez pas les droits d'accès aux fichiers.",
+          "nothing_to_delete": "Il n'y a plus de fichiers de jeton inutilisés. Cette réparation a été fermée.",
+          "storage_not_readable": "Le dossier `.storage` n'a pas pu être lu ; rien n'a donc été supprimé. Réessayez plus tard."
+        }
+      }
     }
   },
   "exceptions": {

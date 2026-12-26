@@ -16,8 +16,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from tests.test_login_app_browser import needs_chrome
-from tests.test_login_app_guarantees import _client, _login_past_google
+from tests.test_login_app_browser import PATIENCE_S, needs_chrome
+from tests.test_login_app_guarantees import _client, _hears, _login_past_google
 from tests.test_login_app_review_1571 import PICTURE, _comes_true, _users
 from tests.test_login_app_stop import _load
 
@@ -56,7 +56,7 @@ async def test_a_page_that_does_not_read_does_not_hold_up_the_end(
     browser = types.SimpleNamespace(stop=AsyncMock(), viewer=page)
     runner = types.SimpleNamespace(cleanup=AsyncMock())
     with caplog.at_level(logging.INFO):
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(PATIENCE_S):
             await module._clean_up(types.SimpleNamespace(browser=browser), runner)
     runner.cleanup.assert_awaited_once()
     assert _log(caplog) == [(logging.INFO, "The open page could not be closed")]
@@ -67,12 +67,14 @@ async def test_a_new_page_does_not_wait_for_the_one_before(
     socket_enabled: None,
 ) -> None:
     """The user takes up another device while the first one sleeps."""
-    login = _load().Login(allowed="127.0.0.1")
+    module = _load()
+    module.CLOSE_LIMIT_S = 2 * PATIENCE_S  # a wait for the old page must not pass
+    login = module.Login(allowed="127.0.0.1")
     before = login.browser.viewer = _page_that_does_not_read()
     async with _client(login) as client:
         newer = await client.ws_connect("/ws?page=new")
         try:
-            assert (await newer.receive_json(timeout=5))["step"] == 0
+            assert (await _hears(newer))["step"] == 0
             assert not newer.closed
             before.send_json.assert_awaited_once_with({"elsewhere": True})
         finally:
@@ -146,12 +148,12 @@ async def test_a_busy_page_does_not_end_the_sign_in() -> None:
     login = module.Login()
     value = {"result": {"value": module.SIGNED_IN_URL}}
     login.browser.send = AsyncMock(side_effect=[{}, TimeoutError(), value])
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(PATIENCE_S):
         assert await login._signed_in("https://example.com/")
     login.browser.send = AsyncMock(
         side_effect=[TimeoutError(), {"result": {"value": ANN}}]
     )
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(PATIENCE_S):
         assert await login._find_address() == ANN
 
 
@@ -169,7 +171,7 @@ async def test_a_silent_server_does_not_end_the_sign_in() -> None:
         return {"result": {"value": "about:blank"}}
 
     login.browser.send = send
-    async with asyncio.timeout(5):  # and the way without the link is open
+    async with asyncio.timeout(PATIENCE_S):  # and the way without the link is open
         assert not await login._signed_in("https://example.com/", seconds=0.05)
     source = module.Path(module.__file__).read_text(encoding="utf-8")
     assert source.count('"Page.navigate"') == 1  # no way around ``open``
@@ -237,9 +239,9 @@ async def test_a_hanging_page_does_not_hold_up_the_address(
         async def is_asked() -> bool:
             return "ask_address" in login.status
 
-        assert await _comes_true(is_asked, 5)
+        assert await _comes_true(is_asked)
         login.address.set_result(ANN)
-        assert await asyncio.wait_for(asked, 5) == ANN
+        assert await asyncio.wait_for(asked, PATIENCE_S) == ANN
     finally:
         asked.cancel()
         await asyncio.gather(asked, return_exceptions=True)
@@ -287,7 +289,7 @@ async def test_the_user_hears_that_there_is_no_picture(
         return {}
 
     browser.send = send
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(PATIENCE_S):
         await browser.fit(390, 600)
     told = [call.kwargs for call in browser.tell.await_args_list]
     assert told == ([] if works else [{"no_picture": True}])
@@ -303,13 +305,13 @@ async def test_the_page_says_so_without_a_picture(socket_enabled: None) -> None:
     await login.report(step=1)
     async with _users(module, login, 1) as (url, (user,)):
         await user.send("Page.navigate", url=url)
-        await asyncio.wait_for(login.opened.wait(), 20)
+        await asyncio.wait_for(login.opened.wait(), PATIENCE_S)
 
         async def shows(script: str) -> bool:
             async def check() -> bool:
                 return bool(await user.evaluate(script))
 
-            return await _comes_true(check, 10)
+            return await _comes_true(check)
 
         text = "!note.hidden && note.textContent.includes('sends no picture')"
         await login.browser.tell(image=PICTURE)

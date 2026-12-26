@@ -1119,6 +1119,23 @@
           }
         }
       }
+    },
+    "orphaned_token_files": {
+      "title": "File di token inutilizzati di account rimossi",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Elimina i file di token inutilizzati",
+            "description": "La cartella `.storage` di Home Assistant contiene file di token di questa integrazione che non appartengono ad alcun account configurato. L'integrazione non li legge più, ma ognuno può contenere un token Google la cui portata va ben oltre Find Hub.\n\nFile di token inutilizzati: {count}\nUltima scrittura: dal {oldest} al {newest}\nCopie danneggiate (`.corrupt`) di qualsiasi account: {corrupt_count}\n\nSeleziona **Elimina file** per eliminare i file di token inutilizzati. L'operazione non può essere annullata. I file degli account configurati vengono conservati, compresi quelli degli account disattivati. Le copie danneggiate non vengono mai eliminate qui, perché una di esse può essere l'ultimo modo per recuperare un accesso; elimina a mano quelle che non ti servono.\n\nEliminare un file non revoca il token presso Google, e i backup esistenti lo contengono ancora.\n\nSe un account è scomparso inaspettatamente e vuoi ripristinarlo, chiudi questa finestra senza eliminare nulla. Se conservi i file di proposito, ignora questa riparazione; ricomparirà quando cambierà l'insieme dei file.",
+            "submit": "Elimina file"
+          }
+        },
+        "abort": {
+          "files_not_deleted": "File eliminati: {deleted}. File che non è stato possibile eliminare: {failed}. Controlla che Home Assistant possa scrivere nella cartella `.storage` e che il file system non sia in sola lettura, poi apri di nuovo la riparazione dei file di token inutilizzati. Non allentare i permessi dei file.",
+          "nothing_to_delete": "Non ci sono più file di token inutilizzati. Questa riparazione è stata chiusa.",
+          "storage_not_readable": "Non è stato possibile leggere la cartella `.storage`, quindi non è stato eliminato nulla. Riprova più tardi."
+        }
+      }
     }
   },
   "exceptions": {

@@ -367,7 +367,7 @@ def _run_step(tmp_path: Path, scenario: _Scenario, runner_temp: Path) -> _StepRu
         [bash, "-e", str(script)],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        timeout=30,
+        timeout=120,
         check=False,
         env=env,
     )

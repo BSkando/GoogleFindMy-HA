@@ -17,8 +17,8 @@ from urllib.parse import quote
 
 import pytest
 
-from tests.test_login_app_browser import CHROME, _free_port, needs_chrome
-from tests.test_login_app_guarantees import _client
+from tests.test_login_app_browser import CHROME, PATIENCE_S, _free_port, needs_chrome
+from tests.test_login_app_guarantees import _client, _hears
 from tests.test_login_app_review_1571 import PICTURE, _comes_true, _users
 from tests.test_login_app_stop import _load
 
@@ -50,7 +50,7 @@ class _HangingPage:
         async def check() -> bool:
             return len(self.taken) >= count
 
-        return await _comes_true(check, 5)
+        return await _comes_true(check)
 
 
 @asynccontextmanager
@@ -61,7 +61,7 @@ async def _connected(login: Any) -> AsyncIterator[tuple[Any, Any]]:
     async with _client(login) as client:
         page = await client.ws_connect("/ws")
         try:
-            assert await page.receive_json(timeout=5) == {"step": 1}
+            assert await _hears(page) == {"step": 1}
             yield client, page
         finally:
             await page.close()
@@ -85,15 +85,15 @@ async def test_the_app_hears_the_user_while_the_page_hangs(
         assert await google.has_taken(1)
         await page.send_json({"skip": True})  # not in this step
         await page.send_json({"address": "ann"})
-        told = [await page.receive_json(timeout=5) for _ in range(2)]
+        told = [await _hears(page) for _ in range(2)]
         assert {"not_an_address": True} in told
         assert {"silent": True} in told
         assert not login.skipped.is_set()
         await page.send_json({"address": ANN})
-        assert await asyncio.wait_for(login.address, 5) == ANN
+        assert await asyncio.wait_for(login.address, PATIENCE_S) == ANN
         login.status = {"step": 3}
         await page.send_json({"skip": True})
-        await asyncio.wait_for(login.skipped.wait(), 5)
+        await asyncio.wait_for(login.skipped.wait(), PATIENCE_S)
         assert not google.goes_on.is_set()
 
 
@@ -106,13 +106,13 @@ async def test_a_page_opened_meanwhile_hears_it_as_well(
     google = _HangingPage(login, "tap")
     async with _connected(login) as (client, page):
         await page.send_json({"tap": AT})
-        assert await page.receive_json(timeout=5) == {"silent": True}
+        assert await _hears(page) == {"silent": True}
         newer = await client.ws_connect("/ws")
-        assert await newer.receive_json(timeout=5) == {"step": 1, "silent": True}
+        assert await _hears(newer) == {"step": 1, "silent": True}
         google.goes_on.set()
-        assert await newer.receive_json(timeout=5) == {"silent": False}
+        assert await _hears(newer) == {"silent": False}
         newest = await client.ws_connect("/ws")
-        assert await newest.receive_json(timeout=5) == {"step": 1}
+        assert await _hears(newest) == {"step": 1}
         await newer.close()
         await newest.close()
 
@@ -157,12 +157,12 @@ async def test_inputs_for_a_picture_that_is_gone_are_dropped(
     google = _HangingPage(login, next(iter(first)))
     async with _connected(login) as (_, page):
         await page.send_json(first)
-        assert await page.receive_json(timeout=5) == {"silent": True}
+        assert await _hears(page) == {"silent": True}
         for event in [*meanwhile, {"size": [390, 600, 2]}, {"address": ANN}]:
             await page.send_json(event)
-        await asyncio.wait_for(login.address, 5)  # so all of them have arrived
+        await asyncio.wait_for(login.address, PATIENCE_S)  # so all of them have arrived
         google.goes_on.set()
-        assert await page.receive_json(timeout=5) == {"silent": False}
+        assert await _hears(page) == {"silent": False}
         # The rest of what was begun, and then something new.
         new = [{"scroll": [*AT, 1]}, {"tap": AT}, {"text": "new"}]
         for event in [{"release": AT}, {"text": "late"}, *new]:
@@ -183,12 +183,12 @@ async def test_a_dropped_tap_counts_until_the_next_one(
     async with _connected(login) as (_, page):
         for event in ({"tap": AT}, {"text": "a"}):
             await page.send_json(scroll)
-            assert await page.receive_json(timeout=5) == {"silent": True}
+            assert await _hears(page) == {"silent": True}
             await page.send_json(event)
             await page.send_json({"address": "ann"})
-            assert await page.receive_json(timeout=5) == {"not_an_address": True}
+            assert await _hears(page) == {"not_an_address": True}
             google.goes_on.set()  # the event has arrived
-            assert await page.receive_json(timeout=5) == {"silent": False}
+            assert await _hears(page) == {"silent": False}
             google.goes_on.clear()
         for event in ({"text": "b"}, {"tap": AT}, {"text": "c"}):
             await page.send_json(event)
@@ -197,15 +197,20 @@ async def test_a_dropped_tap_counts_until_the_next_one(
 
 
 @pytest.mark.asyncio
-async def test_a_slow_page_loses_nothing(socket_enabled: None) -> None:
+async def test_a_slow_page_loses_nothing(
+    monkeypatch: pytest.MonkeyPatch, socket_enabled: None
+) -> None:
     """Inputs may have to wait: only a page that hangs has a picture that is gone."""
-    login = _load().Login(allowed="127.0.0.1")
+    module = _load()
+    # Never reached: a slow computer must not make the page look like a hanging one.
+    monkeypatch.setattr(module, "SILENT_LIMIT_S", 2 * PATIENCE_S)
+    login = module.Login(allowed="127.0.0.1")
     google = _HangingPage(login, "scroll")
     inputs = [{"scroll": [*AT, 9]}, {"tap": AT}, {"text": "a"}, {"key": "Enter"}]
     async with _connected(login) as (_, page):
         for event in [*inputs, {"address": ANN}]:
             await page.send_json(event)
-        await asyncio.wait_for(login.address, 5)  # so all of them have arrived
+        await asyncio.wait_for(login.address, PATIENCE_S)  # so all of them have arrived
         google.goes_on.set()  # before the user is told
         assert await google.has_taken(len(inputs))
         assert google.taken == inputs
@@ -265,7 +270,7 @@ async def test_an_unusable_input_does_not_stop_the_next(
             async def both() -> bool:
                 return bool(act.await_count == 2)
 
-            assert await _comes_true(both, 5)
+            assert await _comes_true(both)
     assert [r.getMessage() for r in caplog.records if r.name == "login"] == [
         "An input was not passed on: ValueError"
     ]
@@ -315,7 +320,7 @@ async def test_a_real_page_that_hangs(
             heard.put_nowait(message.json())
 
     async def hears(silent: bool) -> None:
-        async with asyncio.timeout(15):
+        async with asyncio.timeout(PATIENCE_S):
             while (await heard.get()).get("silent") != silent:
                 pass
 
@@ -333,17 +338,18 @@ async def test_a_real_page_that_hangs(
         try:
             await login.browser.start("en")
             await login.browser.open("data:text/html," + quote(html))
-            assert await _comes_true(drawn, 20)
+            assert await _comes_true(drawn)
             await login.report(step=1)
             await page.send_json({"tap": AT})
             await hears(True)
             await page.send_json({"tap": AT})
             await page.send_json({"address": ANN})
+            # Sooner than the page goes on, which takes 5 s.
             assert await asyncio.wait_for(login.address, 3) == ANN
             await hears(False)
             assert await login.browser.evaluate("taps") == 1
             await page.send_json({"tap": AT})
-            assert await _comes_true(tapped, 10)
+            assert await _comes_true(tapped)
             assert not reading.done(), "the connection was lost"
         finally:
             await page.close()
@@ -360,13 +366,13 @@ async def test_the_user_reads_that_the_page_hangs(socket_enabled: None) -> None:
     await login.report(step=1)
     async with _users(module, login, 1) as (url, (user,)):
         await user.send("Page.navigate", url=url)
-        await asyncio.wait_for(login.opened.wait(), 20)
+        await asyncio.wait_for(login.opened.wait(), PATIENCE_S)
 
         async def shows(script: str) -> bool:
             async def check() -> bool:
                 return bool(await user.evaluate(script))
 
-            return await _comes_true(check, 10)
+            return await _comes_true(check)
 
         text = "$('silent').textContent.includes('not responding')"
         height = "$('silent').offsetHeight"

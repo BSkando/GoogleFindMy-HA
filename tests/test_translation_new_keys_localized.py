@@ -107,6 +107,13 @@ NEW_KEYS: tuple[str, ...] = (
     "device.fmdn_device_stylus.name",
     "device.fmdn_device_earbuds.name",
     "device.fmdn_device_generic.name",
+    "issues.orphaned_token_files.title",
+    "issues.orphaned_token_files.fix_flow.step.confirm.title",
+    "issues.orphaned_token_files.fix_flow.step.confirm.description",
+    "issues.orphaned_token_files.fix_flow.step.confirm.submit",
+    "issues.orphaned_token_files.fix_flow.abort.files_not_deleted",
+    "issues.orphaned_token_files.fix_flow.abort.nothing_to_delete",
+    "issues.orphaned_token_files.fix_flow.abort.storage_not_readable",
 )
 
 # Keys whose English text changed with a feature. The same predicate applies:
