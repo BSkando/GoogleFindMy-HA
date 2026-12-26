@@ -61,6 +61,7 @@ from .const import (
     OPT_IGNORED_DEVICES,
     # user-facing options (non-secret)
     OPT_LOCATION_POLL_INTERVAL,
+    OPT_MAP_LINK_GENERATION,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_MIN_POLL_INTERVAL,
     OPT_TRACKER_POLL_INTERVALS,
@@ -74,6 +75,8 @@ from .local_eid_resolution import (
     _is_local_eid_resolution_enabled_for_entry,
     _local_eid_resolution_active,
 )
+from .map_access import MAP_STORE_NAME
+from .map_links import MAP_LINK_STORE_NAME, active_links
 from .redaction import REDACTED, async_redact_data
 from .shared_helpers import normalize_fcm_entry_snapshot, safe_fcm_health_snapshots
 
@@ -139,6 +142,11 @@ TO_REDACT: list[str] = [
     "user",
     "Auth",
     "secret",
+    # Together with the installation secret this value yields the map links. The
+    # secret itself is in no block of this payload; its entry keeps it that way.
+    OPT_MAP_LINK_GENERATION,
+    MAP_STORE_NAME,
+    MAP_LINK_STORE_NAME,
     "private",
     "public",
     "p256dh",
@@ -905,7 +913,7 @@ async def async_get_config_entry_diagnostics(
                 OPT_ENABLE_STATS_ENTITIES, DEFAULT_ENABLE_STATS_ENTITIES
             )
         ),
-        # Token lifetime: store boolean value
+        # Whether the older public map links expire
         "map_view_token_expiration": bool(
             effective_config.get(
                 OPT_MAP_VIEW_TOKEN_EXPIRATION, DEFAULT_MAP_VIEW_TOKEN_EXPIRATION
@@ -913,6 +921,9 @@ async def async_get_config_entry_diagnostics(
         ),
         **_local_eid_resolution_block(hass, entry),
         # Counts only (never expose strings/IDs)
+        "map_links_count": sum(
+            link.entry_id == entry.entry_id for link in active_links(hass)
+        ),
         "google_home_filter_keywords_count": keywords_count,
         "ignored_devices_count": ignored_count,
         "automatic_polling_disabled_count": len(automatic_off),

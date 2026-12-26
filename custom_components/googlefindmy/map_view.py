@@ -4,11 +4,10 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import logging
 import math
-import time
+import secrets
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from html import escape
@@ -16,24 +15,20 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from aiohttp import web
+from aiohttp import hdrs, web
+from homeassistant.auth.models import User
+from homeassistant.auth.permissions.const import POLICY_READ
+from homeassistant.components.http import KEY_AUTHENTICATED, KEY_HASS_USER
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
-from .const import (
-    DEFAULT_MAP_VIEW_ENABLED,
-    DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
-    DOMAIN,
-    OPT_MAP_VIEW_ENABLED,
-    OPT_MAP_VIEW_TOKEN_EXPIRATION,
-    WEEK_SECONDS,
-    map_token_hex_digest,
-    map_token_secret_seed,
-)
+from . import map_access
+from .const import DOMAIN
 from .ha_typing import HomeAssistantView
+from .location_row_markers import POSITION_SEEN_KEY
 from .map_i18n import format_showing, is_rtl, resolve_map_labels
 from .vendor.openlocationcode import encode as _encode_plus_code
 
@@ -113,6 +108,69 @@ _MAP_COPY_HELPER_JS = """
         }
 """
 
+# Script of the page while the map panel shows it in a sandboxed frame. The frame
+# has no address and no sign-in of its own, so it asks the panel by message
+# (``frontend/googlefindmy-map-panel.js``) for what the stand-alone page does with
+# its URL and share token. The nonce is new for every page; the panel receives it
+# in a response header, so both sides can tell the page the server built from
+# anything else that might run in the frame.
+_MAP_EMBED_BRIDGE_JS = """
+        var GFMY_NONCE = '__GFMY_NONCE__';
+        function gfmyAskPanel(type, params) {
+            // The page cannot name the origin of the window it is shown in. The
+            // message holds nothing but the filters or a tile, and the nonce.
+            window.parent.postMessage(
+                { type: 'gfmy-map:' + type, nonce: GFMY_NONCE, params: params }, '*');
+        }
+        window.addEventListener('message', function (event) {
+            var data = event.data;
+            if (event.source !== window.parent || !data || data.nonce !== GFMY_NONCE) {
+                return;
+            }
+            if (data.type === 'gfmy-map:tile-token') {
+                gfmyUseTileToken(data.token);
+            } else if (data.type === 'gfmy-map:osm-tile') {
+                gfmyShowOsmTile(data.tile, data.image);
+            }
+        });
+"""
+
+# A link in the page opens a tab: inside the frame it would replace the map.
+_MAP_EMBED_HEAD = """
+    <base target="_blank">
+    <style>
+        .controls { max-height: calc(100vh - 60px); overflow-y: auto; }
+    </style>"""
+
+# On a phone the open filters cover most of the map, so the page starts with them
+# folded. This runs right behind the element, before the map is drawn. A new frame
+# can have no size yet; then the first real size decides. Later changes, such as
+# turning the phone, leave the filters as the user has them.
+_MAP_FOLD_FILTERS_JS = """
+            (function () {
+                function fold() {
+                    if (!window.innerWidth) { return; }
+                    window.removeEventListener('resize', fold);
+                    if (window.innerWidth < 600) {
+                        document.querySelector('.controls details').open = false;
+                    }
+                }
+                window.addEventListener('resize', fold);
+                fold();
+            })();
+        """
+
+# The page can run before its new frame has a size, and Leaflet would then fit the
+# view to a map of 0x0 pixels. The observer reports the first real size.
+_MAP_EMBED_DRAW_JS = """new ResizeObserver(function (_entries, observer) {
+            var size = map.getContainer();
+            if (!size.clientWidth || !size.clientHeight) { return; }
+            observer.disconnect();
+            map.invalidateSize();
+            drawMap();
+        }).observe(map.getContainer());"""
+
+
 # Tile layer of the map, in two variants. Defined as plain (non-f) strings so
 # their literal JS braces and the Leaflet placeholders ``{z}``/``{x}``/``{y}``/
 # ``{token}`` need no doubling; ``_tile_layer_js`` fills the ``__GFMY_*__``
@@ -127,6 +185,37 @@ _MAP_TILE_LAYER_OSM_JS = """L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/
             attribution: '__GFMY_ATTRIBUTION__',
             referrerPolicy: 'origin'
         }).addTo(map);"""
+
+# The same tiles inside the panel. OpenStreetMap answers a request without a
+# referrer with an "access blocked" image, and a sandboxed frame never sends one,
+# whatever the policy says. So the panel fetches each tile and hands the image over.
+_MAP_TILE_LAYER_OSM_EMBED_JS = """var gfmyAwaitedTiles = {};
+        new (L.GridLayer.extend({
+            createTile: function (coords, done) {
+                var img = document.createElement('img');
+                var key = [coords.z, coords.x, coords.y].join('/');
+                img.alt = '';
+                img.onload = function () {
+                    URL.revokeObjectURL(img.src);
+                    done(null, img);
+                };
+                (gfmyAwaitedTiles[key] = gfmyAwaitedTiles[key] || []).push(
+                    { img: img, done: done });
+                gfmyAskPanel('osm-tile', { tile: key });
+                return img;
+            }
+        }))({ attribution: '__GFMY_ATTRIBUTION__', maxZoom: 18 }).addTo(map);
+        function gfmyShowOsmTile(key, image) {
+            var awaited = gfmyAwaitedTiles[key] || [];
+            delete gfmyAwaitedTiles[key];
+            awaited.forEach(function (tile) {
+                if (image instanceof Blob) {
+                    tile.img.src = URL.createObjectURL(image);
+                } else {
+                    tile.done(new Error('no tile'), tile.img);
+                }
+            });
+        }"""
 
 # Proxy (Core >= 2026.9 with ``map_tiles``): tiles are fetched from this
 # instance, which forwards them to OpenStreetMap with an application
@@ -160,7 +249,12 @@ _MAP_TILE_LAYER_PROXY_JS = """var gfmyTileLayer = L.tileLayer('__GFMY_TILE_URL__
                 return;
             }
             gfmyLastTileTokenRefresh = now;
-            var shareToken = new URL(window.location).searchParams.get('token');
+__GFMY_REFRESH__        });"""
+
+
+# How the page gets a new tile token: the stand-alone page with its share token
+# from this integration, the embedded one from the panel, which asks Core for it.
+_MAP_TILE_REFRESH_JS = """            var shareToken = new URL(window.location).searchParams.get('token');
             if (!shareToken) {
                 return;
             }
@@ -187,15 +281,30 @@ _MAP_TILE_LAYER_PROXY_JS = """var gfmyTileLayer = L.tileLayer('__GFMY_TILE_URL__
                     }
                 })
                 .catch(function () {});
-        });"""
+"""
+_MAP_TILE_REFRESH_EMBED_JS = "            gfmyAskPanel('tile-token');\n"
+_MAP_TILE_USE_TOKEN_EMBED_JS = """
+        function gfmyUseTileToken(token) {
+            if (typeof token === 'string' && token !== gfmyTileLayer.options.token) {
+                gfmyTileLayer.options.token = token;
+                gfmyTileLayer.redraw();
+            }
+        }"""
 
 
-def _tile_layer_js(token: str | None) -> str:
+def _tile_layer_js(token: str | None, *, embedded: bool = False) -> str:
     """Return the tile layer script for the page: proxy with a token, else OSM."""
     if token is None:
-        return _MAP_TILE_LAYER_OSM_JS.replace("__GFMY_ATTRIBUTION__", _OSM_ATTRIBUTION)
+        script = _MAP_TILE_LAYER_OSM_EMBED_JS if embedded else _MAP_TILE_LAYER_OSM_JS
+        return script.replace("__GFMY_ATTRIBUTION__", _OSM_ATTRIBUTION)
+    script = _MAP_TILE_LAYER_PROXY_JS.replace(
+        "__GFMY_REFRESH__",
+        _MAP_TILE_REFRESH_EMBED_JS if embedded else _MAP_TILE_REFRESH_JS,
+    )
+    if embedded:
+        script += _MAP_TILE_USE_TOKEN_EMBED_JS
     return (
-        _MAP_TILE_LAYER_PROXY_JS.replace("__GFMY_TILE_URL__", _MAP_TILES_RASTER_URL)
+        script.replace("__GFMY_TILE_URL__", _MAP_TILES_RASTER_URL)
         .replace("__GFMY_ATTRIBUTION__", _OSM_ATTRIBUTION)
         .replace("__GFMY_MAX_NATIVE_ZOOM__", str(_MAP_TILES_RASTER_MAX_NATIVE_ZOOM))
         .replace("__GFMY_TILE_TOKEN__", json.dumps(token))
@@ -438,13 +547,11 @@ async def _async_prime_leaflet_cache(hass: HomeAssistant) -> None:
     carried no `integrity` attribute, so a compromise there would have been
     unnoticeable.
 
-    Embedding rather than registering a static path is deliberate: Home
-    Assistant's static paths are process-wide and cannot be unregistered, and
-    this integration registers none today, so serving the file would introduce a
-    mechanism (and a multi-entry collision) that the page does not need. The map
-    draws with `L.circleMarker` and uses no layers control, so the image assets
-    Leaflet's CSS references are never requested and nothing else has to be
-    served.
+    Embedding rather than serving the files is deliberate: a share link opens
+    without signing in, and the panel shows the page in a frame without an
+    origin, so a self-contained page works the same in both. The map draws with
+    `L.circleMarker` and uses no layers control, so the image assets Leaflet's
+    CSS references are never requested and nothing else has to be served.
 
     What embedding does NOT license is reading the files where the read lands:
     the first map request per process filled the cache from inside the request
@@ -576,105 +683,76 @@ def _html_response(
 # --------------------------- Token / Entry helpers ---------------------------
 
 
-def _entry_accept_tokens(
-    hass: HomeAssistant,
-    entry_id: str,
-    token_expiration_enabled: bool,
-) -> set[str]:
-    """Compute the accepted tokens for a given entry_id.
+def _denied_response() -> web.Response:
+    """Return the one refusal of the map page and of the redirect.
 
-    Contract (must match Buttons/Sensor/Tracker):
-      secret = map_token_secret_seed(...)
-      token  = map_token_hex_digest(secret)
-
-    For weekly tokens, accept the current and previous bucket (grace on week rollover).
-    For static tokens, accept only the static form.
+    Missing, wrong, expired and revoked token, Map View switched off, and no
+    usable installation secret all look the same, so a refusal confirms nothing
+    about the token.
     """
-    ha_uuid = str(hass.data.get("core.uuid", "ha"))
-    tokens: set[str] = set()
-    if token_expiration_enabled:
-        now = int(time.time())
-        current_secret = map_token_secret_seed(ha_uuid, entry_id, True, now=now)
-        prev_secret = map_token_secret_seed(
-            ha_uuid, entry_id, True, now=now - WEEK_SECONDS
-        )
-        tokens.add(map_token_hex_digest(current_secret))
-        tokens.add(map_token_hex_digest(prev_secret))
-    else:
-        secret = map_token_secret_seed(ha_uuid, entry_id, False)
-        tokens.add(map_token_hex_digest(secret))
-    return tokens
+
+    return _html_response("Unauthorized", "Invalid authentication token.", status=401)
 
 
-def _resolve_entry_by_token(
-    hass: HomeAssistant, auth_token: str
-) -> tuple[ConfigEntry, set[str]] | tuple[None, None]:
-    """Return (entry, accepted_tokens) for the entry that matches the token, else (None, None).
+def _not_found_response(hass: HomeAssistant) -> web.Response:
+    """Return the one refusal a signed-in user gets.
 
-    We iterate over all config entries for this DOMAIN and compare the provided token
-    against the per-entry accepted token set (weekly/static as per options).
-
-    Every entry is compared, also after a match, and the first match is returned
-    once the loop is done. The time spent in this function therefore does not
-    depend on which entry the token belongs to or whether it belongs to any.
-    Two things stay observable: the number of entries, and the work the caller
-    does after a match. The caller checks whether Map View is enabled and
-    refuses a disabled entry with the same response as an invalid token, but
-    that check (and its debug log) runs only for a valid token, so the timing
-    of the refusal can tell the holder of a valid token that it is valid; it
-    tells nothing to somebody guessing.
+    Unknown entry, unknown device, Map View switched off and a missing read
+    permission look the same, so a user cannot find out which devices exist.
     """
-    found: tuple[ConfigEntry, set[str]] | None = None
+
+    language = _resolve_language(hass)
+    labels = resolve_map_labels(language)
+    return _html_response(
+        labels["not_found_title"],
+        labels["not_found_body"],
+        status=404,
+        language=language or "en",
+    )
+
+
+def _signed_in_user(request: web.Request) -> User | None:
+    """Return the user who sent the request with a Home Assistant sign-in.
+
+    Only the ``Authorization`` header counts. Home Assistant also accepts a
+    signature in the URL (``authSig``), which would turn a copied address into a
+    link that works without signing in; that is what share tokens are for, and
+    those can be revoked.
+    """
+
+    if (
+        hdrs.AUTHORIZATION not in request.headers
+        # Next to a signature the header may be anything: Home Assistant falls
+        # back to the signature if the header does not authenticate.
+        or "authSig" in request.query
+        or not request.get(KEY_AUTHENTICATED)
+    ):
+        return None
+    user: User | None = request.get(KEY_HASS_USER)
+    return user
+
+
+def find_map_entry(hass: HomeAssistant, entry_id: str) -> ConfigEntry | None:
+    """Return the entry of this integration with that id if its map is on."""
+
     for entry in hass.config_entries.async_entries(DOMAIN):
-        token_exp = entry.options.get(
-            OPT_MAP_VIEW_TOKEN_EXPIRATION,
-            entry.data.get(
-                OPT_MAP_VIEW_TOKEN_EXPIRATION, DEFAULT_MAP_VIEW_TOKEN_EXPIRATION
-            ),
-        )
-        accepted = _entry_accept_tokens(hass, entry.entry_id, bool(token_exp))
-        if _token_matches(auth_token, accepted) and found is None:
-            found = (entry, accepted)
-    if found is None:
-        return None, None
-    return found
-
-
-def _token_matches(auth_token: str, accepted: set[str]) -> bool:
-    """Return whether ``auth_token`` is one of ``accepted``, in constant time.
-
-    The token comes from the query string, so it is attacker-controlled. Each
-    accepted token is compared with ``hmac.compare_digest`` and every one is
-    compared, so the time spent does not depend on how much of a token matched.
-    The comparison runs on UTF-8 bytes: ``compare_digest`` raises ``TypeError``
-    for a ``str`` with non-ASCII characters, which would turn ``?token=%C3%A4`` into
-    a server error instead of a refusal. Unencodable code points (lone
-    surrogates) become ``?``, which never occurs in a hex token.
-    """
-    provided = auth_token.encode("utf-8", "replace")
-    matched = False
-    for candidate in accepted:
-        matched |= hmac.compare_digest(provided, candidate.encode("utf-8"))
-    return matched
+        if entry.entry_id == entry_id:
+            return entry if _is_map_view_enabled_for_entry(entry) else None
+    return None
 
 
 def _is_map_view_enabled_for_entry(entry: ConfigEntry | None) -> bool:
     """Return whether Map View is enabled for the resolved config entry.
 
-    Shared by every view that resolves an entry from a share token, since
+    Shared by every view that resolves an entry, since
     views stay registered process-wide (no unregister_view API) even after
     an entry turns the feature off.
 
     ``None`` (an entity without a config entry yet) reads as an entry without
     the option and returns ``DEFAULT_MAP_VIEW_ENABLED``.
     """
-    entry_options = getattr(entry, "options", {}) or {}
-    entry_data = getattr(entry, "data", {}) or {}
-    return bool(
-        entry_options.get(
-            OPT_MAP_VIEW_ENABLED,
-            entry_data.get(OPT_MAP_VIEW_ENABLED, DEFAULT_MAP_VIEW_ENABLED),
-        )
+    return map_access.is_map_view_enabled(
+        getattr(entry, "options", None), getattr(entry, "data", None)
     )
 
 
@@ -709,11 +787,78 @@ def _map_tiles_access_token(hass: Any) -> str | None:
     return token
 
 
+def find_tracker(
+    hass: HomeAssistant, entry: ConfigEntry, device_id: str
+) -> tuple[str | None, er.RegistryEntry | None]:
+    """Return the tracker entity of a device: its id and its registry entry."""
+
+    registry = er.async_get(hass)
+    entity_id: str | None = None
+    entity_entry: er.RegistryEntry | None = None
+    # Try standard unique_id formats
+    possible_unique_ids = [
+        f"{entry.entry_id}:{device_id}",
+        f"{DOMAIN}_{entry.entry_id}_{device_id}",
+        f"{DOMAIN}_{device_id}",
+    ]
+
+    for uid in possible_unique_ids:
+        ent = registry.async_get_entity_id("device_tracker", DOMAIN, uid)
+        if not ent:
+            continue
+
+        registry_entry = getattr(registry, "async_get", lambda _eid: None)(ent)
+        if registry_entry and registry_entry.config_entry_id != entry.entry_id:
+            continue
+
+        entity_id = ent
+        entity_entry = registry_entry
+        break
+
+    # Fallback search by matching unique_id suffix if exact match fails
+    if not entity_id:
+        registry_entities = getattr(registry, "entities", None)
+        if registry_entities:
+            for entity in registry_entities.values():
+                # Trackers only, and not the second one of a device: its suffix
+                # is the same for all, so it would name a device to somebody
+                # who does not know the id.
+                if (
+                    entity.platform == DOMAIN
+                    and entity.config_entry_id == entry.entry_id
+                    and entity.entity_id.startswith("device_tracker.")
+                    and not entity.unique_id.endswith(":last_location")
+                ):
+                    if entity.unique_id.endswith(
+                        f":{device_id}"
+                    ) or entity.unique_id.endswith(f"_{device_id}"):
+                        entity_id = entity.entity_id
+                        entity_entry = entity
+                        break
+
+    if not entity_entry and entity_id:
+        entity_entry = getattr(registry, "async_get", lambda _eid: None)(entity_id)
+
+    return entity_id, entity_entry
+
+
 # ------------------------------- Map View -----------------------------------
+
+# History shown without a filter. For a share link it is also the limit: whoever
+# holds one sees where the device was lately, not everything on record.
+_HISTORY_WINDOW = timedelta(days=7)
+# Tells the panel the nonce of the page (see _MAP_EMBED_BRIDGE_JS).
+_MAP_NONCE_HEADER = "X-GoogleFindMy-Map-Nonce"
 
 
 class GoogleFindMyMapView(HomeAssistantView):
-    """View to serve device location maps with token validation and history."""
+    """Serve the map of a device to signed-in users and to holders of a share link.
+
+    ``requires_auth`` stays off because a share link has to open without signing
+    in. A request that names an ``entry`` and carries a Home Assistant sign-in is
+    answered by the read permission of that user for the tracker entity; every
+    other request needs a valid share token.
+    """
 
     url = "/api/googlefindmy/map/{device_id}"
     name = "api:googlefindmy:map"
@@ -726,32 +871,41 @@ class GoogleFindMyMapView(HomeAssistantView):
 
     async def get(self, request: web.Request, device_id: str) -> web.Response:
         """Generate and serve a map for the device with history and filtering."""
-        # 1. Security Check (Keep existing logic)
-        auth_token = request.query.get("token")
-        if not auth_token:
-            return _html_response(
-                "Unauthorized", "Missing authentication token.", status=401
+        # 1. Security check
+        user = _signed_in_user(request) if "entry" in request.query else None
+        if user is not None:
+            entry = find_map_entry(self.hass, request.query["entry"])
+            if entry is None:
+                _LOGGER.debug("No map for this entry; device_id=%r", device_id)
+                return _not_found_response(self.hass)
+        else:
+            access = map_access.resolve_public_access(
+                self.hass, request.query.get("token", "")
             )
+            # A link for another device is refused like a wrong token.
+            if access is None or not access.allows(device_id):
+                _LOGGER.debug("Map token mismatch for device_id=%r", device_id)
+                return _denied_response()
+            entry = access.entry
 
-        entry, _accepted = _resolve_entry_by_token(self.hass, auth_token)
-        if not entry:
-            _LOGGER.debug("Map token mismatch for device_id=%r", device_id)
-            return _html_response(
-                "Unauthorized", "Invalid authentication token.", status=401
-            )
+            # Defense in depth (see _is_map_view_enabled_for_entry). Reuse the
+            # exact invalid-token response so a disabled-but-valid token can't be
+            # confirmed valid by a different refusal.
+            if not _is_map_view_enabled_for_entry(entry):
+                _LOGGER.debug(
+                    "Map view disabled for entry=%s; refusing device_id=%r",
+                    entry.entry_id,
+                    device_id,
+                )
+                return _denied_response()
 
-        # Defense in depth (see _is_map_view_enabled_for_entry). Reuse the exact
-        # invalid-token response so a disabled-but-valid token can't be
-        # confirmed valid by a different refusal.
-        if not _is_map_view_enabled_for_entry(entry):
-            _LOGGER.debug(
-                "Map view disabled for entry=%s; refusing device_id=%r",
-                entry.entry_id,
-                device_id,
-            )
-            return _html_response(
-                "Unauthorized", "Invalid authentication token.", status=401
-            )
+        entity_id, entity_entry = find_tracker(self.hass, entry, device_id)
+        if user is not None and (
+            entity_id is None
+            or not user.permissions.check_entity(entity_id, POLICY_READ)
+        ):
+            _LOGGER.debug("No readable tracker for device_id=%r", device_id)
+            return _not_found_response(self.hass)
 
         # 2. Resolve Device Name (Best effort from Coordinator)
         # We lazily resolve the coordinator to get the friendly name
@@ -775,49 +929,7 @@ class GoogleFindMyMapView(HomeAssistantView):
                             device_name = raw_name.strip()
                         break
 
-        # 3. Find the Entity ID (for History Lookup)
-        registry = er.async_get(self.hass)
-        entity_id: str | None = None
-        entity_entry: er.RegistryEntry | None = None
-        # Try standard unique_id formats
-        possible_unique_ids = [
-            f"{entry.entry_id}:{device_id}",
-            f"{DOMAIN}_{entry.entry_id}_{device_id}",
-            f"{DOMAIN}_{device_id}",
-        ]
-
-        for uid in possible_unique_ids:
-            ent = registry.async_get_entity_id("device_tracker", DOMAIN, uid)
-            if not ent:
-                continue
-
-            registry_entry = getattr(registry, "async_get", lambda _eid: None)(ent)
-            if registry_entry and registry_entry.config_entry_id != entry.entry_id:
-                continue
-
-            entity_id = ent
-            entity_entry = registry_entry
-            break
-
-        # Fallback search by matching unique_id suffix if exact match fails
-        if not entity_id:
-            registry_entities = getattr(registry, "entities", None)
-            if registry_entities:
-                for entity in registry_entities.values():
-                    if (
-                        entity.platform == DOMAIN
-                        and entity.config_entry_id == entry.entry_id
-                    ):
-                        if entity.unique_id.endswith(
-                            f":{device_id}"
-                        ) or entity.unique_id.endswith(f"_{device_id}"):
-                            entity_id = entity.entity_id
-                            entity_entry = entity
-                            break
-
-        if not entity_entry and entity_id:
-            entity_entry = getattr(registry, "async_get", lambda _eid: None)(entity_id)
-
+        # 3. Name from the registry
         if entity_entry:
             # Registry stubs used in tests may omit device links; guard the lookup.
             device_id_attr = getattr(entity_entry, "device_id", None)
@@ -840,21 +952,28 @@ class GoogleFindMyMapView(HomeAssistantView):
 
         # 4. Parse Filters (Time & Accuracy)
         end_time = dt_util.utcnow()
-        start_time = end_time - timedelta(days=7)  # Default 7 days history
+        oldest_shared = start_time = end_time - _HISTORY_WINDOW
 
         try:
             if s_param := request.query.get("start"):
                 start_time = datetime.fromisoformat(s_param.replace("Z", "+00:00"))
             if e_param := request.query.get("end"):
                 end_time = datetime.fromisoformat(e_param.replace("Z", "+00:00"))
-        except ValueError:
-            pass  # Use defaults on error
+            if start_time.tzinfo is None:
+                start_time = start_time.replace(tzinfo=dt_util.UTC)
+            if end_time.tzinfo is None:
+                end_time = end_time.replace(tzinfo=dt_util.UTC)
+            # At the ends of the calendar the local time shown in the filters
+            # does not exist.
+            dt_util.as_local(start_time)
+            dt_util.as_local(end_time)
+        except (ValueError, OverflowError):
+            # Use the defaults for both
+            end_time = dt_util.utcnow()
+            start_time = end_time - _HISTORY_WINDOW
 
-        # Ensure timezones
-        if start_time.tzinfo is None:
-            start_time = start_time.replace(tzinfo=dt_util.UTC)
-        if end_time.tzinfo is None:
-            end_time = end_time.replace(tzinfo=dt_util.UTC)
+        if user is None:
+            start_time = max(start_time, oldest_shared)
 
         try:
             accuracy_filter = int(request.query.get("accuracy", 0))
@@ -975,6 +1094,23 @@ class GoogleFindMyMapView(HomeAssistantView):
                             if parsed_ts is not None:
                                 ts = parsed_ts
 
+                            # For a share link the age of the position counts,
+                            # which a newer report without one leaves behind
+                            # (``position_seen``). The recorder dates the state it
+                            # adds at the start of the range to that start, so
+                            # without a report time its age is unknown.
+                            if user is None:
+                                position_ts = parse_last_seen_timestamp(
+                                    state.attributes.get(POSITION_SEEN_KEY)
+                                )
+                                if position_ts is None:
+                                    position_ts = ts
+                                if min(ts, position_ts) < oldest_shared.timestamp() or (
+                                    parsed_ts is None
+                                    and state.last_updated <= start_time
+                                ):
+                                    continue
+
                             if ts in seen_timestamps:
                                 continue
 
@@ -1050,14 +1186,23 @@ class GoogleFindMyMapView(HomeAssistantView):
                 language=language or "en",
             )
 
+        headers = dict(NO_STORE_HEADERS)
+        nonce: str | None = None
+        if user is not None and request.query.get("embed") == "1":
+            nonce = secrets.token_hex(16)
+            headers[_MAP_NONCE_HEADER] = nonce
+
         html = self._generate_map_html(
-            device_name, locations, device_id, start_time, end_time, accuracy_filter
+            device_name,
+            locations,
+            device_id,
+            start_time,
+            end_time,
+            accuracy_filter,
+            nonce=nonce,
         )
         return web.Response(
-            text=html,
-            content_type="text/html",
-            charset="utf-8",
-            headers=NO_STORE_HEADERS,
+            text=html, content_type="text/html", charset="utf-8", headers=headers
         )
 
     def _generate_map_html(
@@ -1068,8 +1213,14 @@ class GoogleFindMyMapView(HomeAssistantView):
         start_time: datetime,
         end_time: datetime,
         accuracy_filter: int,
+        *,
+        nonce: str | None = None,
     ) -> str:
-        """Generate rich HTML map with Leaflet, history markers, and filter controls."""
+        """Generate rich HTML map with Leaflet, history markers, and filter controls.
+
+        With a ``nonce`` the page is for the panel: it uses the message bridge
+        instead of the page address.
+        """
 
         # Calculate center
         center_lat = 0.0
@@ -1100,7 +1251,23 @@ class GoogleFindMyMapView(HomeAssistantView):
         language = _resolve_language(self.hass)
         labels = resolve_map_labels(language)
         labels_json = json.dumps(labels)
-        tile_layer_js = _tile_layer_js(_map_tiles_access_token(self.hass))
+        tile_layer_js = _tile_layer_js(
+            _map_tiles_access_token(self.hass), embedded=nonce is not None
+        )
+        head_extra = bridge_js = ""
+        page_url_js = "window.location"
+        navigate_js = "window.location = url;"
+        draw_js = "drawMap();"
+        if nonce is not None:
+            head_extra = _MAP_EMBED_HEAD
+            draw_js = _MAP_EMBED_DRAW_JS
+            bridge_js = _MAP_EMBED_BRIDGE_JS.replace("__GFMY_NONCE__", nonce)
+            # The address of the frame says nothing; the URL only collects the
+            # filters here.
+            page_url_js = "'https://map.invalid/'"
+            navigate_js = (
+                "gfmyAskPanel('navigate', Object.fromEntries(url.searchParams));"
+            )
         html_attrs = f'lang="{escape(language or "en")}"'
         if is_rtl(language):
             html_attrs += ' dir="rtl"'
@@ -1109,7 +1276,7 @@ class GoogleFindMyMapView(HomeAssistantView):
 <html {html_attrs}>
 <head>
     <title>{escape(device_name)} - {escape(labels["location_history"])}</title>
-    <meta charset="utf-8" />
+    <meta charset="utf-8" />{head_extra}
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>{_leaflet_asset("leaflet.css")}</style>
     <style>
@@ -1172,6 +1339,7 @@ class GoogleFindMyMapView(HomeAssistantView):
             </div>
             <button onclick="applyFilters()">{escape(labels["apply_filters"])}</button>
         </details>
+        <script>{_MAP_FOLD_FILTERS_JS}</script>
         <div class="stats">
             {escape(format_showing(labels, len(locations)))}
         </div>
@@ -1181,7 +1349,7 @@ class GoogleFindMyMapView(HomeAssistantView):
     <script>{_leaflet_asset("leaflet.js")}</script>
     <script>
         var map = L.map('map').setView([{center_lat}, {center_lon}], 13);
-        {tile_layer_js}
+        {bridge_js}{tile_layer_js}
 
         var locations = {locations_json};
         var markers = L.layerGroup().addTo(map);
@@ -1369,14 +1537,14 @@ class GoogleFindMyMapView(HomeAssistantView):
         }}
 
         function applyFilters() {{
-            var url = new URL(window.location);
+            var url = new URL({page_url_js});
             setDateParam(url, 'start');
             setDateParam(url, 'end');
             url.searchParams.set('accuracy', document.getElementById('accuracy').value);
-            window.location = url;
+            {navigate_js}
         }}
 
-        drawMap();
+        {draw_js}
     </script>
 </body>
 </html>"""
@@ -1413,17 +1581,23 @@ class GoogleFindMyMapRedirectView(HomeAssistantView):
         - Avoids computing or persisting absolute base URLs.
         - RFC 9110 allows a URI reference in Location (relative is valid).
         """
-        # Require token but do not echo it back in logs.
-        auth_token = request.query.get("token")
-        if not auth_token:
-            return _html_response(
-                "Bad Request", "Missing authentication token.", status=400
-            )
-
         # aiohttp decodes the path parameter, so ``%2F``, ``%3F`` or ``%2E%2E``
         # arrive here as ``/``, ``?`` and ``..``.
         if device_id in _DOT_SEGMENTS:
             return _html_response("Bad Request", "Invalid device id.", status=400)
+
+        # Same check as the map page, so the redirect refuses what the page
+        # would refuse and confirms no token the page would not confirm.
+        access = map_access.resolve_public_access(
+            self.hass, request.query.get("token", "")
+        )
+        if (
+            access is None
+            or not access.allows(device_id)
+            or not _is_map_view_enabled_for_entry(access.entry)
+        ):
+            _LOGGER.debug("Map redirect refused for device_id=%r", device_id)
+            return _denied_response()
 
         # Preserve all query parameters (incl. start/end/accuracy/token) in the redirect.
         # Build a relative URL so the browser keeps the current origin automatically.
@@ -1474,13 +1648,11 @@ class GoogleFindMyMapTilesTokenView(HomeAssistantView):
 
     async def get(self, request: web.Request) -> web.Response:
         """Return ``{"token": ...}`` for a valid share token, 401 or 404 otherwise."""
-        auth_token = request.headers.get(_MAP_TILES_TOKEN_HEADER)
-        if not auth_token:
-            return web.Response(status=401, headers=NO_STORE_HEADERS)
-        entry, _accepted = _resolve_entry_by_token(self.hass, auth_token)
-        if entry is None:
-            return web.Response(status=401, headers=NO_STORE_HEADERS)
-        if not _is_map_view_enabled_for_entry(entry):
+        # The request names no device, so any valid link will do.
+        access = map_access.resolve_public_access(
+            self.hass, request.headers.get(_MAP_TILES_TOKEN_HEADER, "")
+        )
+        if access is None or not _is_map_view_enabled_for_entry(access.entry):
             # Same rule as the main map view: 401, not a distinguishable 404.
             return web.Response(status=401, headers=NO_STORE_HEADERS)
         token = _map_tiles_access_token(self.hass)

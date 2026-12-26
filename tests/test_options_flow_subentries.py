@@ -18,7 +18,7 @@ from custom_components.googlefindmy import config_flow
 from custom_components.googlefindmy.const import (
     OPT_CONTRIBUTOR_MODE,
     OPT_IGNORED_DEVICES,
-    OPT_MAP_VIEW_TOKEN_EXPIRATION,
+    OPT_SHOW_LOCATION_AGE,
     SERVICE_SUBENTRY_KEY,
     SUBENTRY_TYPE_HUB,
     SUBENTRY_TYPE_SERVICE,
@@ -49,9 +49,10 @@ class _ManagerStub:
         self.scheduled_reloads: list[str] = []
         self.setup_calls: list[str] = []
 
-    def async_update_entry(self, entry: _EntryStub, *, data: dict[str, Any]) -> None:
+    def async_update_entry(self, entry: _EntryStub, **changes: Any) -> None:
         assert entry is self.entry
-        entry.data = data
+        for name, value in changes.items():
+            setattr(entry, name, value)
 
     def async_update_subentry(  # noqa: PLR0913
         self,
@@ -487,7 +488,7 @@ async def test_settings_schedules_the_reload_its_options_need() -> None:
     entry.add_subentry(key=TRACKER_SUBENTRY_KEY, title="Core")
     flow = await _build_flow(entry)
 
-    result = await flow.async_step_settings({OPT_MAP_VIEW_TOKEN_EXPIRATION: True})
+    result = await flow.async_step_settings({OPT_SHOW_LOCATION_AGE: True})
 
     assert result["type"] == "create_entry"
     manager = flow.hass.config_entries  # type: ignore[assignment]
@@ -512,13 +513,13 @@ async def test_settings_stands_down_but_still_writes_the_options(
     flow = await _build_flow(entry)
     _claim_latch(flow.hass, entry.entry_id)
 
-    result = await flow.async_step_settings({OPT_MAP_VIEW_TOKEN_EXPIRATION: True})
+    result = await flow.async_step_settings({OPT_SHOW_LOCATION_AGE: True})
 
     assert result["type"] == "create_entry"
     manager = flow.hass.config_entries  # type: ignore[assignment]
     assert manager.scheduled_reloads == []
     assert manager.reloads == []
-    assert result["data"][OPT_MAP_VIEW_TOKEN_EXPIRATION] is True
+    assert result["data"][OPT_SHOW_LOCATION_AGE] is True
     assert manager.updated == []
     assert any(
         "were saved without scheduling a reload" in record.message
@@ -561,7 +562,7 @@ async def test_settings_skips_the_reload_when_nothing_changed() -> None:
     """
 
     user_input = {
-        OPT_MAP_VIEW_TOKEN_EXPIRATION: True,
+        OPT_SHOW_LOCATION_AGE: True,
         OPT_CONTRIBUTOR_MODE: "high_traffic",
     }
     options, subentry_data, subentry_title = await _settled_settings_state(user_input)
@@ -597,7 +598,7 @@ async def test_settings_reloads_for_an_entry_without_any_subentry() -> None:
     assert entry.subentries == {}
     flow = await _build_flow(entry)
 
-    result = await flow.async_step_settings({OPT_MAP_VIEW_TOKEN_EXPIRATION: True})
+    result = await flow.async_step_settings({OPT_SHOW_LOCATION_AGE: True})
 
     assert result["type"] == "create_entry"
     manager = flow.hass.config_entries  # type: ignore[assignment]
@@ -635,6 +636,32 @@ async def test_visibility_assigns_devices_to_target_subentry() -> None:
     # ``test_device_tracker_scanner.py``.
     assert manager.scheduled_reloads == [entry.entry_id]
     assert manager.reloads == []
+
+
+async def test_visibility_keeps_options_written_while_it_assigns_devices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A map link revoked during the assignment must stay revoked."""
+
+    entry = _EntryStub()
+    entry.add_subentry(key=TRACKER_SUBENTRY_KEY, title="Core")
+    entry.options = {
+        OPT_IGNORED_DEVICES: {"dev-1": {"name": "Device 1"}},
+        "map_link_generation": "a" * 32,
+    }
+    flow = await _build_flow(entry)
+
+    async def _assign(*_args: Any) -> None:
+        entry.options = {**entry.options, "map_link_generation": "b" * 32}
+
+    monkeypatch.setattr(flow, "_async_assign_devices_to_subentry", _assign)
+
+    result = await flow.async_step_visibility(
+        {"subentry": TRACKER_SUBENTRY_KEY, "unignore_devices": ["dev-1"]}
+    )
+
+    assert result["data"]["map_link_generation"] == "b" * 32
+    assert result["data"][OPT_IGNORED_DEVICES] == {}
 
 
 async def test_visibility_neither_offers_nor_accepts_the_service_subentry() -> None:

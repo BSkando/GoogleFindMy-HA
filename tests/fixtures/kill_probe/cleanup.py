@@ -15,6 +15,7 @@ after the kill would silently rewrite ``stranger_seen`` to False.
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -49,6 +50,14 @@ def main() -> None:
         obs["stranger_seen"] = stranger_pid in found
         return found
 
+    # The lookup gives up after 10 s, right for a login. A busy machine can take
+    # longer, and the probe would then report a cleanup that saw nothing.
+    real_run = chrome_driver.subprocess.run
+
+    def _patient_run(*args: Any, **kwargs: Any) -> Any:
+        return real_run(*args, **{**kwargs, "timeout": 120})
+
+    chrome_driver.subprocess.run = _patient_run
     chrome_driver._protected_pids = _protected
     chrome_driver._pgrep_pids = _pgrep
     obs["signalled"] = chrome_driver._terminate_matching_processes(marker)

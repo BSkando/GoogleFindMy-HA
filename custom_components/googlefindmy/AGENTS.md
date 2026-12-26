@@ -76,6 +76,14 @@ A release that bumps only some files ships an inconsistent version string.
 Before tagging a release, grep all three:
 `git grep -nE '"version"|INTEGRATION_VERSION|^version = ' custom_components/googlefindmy/manifest.json custom_components/googlefindmy/const.py pyproject.toml`.
 
+### `INTEGRATION_SOURCE_REPOSITORY` stays empty in the repository
+
+`const.py` `INTEGRATION_SOURCE_REPOSITORY` names the repository a HACS installation came from, so the credential dialogs link
+the sign-in app of the same repository. Never commit a value: a sync between the fork and upstream would carry it into the
+other repository. `release-stamp.yml` writes it (`script/stamp_version.py --source-repository`) into the HACS ZIP only, after
+the stamp commit. Code that reads it must handle the empty value (a copy made by hand).
+`tests/test_stamp_version.py` checks the empty value and the order of the workflow steps.
+
 ### Quick-start reminder: a new tracker is an entity, not a discovery
 
 A tracker that appears in the account is added silently: no discovery flow, no card, no user click. There is no cloud
@@ -1007,15 +1015,34 @@ Regression tests: `tests/test_phone_ring_paths.py`, `tests/test_phone_locate_flo
 
 ### Map View reminders
 
-* Decide whether Map View is on only through `_is_map_view_enabled_for_entry` (in `map_view.py`; `__init__.py` reaches it lazily through `_is_map_view_enabled_for_entry_fn`). Registration, the device-URL refresh, the refresh service and every view must agree on the option and its default. Code that handles the stored options as data reads and writes the value without deciding anything: the flows in `config_flow.py` (prefill, carry over and save their forms), the options migrations and `_effective_config` in `__init__.py`, which go through `OPTION_KEYS`, and the diagnostics export. That is not a decision about Map View.
+* The rule whether Map View is on lives in `map_access.is_map_view_enabled(options, data)`. Code that holds an entry calls `_is_map_view_enabled_for_entry` (in `map_view.py`; `__init__.py` reaches it lazily through `_is_map_view_enabled_for_entry_fn`), which delegates to it; `map_access.py` and the button call the rule directly. Do not read the option anywhere else. Registration, the device-URL refresh, the refresh service, the WebSocket commands and every view must agree on the option and its default. Code that handles the stored options as data reads and writes the value without deciding anything: the flows in `config_flow.py` (prefill, carry over and save their forms), the options migrations and `_effective_config` in `__init__.py`, which go through `OPTION_KEYS`, and the diagnostics export. That is not a decision about Map View.
 * Values that arrive through a public route (`requires_auth = False`, for example a device id from the URL) go into log messages with `%r`, never `%s`, so a CR, LF, U+2028 or NEL in the value cannot start a forged log line (CWE-117).
-* Share tokens are compared only through `_token_matches`, which runs `hmac.compare_digest` on UTF-8 bytes against every accepted token; `_resolve_entry_by_token` likewise compares against every entry before it returns. Never compare a token with `==`, `in` or an early `return`.
+* `map_access.py` is the only module that derives, issues or checks a share token. A share link comes only from `public_link_path`, for a record of `map_links.py`, and only the administrator commands in `map_websocket.py` call it. Views call `resolve_public_access`, refuse a device the result does not `allow`, and then check that Map View is on. The `configuration_url` of a device is `device_page_url`: it points to the panel and never carries a token, because every user can read the device registry. Call both through the module (`map_access.…`), so a test can replace them in one place.
+* Share tokens are compared only through `_token_matches`, which runs `hmac.compare_digest` on UTF-8 bytes against every accepted token; `resolve_public_access` likewise compares against every entry and every link before it returns. Never compare a token with `==`, `in` or an early `return`.
+* `GoogleFindMyMapView` answers two kinds of request. With `entry` in the query and a sign-in in the `Authorization` header, the read permission of the user for the tracker entity decides; everything else needs a share token. The header is required, and `authSig` in the query rules this way out, because a signed URL would be a link without a login that nobody can revoke. The redirect and tile-token views accept a share token only. Requests with a share token never see a point older than `_HISTORY_WINDOW`: the limit applies to the query range and to the time of each point (`tests/test_map_view_access_gate.py`).
+* The panel (`frontend/googlefindmy-map-panel.js`) shows the page in a sandboxed `srcdoc` frame without `allow-same-origin`, so the page cannot reach the Home Assistant session. Do not add that flag. Such a frame never sends a referrer, and OpenStreetMap refuses tiles without one, so on a Core without `map_tiles` the panel fetches the tiles for it. The two talk by `postMessage`; the panel takes a message only from its own frame, with the nonce of the current page, and drops the nonce when the frame loads anything else (`tests/test_map_panel_bridge.mjs`).
+* A refusal looks the same whatever its reason, separately for share tokens (401), signed-in users (404) and the tile-token endpoint. `tests/test_map_view_token_gate.py` runs every case against all three views; a new view belongs into its `_VIEWS`.
+* A store that cannot be read, or holds something unexpected, is never overwritten: a new secret revokes every link. Share links are refused instead. Only when Home Assistant reports an empty store, which includes a file with broken JSON that it moved aside, is a secret created, and it counts only once it reads back from disk (`tests/test_map_secret_store.py`).
+* `map_links.py` is the only module that reads or writes the public links. A record names one device by the id `_resolve_tracker` returns, never by the spelling a client sent, because the views compare it exactly. A write counts only once it reads back with the same content; a revoked link is refused from the first moment and stays in `unsaved_links` until then (`tests/test_map_links_store.py`). Token, name, link id and address never go into a log line or the diagnostics.
+* A link gets its lifetime when it is created, and seven days are preselected. An administrator may choose "until I revoke it" on purpose; that is the one exception to short-lived tokens, and it is allowed because every link can be seen and revoked on its own.
+* Links from before the records (*older links*) share one token per entry, derived from `map_link_generation`. Never draw a new generation, and never remove one except to revoke: setup and updates leave these links and `map_view_token_expiration` as they are. `DEFAULT_MAP_VIEW_TOKEN_EXPIRATION` stays `False` for the same reason.
+* A flow that saves `map_view_enabled` passes its new options through `async_apply_map_view_switch`, which revokes the public links unless Map View was on and stays on (`tests/test_map_link_generation.py`).
+* The share dialog lives in the panel, not in the page inside the frame: the page must never learn the address of a public link. The dialog puts names into the DOM as text only. Its labels are `SHARE_LABELS` in `map_i18n.py` (`tests/test_map_panel_share.mjs`).
 
 ### Local EID resolution reminders
 
 * Decide whether local EID resolution is on only through `local_eid_resolution.py`: `_is_local_eid_resolution_enabled_for_entry` reads the option of one entry, `_local_eid_resolution_active` answers for the whole instance. Code that handles the stored options as data (flows, migrations) reads and writes the value without deciding anything.
 * Only an entry with the option on creates the shared resolver and the BLE callback (`_ble_singletons_wanted` in `__init__.py`). Setup end and unload match both to the options; the global timers never depend on them.
 * Every reader of `hass.data[DOMAIN][DATA_EID_RESOLVER]` must accept a missing resolver.
+
+### Unused token file reminders
+
+* `orphaned_token_files.py` is, apart from the purge in `async_remove_entry`, the only code that deletes a token file without its entry. A file counts as unused only if no entry returned by `hass.config_entries.async_entries()` owns it: no domain argument, no `include_disabled=False` or `include_ignore=False`, and never `async_loaded_entries`. The file of a disabled account is its sign-in.
+* List the directory first and read the entries afterwards, and compare again right before each deletion is handed to the executor, with no other `await` in between: an entry exists before its file does.
+* `async_remove_entry` holds the entry (`async_hold_removed_entry`) before its first `await`; the scan it schedules at the end, also after an error, ends the hold under the lock. Home Assistant drops the entry from the list earlier, and a scan in between would replace the issue and lose "ignore".
+* Delete only what the dialog showed and what is still unused. `.corrupt` copies are counted, never deleted.
+* Issue, dialog and log carry numbers, dates and exception types, never a file name, an entry id or an account.
+* The issue id follows the set of files, so "ignore" lasts until the set changes. Do not delete the issue on unload; that would forget the choice at every reload.
 
 ### Import deferral reminder
 

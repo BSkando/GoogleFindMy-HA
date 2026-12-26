@@ -33,11 +33,18 @@ from custom_components.googlefindmy.const import (
 _ROOT = Path(__file__).resolve().parents[1] / "custom_components" / "googlefindmy"
 
 NEW_KEYS: tuple[str, ...] = (
+    "exceptions.map_links_not_saved.message",
+    "entity.button.renew_map_links.name",
+    "options.step.settings.data.map_view_token_expiration",
+    "options.step.settings.data_description.map_view_token_expiration",
+    "options.step.settings.data_description.map_view_enabled",
     "entity.switch.automatic_location_polling.name",
     "issues.owner_key_version_login_required.title",
     "issues.owner_key_version_login_required.description",
     "issues.owner_key_version_not_in_vault.title",
     "issues.owner_key_version_not_in_vault.description",
+    "issues.owner_key_version_key_mismatch.title",
+    "issues.owner_key_version_key_mismatch.description",
     "entity.sensor.encryption_key_status.state.owner_key_version_unavailable",
     "issues.automatic_polling_default_off.title",
     "issues.automatic_polling_default_off.fix_flow.step.confirm.title",
@@ -72,6 +79,8 @@ NEW_KEYS: tuple[str, ...] = (
     "entity.number.location_poll_interval.state_attributes.last_automatic_interval_s.name",
     "config.step.device_selection.data_description.location_poll_interval",
     "options.step.settings.data_description.location_poll_interval",
+    "services.stop_beacon_clock_search.name",
+    "services.stop_beacon_clock_search.description",
     "device.fmdn_device_beacon.name",
     "device.fmdn_device_headphones.name",
     "device.fmdn_device_keys.name",
@@ -98,6 +107,13 @@ NEW_KEYS: tuple[str, ...] = (
     "device.fmdn_device_stylus.name",
     "device.fmdn_device_earbuds.name",
     "device.fmdn_device_generic.name",
+    "issues.orphaned_token_files.title",
+    "issues.orphaned_token_files.fix_flow.step.confirm.title",
+    "issues.orphaned_token_files.fix_flow.step.confirm.description",
+    "issues.orphaned_token_files.fix_flow.step.confirm.submit",
+    "issues.orphaned_token_files.fix_flow.abort.files_not_deleted",
+    "issues.orphaned_token_files.fix_flow.abort.nothing_to_delete",
+    "issues.orphaned_token_files.fix_flow.abort.storage_not_readable",
 )
 
 # Keys whose English text changed with a feature. The same predicate applies:
@@ -109,6 +125,7 @@ CHANGED_KEYS: tuple[str, ...] = (
     "config.step.device_selection.description",
     "options.step.settings.description",
     "services.recover_beacon_clock.description",
+    "options.step.settings.data_description.delete_caches_on_remove",
 )
 
 # Texts that quote numbers of the code; each language must carry each number.

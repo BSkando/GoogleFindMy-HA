@@ -9,8 +9,10 @@ the manifest and the build inputs:
   amd64 and aarch64, manual boot, ``init: false``, Home Assistant configuration
   mapped read-only, only port ``7900/tcp`` published, no Supervisor API, no extra
   privileges, and exactly the six options of the option schema.
-* The repository contains exactly one add-on manifest outside dot folders, so
-  the Supervisor's recursive search finds no second add-on.
+* The repository contains exactly two app manifests outside dot folders, this
+  add-on's and that of ``googlefindmy_signin``
+  (``tests/test_login_app_static.py``), so the Supervisor's recursive search
+  finds no third one.
 * ``requirements.txt`` is a byte-identical mirror of the integration's file, and
   the build steps of ``docker-login/Dockerfile`` reappear in the add-on
   ``Dockerfile``, so both images install the same dependencies.
@@ -167,15 +169,18 @@ def test_translations_describe_every_option() -> None:
         assert entry["name"] and entry["description"], key
 
 
-def test_repository_has_exactly_one_addon_manifest() -> None:
+def test_repository_has_exactly_two_app_manifests() -> None:
     names = {"config.json", "config.yaml", "config.yml"}
-    found = [
+    found = sorted(
         path.relative_to(ROOT).as_posix()
         for path in ROOT.rglob("config.*")
         if path.name in names
         and not any(part.startswith(".") for part in path.relative_to(ROOT).parts)
+    )
+    assert found == [
+        "googlefindmy_login/config.yaml",
+        "googlefindmy_signin/config.yaml",
     ]
-    assert found == ["googlefindmy_login/config.yaml"]
 
 
 def test_no_deprecated_build_file() -> None:

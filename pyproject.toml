@@ -11,7 +11,7 @@ name = "googlefindmy-ha"
 # script/stamp_version.py, so on those lines the hand-tag/stamp path is primary,
 # not a fallback. Canonical anchor:
 # custom_components/googlefindmy/AGENTS.md ("Version bump touches three files").
-version = "1.12.0"
+version = "1.15.56"
 description = "Home Assistant integration for Google's Find My Device network."
 readme = "README.md"
 license = "MIT"
@@ -316,9 +316,17 @@ exclude = ["*.md"]
 # -p no:respx follows the setup of pytest-homeassistant: Home Assistant installs
 # its httpx alias before respx is imported. Tests keep using respx directly;
 # only respx's separate pytest plugin stays off.
-addopts =["--cov", "--cov-report=term", "--dist=loadfile", "-p", "no:respx"]
+# -p no:aiohttp: the Home Assistant plugin requires pytest-aiohttp and overrides
+# its aiohttp_client fixture; the plugin loaded last wins. On the declared floor
+# pytest loads the two in the order it finds the installed packages, which differs
+# between environments. The version of pytest-aiohttp freezes the router, so a
+# test there could not register a path after the client had started.
+addopts =["--cov", "--cov-report=term", "--dist=loadfile", "-p", "no:respx", "-p", "no:aiohttp"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+# Every async fixture of this suite has function scope. Unset, pytest-asyncio
+# warns at every start (once per xdist worker) that its default will change.
+asyncio_default_fixture_loop_scope = "function"
 filterwarnings = [
     # Upstream issue in Home Assistant Core: HA inherits from aiohttp.web.Application
     # which aiohttp has deprecated. This cannot be fixed in this project.

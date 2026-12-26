@@ -2,19 +2,17 @@
 """Contract tests for the googlefindmy service handlers.
 
 ``async_register_services(hass, ctx)`` wires seven service handlers as closures
-over an injected ``ctx`` (a 14-key context passed by ``__init__.py`` to avoid
+over an injected ``ctx`` (a context passed by ``__init__.py`` to avoid
 import cycles). These tests build that full ctx with mocked callables, capture
 the registered handlers, and pin:
 
 * input validation (``device_id`` / ``request_uuid`` type + emptiness guards),
 * the ``_resolve_runtime_for_device_id`` outcomes (no active entry, resolver
   ``HomeAssistantError`` -> not-found, coordinator dispatch, suppressed ops),
-* token redaction in ``refresh_device_urls`` (the raw token-bearing URL is what
-  is handed to ``ctx["redact_url_token"]`` for logging),
 * the ``rebuild_registry`` payload-type guards (invalid entry_id / device_ids).
 
-Fixture note: ``dr.async_get`` and ``get_url`` are patched at the module level so
-handlers run without a live Home Assistant device registry / network helper.
+Fixture note: ``dr.async_get`` is patched at the module level so handlers run
+without a live Home Assistant device registry.
 """
 
 from __future__ import annotations
@@ -39,7 +37,6 @@ from custom_components.googlefindmy.services import (
     HomeAssistantError,
     ServiceValidationError,
 )
-from tests.helpers.config_entries_stub import make_config_entry
 from tests.helpers.service_doubles import FakeServiceCall, FakeServiceRegistry
 from tests.test_stop_sound_fresh_request_uuid import _DEV as HARNESS_DEVICE
 from tests.test_stop_sound_fresh_request_uuid import _PLAY as HARNESS_PLAY
@@ -71,7 +68,7 @@ def _make_hass(entries: list[Any] | None = None) -> SimpleNamespace:
 
 @pytest.fixture
 def full_ctx() -> dict[str, Any]:
-    """A complete 14-key ctx with every callable stubbed.
+    """A complete ctx with every callable stubbed.
 
     Mirrors the keys documented on ``async_register_services``; every callable
     is a ``Mock``/``AsyncMock`` so a handler that reaches for any of them gets a
@@ -82,14 +79,6 @@ def full_ctx() -> dict[str, Any]:
         "resolve_canonical": mock.Mock(return_value=("CANON", "Friendly Name")),
         "is_active_entry": mock.Mock(return_value=True),
         "primary_active_entry": mock.Mock(return_value=None),
-        # Mirrors the real _opt(entry, key, default): with no matching option
-        # set on the (empty options/data) test entries, it always falls
-        # through to the caller's own default -- a flat return_value=False
-        # would silently satisfy every bool-typed option read the same way.
-        "opt": mock.Mock(side_effect=lambda entry, key, default: default),
-        "default_map_view_token_expiration": False,
-        "opt_map_view_token_expiration_key": "map_view_token_expiration",
-        "redact_url_token": mock.Mock(return_value="<redacted-url>"),
         "soft_migrate_entry": mock.AsyncMock(),
         "migrate_unique_ids": mock.AsyncMock(),
         "relink_button_devices": mock.AsyncMock(),
@@ -149,6 +138,7 @@ class TestRegistration:
             services.SERVICE_READ_BEACON_STATE,
             services.SERVICE_CHECK_DEVICE_KEYS,
             services.SERVICE_RECOVER_BEACON_CLOCK,
+            services.SERVICE_STOP_BEACON_CLOCK_SEARCH,
         }
 
 
@@ -542,67 +532,6 @@ class TestResolverDispatch:
 
 
 # ---------------------------------------------------------------------------
-# Token redaction contract (refresh_device_urls)
-# ---------------------------------------------------------------------------
-
-
-class TestRefreshUrlRedaction:
-    @pytest.mark.asyncio
-    async def test_redactor_receives_raw_token_url(
-        self,
-        full_ctx: dict[str, Any],
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """The refresh handler hands the *raw* token-bearing URL to
-        ``ctx["redact_url_token"]``; the persisted configuration_url carries the
-        token, and only the redactor's masked output reaches the log (the raw
-        token never appears in the emitted DEBUG record)."""
-        entry = make_config_entry(entry_id="e1", title="Account")
-        hass = _make_hass([entry])
-
-        device = SimpleNamespace(
-            id="devid",
-            identifiers={(services.DOMAIN, "e1:CANON123")},
-            config_entries=["e1"],
-            serial_number=None,
-            name="Tag",
-            name_by_user=None,
-        )
-        update_mock = mock.Mock()
-        # The handler asks per config entry instead of scanning the whole
-        # registry, so the double answers that question rather than exposing a
-        # ``devices`` mapping.
-        fake_reg = SimpleNamespace(
-            async_update_device=update_mock,
-            async_entries_for_config_entry=lambda entry_id: (
-                [device] if entry_id in device.config_entries else []
-            ),
-        )
-        monkeypatch.setattr(services.dr, "async_get", lambda _h: fake_reg)
-        monkeypatch.setattr(services, "get_url", lambda *a, **k: "http://ha.local:8123")
-
-        redactor = mock.Mock(return_value="http://ha.local:8123/...?token=***")
-        full_ctx["redact_url_token"] = redactor
-        handlers = _register(hass, full_ctx)
-
-        with caplog.at_level("DEBUG", logger=services._LOGGER.name):
-            await handlers[services.SERVICE_REFRESH_DEVICE_URLS](_FakeCall({}))
-
-        # The device URL was updated with a token-bearing URL...
-        update_mock.assert_called_once()
-        written_url = update_mock.call_args.kwargs["configuration_url"]
-        assert "/api/googlefindmy/map/CANON123?token=" in written_url
-        # ...that exact raw URL is what the redactor was asked to mask...
-        redactor.assert_called_once_with(written_url)
-        # ...and the raw token must not leak into the emitted log record; only
-        # the redactor's masked output is logged.
-        raw_token = written_url.split("token=", 1)[1]
-        assert raw_token not in caplog.text
-        assert "token=***" in caplog.text
-
-
-# ---------------------------------------------------------------------------
 # rebuild_registry payload guards
 # ---------------------------------------------------------------------------
 
@@ -803,12 +732,15 @@ class TestAdminRegistration:
             (domain, services.SERVICE_REBUILD_DEVICE_REGISTRY),
             (domain, services.SERVICE_REBUILD_REGISTRY),
         }
-        # The diagnostic, the key check and the clock recovery are admin too,
-        # but validate their own fields.
+        # The diagnostic, the key check, the clock recovery and its stop are
+        # admin too, but validate their own fields.
         diagnostic = (domain, services.SERVICE_READ_BEACON_STATE)
         key_check = (domain, services.SERVICE_CHECK_DEVICE_KEYS)
         recovery = (domain, services.SERVICE_RECOVER_BEACON_CLOCK)
-        assert registry.admin_services == admin | {diagnostic, key_check, recovery}
+        stop_search = (domain, services.SERVICE_STOP_BEACON_CLOCK_SEARCH)
+        own_schema = {diagnostic, key_check, recovery, stop_search}
+        assert registry.admin_services == admin | own_schema
+        assert registry.schemas[stop_search]({}) == {}
         assert registry.schemas[diagnostic]({"device_id": "d"})["timeout"] == 45
         assert registry.schemas[key_check]({"device_id": "d"})["refresh"] is False
         assert registry.schemas[recovery]({"device_id": "d"})["listen_seconds"] == 0
@@ -817,7 +749,7 @@ class TestAdminRegistration:
             schema = registry.schemas[key]
             assert schema is not None
             assert schema(dict(payload)) == payload
-        for key in set(registry.handlers) - admin - {diagnostic, key_check, recovery}:
+        for key in set(registry.handlers) - admin - own_schema:
             assert registry.schemas[key] is None
 
 

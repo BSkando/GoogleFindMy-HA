@@ -67,7 +67,6 @@ from typing import (
     TypeVar,
     cast,
 )
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from weakref import WeakKeyDictionary
 
 import voluptuous as vol
@@ -117,7 +116,6 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
-from homeassistant.helpers.network import NoURLAvailableError, get_url
 
 if TYPE_CHECKING:
     from homeassistant.helpers.entity import Entity
@@ -147,7 +145,11 @@ except ImportError:  # pragma: no cover - legacy Home Assistant builds
 
 
 # Eagerly import diagnostics to prevent blocking calls on-demand
-from . import diagnostics  # noqa: F401
+from . import (
+    diagnostics,  # noqa: F401
+    map_access,
+    map_links,
+)
 
 # Token cache (entry-scoped HA Store-backed cache + registry/facade)
 from .Auth.token_cache import (
@@ -167,13 +169,13 @@ from .const import (
     CONTRIBUTOR_MODE_IN_ALL_AREAS,
     DATA_AAS_TOKEN,
     DATA_AUTH_METHOD,
+    DATA_CLOCK_AUTO_SEARCH,
     DATA_EID_RESOLVER,
     DATA_SECRET_BUNDLE,
     DEFAULT_CONTRIBUTOR_MODE,
     DEFAULT_DELETE_CACHES_ON_REMOVE,
     DEFAULT_DEVICE_POLL_DELAY,
     DEFAULT_LOCATION_POLL_INTERVAL,
-    DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
     DEFAULT_MIN_POLL_INTERVAL,
     DEFAULT_OPTIONS,
     DOMAIN,
@@ -195,7 +197,6 @@ from .const import (
     OPT_DEVICE_POLL_DELAY,
     OPT_IGNORED_DEVICES,
     OPT_LOCATION_POLL_INTERVAL,
-    OPT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_MIN_POLL_INTERVAL,
     OPT_OPTIONS_SCHEMA_VERSION,
     OPT_POLL_INTERVAL_EXACT,
@@ -229,8 +230,6 @@ from .const import (
     coerce_tracker_poll_interval_mapping,
     frozen_attributes_issue_id,
     is_owner_key_version_issue_for,
-    map_token_hex_digest,
-    map_token_secret_seed,
     service_device_identifier,
 )
 from .const import (
@@ -248,6 +247,9 @@ from .local_eid_resolution import (
     _is_local_eid_resolution_enabled_for_entry,
     _local_eid_resolution_active,
 )
+from .map_access import MapAccessState
+from .map_links import MapLinksState
+from .orphaned_token_files import async_hold_removed_entry, async_refresh_issue
 from .phone_identity import is_phone_id
 from .SpotApi.spot_grpc_transport import SPOT_GRPC_TRANSPORT
 
@@ -340,6 +342,11 @@ def get_proto_decoders() -> Mapping[ProtoDecoderModuleName, ModuleType]:
     return _PROTO_DECODER_CACHE_PROXY
 
 
+from .clock_auto_search import (  # noqa: E402
+    BeaconClockAutoSearch,
+    async_remove_clock_search_data,
+    delete_clock_issues,
+)
 from .eid_resolver import (  # noqa: E402
     GoogleFindMyEIDResolver,
     async_remove_clock_anchors,
@@ -583,6 +590,9 @@ def _ensure_runtime_imports() -> None:
     from .map_view import (
         GoogleFindMyMapView as _GoogleFindMyMapView,
     )
+
+    # Loaded here for ``async_setup``: this function runs off the event loop.
+    from .map_websocket import async_register_map_commands  # noqa: F401
     from .services import (  # noqa: E402
         async_register_services as _async_register_services,
     )
@@ -3096,6 +3106,7 @@ class GoogleFindMyDomainData(TypedDict, total=False):
     ecdsa_acceleration_info: dict[str, str | None]
     entries: dict[str, RuntimeData]
     eid_resolver: GoogleFindMyEIDResolver
+    clock_auto_search: BeaconClockAutoSearch
     discovery_manager: DiscoveryManager
     fcm_lock: asyncio.Lock
     fcm_receiver: FcmReceiverHAType
@@ -3109,14 +3120,16 @@ class GoogleFindMyDomainData(TypedDict, total=False):
     nova_refcount: int
     services_lock: asyncio.Lock
     services_registered: bool
+    orphan_scan_unsub: Callable[[], None] | None
     restart_check_registered: bool
     restart_check_unsub: Callable[[], None] | None
     restart_check_initial_unsub: Callable[[], None] | None
-    url_refresh_registered: bool
-    url_refresh_unsub: Callable[[], None] | None
-    url_refresh_state: str
     providers_registered: bool
     views_registered: bool
+    panel_registered: bool
+    panel_static_registered: bool
+    map_access: MapAccessState
+    map_links: MapLinksState
     _subentry_forward_helper_logs: set[str]
     _subentry_setup_history: dict[str, set[str]]
     pending_reconfigure_device_list_refresh: set[str]
@@ -5932,44 +5945,6 @@ async def async_handle_manual_locate(
 # --- END: Helpers for resolution and manual locate -----------------------------
 
 
-def _redact_url_token(url: str) -> str:
-    """Return URL with any sensitive query parameter values redacted for logging."""
-
-    try:
-        parts = urlsplit(url)
-        q = parse_qsl(parts.query, keep_blank_values=True)
-        sensitive = {
-            "token",
-            "access_token",
-            "id_token",
-            "auth",
-            "key",
-            "apikey",
-            "api_key",
-            "signature",
-        }
-        redacted: list[tuple[str, str]] = []
-        for k, v in q:
-            if k.lower() in sensitive and v:
-                red_v = "****"
-                if len(v) > 4:
-                    red_v = f"{v[:2]}…{v[-2:]}"
-                redacted.append((k, red_v))
-            else:
-                redacted.append((k, v))
-        return urlunsplit(
-            (
-                parts.scheme,
-                parts.netloc,
-                parts.path,
-                urlencode(redacted, doseq=True),
-                parts.fragment,
-            )
-        )
-    except Exception:  # pragma: no cover
-        return url
-
-
 def _is_active_entry(entry: ConfigEntry) -> bool:
     """Return True if the entry is considered *active* for guard logic.
 
@@ -7850,51 +7825,36 @@ def _register_restart_required_check(
     )
 
 
-_URL_REFRESH_INTERVAL = timedelta(days=1)
+_ORPHAN_SCAN_INTERVAL = timedelta(days=1)
 
 
-def _register_url_refresh_timer(
-    hass: HomeAssistant, bucket: GoogleFindMyDomainData
-) -> None:
-    """Refresh the device configuration URLs once a day.
-
-    Without this the URLs are rebuilt only during setup. With the weekly token
-    expiry enabled, an instance that runs across two week boundaries without a
-    restart or reload ends up with a dead Map View link on its own device page;
-    the map accepts the current and the previous week, so two boundaries is the
-    first point at which the stored link is certainly stale.
-
-    A run that changes nothing costs nothing: the device registry returns early
-    when the value is unchanged, and the periodic path reports an unreachable or
-    internal-only URL only when that situation *changes* (see
-    ``_async_refresh_device_urls``).
-    """
+def _register_orphan_scan(hass: HomeAssistant, bucket: GoogleFindMyDomainData) -> None:
+    """Look for token files without an entry now and once a day."""
 
     @callback
-    def _scheduled_refresh(_now: Any) -> None:
+    def _scheduled_scan(_now: Any = None) -> None:
         _async_create_task(
-            hass,
-            _async_refresh_device_urls(hass, periodic=True),
-            name=f"{DOMAIN}.refresh_device_urls",
+            hass, async_refresh_issue(hass), name=f"{DOMAIN}.orphaned_token_files"
         )
 
-    bucket["url_refresh_unsub"] = async_track_time_interval(
-        hass, _scheduled_refresh, _URL_REFRESH_INTERVAL
+    _scheduled_scan()
+    bucket["orphan_scan_unsub"] = async_track_time_interval(
+        hass, _scheduled_scan, _ORPHAN_SCAN_INTERVAL
     )
 
 
 @callback
-def _teardown_url_refresh_timer(
-    hass: HomeAssistant, bucket: GoogleFindMyDomainData
-) -> None:
-    """Cancel the daily URL refresh (last-entry teardown)."""
+def _teardown_orphan_scan(hass: HomeAssistant, bucket: GoogleFindMyDomainData) -> None:
+    """Cancel the daily scan for unused token files (last-entry teardown).
 
-    unsub = bucket.pop("url_refresh_unsub", None)
+    Its issue stays: deleting it would forget that the user ignored it, on
+    every reload of the only entry.
+    """
+
+    unsub = bucket.pop("orphan_scan_unsub", None)
     if callable(unsub):
         with suppress(Exception):
             unsub()
-    bucket.pop("url_refresh_registered", None)
-    bucket.pop("url_refresh_state", None)
 
 
 @callback
@@ -7917,12 +7877,14 @@ def _teardown_restart_required_check(
 async def _async_ensure_restart_required_check(
     hass: HomeAssistant, bucket: GoogleFindMyDomainData
 ) -> None:
-    """Idempotently arm the global restart-required watchdog.
+    """Idempotently arm the restart-required watchdog and the token file scan.
 
     Called from both ``async_setup`` (component load) and ``async_setup_entry``
     (each parent entry load). The shared services lock plus the
     ``restart_check_registered`` idempotent flag keep a single timer pair even
-    across racey startups or multiple config entries (Codex-P1 #6).
+    across racey startups or multiple config entries (Codex-P1 #6). For the scan,
+    its cancel handle ``orphan_scan_unsub`` is that flag; ``_teardown_orphan_scan``
+    drops it on the final unload, and the next entry setup arms the scan again.
 
     Re-arming from ``async_setup_entry`` is what restores the watchdog after a
     last-entry reload: ``_teardown_restart_required_check`` cancels the timers and
@@ -7943,13 +7905,9 @@ async def _async_ensure_restart_required_check(
             bucket["restart_check_registered"] = True
             _LOGGER.debug("Registered %s restart-required watchdog", DOMAIN)
 
-        url_refresh_registered = bucket.get("url_refresh_registered")
-        if not isinstance(url_refresh_registered, bool):
-            url_refresh_registered = False
-        if not url_refresh_registered:
-            _register_url_refresh_timer(hass, bucket)
-            bucket["url_refresh_registered"] = True
-            _LOGGER.debug("Registered %s daily map URL refresh", DOMAIN)
+        if not callable(bucket.get("orphan_scan_unsub")):
+            _register_orphan_scan(hass, bucket)
+            _LOGGER.debug("Registered %s daily scan for unused token files", DOMAIN)
 
 
 def _log_ecdsa_acceleration(info: dict[str, str | None]) -> None:
@@ -7965,7 +7923,7 @@ def _log_ecdsa_acceleration(info: dict[str, str | None]) -> None:
     gmpy2_dist = info.get("gmpy2_version") or "not installed"
     _LOGGER.debug(
         "ECDSA big-int backend python-ecdsa would use: %s (gmpy2 dist: %s); "
-        "install gmpy2 to accelerate the legacy SECP160r1 EID path.",
+        "gmpy2 accelerates only the SECP160r1 key agreement of single reports.",
         backend,
         gmpy2_dist,
     )
@@ -7999,10 +7957,6 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
                 "resolve_canonical": _resolve_canonical_from_any,
                 "is_active_entry": _is_active_entry,
                 "primary_active_entry": _primary_active_entry,
-                "opt": _opt,
-                "default_map_view_token_expiration": DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
-                "opt_map_view_token_expiration_key": OPT_MAP_VIEW_TOKEN_EXPIRATION,
-                "redact_url_token": _redact_url_token,
                 "soft_migrate_entry": _async_soft_migrate_data_to_options,
                 "migrate_unique_ids": _async_migrate_unique_ids,
                 "relink_button_devices": _async_relink_button_devices,
@@ -8012,6 +7966,9 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
                 "extract_normalized_email": _extract_email_from_entry,
             }
             await async_register_services(hass, svc_ctx)
+            from .map_websocket import async_register_map_commands  # noqa: PLC0415
+
+            async_register_map_commands(hass)
             bucket["services_registered"] = True
             _LOGGER.debug("Registered %s services at integration level", DOMAIN)
 
@@ -9258,6 +9215,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyConfigEntry) -> bool:
     _migrate_entry_identifier_namespaces(hass, entry)
     _register_automatic_polling_notice_cleanup(hass, entry)
     await _async_soft_migrate_data_to_options(hass, entry)
+    # Before the map is reachable: without the secret and the store of the links
+    # every public link is refused.
+    await map_access.async_load_map_secret(hass)
+    await map_access.async_prepare_public_links(hass, entry)
     await _async_soft_migrate_poll_interval(hass, entry)
     await _async_migrate_unique_ids(hass, entry)
     await _async_relink_button_devices(hass, entry)
@@ -9715,6 +9676,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyConfigEntry) -> bool:
     # OPT_MAP_VIEW_ENABLED check turns away a since-disabled entry per-request.
     if _is_map_view_enabled_for_entry_fn(entry):
         _async_ensure_map_views_registered(hass, bucket)
+        if "frontend" in getattr(getattr(hass, "config", None), "components", ()):
+            # Imported only here and off the event loop: the module needs the
+            # frontend, which not every Home Assistant loads.
+            from homeassistant.helpers.importlib import (  # noqa: PLC0415
+                async_import_module,
+            )
+
+            map_panel = await async_import_module(hass, f"{__name__}.map_panel")
+            await map_panel.async_ensure_map_panel(hass, bucket)
 
     # Run duplicate self-healing asynchronously so it also executes on reloads.
     hass.async_create_task(
@@ -10021,45 +9991,13 @@ async def _async_normalize_device_names(hass: HomeAssistant) -> None:
         _LOGGER.debug("Device name normalization skipped due to: %s", err)
 
 
-@callback
-def _url_state_changed(hass: HomeAssistant, state: str) -> bool:
-    """Record the URL situation and return whether it differs from the last one.
+async def _async_refresh_device_urls(hass: HomeAssistant) -> None:
+    """Write the map link of every Google Find My device.
 
-    The marker lives in the typed domain bucket, next to the timer that reads it
-    and the teardown that clears it, rather than in a second top-level
-    ``hass.data`` key: one owner, one lifecycle.
+    The link leads to the map panel and holds no token, so it changes only when
+    Map View is switched. This also replaces the tokenized links that earlier
+    versions stored, which every signed-in user could read from the registry.
     """
-
-    bucket = _domain_data(hass)
-    previous: object = bucket.get("url_refresh_state")
-    bucket["url_refresh_state"] = state
-    return bool(previous != state)
-
-
-async def _async_refresh_device_urls(
-    hass: HomeAssistant, *, periodic: bool = False
-) -> None:
-    """Refresh configuration URLs for all Google Find My devices.
-
-    ``periodic`` marks the daily timer run. Those runs report an unreachable or
-    internal-only URL once per state change instead of once per run: the two
-    messages were written for a single startup, and a timer would otherwise turn
-    each of them into a daily line in every installation that has no external
-    URL. A user-triggered refresh (the ``refresh_device_urls`` service) keeps
-    reporting unconditionally, because there somebody is waiting for the answer.
-    """
-
-    def _report_once(state: str) -> bool:
-        """Record the state and return whether this run should log above debug.
-
-        The state is recorded on *every* run, the startup one included. Ordering
-        matters here: with the recording behind a short-circuiting ``or``, a
-        startup that logged the warning would not have stored it, and the first
-        daily tick would have logged the identical line again.
-        """
-
-        changed = _url_state_changed(hass, state)
-        return not periodic or changed
 
     domain_entries = {
         entry.entry_id: entry for entry in hass.config_entries.async_entries(DOMAIN)
@@ -10074,9 +10012,6 @@ async def _async_refresh_device_urls(
     dev_reg = dr.async_get(hass)
     updated_count = 0
 
-    # Resolved once so both passes below (clear disabled, then build enabled)
-    # share the same device -> owning-entry lookup.
-    resolved: list[tuple[dr.DeviceEntry, MyConfigEntry, str]] = []
     # Whole registry on purpose: this pass covers the map URL of every
     # GoogleFindMy device across all entries of the domain, and picks the owning
     # entry per device below.
@@ -10102,11 +10037,11 @@ async def _async_refresh_device_urls(
             # id. Below that core a device shared between two GoogleFindMy
             # entries can list both; an owner with Map View enabled wins, so a
             # disabled owner listed first cannot clear the link of an owner
-            # that still serves the map. Among equals the first owner in set
-            # iteration order wins, as before; it only seeds the map token.
-            owner_ids = [
-                cid for cid in device_owning_entry_ids(device) if cid in domain_entries
-            ]
+            # that still serves the map. Among equals the first entry of the
+            # domain wins, as in the ``refresh_device_urls`` service, so the link
+            # does not change between two starts.
+            owning = device_owning_entry_ids(device)
+            owner_ids = [cid for cid in domain_entries if cid in owning]
             entry_id = next(
                 (
                     cid
@@ -10116,118 +10051,31 @@ async def _async_refresh_device_urls(
                 owner_ids[0] if owner_ids else None,
             )
             if not entry_id:
-                continue
-
-            dev_id = next(
-                (
-                    ident[1]
-                    for ident in device.identifiers
-                    if len(ident) == 2 and ident[0] == DOMAIN
-                ),
-                None,
-            )
-            if not dev_id:
-                continue
-
-            if ":" in dev_id:
-                dev_id = dev_id.split(":", 1)[1]
-
-            resolved.append((device, domain_entries[entry_id], dev_id))
-        except (TypeError, ValueError, IndexError):
-            continue
-
-    # Clearing a disabled entry's stale configuration_url needs no base URL,
-    # so it runs before that lookup -- otherwise an install with no reachable
-    # HA URL would never get the link cleared.
-    enabled_items: list[tuple[dr.DeviceEntry, MyConfigEntry, str]] = []
-    for device, entry, dev_id in resolved:
-        try:
-            if not _is_map_view_enabled_for_entry_fn(entry):
-                # Disabled: clear any stale link rather than refresh one that
-                # just refuses every request. Count only a real change; an
-                # already-empty link is not written by the registry.
-                if device.configuration_url is not None:
+                # Core 2026.8 split a device shared with another integration
+                # into one device per entry, and the half that is not ours kept
+                # a copy of our map link. Nothing would ever renew it there.
+                # Only a link of our own is cleared.
+                if map_access.is_map_link(device.configuration_url):
                     dev_reg.async_update_device(
                         device_id=device.id, configuration_url=None
                     )
                     updated_count += 1
                 continue
 
-            enabled_items.append((device, entry, dev_id))
-        except (TypeError, ValueError, IndexError):
-            continue
+            dev_id = map_access.map_device_id(device, domain_entries)
+            if dev_id is None:
+                continue
 
-    if resolved and not enabled_items:
-        # Every resolved device is on a disabled entry, so skip the base-URL
-        # lookup entirely. With no devices at all, fall through so "no
-        # reachable URL" is still reported as before.
-        if updated_count:
-            _LOGGER.debug(
-                "Refreshed URLs for %d Google Find My device(s)", updated_count
+            new_config_url = (
+                map_access.device_page_url(entry_id, dev_id)
+                if _is_map_view_enabled_for_entry_fn(domain_entries[entry_id])
+                else None
             )
-        return
-
-    try:
-        base_url = cast(
-            str,
-            get_url(
-                hass,
-                prefer_external=True,
-                allow_cloud=True,
-                allow_internal=True,
-            ),
-        )
-    except (HomeAssistantError, NoURLAvailableError) as err:
-        _LOGGER.log(
-            logging.WARNING if _report_once("no-url") else logging.DEBUG,
-            "Skipping configuration URL refresh; no reachable URL available: %s",
-            err,
-        )
-        return
-
-    if not base_url or "://" not in base_url:
-        _LOGGER.log(
-            logging.WARNING if _report_once("no-url") else logging.DEBUG,
-            "Skipping configuration URL refresh; no reachable URL available",
-        )
-        return
-
-    try:
-        internal_url = get_url(
-            hass,
-            allow_external=False,
-            allow_cloud=False,
-            allow_internal=True,
-        )
-    except (HomeAssistantError, NoURLAvailableError):
-        internal_url = None
-    if base_url.rstrip("/") == (internal_url or "").rstrip("/"):
-        _LOGGER.log(
-            logging.INFO if _report_once("internal-only") else logging.DEBUG,
-            "Using internal URL for map view links; "
-            "set an external URL in Home Assistant settings for remote access",
-        )
-    else:
-        _report_once("external")
-
-    base_url = base_url.rstrip("/")
-
-    ha_uuid = str(hass.data.get("core.uuid", "ha"))
-
-    for device, entry, dev_id in enabled_items:
-        try:
-            token_exp = _opt(
-                entry, OPT_MAP_VIEW_TOKEN_EXPIRATION, DEFAULT_MAP_VIEW_TOKEN_EXPIRATION
-            )
-            secret = map_token_secret_seed(ha_uuid, entry.entry_id, bool(token_exp))
-            auth_token = map_token_hex_digest(secret)
-
-            map_path = f"/api/googlefindmy/map/{dev_id}?token={auth_token}"
-            new_config_url = f"{base_url}{map_path}"
-            dev_reg.async_update_device(
-                device_id=device.id, configuration_url=new_config_url
-            )
-            updated_count += 1
+            if device.configuration_url != new_config_url:
+                dev_reg.async_update_device(
+                    device_id=device.id, configuration_url=new_config_url
+                )
+                updated_count += 1
         except (TypeError, ValueError, IndexError):
             continue
 
@@ -10534,6 +10382,12 @@ async def _async_ensure_shared_eid_resolver(
     ``replace_existing=False``. Keys that arrive during the pass resolve only
     from the next advertisement change, because the replay runs once per
     registration (checked on Home Assistant 2026.9.3).
+
+    It then creates or reuses the domain-wide automatic clock search
+    (``clock_auto_search.py``), bound to the resolver in the bucket, and
+    starts it; the search is created whatever its option says, because the
+    option is read per config entry on every look, and only while the bucket
+    holds a resolver after the refresh.
     """
     resolver = domain_bucket.get(DATA_EID_RESOLVER)
     if not isinstance(resolver, GoogleFindMyEIDResolver):
@@ -10544,6 +10398,28 @@ async def _async_ensure_shared_eid_resolver(
     # Immediate refresh keeps BLE resolution available before the first
     # boundary-aligned timer fires after startup/reload.
     await resolver.async_refresh(wait=True)
+    # The automatic clock search lives and dies with the resolver it calls.
+    # The refresh above yields: a release may have replaced the resolver in
+    # the bucket meanwhile, so bind to the one that is there now, and replace
+    # an instance that is bound to another one. A release that left no
+    # resolver leaves no search either: the end of a setup that wants the
+    # resolver puts both back (``_async_restore_shared_singletons``), and an
+    # account with local EID resolution off does not.
+    current = domain_bucket.get(DATA_EID_RESOLVER)
+    if not isinstance(current, GoogleFindMyEIDResolver):
+        return
+    resolver = current
+    auto_search = domain_bucket.get(DATA_CLOCK_AUTO_SEARCH)
+    if (
+        isinstance(auto_search, BeaconClockAutoSearch)
+        and auto_search.resolver is not resolver
+    ):
+        auto_search.stop()
+        auto_search = None
+    if not isinstance(auto_search, BeaconClockAutoSearch):
+        auto_search = BeaconClockAutoSearch(hass, resolver)
+        domain_bucket[DATA_CLOCK_AUTO_SEARCH] = auto_search
+    await auto_search.async_start()
 
 
 def _bluetooth_loaded(hass: HomeAssistant) -> bool:
@@ -10623,13 +10499,20 @@ def _has_ble_singletons(domain_bucket: GoogleFindMyDomainData) -> bool:
 async def _async_release_ble_singletons(
     hass: HomeAssistant, domain_bucket: GoogleFindMyDomainData
 ) -> None:
-    """Release the EID resolver and the FMDN BLE callback, never the timers.
+    """Release the automatic clock search, the EID resolver and the FMDN BLE callback.
 
-    Nothing yields before the last release (the scanner unload does not
-    suspend), so a setup that checks afterwards sees both or none. Only then
-    are the tasks awaited that the resolver cancelled, and its storage writes:
-    a new instance reads the same files.
+    Never the timers. The automatic search stops first: its timer would
+    otherwise start a search on the resolver stopped next. Nothing yields
+    before the last release (the scanner unload does not suspend), so a setup
+    that checks afterwards sees all or none. Only then are the tasks awaited
+    that the search and the resolver cancelled, and their storage writes: a
+    new instance reads the same files.
     """
+    # The automatic search first: it holds the timer that would start a new
+    # search on the resolver stopped next.
+    auto_search = domain_bucket.pop(DATA_CLOCK_AUTO_SEARCH, None)
+    if isinstance(auto_search, BeaconClockAutoSearch):
+        auto_search.stop()
     resolver = domain_bucket.get(DATA_EID_RESOLVER)
     if isinstance(resolver, GoogleFindMyEIDResolver):
         resolver.stop()
@@ -10650,6 +10533,8 @@ async def _async_release_ble_singletons(
         _LOGGER.debug("BLE scanner handle was already removed")
     # After the last release: awaiting here cannot let a setup see a
     # partial release (AGENTS.md 11.3, cancel and then await).
+    if isinstance(auto_search, BeaconClockAutoSearch):
+        await auto_search.async_wait_stopped()
     if isinstance(resolver, GoogleFindMyEIDResolver):
         await resolver.async_wait_stopped()
 
@@ -10671,10 +10556,7 @@ def _missing_shared_singletons(
     timers; without ``entry`` all of them are expected.
     """
     missing: set[str] = set()
-    if not (
-        domain_bucket.get("restart_check_registered") is True
-        and domain_bucket.get("url_refresh_registered") is True
-    ):
+    if domain_bucket.get("restart_check_registered") is not True:
         missing.add("timers")
     if entry is not None and not _is_local_eid_resolution_enabled_for_entry(entry):
         return missing
@@ -10722,12 +10604,17 @@ async def _async_restore_shared_singletons(
     witness and only the missing ones are recreated. The final check is not
     followed by an await, and Home Assistant sets LOADED without yielding once
     ``async_setup_entry`` returns, so no release can slip in afterwards.
+
+    While no counted entry has local EID resolution on, the repair issues of
+    the automatic clock search are deleted at the end (``delete_clock_issues``,
+    which does not yield either); the search raises them again once
+    resolution is back.
     """
     for _ in range(_SHARED_SINGLETON_RESTORE_ATTEMPTS):
         missing = _missing_shared_singletons(hass, domain_bucket, entry)
         surplus = _surplus_ble_singletons(hass, domain_bucket)
         if not missing and not surplus:
-            return
+            break
         if surplus:
             _LOGGER.debug("Local EID resolution switched off; releasing resolver")
             await _async_release_ble_singletons(hass, domain_bucket)
@@ -10741,8 +10628,13 @@ async def _async_restore_shared_singletons(
             await _async_ensure_shared_eid_resolver(hass, domain_bucket)
         if "scanner" in missing:
             await _async_setup_shared_ble_scanner(hass, replace_existing=False)
-    if _missing_shared_singletons(hass, domain_bucket, entry):
-        _LOGGER.debug("Shared BLE singletons still missing after restore attempts")
+    else:
+        if _missing_shared_singletons(hass, domain_bucket, entry):
+            _LOGGER.debug("Shared BLE singletons still missing after restore attempts")
+    if not _local_eid_resolution_active(hass):
+        # No automatic clock search runs, so nothing would close its repair
+        # issues: they go, and their events stay for when resolution is back.
+        delete_clock_issues(hass)
 
 
 async def _async_release_shared_singletons_if_last(
@@ -10750,18 +10642,22 @@ async def _async_release_shared_singletons_if_last(
 ) -> bool:
     """Release the domain-wide singletons unless another entry is still LOADED.
 
-    Released together: the EID resolver, the restart watchdog, the daily URL
-    refresh timer and the FMDN BLE callback. Nothing in this function yields
-    between the predicate and the last release (the timers go first, see
-    ``_async_release_ble_singletons`` for the rest), so a setup that checks
-    the resolver afterwards sees either all of them or none. Only then does it
-    await the tasks the resolver cancelled. Returns True when they were released;
-    the caller then closes the shared SPOT transport as well, unless another
-    entry is still setting up or became LOADED during that wait. While another
-    entry stays loaded, the resolver refreshes to drop this entry's devices.
-    If none of the entries that remain has local EID resolution on, resolver
-    and BLE callback are released although the timers stay, and the return
-    value is still False: the remaining entry uses the SPOT transport.
+    Released together: the automatic clock search, the EID resolver, the
+    restart watchdog, the daily scan for unused token files, the map panel and
+    the FMDN BLE callback. The panel stays while another entry is setting up,
+    which may have registered it already.
+    Nothing in this function yields between the predicate and the last
+    release (the timers go first, see ``_async_release_ble_singletons`` for
+    the rest), so a setup that checks the resolver afterwards sees either all
+    of them or none. Only then does it await the tasks the search and the
+    resolver cancelled. Returns True when they were released; the caller then
+    closes the shared SPOT transport as well, unless another entry is still
+    setting up or became LOADED during that wait. While another entry stays
+    loaded, the resolver refreshes to drop this entry's devices, and a running
+    automatic search for one of them ends. If none of the entries that remain
+    has local EID resolution on, the search, the resolver and the BLE callback
+    are released although the timers stay, and the return value is still
+    False: the remaining entry uses the SPOT transport.
     """
     if _another_entry_loaded(hass, entry_id):
         if not _local_eid_resolution_active(hass):
@@ -10770,13 +10666,21 @@ async def _async_release_shared_singletons_if_last(
             return False
         resolver = bucket.get(DATA_EID_RESOLVER)
         _LOGGER.debug("Shared BLE singletons kept; another entry is still loaded")
+        auto_search = bucket.get(DATA_CLOCK_AUTO_SEARCH)
+        if isinstance(auto_search, BeaconClockAutoSearch):
+            # Its running search, if it is for a device of this entry, ends.
+            auto_search.entry_unloaded(entry_id)
         if isinstance(resolver, GoogleFindMyEIDResolver):
             hass.async_create_task(resolver.async_refresh())
         return False
-    # Cancel the global restart watchdog (both timers) and clear its issue,
-    # and the daily URL refresh (Codex-P1 #1/#2); setup re-arms them.
+    # Cancel the global restart watchdog (both timers) and clear its issue
+    # (Codex-P1 #1/#2); setup re-arms it.
     _teardown_restart_required_check(hass, bucket)
-    _teardown_url_refresh_timer(hass, bucket)
+    _teardown_orphan_scan(hass, bucket)
+    if bucket.get("panel_registered") and not _another_entry_setting_up(hass, entry_id):
+        from .map_panel import async_remove_map_panel  # noqa: PLC0415
+
+        async_remove_map_panel(hass, bucket)
     await _async_release_ble_singletons(hass, bucket)
     return True
 
@@ -11270,7 +11174,32 @@ def _async_delete_owner_key_version_issues(
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: MyConfigEntry) -> None:
-    """Handle removal of a config entry and purge persisted caches if requested."""
+    """Clean up after a removed config entry, then look for unused token files."""
+
+    # First, before anything yields: Home Assistant no longer lists the entry.
+    # The scan below ends the hold.
+    if DOMAIN in hass.config.components:
+        async_hold_removed_entry(hass, entry.entry_id)
+    try:
+        await _async_clean_up_removed_entry(hass, entry)
+    finally:
+        # A file that is still there now belongs to no entry any more.
+        # Only while the integration is loaded: otherwise Home Assistant opens
+        # its generic confirmation for the issue, which reports success and
+        # deletes nothing. As a task, because Home Assistant saves the removal
+        # only after this function returns.
+        if DOMAIN in hass.config.components:
+            _async_create_task(
+                hass,
+                async_refresh_issue(hass, removed_entry_id=entry.entry_id),
+                name=f"{DOMAIN}.orphaned_token_files",
+            )
+
+
+async def _async_clean_up_removed_entry(
+    hass: HomeAssistant, entry: MyConfigEntry
+) -> None:
+    """Release what the entry held and purge persisted caches if requested."""
 
     _ensure_runtime_imports()
 
@@ -11448,10 +11377,15 @@ async def async_remove_entry(hass: HomeAssistant, entry: MyConfigEntry) -> None:
         hass, DOMAIN, automatic_polling_notice_issue_id(entry.entry_id)
     )
 
-    # The beacon clock anchors are kept per domain, not per entry: they go
-    # with the last entry. The entry being removed may still be listed here,
-    # so it is left out by id. An ignored entry is listed too but holds no
-    # devices, so it keeps nothing. It is filtered here by its source
+    # The public map links of this entry; the others stay valid.
+    await map_links.async_revoke_links(hass, entry_id=entry.entry_id)
+
+    # The beacon clock anchors, the clock search issues and stores, the map link
+    # secret and the store of the public links are kept per domain, not per entry:
+    # they go with the last entry. The entry being removed may still be listed here, so it is left out
+    # by id. An
+    # ignored entry is listed too but holds no devices, so it keeps nothing.
+    # It is filtered here by its source
     # (``homeassistant.config_entries.SOURCE_IGNORE``), the test
     # ``include_ignore=False`` applies, so that callers and test doubles of
     # ``async_entries`` without that keyword keep working.
@@ -11461,6 +11395,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: MyConfigEntry) -> None:
         for other in hass.config_entries.async_entries(DOMAIN)
     ):
         await async_remove_clock_anchors(hass)
+        await async_remove_clock_search_data(hass)
+        await map_access.async_remove_map_secret(hass)
+        await map_links.async_remove_links_store(hass)
 
     # Owner-key version issues (issue #246) carry entry and version in their id;
     # no poll or push will run again to retire them.

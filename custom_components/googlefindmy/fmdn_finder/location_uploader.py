@@ -23,6 +23,7 @@ import math
 import secrets
 import time
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 # Module-level import (integration setup runs in the executor): the first
@@ -623,10 +624,9 @@ async def _encrypt_and_upload_location(  # noqa: PLR0913
     random_bytes = secrets.token_bytes(32)
 
     try:
-        encrypted_and_tag, ecdh_shared_x = encrypt(
-            message=gps_data,
-            random=random_bytes,
-            eid=eid,
+        # Pure-Python curve arithmetic, and the first call builds a table.
+        encrypted_and_tag, ecdh_shared_x = await hass.async_add_executor_job(
+            partial(encrypt, message=gps_data, random=random_bytes, eid=eid)
         )
     except Exception as err:
         _LOGGER.error("Failed to encrypt location: %s", err, exc_info=True)

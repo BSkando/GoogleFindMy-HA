@@ -119,6 +119,13 @@ def get_point_class() -> type:
     return ecdsa.ellipticcurve.Point  # type: ignore[no-any-return]
 
 
+@lru_cache(maxsize=1)
+def get_point_jacobi_class() -> Any:
+    """Lazily load and cache the PointJacobi class from ecdsa."""
+    ecdsa = get_ecdsa_module()
+    return ecdsa.ellipticcurve.PointJacobi
+
+
 # -----------------------------------------------------------------------------
 # Cryptodome library lazy loaders
 # -----------------------------------------------------------------------------
@@ -177,10 +184,11 @@ def _dist_version_or_none(name: str) -> str | None:
 def get_ecdsa_acceleration_info() -> dict[str, str | None]:
     """Report which big-int backend python-ecdsa would use, plus installed versions.
 
-    python-ecdsa speeds up the modular arithmetic of the legacy SECP160r1 EID
-    path automatically when ``gmpy2`` (preferred) or ``gmpy`` is importable;
-    otherwise it falls back to pure Python. This helper exposes that fact for
-    diagnostics WITHOUT changing any crypto behavior.
+    python-ecdsa speeds up the modular arithmetic of the SECP160r1 key
+    agreement (``k * S``) automatically when ``gmpy2`` (preferred) or ``gmpy``
+    is importable; otherwise it falls back to pure Python. EIDs (``k * G``) come
+    from the table in ``fixed_base`` and do not use it. This helper exposes the
+    fact for diagnostics WITHOUT changing any crypto behavior.
 
     The returned keys are always present and deterministic:
 

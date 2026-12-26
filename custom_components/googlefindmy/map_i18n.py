@@ -46,7 +46,8 @@ RTL_LANGUAGES: frozenset[str] = frozenset({"he"})
 # ``assets_unavailable_title`` / ``assets_unavailable_body`` belong to the
 # vendored-asset failure page (``map_view._html_response``), not to the map
 # itself: without them a non-English install would drop to an English page
-# exactly when something is already wrong.
+# exactly when something is already wrong. ``not_found_*`` belongs to the page a
+# signed-in user gets instead of a map.
 MAP_LABELS: dict[str, dict[str, str]] = {
     "en": {
         "unknown_device": "Unknown Device",
@@ -73,6 +74,8 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "The map assets shipped with this integration could not be read. "
             "Reinstall the integration and reload Home Assistant."
         ),
+        "not_found_title": "Map not found",
+        "not_found_body": "This map does not exist, or you do not have access to it.",
     },
     "de": {
         "unknown_device": "Unbekanntes Gerät",
@@ -99,6 +102,8 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "Die mit dieser Integration ausgelieferten Kartendateien konnten nicht "
             "gelesen werden. Installiere die Integration neu und lade Home Assistant neu."
         ),
+        "not_found_title": "Karte nicht gefunden",
+        "not_found_body": "Diese Karte gibt es nicht. Vielleicht fehlt dir auch nur der Zugriff darauf.",
     },
     "es": {
         "unknown_device": "Dispositivo desconocido",
@@ -125,6 +130,8 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "No se pudieron leer los archivos del mapa incluidos en esta integración. "
             "Reinstala esta integración y recarga Home Assistant."
         ),
+        "not_found_title": "Mapa no encontrado",
+        "not_found_body": "Este mapa no existe o no tienes acceso a él.",
     },
     "fr": {
         "unknown_device": "Appareil inconnu",  # codespell:ignore appareil
@@ -151,6 +158,8 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "Impossible de lire les fichiers de carte fournis avec cette intégration. "
             "Réinstallez cette intégration puis rechargez Home Assistant."
         ),
+        "not_found_title": "Carte introuvable",
+        "not_found_body": "Cette carte est inexistante ou vous ne pouvez pas y accéder.",
     },
     "he": {
         "unknown_device": "מכשיר לא ידוע",
@@ -177,6 +186,8 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "לא ניתן לקרוא את קובצי המפה המצורפים לשילוב הזה. "
             "התקן מחדש את השילוב וטען מחדש את Home Assistant."
         ),
+        "not_found_title": "המפה לא נמצאה",
+        "not_found_body": "המפה הזו לא קיימת, או שאין לך גישה אליה.",
     },
     "it": {
         "unknown_device": "Dispositivo sconosciuto",
@@ -203,6 +214,8 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "I file della mappa forniti con questa integrazione non sono "
             "leggibili. Reinstalla questa integrazione e ricarica Home Assistant."
         ),
+        "not_found_title": "Mappa non trovata",
+        "not_found_body": "Questa mappa non esiste oppure non puoi visualizzarla.",
     },
     "nl": {
         "unknown_device": "Onbekend apparaat",
@@ -229,6 +242,8 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "De kaartbestanden die bij deze integratie worden meegeleverd, konden niet "
             "worden gelezen. Installeer deze integratie opnieuw en herlaad Home Assistant."
         ),
+        "not_found_title": "Kaart niet gevonden",
+        "not_found_body": "Deze kaart bestaat niet of je hebt er geen toegang toe.",
     },
     "pl": {
         "unknown_device": "Nieznane urządzenie",
@@ -255,6 +270,8 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "Nie można odczytać plików mapy dostarczonych z tą integracją. "
             "Zainstaluj ponownie tę integrację i przeładuj Home Assistant."
         ),
+        "not_found_title": "Nie znaleziono mapy",
+        "not_found_body": "Ta mapa nie istnieje lub nie masz do niej dostępu.",
     },
     "pt-BR": {
         "unknown_device": "Dispositivo desconhecido",
@@ -281,6 +298,8 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "Não foi possível ler os arquivos do mapa incluídos nesta integração. "
             "Reinstale esta integração e recarregue o Home Assistant."
         ),
+        "not_found_title": "Mapa não encontrado",
+        "not_found_body": "Este mapa não existe ou você não tem acesso a ele.",
     },
     "pt": {
         "unknown_device": "Dispositivo desconhecido",
@@ -307,40 +326,447 @@ MAP_LABELS: dict[str, dict[str, str]] = {
             "Não foi possível ler os ficheiros do mapa incluídos nesta integração. "
             "Reinstale esta integração e recarregue o Home Assistant."
         ),
+        "not_found_title": "Mapa não encontrado",
+        "not_found_body": "Este mapa não existe ou não tem acesso a ele.",
     },
 }
 
 
-def resolve_map_labels(language: str | None) -> dict[str, str]:
-    """Resolve the map label set for a Home Assistant UI language.
+# Labels of the share dialog, which the panel shows (``frontend/``). Same invariants
+# as ``MAP_LABELS``. ``{n}``, ``{date}``, ``{when}`` and ``{account}`` are filled in by
+# the panel; ``{when}`` is a relative time such as "in 5 days". ``dashboard_hint``
+# names the card and the action as Home Assistant does in that language.
+SHARE_LABELS: dict[str, dict[str, str]] = {
+    "en": {
+        "share": "Share",
+        "close": "Close",
+        "back": "Back",
+        "copy": "Copy",
+        "copied": "Copied",
+        "copy_by_hand": "Copy this address by hand:",
+        "signed_in": "For signed-in users",
+        "dashboard_link": "Link for a dashboard",
+        "dashboard_hint": "For a dashboard card such as Shortcut, with the action Navigate. Opens for signed-in users who may see this device.",
+        "public_links": "Public links",
+        "no_links": "No public links. The map can only be opened by signing in.",
+        "public_hint": "Whoever has the link sees the last 7 days without signing in and can pass the link on.",
+        "new_link": "Create public link",
+        "name": "Name",
+        "valid": "Valid for",
+        "until_revoked": "Until I revoke it",
+        "create": "Create",
+        "created": "Created on {date}",
+        "expires": "Expires {when}",
+        "revoke": "Revoke",
+        "revoke_question": "Revoke? The link stops working at once.",
+        "cancel": "Cancel",
+        "revoked_unsaved": "Revoked, but not saved yet. After a restart it could work again.",
+        "retry": "Try again",
+        "all_links": "All public links ({n})",
+        "search": "Search",
+        "older_here": "Older links may still open this device",
+        "show": "Show",
+        "older": "Older links, {account}",
+        "older_static": "May still work, for all devices of this account, without expiry.",
+        "older_expiring": "May still work, for all devices of this account. Each one expires at most two weeks after it was copied.",
+        "revoke_all": "Revoke all",
+        "revoke_all_question": "Revoke all public links of all accounts, {n} in the list and all older ones? They stop working at once.",
+        "unavailable": "The stored public links could not be read. None of them works, and none can be created. The Home Assistant log has details.",
+        "not_created": "The link could not be saved and was not created.",
+        "failed": "That did not work. Please try again.",
+        "list_failed": "The public links could not be loaded, so what is shown here may be out of date. Close this dialog and open it again.",
+    },
+    # codespell:ignore-begin (the other languages)
+    "de": {
+        "share": "Teilen",
+        "close": "Schließen",
+        "back": "Zurück",
+        "copy": "Kopieren",
+        "copied": "Kopiert",
+        "copy_by_hand": "Diese Adresse bitte von Hand kopieren:",
+        "signed_in": "Für angemeldete Nutzer",
+        "dashboard_link": "Link für ein Dashboard",
+        "dashboard_hint": "Für eine Dashboard-Karte wie Verknüpfung, mit der Aktion Navigieren. Öffnet sich für angemeldete Nutzer, die dieses Gerät sehen dürfen.",
+        "public_links": "Öffentliche Links",
+        "no_links": "Keine öffentlichen Links. Die Karte lässt sich nur mit Anmeldung öffnen.",
+        "public_hint": "Wer den Link hat, sieht ohne Anmeldung die letzten 7 Tage und kann den Link weitergeben.",
+        "new_link": "Öffentlichen Link anlegen",
+        "name": "Name",
+        "valid": "Gültig",
+        "until_revoked": "Bis ich ihn sperre",
+        "create": "Anlegen",
+        "created": "Angelegt am {date}",
+        "expires": "Läuft {when} ab",
+        "revoke": "Sperren",
+        "revoke_question": "Sperren? Der Link funktioniert dann sofort nicht mehr.",
+        "cancel": "Abbrechen",
+        "revoked_unsaved": "Gesperrt, aber noch nicht gespeichert. Nach einem Neustart könnte er wieder gelten.",
+        "retry": "Erneut versuchen",
+        "all_links": "Alle öffentlichen Links ({n})",
+        "search": "Suchen",
+        "older_here": "Ältere Links können dieses Gerät noch öffnen",
+        "show": "Ansehen",
+        "older": "Ältere Links, {account}",
+        "older_static": "Können noch gelten, für alle Geräte dieses Kontos, ohne Ablauf.",
+        "older_expiring": "Können noch gelten, für alle Geräte dieses Kontos. Jeder läuft spätestens zwei Wochen nach dem Kopieren ab.",
+        "revoke_all": "Alle sperren",
+        "revoke_all_question": "Alle öffentlichen Links aller Konten sperren, {n} aus der Liste und alle älteren? Sie funktionieren dann sofort nicht mehr.",
+        "unavailable": "Die gespeicherten öffentlichen Links konnten nicht gelesen werden. Keiner davon gilt, und es lassen sich keine anlegen. Einzelheiten stehen im Protokoll von Home Assistant.",
+        "not_created": "Der Link konnte nicht gespeichert werden und wurde nicht angelegt.",
+        "failed": "Das hat nicht geklappt. Bitte versuche es noch einmal.",
+        "list_failed": "Die öffentlichen Links konnten nicht geladen werden, die Anzeige kann veraltet sein. Schließe diesen Dialog und öffne ihn wieder.",
+    },
+    "es": {
+        "share": "Compartir",
+        "close": "Cerrar",
+        "back": "Volver",
+        "copy": "Copiar",
+        "copied": "Copiado",
+        "copy_by_hand": "Copia esta dirección a mano:",
+        "signed_in": "Para usuarios con sesión iniciada",
+        "dashboard_link": "Enlace para un panel",
+        "dashboard_hint": "Para una tarjeta del panel como Acceso directo, con la acción Navegar. Se abre para usuarios con sesión iniciada que pueden ver este dispositivo.",
+        "public_links": "Enlaces públicos",
+        "no_links": "No hay enlaces públicos. El mapa solo se puede abrir iniciando sesión.",
+        "public_hint": "Quien tenga el enlace ve los últimos 7 días sin iniciar sesión y puede pasar el enlace a otros.",
+        "new_link": "Crear enlace público",
+        "name": "Nombre",
+        "valid": "Válido",
+        "until_revoked": "Hasta que lo revoque",
+        "create": "Crear",
+        "created": "Creado el {date}",
+        "expires": "Caduca {when}",
+        "revoke": "Revocar",
+        "revoke_question": "¿Revocar? El enlace deja de funcionar de inmediato.",
+        "cancel": "Cancelar",
+        "revoked_unsaved": "Revocado, pero aún sin guardar. Tras un reinicio podría volver a funcionar.",
+        "retry": "Reintentar",
+        "all_links": "Todos los enlaces públicos ({n})",
+        "search": "Buscar",
+        "older_here": "Puede haber enlaces antiguos que aún abran este dispositivo",
+        "show": "Ver",
+        "older": "Enlaces antiguos, {account}",
+        "older_static": "Pueden seguir funcionando, para todos los dispositivos de esta cuenta, sin caducidad.",
+        "older_expiring": "Pueden seguir funcionando, para todos los dispositivos de esta cuenta. Cada uno caduca como máximo dos semanas después de copiarlo.",
+        "revoke_all": "Revocar todos",
+        "revoke_all_question": "¿Revocar todos los enlaces públicos de todas las cuentas, {n} de la lista y todos los antiguos? Dejan de funcionar de inmediato.",
+        "unavailable": "No se pudieron leer los enlaces públicos guardados. Ninguno funciona y no se pueden crear otros. El registro de Home Assistant tiene los detalles.",
+        "not_created": "El enlace no se pudo guardar y no se ha creado.",
+        "failed": "No ha funcionado. Inténtalo de nuevo.",
+        "list_failed": "No se pudieron cargar los enlaces públicos, así que lo que se muestra puede no estar actualizado. Cierra este diálogo y vuelve a abrirlo.",
+    },
+    "fr": {
+        "share": "Partager",
+        "close": "Fermer",
+        "back": "Retour",
+        "copy": "Copier",
+        "copied": "Copié",
+        "copy_by_hand": "Copiez cette adresse à la main :",
+        "signed_in": "Pour les utilisateurs connectés",
+        "dashboard_link": "Lien pour un tableau de bord",
+        "dashboard_hint": "Pour une carte de tableau de bord comme Raccourci, avec une action Naviguer. Fonctionne pour les utilisateurs connectés autorisés à voir cet appareil.",
+        "public_links": "Liens publics",
+        "no_links": "Aucun lien public. La carte ne peut être ouverte qu’en se connectant.",
+        "public_hint": "Toute personne ayant ce lien voit les 7 derniers jours sans se connecter et peut transmettre le lien.",
+        "new_link": "Créer un lien public",
+        "name": "Nom",
+        "valid": "Valable",
+        "until_revoked": "Jusqu’à ce que je le révoque",
+        "create": "Créer",
+        "created": "Créé le {date}",
+        "expires": "Expire {when}",
+        "revoke": "Révoquer",
+        "revoke_question": "Révoquer ? Le lien cesse aussitôt de fonctionner.",
+        "cancel": "Annuler",
+        "revoked_unsaved": "Révoqué, mais pas encore enregistré. Après un redémarrage, il pourrait fonctionner de nouveau.",
+        "retry": "Réessayer",
+        "all_links": "Tous les liens publics ({n})",
+        "search": "Rechercher",
+        "older_here": "Des liens plus anciens peuvent encore ouvrir cet appareil",
+        "show": "Afficher",
+        "older": "Liens plus anciens, {account}",
+        "older_static": "Peuvent encore fonctionner, pour tous les appareils de ce compte, sans expiration.",
+        "older_expiring": "Peuvent encore fonctionner, pour tous les appareils de ce compte. Chacun expire au plus tard deux semaines après avoir été copié.",
+        "revoke_all": "Tout révoquer",
+        "revoke_all_question": "Révoquer tous les liens publics de tous les comptes, {n} dans la liste et tous les plus anciens ? Ils cessent aussitôt de fonctionner.",
+        "unavailable": "Les liens publics enregistrés n’ont pas pu être lus. Aucun ne fonctionne et il est impossible d’en créer. Le journal de Home Assistant donne des détails.",
+        "not_created": "Le lien n’a pas pu être enregistré et n’a pas été créé.",
+        "failed": "Cela n’a pas fonctionné. Veuillez réessayer.",
+        "list_failed": "Les liens publics n’ont pas pu être chargés ; l’affichage n’est peut-être plus à jour. Fermez cette fenêtre et ouvrez-la à nouveau.",
+    },
+    "he": {
+        "share": "שיתוף",
+        "close": "סגירה",
+        "back": "חזרה",
+        "copy": "העתקה",
+        "copied": "הועתק",
+        "copy_by_hand": "העתיקו את הכתובת הזו ידנית:",
+        "signed_in": "למשתמשים מחוברים",
+        "dashboard_link": "קישור ללוח מחוונים",
+        "dashboard_hint": "לכרטיס בלוח המחוונים כמו קיצור דרך, עם הפעולה נווט. נפתח למשתמשים מחוברים שמורשים לראות את המכשיר הזה.",
+        "public_links": "קישורים ציבוריים",
+        "no_links": "אין קישורים ציבוריים. ניתן לפתוח את המפה רק לאחר התחברות.",
+        "public_hint": "כל מי שמחזיק בקישור רואה את 7 הימים האחרונים ללא התחברות ויכול להעביר את הקישור הלאה.",
+        "new_link": "יצירת קישור ציבורי",
+        "name": "שם",
+        "valid": "תוקף",
+        "until_revoked": "עד שאבטל אותו",
+        "create": "יצירה",
+        "created": "נוצר בתאריך {date}",
+        "expires": "פג תוקף {when}",
+        "revoke": "ביטול הקישור",
+        "revoke_question": "לבטל את הקישור? הוא יפסיק לפעול מיד.",
+        "cancel": "חזרה ללא שינוי",
+        "revoked_unsaved": "הקישור בוטל, אך הביטול עדיין לא נשמר. לאחר הפעלה מחדש הקישור עלול לפעול שוב.",
+        "retry": "ניסיון נוסף",
+        "all_links": "כל הקישורים הציבוריים ({n})",
+        "search": "חיפוש",
+        "older_here": "ייתכן שקישורים ישנים עדיין פותחים את המכשיר הזה",
+        "show": "הצגה",
+        "older": "קישורים ישנים, {account}",
+        "older_static": "ייתכן שהם עדיין פועלים, לכל המכשירים בחשבון הזה, ללא תפוגה.",
+        "older_expiring": "ייתכן שהם עדיין פועלים, לכל המכשירים בחשבון הזה. כל קישור פג לכל המאוחר שבועיים לאחר שהועתק.",
+        "revoke_all": "ביטול כל הקישורים",
+        "revoke_all_question": "לבטל את כל הקישורים הציבוריים בכל החשבונות, {n} מהרשימה וכל הישנים? הם יפסיקו לפעול מיד.",
+        "unavailable": "לא ניתן היה לקרוא את הקישורים הציבוריים השמורים. אף אחד מהם אינו פועל, ולא ניתן ליצור חדשים. פרטים נמצאים ביומן של Home Assistant.",
+        "not_created": "לא ניתן היה לשמור את הקישור, והוא לא נוצר.",
+        "failed": "הפעולה לא הצליחה. נסו שוב.",
+        "list_failed": "לא ניתן היה לטעון את הקישורים הציבוריים, וייתכן שהתצוגה אינה מעודכנת. סגרו את החלון ופתחו אותו שוב.",
+    },
+    "it": {
+        "share": "Condividi",
+        "close": "Chiudi",
+        "back": "Indietro",
+        "copy": "Copia",
+        "copied": "Copiato",
+        "copy_by_hand": "Copia questo indirizzo a mano:",
+        "signed_in": "Per utenti che hanno effettuato il login",
+        "dashboard_link": "Link per una plancia",
+        "dashboard_hint": "Per una scheda della plancia come Combinazione rapida, con azione Vai a. Si apre per utenti che hanno effettuato il login e possono vedere questo dispositivo.",
+        "public_links": "Link pubblici",
+        "no_links": "Nessun link pubblico. La mappa si apre solo dopo il login.",
+        "public_hint": "Chi ha il link vede gli ultimi 7 giorni senza login e può passare il link ad altri.",
+        "new_link": "Crea link pubblico",
+        "name": "Nome",
+        "valid": "Valido",
+        "until_revoked": "Finché non lo revoco",
+        "create": "Crea",
+        "created": "Creato il {date}",
+        "expires": "Scade {when}",
+        "revoke": "Revoca",
+        "revoke_question": "Revocare? Il link smette subito di funzionare.",
+        "cancel": "Annulla",
+        "revoked_unsaved": "Revocato, ma non ancora salvato. Dopo un riavvio potrebbe funzionare di nuovo.",
+        "retry": "Riprova",
+        "all_links": "Tutti i link pubblici ({n})",
+        "search": "Cerca",
+        "older_here": "I link meno recenti potrebbero ancora aprire questo dispositivo",
+        "show": "Mostra",
+        "older": "Link meno recenti, {account}",
+        "older_static": "Potrebbero ancora funzionare, per tutti i dispositivi di questo account, senza scadenza.",
+        "older_expiring": "Potrebbero ancora funzionare, per tutti i dispositivi di questo account. Ognuno scade al massimo due settimane dopo essere stato copiato.",
+        "revoke_all": "Revoca tutti",
+        "revoke_all_question": "Revocare tutti i link pubblici di tutti gli account, {n} in elenco e tutti i meno recenti? Smettono subito di funzionare.",
+        "unavailable": "Non è stato possibile leggere i link pubblici salvati. Nessuno funziona e non è possibile crearne altri. I dettagli sono nel registro di Home Assistant.",
+        "not_created": "Il link non è stato salvato e non è stato creato.",
+        "failed": "Operazione non riuscita. Riprova.",
+        "list_failed": "Non è stato possibile caricare i link pubblici, quindi quanto mostrato potrebbe non essere aggiornato. Chiudi questa finestra e riaprila.",
+    },
+    "nl": {
+        "share": "Delen",
+        "close": "Sluiten",
+        "back": "Terug",
+        "copy": "Kopiëren",
+        "copied": "Gekopieerd",
+        "copy_by_hand": "Kopieer dit adres met de hand:",
+        "signed_in": "Voor aangemelde gebruikers",
+        "dashboard_link": "Link voor een dashboard",
+        "dashboard_hint": "Voor een dashboardkaart zoals Snelkoppeling, met de actie Navigeer. Opent voor aangemelde gebruikers die dit apparaat mogen zien.",
+        "public_links": "Openbare links",
+        "no_links": "Geen openbare links. De kaart opent alleen na aanmelden.",
+        "public_hint": "Wie de link heeft, ziet de laatste 7 dagen zonder aanmelden en kan de link doorgeven.",
+        "new_link": "Openbare link maken",
+        "name": "Naam",
+        "valid": "Geldig",
+        "until_revoked": "Tot ik hem intrek",
+        "create": "Maken",
+        "created": "Gemaakt op {date}",
+        "expires": "Verloopt {when}",
+        "revoke": "Intrekken",
+        "revoke_question": "Intrekken? De link werkt dan meteen niet meer.",
+        "cancel": "Annuleren",
+        "revoked_unsaved": "Ingetrokken, maar nog niet opgeslagen. Na een herstart kan de link weer werken.",
+        "retry": "Opnieuw proberen",
+        "all_links": "Alle openbare links ({n})",
+        "search": "Zoeken",
+        "older_here": "Oudere links kunnen dit apparaat mogelijk nog openen",
+        "show": "Bekijken",
+        "older": "Oudere links, {account}",
+        "older_static": "Werken mogelijk nog, voor alle apparaten van dit account, zonder vervaldatum.",
+        "older_expiring": "Werken mogelijk nog, voor alle apparaten van dit account. Elke link verloopt uiterlijk twee weken na het kopiëren.",
+        "revoke_all": "Alles intrekken",
+        "revoke_all_question": "Alle openbare links van alle accounts intrekken, {n} uit de lijst en alle oudere? Ze werken dan meteen niet meer.",
+        "unavailable": "De opgeslagen openbare links konden niet worden gelezen. Geen ervan werkt en er kunnen geen nieuwe worden gemaakt. Details staan in het logboek van Home Assistant.",
+        "not_created": "De link kon niet worden opgeslagen en is niet gemaakt.",
+        "failed": "Dat is niet gelukt. Probeer het opnieuw.",
+        "list_failed": "De openbare links konden niet worden geladen; de weergave kan verouderd zijn. Sluit dit venster en open het opnieuw.",
+    },
+    "pl": {
+        "share": "Udostępnij",
+        "close": "Zamknij",
+        "back": "Wstecz",
+        "copy": "Kopiuj",
+        "copied": "Skopiowano",
+        "copy_by_hand": "Skopiuj ten adres ręcznie:",
+        "signed_in": "Dla zalogowanych użytkowników",
+        "dashboard_link": "Link do pulpitu",
+        "dashboard_hint": "Do karty pulpitu, na przykład Skrót, z akcją Przejdź. Otwiera się zalogowanym użytkownikom, którzy mogą widzieć to urządzenie.",
+        "public_links": "Linki publiczne",
+        "no_links": "Brak linków publicznych. Mapę można otworzyć tylko po zalogowaniu.",
+        "public_hint": "Każdy, kto ma link, widzi ostatnie 7 dni bez logowania i może przekazać link dalej.",
+        "new_link": "Utwórz link publiczny",
+        "name": "Nazwa",
+        "valid": "Ważny",
+        "until_revoked": "Dopóki go nie unieważnię",
+        "create": "Utwórz",
+        "created": "Utworzono {date}",
+        "expires": "Wygasa {when}",
+        "revoke": "Unieważnij",
+        "revoke_question": "Unieważnić? Link natychmiast przestanie działać.",
+        "cancel": "Anuluj",
+        "revoked_unsaved": "Unieważniony, ale jeszcze niezapisany. Po ponownym uruchomieniu mógłby znów działać.",
+        "retry": "Spróbuj ponownie",
+        "all_links": "Wszystkie linki publiczne ({n})",
+        "search": "Szukaj",
+        "older_here": "Starsze linki mogą nadal otwierać to urządzenie",
+        "show": "Pokaż",
+        "older": "Starsze linki, {account}",
+        "older_static": "Mogą nadal działać, dla wszystkich urządzeń tego konta, bez terminu ważności.",
+        "older_expiring": "Mogą nadal działać, dla wszystkich urządzeń tego konta. Każdy wygasa najpóźniej dwa tygodnie po skopiowaniu.",
+        "revoke_all": "Unieważnij wszystkie",
+        "revoke_all_question": "Unieważnić wszystkie linki publiczne wszystkich kont, liczba na liście: {n}, oraz wszystkie starsze? Natychmiast przestaną działać.",
+        "unavailable": "Nie udało się odczytać zapisanych linków publicznych. Żaden z nich nie działa i nie można tworzyć nowych. Szczegóły są w dzienniku Home Assistant.",
+        "not_created": "Nie udało się zapisać linku, więc nie został utworzony.",
+        "failed": "Nie udało się. Spróbuj ponownie.",
+        "list_failed": "Nie udało się wczytać linków publicznych, więc widok może być nieaktualny. Zamknij to okno i otwórz je ponownie.",
+    },
+    "pt-BR": {
+        "share": "Compartilhar",
+        "close": "Fechar",
+        "back": "Voltar",
+        "copy": "Copiar",
+        "copied": "Copiado",
+        "copy_by_hand": "Copie este endereço manualmente:",
+        "signed_in": "Para usuários conectados",
+        "dashboard_link": "Link para um painel",
+        "dashboard_hint": "Para um cartão do painel como Atalho, com a ação Navegar. Abre para usuários conectados que podem ver este dispositivo.",
+        "public_links": "Links públicos",
+        "no_links": "Nenhum link público. O mapa só abre com login.",
+        "public_hint": "Quem tiver o link vê os últimos 7 dias sem login e pode repassar o link.",
+        "new_link": "Criar link público",
+        "name": "Nome",
+        "valid": "Válido",
+        "until_revoked": "Até eu revogar",
+        "create": "Criar",
+        "created": "Criado em {date}",
+        "expires": "Expira {when}",
+        "revoke": "Revogar",
+        "revoke_question": "Revogar? O link para de funcionar imediatamente.",
+        "cancel": "Cancelar",
+        "revoked_unsaved": "Revogado, mas ainda não salvo. Após uma reinicialização ele poderia voltar a funcionar.",
+        "retry": "Tentar novamente",
+        "all_links": "Todos os links públicos ({n})",
+        "search": "Pesquisar",
+        "older_here": "Links antigos ainda podem abrir este dispositivo",
+        "show": "Ver",
+        "older": "Links antigos, {account}",
+        "older_static": "Ainda podem funcionar, para todos os dispositivos desta conta, sem expiração.",
+        "older_expiring": "Ainda podem funcionar, para todos os dispositivos desta conta. Cada um expira no máximo duas semanas após ser copiado.",
+        "revoke_all": "Revogar todos",
+        "revoke_all_question": "Revogar todos os links públicos de todas as contas, {n} da lista e todos os antigos? Eles param de funcionar imediatamente.",
+        "unavailable": "Não foi possível ler os links públicos salvos. Nenhum deles funciona e não é possível criar novos. Os detalhes estão no log do Home Assistant.",
+        "not_created": "Não foi possível salvar o link, e ele não foi criado.",
+        "failed": "Não funcionou. Tente novamente.",
+        "list_failed": "Não foi possível carregar os links públicos, então o que é exibido pode estar desatualizado. Feche esta janela e abra-a novamente.",
+    },
+    "pt": {
+        "share": "Partilhar",
+        "close": "Fechar",
+        "back": "Voltar",
+        "copy": "Copiar",
+        "copied": "Copiado",
+        "copy_by_hand": "Copie este endereço manualmente:",
+        "signed_in": "Para utilizadores com sessão iniciada",
+        "dashboard_link": "Hiperligação para um painel",
+        "dashboard_hint": "Para um cartão do painel como Atalho, com a ação Navegar. Abre para utilizadores com sessão iniciada que podem ver este dispositivo.",
+        "public_links": "Hiperligações públicas",
+        "no_links": "Nenhuma hiperligação pública. O mapa só abre com sessão iniciada.",
+        "public_hint": "Quem tiver a hiperligação vê os últimos 7 dias sem iniciar sessão e pode passar a hiperligação a outros.",
+        "new_link": "Criar hiperligação pública",
+        "name": "Nome",
+        "valid": "Válida",
+        "until_revoked": "Até eu a revogar",
+        "create": "Criar",
+        "created": "Criada em {date}",
+        "expires": "Expira {when}",
+        "revoke": "Revogar",
+        "revoke_question": "Revogar? A hiperligação deixa de funcionar de imediato.",
+        "cancel": "Cancelar",
+        "revoked_unsaved": "Revogada, mas ainda não guardada. Após um reinício poderia voltar a funcionar.",
+        "retry": "Tentar novamente",
+        "all_links": "Todas as hiperligações públicas ({n})",
+        "search": "Procurar",
+        "older_here": "Hiperligações antigas ainda podem abrir este dispositivo",
+        "show": "Ver",
+        "older": "Hiperligações antigas, {account}",
+        "older_static": "Ainda podem funcionar, para todos os dispositivos desta conta, sem expiração.",
+        "older_expiring": "Ainda podem funcionar, para todos os dispositivos desta conta. Cada uma expira no máximo duas semanas depois de ser copiada.",
+        "revoke_all": "Revogar todas",
+        "revoke_all_question": "Revogar todas as hiperligações públicas de todas as contas, {n} da lista e todas as antigas? Deixam de funcionar de imediato.",
+        "unavailable": "Não foi possível ler as hiperligações públicas guardadas. Nenhuma funciona e não é possível criar novas. Os detalhes estão no registo do Home Assistant.",
+        "not_created": "Não foi possível guardar a hiperligação, e não foi criada.",
+        "failed": "Não funcionou. Tente novamente.",
+        "list_failed": "Não foi possível carregar as hiperligações públicas, pelo que a informação apresentada pode estar desatualizada. Feche esta janela e abra-a novamente.",
+    },
+    # codespell:ignore-end
+}
 
-    Three-stage, case-insensitive resolution, always returning a full label set
-    (never empty, never a partial dict):
+
+def resolve_locale(language: str | None) -> str:
+    """Return the locale of the catalogs for a Home Assistant UI language.
+
+    Case-insensitive, in three stages:
 
     1. exact code match (``pt-BR`` is preferred over its base ``pt``);
     2. base language without region (``de-DE`` -> ``de``);
-    3. English fallback for an unknown or missing language.
-
-    A fresh copy is returned so callers cannot mutate the shared catalog.
+    3. English for an unknown or missing language.
     """
 
-    if not language:
-        return dict(MAP_LABELS["en"])
+    lowered = (language or "").strip().lower()
+    for wanted in (lowered, lowered.split("-", 1)[0]):
+        for code in MAP_LABELS:
+            if code.lower() == wanted:
+                return code
+    return "en"
 
-    lowered = language.strip().lower()
-    if not lowered:
-        return dict(MAP_LABELS["en"])
 
-    for code, labels in MAP_LABELS.items():
-        if code.lower() == lowered:
-            return dict(labels)
+def resolve_map_labels(language: str | None) -> dict[str, str]:
+    """Return the labels of the map page, always a full set.
 
-    base = lowered.split("-", 1)[0]
-    for code, labels in MAP_LABELS.items():
-        if code.lower() == base:
-            return dict(labels)
+    A fresh copy, so callers cannot change the shared catalog.
+    """
 
-    return dict(MAP_LABELS["en"])
+    return dict(MAP_LABELS[resolve_locale(language)])
+
+
+def resolve_share_labels(language: str | None) -> dict[str, str]:
+    """Return the labels of the share dialog, always a full set."""
+
+    locale = resolve_locale(language)
+    return {
+        **SHARE_LABELS[locale],
+        "unknown_device": MAP_LABELS[locale]["unknown_device"],
+    }
 
 
 def format_showing(labels: dict[str, str], count: int) -> str:

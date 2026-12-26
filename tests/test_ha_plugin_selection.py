@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from importlib.machinery import ModuleSpec
+from types import ModuleType
 
 import pytest
 
@@ -69,6 +70,24 @@ def test_selection_matches_this_environment() -> None:
         assert ha_plugin.PLUGIN == ha_plugin.SELECTED
         assert ha_plugin.common().__name__ == ha_plugin.COMMON
         assert ha_plugin.MockConfigEntry is ha_plugin.common().MockConfigEntry
+
+
+@pytest.mark.skipif(not ha_plugin.AVAILABLE, reason="needs the plugin")
+def test_only_the_home_assistant_plugin_provides_the_http_client(
+    pytestconfig: pytest.Config,
+) -> None:
+    """``pytest-aiohttp`` brings a second ``aiohttp_client`` fixture.
+
+    Its version freezes the router of the app. With both loaded, the order of the
+    installed packages decides on the declared floor which one a test gets.
+    """
+
+    providers = [
+        plugin.__name__
+        for plugin in pytestconfig.pluginmanager.get_plugins()
+        if isinstance(plugin, ModuleType) and "aiohttp_client" in vars(plugin)
+    ]
+    assert providers == [f"{ha_plugin.PLUGIN}.plugins"]
 
 
 def test_dunder_lookups_do_not_import_the_plugin() -> None:

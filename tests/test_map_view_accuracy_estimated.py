@@ -66,9 +66,11 @@ def _wire_view(
         map_view, "GoogleFindMyCoordinator", _StubCoordinator, raising=False
     )
     monkeypatch.setattr(
-        map_view,
-        "_resolve_entry_by_token",
-        lambda _hass, token: (entry, {token}) if token == "valid" else (None, None),
+        map_view.map_access,
+        "resolve_public_access",
+        lambda _hass, token: (
+            map_view.map_access.PublicAccess(entry, None) if token == "valid" else None
+        ),
         raising=False,
     )
     monkeypatch.setattr(

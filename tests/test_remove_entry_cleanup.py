@@ -67,6 +67,13 @@ class _HassStub:
             }
         }
         self.config_entries = SimpleNamespace(async_entries=lambda _domain=None: [])
+        self.config = SimpleNamespace(components={DOMAIN})
+        self.tasks: list[asyncio.Task[Any]] = []
+
+    def async_create_task(self, coro: Any, name: str | None = None) -> Any:
+        task = asyncio.ensure_future(coro)
+        self.tasks.append(task)
+        return task
 
 
 class _DiscoveryHassStub:
@@ -856,3 +863,92 @@ async def test_async_remove_entry_leaves_a_foreign_accounts_ticket_alone() -> No
 
     survivors = hass.data[DOMAIN][PENDING_CONTAINER_CLEANUP_KEY]
     assert [ticket.flow_id for ticket in survivors] == ["flow-other-account"]
+
+
+async def _remove_and_record_scan(
+    monkeypatch: pytest.MonkeyPatch, *, purge: bool, loaded: bool
+) -> list[bool]:
+    """Remove an entry; per scan, record whether its store was already removed."""
+    monkeypatch.setattr(integration, "_unregister_instance", lambda _entry_id: None)
+    entry = make_config_entry(
+        entry_id="entry-remove", options={OPT_DELETE_CACHES_ON_REMOVE: purge}
+    )
+    _, token_cache, _, runtime_data = _setup_runtime(entry)
+    hass = _HassStub(entry, runtime_data)
+    if not loaded:
+        hass.config.components.clear()
+    seen: list[bool] = []
+    held: list[tuple[str, bool]] = []
+
+    async def _refresh(_hass: Any, removed_entry_id: str | None = None) -> None:
+        assert removed_entry_id == entry.entry_id
+        seen.append(token_cache.store_removed)
+
+    async def _first_await(_hass: Any, *, exclude_entry_id: str) -> None:
+        held.append((exclude_entry_id, True))
+
+    monkeypatch.setattr(integration, "async_refresh_issue", _refresh)
+    monkeypatch.setattr(
+        integration,
+        "async_hold_removed_entry",
+        lambda _hass, entry_id: held.append((entry_id, False)),
+    )
+    monkeypatch.setattr(
+        integration, "_async_refresh_discovery_watch_paths", _first_await
+    )
+    await integration.async_remove_entry(hass, entry)
+    # Scheduled, not awaited: the removal must not wait for the scan.
+    assert seen == []
+    # Held before the first await, but only if a scan will end the hold.
+    first_await = (entry.entry_id, True)
+    assert held == ([(entry.entry_id, False)] if loaded else []) + [first_await]
+    await asyncio.gather(*hass.tasks)
+    return seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("purge", [True, False])
+async def test_async_remove_entry_scans_for_unused_files_last(
+    monkeypatch: pytest.MonkeyPatch,
+    issue_registry_capture: Any,
+    _no_fcm_release: list[None],
+    purge: bool,
+) -> None:
+    """The scan runs after the purge, with the option on and off."""
+    assert await _remove_and_record_scan(monkeypatch, purge=purge, loaded=True) == [
+        purge
+    ]
+
+
+@pytest.mark.asyncio
+async def test_no_issue_when_the_integration_is_not_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+    issue_registry_capture: Any,
+    _no_fcm_release: list[None],
+) -> None:
+    """Without the loaded integration, no issue its dialog could not serve."""
+    assert await _remove_and_record_scan(monkeypatch, purge=False, loaded=False) == []
+
+
+@pytest.mark.asyncio
+async def test_failed_clean_up_still_scans_and_ends_the_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Otherwise the file left behind stays unreported until a restart."""
+    entry = make_config_entry(entry_id="entry-remove")
+    _, _, _, runtime_data = _setup_runtime(entry)
+    hass = _HassStub(entry, runtime_data)
+    ended: list[str | None] = []
+
+    async def _refresh(_hass: Any, removed_entry_id: str | None = None) -> None:
+        ended.append(removed_entry_id)
+
+    async def _fail(_hass: Any, _entry: Any) -> None:
+        raise RuntimeError("clean-up failed")
+
+    monkeypatch.setattr(integration, "async_refresh_issue", _refresh)
+    monkeypatch.setattr(integration, "_async_clean_up_removed_entry", _fail)
+    with pytest.raises(RuntimeError, match="clean-up failed"):
+        await integration.async_remove_entry(hass, entry)
+    await asyncio.gather(*hass.tasks)
+    assert ended == [entry.entry_id]

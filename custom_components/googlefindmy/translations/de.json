@@ -94,7 +94,7 @@
       },
       "found_local_bundle": {
         "title": "Vorhandene Zugangsdaten gefunden",
-        "description": "Auf diesem System liegt bereits eine Zugangsdaten-Datei für {email}:\n\n`{bundle_path}` (zuletzt geschrieben vor {bundle_age})\n\nImportiere sie jetzt, um die Einrichtung ohne erneute Google-Anmeldung abzuschließen.",
+        "description": "Auf diesem System liegt bereits eine Zugangsdaten-Datei für {email}:\n\n`{bundle_path}` (zuletzt geschrieben vor {bundle_age})\n\nImportiere sie jetzt, um die Einrichtung ohne erneute Google-Anmeldung abzuschließen.\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
         "data": {
           "use_found_bundle": "Gefundene Zugangsdaten importieren"
         },
@@ -104,11 +104,11 @@
       },
       "discovery_confirm": {
         "title": "Zugangsdaten für Google Find My Device gefunden",
-        "description": "Für {email} wurden Zugangsdaten gefunden.\n\nFahre fort, um sie in Home Assistant zu verwenden. Ist das Konto bereits eingerichtet, wirst du vorher gefragt, bevor etwas ersetzt wird."
+        "description": "Für {email} wurden Zugangsdaten gefunden.\n\nFahre fort, um sie in Home Assistant zu verwenden. Ist das Konto bereits eingerichtet, wirst du vorher gefragt, bevor etwas ersetzt wird.\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak."
       },
       "discovery_overwrite": {
         "title": "Gespeicherte Zugangsdaten ersetzen?",
-        "description": "{email} ist in Home Assistant bereits eingerichtet, und soeben wurde eine neue Zugangsdaten-Datei gefunden.\n\nBeim Ersetzen werden die neuen Zugangsdaten in den vorhandenen Eintrag geschrieben und der Eintrag wird neu geladen. Lehnst du ab, bleibt der Eintrag unverändert.",
+        "description": "{email} ist in Home Assistant bereits eingerichtet, und soeben wurde eine neue Zugangsdaten-Datei gefunden.\n\nBeim Ersetzen werden die neuen Zugangsdaten in den vorhandenen Eintrag geschrieben und der Eintrag wird neu geladen. Lehnst du ab, bleibt der Eintrag unverändert.\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
         "data": {
           "overwrite_credentials": "Gespeicherte Zugangsdaten ersetzen"
         },
@@ -118,7 +118,7 @@
       },
       "secrets_json": {
         "title": "GoogleFindMyTools secrets.json",
-        "description": "Führe GoogleFindMyTools (Chrome) aus, um Authentifizierungs-Tokens zu erzeugen, und füge unten den vollständigen Inhalt der Datei Auth/secrets.json ein.",
+        "description": "Führe GoogleFindMyTools (Chrome) aus, um Authentifizierungs-Tokens zu erzeugen, und füge unten den vollständigen Inhalt der Datei Auth/secrets.json ein.\n\nUnter Home Assistant OS oder Supervised erstellt die App **Google Find My Device sign-in** secrets.json für dich. Füge dafür ihr Repository hinzu: {app_repository}\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
         "data": {
           "secrets_json": "Inhalt der secrets.json"
         }
@@ -132,7 +132,6 @@
           "google_home_filter_enabled": "Google-Home-Geräte filtern",
           "google_home_filter_keywords": "Filter-Schlüsselwörter (kommagetrennt)",
           "enable_stats_entities": "Statistik-Entitäten erstellen",
-          "map_view_token_expiration": "Ablauf von Kartenansicht-Tokens aktivieren",
           "map_view_enabled": "Kartenansicht aktivieren"
         },
         "data_description": {
@@ -152,7 +151,7 @@
       },
       "reauth_confirm": {
         "title": "Erneute Authentifizierung",
-        "description": "Die Anmeldedaten für **{email}** sind ungültig oder abgelaufen. Bitte gib unten neue Anmeldedaten ein.\n\nFüge den vollständigen Inhalt einer neuen **secrets.json** ein (mit GoogleFindMyTools erzeugt).\n\nHinweis: Die Konto-E-Mail-Adresse ist für diese erneute Authentifizierung fest vorgegeben; um ein anderes Konto zu nutzen, entferne die Integration und füge sie neu hinzu.",
+        "description": "Die Anmeldedaten für **{email}** sind ungültig oder abgelaufen. Bitte gib unten neue Anmeldedaten ein.\n\nFüge den vollständigen Inhalt einer neuen **secrets.json** ein (mit GoogleFindMyTools erzeugt).\n\nHinweis: Die Konto-E-Mail-Adresse ist für diese erneute Authentifizierung fest vorgegeben; um ein anderes Konto zu nutzen, entferne die Integration und füge sie neu hinzu.\n\nUnter Home Assistant OS oder Supervised erstellt die App **Google Find My Device sign-in** secrets.json für dich. Füge dafür ihr Repository hinzu: {app_repository}\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
         "data": {
           "secrets_json": "Neue secrets.json (vollständiger Inhalt)"
         },
@@ -310,7 +309,7 @@
       },
       "credentials": {
         "title": "Anmeldedaten aktualisieren (optional)",
-        "description": "Aktualisiere deine Anmeldedaten. Bestehende Werte werden aus Sicherheitsgründen nicht angezeigt.\n\nFüge den vollständigen Inhalt einer neuen **secrets.json** ein (mit GoogleFindMyTools erzeugt).\n\nNach dem Absenden werden die Anmeldedaten validiert und gespeichert; die Integration wird neu geladen, ohne deine Entitätsnamen zu ändern.",
+        "description": "Aktualisiere deine Anmeldedaten. Bestehende Werte werden aus Sicherheitsgründen nicht angezeigt.\n\nFüge den vollständigen Inhalt einer neuen **secrets.json** ein (mit GoogleFindMyTools erzeugt).\n\nNach dem Absenden werden die Anmeldedaten validiert und gespeichert; die Integration wird neu geladen, ohne deine Entitätsnamen zu ändern.\n\nUnter Home Assistant OS oder Supervised erstellt die App **Google Find My Device sign-in** secrets.json für dich. Füge dafür ihr Repository hinzu: {app_repository}\n\n**Sicherheit:** Diese Zugangsdaten können Zugriff auf dein ganzes Google-Konto geben, nicht nur auf Find Hub. Home Assistant speichert sie unverschlüsselt und nimmt sie in Backups auf. Lass deshalb die Backup-Verschlüsselung eingeschaltet. Ein eigenes Google-Konto nur für die Tracker begrenzt den Schaden bei einem Leak.",
         "data": {
           "new_secrets_json": "Neue secrets.json (vollständiger Inhalt)"
         }
@@ -332,7 +331,8 @@
           "google_home_filter_keywords": "Filter-Schlüsselwörter (kommagetrennt)",
           "enable_stats_entities": "Statistik-Entitäten erstellen",
           "delete_caches_on_remove": "Caches beim Entfernen löschen",
-          "map_view_token_expiration": "Ablauf von Kartenansicht-Tokens aktivieren",
+          "automatic_clock_search": "Beacon-Uhr eines Trackers automatisch suchen",
+          "map_view_token_expiration": "Ablauf für ältere öffentliche Links",
           "map_view_enabled": "Kartenansicht aktivieren",
           "local_eid_resolution_enabled": "Lokale Bluetooth-Auflösung",
           "contributor_mode": "Modus für Standortmeldungen",
@@ -346,10 +346,11 @@
           "accuracy_gate_enabled": "Wenn aktiviert (Standard), wird ein eingehender Standort-Fix verworfen, sofern er deutlich außerhalb des Unsicherheitskreises der zwischengespeicherten Position liegt, mindestens viermal ungenauer ist als sie, mindestens 200 m grob ist und diese zwischengespeicherte Position zugleich zuverlässig und noch frisch ist. Ohne bessere Alternative wird nie etwas verworfen: bei einem Kaltstart oder wenn die zwischengespeicherte Position unzuverlässig oder veraltet ist, wird ein grober Fix immer akzeptiert. Das verhindert, dass eine weiträumige Crowd-Meldung den Tracker verschiebt und ihn - weil Home Assistant den Genauigkeitsradius als Zonentoleranz verwendet - fälschlich als zu Hause meldet. Nur deaktivieren, wenn der Verdacht besteht, dass dieses Gate selbst ein Problem verursacht. Ein verworfener Fix wird vom Sensor 'Verworfene Grobortung' des Geräts angezeigt, bis ein gleich alter oder neuerer Fix übernommen wird, der verworfene Fix älter als der Standort-Timeout ist oder die Integration neu geladen wird (wie bei einem Neustart von Home Assistant); die übrige Zeit zeigt dieser Sensor unbekannt, und das ist normal.",
           "outlier_hold_enabled": "Wenn aktiviert (Standard), wird ein einzelner Bericht aus dem Netzwerk zurückgehalten statt angezeigt, wenn er ungenauer als 75 m ist, mindestens viermal ungenauer als die aktuelle Position, höchstens zehnmal so weit entfernt wie seine eigene Genauigkeit und den Tracker aus seiner Zone führen würde. Der nächste Bericht entscheidet: Liegt er ebenfalls außerhalb der Zone, wird er angezeigt und der zurückgehaltene verworfen; liegt er wieder in der Zone, wird der zurückgehaltene verworfen. Kommt binnen 30 Minuten kein Bericht, wird der zurückgehaltene angezeigt, und der Sensor 'Haltezustand' des Geräts zeigt ihn bis zum nächsten Bericht als unbestätigt. Eigene Berichte des Geräts werden nie zurückgehalten, und die Option 'Groben Fix verwerfen, der einen besseren verdrängen würde' bleibt davon unberührt. Änderst du eine Einstellung, auch beim Ausschalten dieser Option, wird ein zurückgehaltener Bericht verworfen.",
           "zone_snap_enabled": "Wenn aktiviert (Standard), bleibt die angezeigte Position innerhalb der Zone, der Home Assistant den Tracker zuordnet. Das gilt nur, wenn der gemessene Punkt außerhalb des Kreises dieser Zone und auch in keiner anderen Zone liegt (passive Zonen zählen nicht), und nur für gemessene Positionen mit gemessener Genauigkeit, nicht für geschätzte Genauigkeiten oder von dir hinterlegte Orte. Der Punkt wird höchstens um seine Genauigkeit verschoben, und zwar an die Stelle in der Zone, die dem zuletzt angezeigten Punkt am nächsten liegt. Zustand und Genauigkeit bleiben unverändert, und die Messung steht weiterhin in den Attributen measured_latitude und measured_longitude. Verlässt der Tracker die Zone, wird die gemessene Position angezeigt.",
-          "delete_caches_on_remove": "Löscht zwischengespeicherte Tokens und Gerätemetadaten, wenn dieser Eintrag entfernt wird.",
-          "map_view_token_expiration": "Wenn aktiviert, laufen die Token für die Kartenansicht nach 1 Woche ab. Wenn deaktiviert (Standard), laufen die Token nicht ab.",
-          "map_view_enabled": "Standardmäßig aktiviert. Wenn deaktiviert, werden Kartenansicht-Anfragen wie mit einem ungültigen Token abgelehnt und Geräte-Links gelöscht. Bestehende Freigabelinks werden nicht erneuert; könnte ein Link geleakt sein, nutze 'Ablauf von Kartenansicht-Tokens aktivieren' (bis zu zwei Wochen, falls bereits aktiviert).",
-          "local_eid_resolution_enabled": "Standardmäßig aktiviert. Ordnet Bluetooth-Signale, die Home Assistant empfängt, deinen Trackern zu. Ausschalten spart Rechenzeit und lohnt sich, wenn kein Bluetooth-Adapter oder Proxy in Reichweite deiner Tracker ist. Es wirkt erst, wenn alle Konten dieser Integration die Auflösung ausgeschaltet haben. Vorhandene Bluetooth-Entitäten bleiben bestehen, gespeicherte Akkuwerte werden aber höchstens 7 Tage angezeigt, und Bermuda ordnet deine Tracker nicht mehr zu. Wiedergefundene Uhren bleiben gespeichert; gelernte Zuordnungen verfallen nach 90 Minuten ohne Empfang und bilden sich beim nächsten Empfang neu.",
+          "delete_caches_on_remove": "Löscht zwischengespeicherte Tokens und Gerätemetadaten, wenn dieser Eintrag entfernt wird. Das Token bei Google wird dadurch nicht beendet; es kann dort gültig bleiben.",
+          "automatic_clock_search": "Wenn aktiviert (Vorgabe: aus), sucht die Integration die Beacon-Uhr eines Trackers kurz (etwa 60 Sekunden), nachdem Google ein neues Kopplungsdatum für ihn meldet und er nicht per Bluetooth zugeordnet wird. Findet sie nichts, während ein aktueller Standortbericht den Tracker zu Hause zeigt (dafür muss sein Schalter *Automatische Standortabfragen* eingeschaltet sein), bittet ein Reparatureintrag, den Tracker neben einen Bluetooth-Scanner zu legen; erst deine Bestätigung startet die vollständige Suche, die einen CPU-Kern je nach System und Gerät mehrere Stunden belasten kann; der Reparatureintrag nennt die Schätzung. Keine Suche sendet etwas oder wiederholt sich von selbst. Wenn deaktiviert, sucht nur die Aktion googlefindmy.recover_beacon_clock. Das Ausschalten schließt auch ihre offenen Reparatureinträge. Die Suche braucht die lokale Bluetooth-Auflösung bei mindestens einem Konto; solange diese bei allen Konten ausgeschaltet ist, läuft keine Suche, und ihre Reparatureinträge werden entfernt, bis die Auflösung wieder eingeschaltet ist.",
+          "map_view_token_expiration": "Gilt nur für öffentliche Links, die aus einer früheren Version kopiert wurden. Wenn aktiviert, laufen sie ein bis zwei Wochen nach dem Kopieren ab. Wenn deaktiviert, gelten sie, bis du sie sperrst. Neue Links haben einen eigenen Ablauf, der im Teilen-Dialog der Karte gewählt wird.",
+          "map_view_enabled": "Standardmäßig aktiviert. Wenn deaktiviert, lässt sich die Karte nicht öffnen und die Geräteseiten haben keinen Link zu ihr. Früher geteilte öffentliche Links bleiben auch nach dem erneuten Aktivieren ungültig. Öffentliche Links werden im Teilen-Dialog der Karte einzeln angelegt und gesperrt; 'Alle öffentlichen Kartenlinks sperren' am Gerät des Kontos sperrt alle.",
+          "local_eid_resolution_enabled": "Standardmäßig aktiviert. Ordnet Bluetooth-Signale, die Home Assistant empfängt, deinen Trackern zu. Ausschalten spart Rechenzeit und lohnt sich, wenn kein Bluetooth-Adapter oder Proxy in Reichweite deiner Tracker ist. Es wirkt erst, wenn alle Konten dieser Integration die Auflösung ausgeschaltet haben. Vorhandene Bluetooth-Entitäten bleiben bestehen, gespeicherte Akkuwerte werden aber höchstens 7 Tage angezeigt, und Bermuda ordnet deine Tracker nicht mehr zu. Wiedergefundene Uhren bleiben gespeichert; gelernte Zuordnungen verfallen nach 90 Minuten ohne Empfang und bilden sich beim nächsten Empfang neu. Auch die automatische Suche der Beacon-Uhr braucht sie: Solange sie bei allen Konten ausgeschaltet ist, läuft keine Suche, und deren Reparatureinträge werden entfernt, bis sie wieder eingeschaltet ist.",
           "contributor_mode": "Lege fest, wie dein Gerät zum Google-Netzwerk beiträgt (standardmäßig Alle Bereiche für Crowdsourcing oder nur stark frequentierte Bereiche).",
           "secrets_extra_watch_paths": "Optional. Zusätzliche absolute Pfade zu secrets.json-Dateien, die die Integration zur automatischen Übernahme überwachen soll, einer pro Zeile. Leer lassen, um nur die Standardorte zu überwachen.",
           "location_poll_interval": "Gilt für jeden Tracker ohne eigenes Intervall; auf der Geräteseite kannst du je Tracker mit „Standort-Abfrageintervall“ einen eigenen Wert setzen. Der kleinste Wert ist 5 Minuten: Fern vom eigenen Telefon bringt eine häufigere Anfrage selten Neues, weil Google die Berichte von Findern für einen Tracker auf einen alle 5 oder 10 Minuten drosselt. Berichte fremder Telefone (Finder-Netzwerk) kommen fast nur als Antwort auf eine Anfrage; ein langes Intervall verzögert sie bis zur nächsten Anfrage. Kein Abstand ist kürzer als eingestellt; jede Abfrage kann sich um die Zeit verspäten, die das Konto für die vor ihr fälligen Tracker braucht: je Tracker bis zu 65 s für die Antwort von Google (rund 30 s, wenn kein Finder in der Nähe ist) plus den Geräteabstand. Eine Standortmeldung zwischendurch (Push oder manuelle Ortung) startet den Abstand neu. Der Knopf „Jetzt orten“ ist nur gesperrt, solange für diesen Tracker eine Anfrage läuft, bis zu 5 Minuten, nachdem seine letzte Anfrage Google erreicht hat, und solange der Tracker als abwesend gilt. Bringt das Konto nicht alle Tracker unter, werden die Abstände länger; das Attribut „Letzter automatischer Abstand“ zeigt den gemessenen Wert."
@@ -546,7 +547,7 @@
     },
     "recover_beacon_clock": {
       "name": "Beacon-Uhr wiederfinden",
-      "description": "Findet die Uhr eines Trackers, der per Bluetooth gehört, aber nie zugeordnet wird, weil seine Uhr zurückgefallen ist (Batteriewechsel) oder seinem Kopplungsdatum vorausläuft. Vergleicht die Anzeigen, die zu keinem Gerät gepasst haben, mit den Schlüsseln dieses Trackers und merkt sich bei einem Treffer die Uhr, damit die lokale Bluetooth-Zuordnung wieder funktioniert. Sendet nichts an den Tracker, läuft nur bei Aufruf und belastet die CPU bis zu 15 Minuten, wenn du kein anderes Zeitbudget setzt; es läuft immer nur eine Suche, und sie endet, wenn der letzte Eintrag der Integration mit eingeschalteter lokaler Bluetooth-Auflösung neu geladen, entfernt oder ausgeschaltet wird oder Home Assistant stoppt; nur für Administratoren.",
+      "description": "Findet die Uhr eines Trackers, der per Bluetooth gehört, aber nie zugeordnet wird, weil seine Uhr zurückgefallen ist (Batteriewechsel) oder seinem Kopplungsdatum vorausläuft. Vergleicht die Anzeigen, die zu keinem Gerät gepasst haben, mit den Schlüsseln dieses Trackers und merkt sich bei einem Treffer die Uhr, damit die lokale Bluetooth-Zuordnung wieder funktioniert. Sendet nichts an den Tracker, läuft nur bei Aufruf und belastet die CPU bis zu 15 Minuten, wenn du kein anderes Zeitbudget setzt; es läuft immer nur eine Suche, und sie endet, wenn du die Aktion `googlefindmy.stop_beacon_clock_search` aufrufst, der letzte Eintrag der Integration mit eingeschalteter lokaler Bluetooth-Auflösung neu geladen, entfernt oder ausgeschaltet wird oder Home Assistant stoppt; nur für Administratoren.",
       "fields": {
         "device_id": {
           "name": "Gerät",
@@ -578,6 +579,10 @@
         }
       }
     },
+    "stop_beacon_clock_search": {
+      "name": "Suche nach der Beacon-Uhr beenden",
+      "description": "Beendet die laufende Suche nach der Beacon-Uhr: eine mit der Aktion `googlefindmy.recover_beacon_clock` gestartete oder die über eine Reparatur angeforderte vollständige Suche. Eine kurze automatische Suche (60 Sekunden) läuft aus. Eine angeforderte vollständige Suche, die noch wartet, beendest du in ihrer Reparatur. Läuft nichts, meldet die Aktion das ohne Fehler. Die Antwort nennt das Ergebnis: `stopped` (beendet), `nothing_running` (nichts läuft) oder `short_search_running` (kurze Suche läuft); nur für Administratoren."
+    },
     "trigger_device_refresh": {
       "name": "Geräteaktualisierung auslösen",
       "description": "Fordert sofort eine Datenaktualisierung für das Google-Konto des gewählten Google-Find-My-Buttons an.",
@@ -597,6 +602,9 @@
       },
       "reset_statistics": {
         "name": "Statistiken zurücksetzen"
+      },
+      "renew_map_links": {
+        "name": "Alle öffentlichen Kartenlinks sperren"
       },
       "regenerate_fcm_token": {
         "name": "FCM-Token neu generieren",
@@ -1021,11 +1029,84 @@
     },
     "owner_key_version_login_required": {
       "title": "Ein Tracker braucht einen neueren Eigentümerschlüssel",
-      "description": "Ein Tracker braucht die Eigentümerschlüssel-Version {required_version}, aber Google liefert Version {current_version}, und das Secrets-Bundle enthält für diese Version keinen nutzbaren Schlüssel. Versionen im Bundle: {bundle_versions}.\n\nFühre das Login-Werkzeug erneut aus (Docker-Login-Helfer oder `main.py`) und importiere die neue `secrets.json`. Liegt beim Werkzeug noch eine `secrets.json` aus einer früheren Anmeldung, lösche diese Datei vorher oder starte das Werkzeug mit `--reauth` (Docker-Login-Helfer: `GFMY_ARGS=--reauth`); sonst verwendet es die Datei weiter und liest den Schlüsseltresor nicht erneut. Andere Tracker sind nicht betroffen."
+      "description": "Ein Tracker braucht die Eigentümerschlüssel-Version {required_version}, aber Google liefert Version {current_version}, und das Secrets-Bundle enthält für diese Version keinen nutzbaren Schlüssel. Versionen im Bundle: {bundle_versions}.\n\nFühre das Login-Werkzeug erneut aus (Docker-Login-Helfer oder `main.py`) und importiere die neue `secrets.json`. Liegt beim Werkzeug noch eine `secrets.json` aus einer früheren Anmeldung, lösche diese Datei vorher oder starte das Werkzeug mit `--reauth` (Docker-Login-Helfer: `GFMY_ARGS=--reauth`); sonst verwendet es die Datei weiter und liest den Schlüsseltresor nicht erneut. Unter Home Assistant OS oder Supervised geht das auch mit der App „Google Find My Device sign-in“: Überspringe dort Schritt 3 nicht. Andere Tracker sind nicht betroffen."
     },
     "owner_key_version_not_in_vault": {
       "title": "Eigentümerschlüssel-Version fehlt im Tresor des Kontos",
-      "description": "Ein Tracker braucht die Eigentümerschlüssel-Version {required_version}, aber Google liefert Version {current_version}, und der Schlüsseltresor dieses Google-Kontos enthielt diese Version nicht, als das Login-Werkzeug ihn zuletzt gelesen hat. Versionen im Bundle: {bundle_versions}.\n\nGoogle kann diese Version später im Tresor ablegen; erst ein Login-Lauf danach kann sie holen. Für einen neuen Versuch führe das Login-Werkzeug aus (Docker-Login-Helfer oder `main.py`) und importiere die neue `secrets.json`. Liegt beim Werkzeug noch eine `secrets.json` aus einer früheren Anmeldung, lösche diese Datei vorher oder starte das Werkzeug mit `--reauth` (Docker-Login-Helfer: `GFMY_ARGS=--reauth`); sonst verwendet es die Datei weiter und liest den Schlüsseltresor nicht erneut. Bis dahin bleiben die Standorte des Trackers nicht verfügbar, außer Google liefert Version {required_version}. Diese Meldung verschwindet, sobald der Tracker wieder entschlüsselt werden kann. Andere Tracker sind nicht betroffen."
+      "description": "Ein Tracker braucht die Eigentümerschlüssel-Version {required_version}, aber Google liefert Version {current_version}, und der Schlüsseltresor dieses Google-Kontos enthielt diese Version nicht, als das Login-Werkzeug ihn zuletzt gelesen hat. Versionen im Bundle: {bundle_versions}.\n\nGoogle kann diese Version später im Tresor ablegen; erst ein Login-Lauf danach kann sie holen. Für einen neuen Versuch führe das Login-Werkzeug aus (Docker-Login-Helfer oder `main.py`) und importiere die neue `secrets.json`. Liegt beim Werkzeug noch eine `secrets.json` aus einer früheren Anmeldung, lösche diese Datei vorher oder starte das Werkzeug mit `--reauth` (Docker-Login-Helfer: `GFMY_ARGS=--reauth`); sonst verwendet es die Datei weiter und liest den Schlüsseltresor nicht erneut. Unter Home Assistant OS oder Supervised geht das auch mit der App „Google Find My Device sign-in“: Überspringe dort Schritt 3 nicht. Bis dahin bleiben die Standorte des Trackers nicht verfügbar, außer Google liefert Version {required_version}. Diese Meldung verschwindet, sobald der Tracker wieder entschlüsselt werden kann. Andere Tracker sind nicht betroffen."
+    },
+    "owner_key_version_key_mismatch": {
+      "title": "Eigentümerschlüssel passt nicht zu einem Tracker",
+      "description": "Ein Tracker braucht die Eigentümerschlüssel-Version {required_version}, aber Google liefert Version {current_version}. Das Secrets-Bundle enthält den Schlüssel dieser Version, und er lässt sich öffnen, aber er passt nicht zu diesem Tracker. Versionen im Bundle: {bundle_versions}.\n\nDie Ursache ist nicht bekannt. Eine neue Anmeldung liest denselben Schlüssel noch einmal und hilft voraussichtlich nicht. Bitte melde das im Projekt auf GitHub. Veröffentliche dort weder deine `secrets.json` noch Schlüssel oder Kennungen. Diese Meldung verschwindet, sobald der Tracker wieder entschlüsselt werden kann oder entfernt wurde."
+    },
+    "beacon_clock_not_found": {
+      "title": "Keine Beacon-Uhr für {device} gefunden",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Beacon-Uhr von {device} erneut suchen",
+            "description": "Die vollständige Suche hat die in der Nähe eines Scanners (-70 dBm oder stärker) gehörten Bluetooth-Anzeigen, die zu keinem Gerät gepasst haben, mit den Schlüsseln von **{device}** verglichen und keine passende Uhr gefunden. Von welchem Tracker diese Anzeigen stammen, ist nicht bekannt: Auch ein anderer Tracker nahe dem Scanner startet die Suche. Nur wenn **{device}** die ganze Zeit direkt neben dem Scanner lag, passt womöglich sein Schlüssel oder seine Uhr nicht zu dem, was Google für ihn meldet. Verglichene Anzeigen: {targets}.\n\nLag er nicht in der Nähe eines Scanners, lege ihn dorthin und wähle **Absenden**, um die vollständige Suche noch einmal laufen zu lassen. Die Suche kann einen CPU-Kern auf diesem System etwa {hours} Std. belasten und sendet nichts an den Tracker.\n\nDieser Eintrag schließt sich, wenn die Uhr gefunden ist."
+          },
+          "stop": {
+            "title": "Suche nach der Beacon-Uhr von {device} beenden",
+            "description": "Die vollständige Suche für **{device}** wurde angefordert. Die Suche beginnt etwa 20 Minuten nach der Bestätigung, sobald seitdem in der Nähe eine Anzeige gehört wurde, die zu keinem Gerät passt, oder sie läuft bereits. Die Suche kann einen CPU-Kern auf diesem System etwa {hours} Std. belasten und sendet nichts an den Tracker.\n\nWähle **Absenden**, um sie zu beenden. Dieser Eintrag sagt dann wieder, was er vor der Anforderung gesagt hat, und du kannst die vollständige Suche von dort aus erneut anfordern.\n\nDieser Eintrag schließt sich, wenn die Uhr gefunden ist."
+          }
+        },
+        "abort": {
+          "search_requested": "Die vollständige Suche wurde angefordert. Lass den Tracker neben dem Scanner liegen: Die Suche beginnt in etwa 20 Minuten, sobald seit dem Absenden in der Nähe eine Anzeige gehört wurde, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Ein Neustart von Home Assistant oder ein Neuladen der Integration kann die Anforderung beenden; dieser Eintrag fragt dann erneut danach. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
+          "integration_not_loaded": "Die Integration ist nicht geladen oder startet noch, deshalb kann keine Suche angefordert oder beendet werden. Lade sie, warte einen Moment und versuche es erneut.",
+          "automatic_search_off": "Die automatische Suche der Beacon-Uhr ist für dieses Konto ausgeschaltet, deshalb läuft für diesen Tracker keine Suche, und dieser Eintrag wurde geschlossen. Die Aktion googlefindmy.recover_beacon_clock sucht weiterhin auf Anforderung.",
+          "local_resolution_off": "Die lokale Bluetooth-Auflösung ist für alle geladenen Konten ausgeschaltet, deshalb kann keine Suche der Beacon-Uhr laufen, und dieser Eintrag wurde geschlossen. Sobald du sie in den Optionen der Integration wieder einschaltest, erscheint er erneut, wenn die Uhr noch fehlt.",
+          "search_stopped": "Die vollständige Suche wurde beendet. Dieser Eintrag sagt wieder, was er vor der Anforderung gesagt hat; öffne ihn erneut, um die Suche noch einmal anzufordern.",
+          "search_not_running": "Es wartet oder läuft keine angeforderte vollständige Suche mehr. Öffne diesen Eintrag erneut, um zu sehen, was er jetzt sagt."
+        }
+      }
+    },
+    "beacon_clock_near_scanner": {
+      "title": "{device} neben einen Bluetooth-Scanner legen",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Beacon-Uhr von {device} suchen",
+            "description": "**{device}** wurde neu gekoppelt (Google meldet ein neues Kopplungsdatum) und wird seitdem nicht per Bluetooth zugeordnet. Eine kurze automatische Suche, ausgehend von der erwarteten Uhr und den für andere Tracker gelernten Uhren, hat keine passende Uhr gefunden, während ein aktueller Standortbericht den Tracker zu Hause zeigt. Das allein heißt nicht, dass etwas nicht stimmt: Meist war der Tracker einfach außer Reichweite aller Bluetooth-Scanner von Home Assistant.\n\nLege den Tracker direkt neben einen Bluetooth-Scanner und wähle **Absenden**. Lass ihn dort liegen: Die vollständige Suche beginnt etwa 20 Minuten später, sobald seit dem Absenden in der Nähe (-70 dBm oder stärker) eine Anzeige gehört wurde, die zu keinem Gerät passt. Dabei werden nur solche Anzeigen verglichen; die Suche kann einen CPU-Kern auf diesem System etwa {hours} Std. belasten und sendet nichts an den Tracker.\n\nDieser Eintrag schließt sich, wenn die Uhr gefunden ist, auch wenn der Tracker ohne Suche zugeordnet wird, und von selbst 30 Tage nach dem Kopplungsdatum."
+          },
+          "stop": {
+            "title": "Suche nach der Beacon-Uhr von {device} beenden",
+            "description": "Die vollständige Suche für **{device}** wurde angefordert. Die Suche beginnt etwa 20 Minuten nach der Bestätigung, sobald seitdem in der Nähe eine Anzeige gehört wurde, die zu keinem Gerät passt, oder sie läuft bereits. Die Suche kann einen CPU-Kern auf diesem System etwa {hours} Std. belasten und sendet nichts an den Tracker.\n\nWähle **Absenden**, um sie zu beenden. Dieser Eintrag sagt dann wieder, was er vor der Anforderung gesagt hat, und du kannst die vollständige Suche von dort aus erneut anfordern.\n\nDieser Eintrag schließt sich, wenn die Uhr gefunden ist."
+          }
+        },
+        "abort": {
+          "search_requested": "Die vollständige Suche wurde angefordert. Lass den Tracker neben dem Scanner liegen: Die Suche beginnt in etwa 20 Minuten, sobald seit dem Absenden in der Nähe eine Anzeige gehört wurde, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Ein Neustart von Home Assistant oder ein Neuladen der Integration kann die Anforderung beenden; dieser Eintrag fragt dann erneut danach. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
+          "integration_not_loaded": "Die Integration ist nicht geladen oder startet noch, deshalb kann keine Suche angefordert oder beendet werden. Lade sie, warte einen Moment und versuche es erneut.",
+          "automatic_search_off": "Die automatische Suche der Beacon-Uhr ist für dieses Konto ausgeschaltet, deshalb läuft für diesen Tracker keine Suche, und dieser Eintrag wurde geschlossen. Die Aktion googlefindmy.recover_beacon_clock sucht weiterhin auf Anforderung.",
+          "local_resolution_off": "Die lokale Bluetooth-Auflösung ist für alle geladenen Konten ausgeschaltet, deshalb kann keine Suche der Beacon-Uhr laufen, und dieser Eintrag wurde geschlossen. Sobald du sie in den Optionen der Integration wieder einschaltest, erscheint er erneut, wenn die Uhr noch fehlt.",
+          "search_stopped": "Die vollständige Suche wurde beendet. Dieser Eintrag sagt wieder, was er vor der Anforderung gesagt hat; öffne ihn erneut, um die Suche noch einmal anzufordern.",
+          "search_not_running": "Es wartet oder läuft keine angeforderte vollständige Suche mehr. Öffne diesen Eintrag erneut, um zu sehen, was er jetzt sagt."
+        }
+      }
+    },
+    "beacon_clock_searching": {
+      "title": "Suche nach der Beacon-Uhr von {device} angefordert",
+      "fix_flow": {
+        "step": {
+          "stop": {
+            "title": "Suche nach der Beacon-Uhr von {device} beenden",
+            "description": "Die vollständige Suche für **{device}** wurde angefordert. Die Suche beginnt etwa 20 Minuten nach der Bestätigung, sobald seitdem in der Nähe eine Anzeige gehört wurde, die zu keinem Gerät passt, oder sie läuft bereits. Die Suche kann einen CPU-Kern auf diesem System etwa {hours} Std. belasten und sendet nichts an den Tracker.\n\nWähle **Absenden**, um sie zu beenden. Dieser Eintrag sagt dann wieder, was er vor der Anforderung gesagt hat, und du kannst die vollständige Suche von dort aus erneut anfordern.\n\nDieser Eintrag schließt sich, wenn die Uhr gefunden ist."
+          },
+          "confirm": {
+            "title": "Beacon-Uhr von {device} suchen",
+            "description": "Lege **{device}** direkt neben einen Bluetooth-Scanner und wähle **Absenden**, um die vollständige Suche anzufordern. Die Suche kann einen CPU-Kern auf diesem System etwa {hours} Std. belasten und sendet nichts an den Tracker."
+          }
+        },
+        "abort": {
+          "search_requested": "Die vollständige Suche wurde angefordert. Lass den Tracker neben dem Scanner liegen: Die Suche beginnt in etwa 20 Minuten, sobald seit dem Absenden in der Nähe eine Anzeige gehört wurde, die zu keinem Gerät passt, und wartet höchstens 48 Stunden darauf. Ein Neustart von Home Assistant oder ein Neuladen der Integration kann die Anforderung beenden; dieser Eintrag fragt dann erneut danach. Dieser Eintrag bleibt offen, bis die Uhr gefunden ist.",
+          "integration_not_loaded": "Die Integration ist nicht geladen oder startet noch, deshalb kann keine Suche angefordert oder beendet werden. Lade sie, warte einen Moment und versuche es erneut.",
+          "automatic_search_off": "Die automatische Suche der Beacon-Uhr ist für dieses Konto ausgeschaltet, deshalb läuft für diesen Tracker keine Suche, und dieser Eintrag wurde geschlossen. Die Aktion googlefindmy.recover_beacon_clock sucht weiterhin auf Anforderung.",
+          "local_resolution_off": "Die lokale Bluetooth-Auflösung ist für alle geladenen Konten ausgeschaltet, deshalb kann keine Suche der Beacon-Uhr laufen, und dieser Eintrag wurde geschlossen. Sobald du sie in den Optionen der Integration wieder einschaltest, erscheint er erneut, wenn die Uhr noch fehlt.",
+          "search_stopped": "Die vollständige Suche wurde beendet. Dieser Eintrag sagt wieder, was er vor der Anforderung gesagt hat; öffne ihn erneut, um die Suche noch einmal anzufordern.",
+          "search_not_running": "Es wartet oder läuft keine angeforderte vollständige Suche mehr. Öffne diesen Eintrag erneut, um zu sehen, was er jetzt sagt."
+        }
+      }
     },
     "automatic_polling_default_off": {
       "title": "Automatische Standortabfragen sind jetzt für Tracker aus, die du nicht eingeschaltet hast",
@@ -1036,6 +1117,23 @@
             "description": "Seit diesem Update fragt die Integration einen Tracker nur noch automatisch ab, wenn du seinen Schalter *Automatische Standortabfragen* einschaltest. Tracker dieses Kontos, die nicht mehr automatisch abgefragt werden: {count}. Der Hinweis bedeutet nicht, dass ein Standort veraltet oder ein Tracker defekt ist; die manuelle Ortung funktioniert weiter. Um einen Tracker wieder abfragen zu lassen, öffne seine Geräteseite und schalte den Schalter ein. Wähle **Verstanden**, um diesen Hinweis zu schließen.",
             "submit": "Verstanden"
           }
+        }
+      }
+    },
+    "orphaned_token_files": {
+      "title": "Unbenutzte Token-Dateien entfernter Konten",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Unbenutzte Token-Dateien löschen",
+            "description": "Der Ordner `.storage` von Home Assistant enthält Token-Dateien dieser Integration, die zu keinem eingerichteten Konto gehören. Die Integration liest sie nicht mehr, aber jede kann ein Google-Token enthalten, das weit über Find Hub hinausreicht.\n\nUnbenutzte Token-Dateien: {count}\nZuletzt geschrieben: {oldest} bis {newest}\nBeschädigte Kopien (`.corrupt`) aller Konten: {corrupt_count}\n\nWähle **Dateien löschen**, um die unbenutzten Token-Dateien zu löschen. Das lässt sich nicht rückgängig machen. Dateien eingerichteter Konten bleiben erhalten, auch die deaktivierter Konten. Beschädigte Kopien werden hier nie gelöscht, weil eine davon der letzte Weg sein kann, eine Anmeldung zu retten; lösche von Hand, was du davon nicht brauchst.\n\nDas Löschen einer Datei beendet das Token bei Google nicht, und vorhandene Backups enthalten es weiterhin.\n\nWenn ein Konto unerwartet verschwunden ist und du es wiederherstellen willst, schließe diesen Dialog, ohne zu löschen. Wenn du die Dateien absichtlich behältst, ignoriere diese Reparatur; sie erscheint wieder, sobald sich die Menge der Dateien ändert.",
+            "submit": "Dateien löschen"
+          }
+        },
+        "abort": {
+          "files_not_deleted": "Gelöschte Dateien: {deleted}. Dateien, die nicht gelöscht werden konnten: {failed}. Prüfe, ob Home Assistant in den Ordner `.storage` schreiben darf und das Dateisystem nicht schreibgeschützt ist, und öffne dann die Reparatur für unbenutzte Token-Dateien erneut. Lockere die Zugriffsrechte der Dateien nicht.",
+          "nothing_to_delete": "Es gibt keine unbenutzten Token-Dateien mehr. Diese Reparatur wurde geschlossen.",
+          "storage_not_readable": "Der Ordner `.storage` konnte nicht gelesen werden, deshalb wurde nichts gelöscht. Versuche es später erneut."
         }
       }
     }
@@ -1147,10 +1245,13 @@
       "message": "Für dieses Gerät gibt es kein Kopplungsdatum in der Vergangenheit, von dem aus gesucht werden kann."
     },
     "beacon_clock_recovery_cancelled": {
-      "message": "Die Suche nach der Beacon-Uhr wurde vor ihrem Start abgebrochen: Home Assistant oder die Integration wird beendet."
+      "message": "Die Suche nach der Beacon-Uhr wurde vor ihrem Start abgebrochen: Die Aktion `googlefindmy.stop_beacon_clock_search` hat sie beendet, oder Home Assistant oder die Integration wird beendet."
     },
     "poll_interval_not_whole_minutes": {
       "message": "Das Standort-Abfrageintervall muss eine ganze Zahl von Minuten sein; {value} ist es nicht."
+    },
+    "map_links_not_saved": {
+      "message": "Die öffentlichen Kartenlinks gelten nicht mehr, aber das konnte nicht gespeichert werden. Nach einem Neustart könnten sie wieder gelten. Drücke den Knopf noch einmal; Einzelheiten stehen im Protokoll."
     }
   },
   "system_health": {

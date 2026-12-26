@@ -121,7 +121,7 @@ def _bluetooth_hass(bucket: dict[str, Any]) -> SimpleNamespace:
     )
 
 
-_TIMER_FLAGS = {"restart_check_registered": True, "url_refresh_registered": True}
+_TIMER_FLAGS = {"restart_check_registered": True}
 
 
 # --------------------------------------------------------------------------- #
@@ -243,6 +243,112 @@ async def test_unload_of_last_loaded_entry_unregisters_exactly_once() -> None:
 
     assert unsub.call_count == 1
     assert DATA_BLE_SCANNER_UNSUB not in bucket
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_is_loaded", [True, False])
+async def test_the_scan_for_unused_token_files_ends_with_the_last_entry(
+    other_is_loaded: bool,
+) -> None:
+    """The daily scan runs while an account is loaded, and not after that."""
+    unsub = Mock(name="unsub")
+    bucket: dict[str, Any] = {"orphan_scan_unsub": unsub}
+    state = ConfigEntryState.LOADED if other_is_loaded else ConfigEntryState.NOT_LOADED
+    hass = _hass_with_entries(
+        bucket,
+        _entry("entry_a", ConfigEntryState.UNLOAD_IN_PROGRESS),
+        _entry("entry_b", state),
+    )
+
+    await gfm._async_release_shared_singletons_if_last(hass, bucket, "entry_a")
+
+    assert unsub.call_count == (0 if other_is_loaded else 1)
+    assert ("orphan_scan_unsub" in bucket) is other_is_loaded
+
+
+@pytest.mark.asyncio
+async def test_unload_of_last_loaded_entry_stops_the_automatic_clock_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last entry takes the automatic clock search along: its timer would
+    otherwise keep starting searches on a resolver that was released."""
+    from custom_components.googlefindmy import clock_auto_search  # noqa: PLC0415
+
+    monkeypatch.setattr(clock_auto_search, "Store", lambda *_a, **_k: object())
+    stops: list[int] = []
+
+    class _AutoSearch(clock_auto_search.BeaconClockAutoSearch):
+        def stop(self) -> None:
+            stops.append(1)
+
+    auto = _AutoSearch(SimpleNamespace(), SimpleNamespace())
+    bucket: dict[str, Any] = {gfm.DATA_CLOCK_AUTO_SEARCH: auto}
+    hass = _hass_with_entries(
+        bucket, _entry("entry_a", ConfigEntryState.UNLOAD_IN_PROGRESS)
+    )
+
+    assert await gfm._async_release_shared_singletons_if_last(hass, bucket, "entry_a")
+
+    assert stops == [1]
+    assert gfm.DATA_CLOCK_AUTO_SEARCH not in bucket
+
+
+@pytest.mark.asyncio
+async def test_the_release_waits_for_the_automatic_search_after_the_last_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wait comes last, so no setup sees a partial release meanwhile."""
+    from custom_components.googlefindmy import clock_auto_search  # noqa: PLC0415
+
+    monkeypatch.setattr(clock_auto_search, "Store", lambda *_a, **_k: object())
+    log: list[str] = []
+
+    class _AutoSearch(clock_auto_search.BeaconClockAutoSearch):
+        def stop(self) -> None:
+            log.append("stop")
+
+        async def async_wait_stopped(self) -> None:
+            log.append("wait")
+
+    bucket: dict[str, Any] = {
+        gfm.DATA_CLOCK_AUTO_SEARCH: _AutoSearch(SimpleNamespace(), SimpleNamespace()),
+        DATA_BLE_SCANNER_UNSUB: lambda: log.append("scanner"),
+    }
+    hass = _hass_with_entries(
+        bucket, _entry("entry_a", ConfigEntryState.UNLOAD_IN_PROGRESS)
+    )
+
+    assert await gfm._async_release_shared_singletons_if_last(hass, bucket, "entry_a")
+    assert log == ["stop", "scanner", "wait"]
+
+
+@pytest.mark.asyncio
+async def test_unload_with_remaining_loaded_entry_keeps_the_automatic_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from custom_components.googlefindmy import clock_auto_search  # noqa: PLC0415
+
+    monkeypatch.setattr(clock_auto_search, "Store", lambda *_a, **_k: object())
+    unloaded: list[str] = []
+
+    class _AutoSearch(clock_auto_search.BeaconClockAutoSearch):
+        def entry_unloaded(self, entry_id: str) -> None:
+            unloaded.append(entry_id)
+
+    auto = _AutoSearch(SimpleNamespace(), SimpleNamespace())
+    bucket: dict[str, Any] = {gfm.DATA_CLOCK_AUTO_SEARCH: auto}
+    hass = _hass_with_entries(
+        bucket,
+        _entry("entry_a", ConfigEntryState.UNLOAD_IN_PROGRESS),
+        _entry("entry_b", ConfigEntryState.LOADED),
+    )
+
+    assert not await gfm._async_release_shared_singletons_if_last(
+        hass, bucket, "entry_a"
+    )
+    assert bucket[gfm.DATA_CLOCK_AUTO_SEARCH] is auto
+    # Its search, if it runs for a device of the entry, ends.
+    assert unloaded == ["entry_a"]
 
 
 @pytest.mark.asyncio
@@ -785,3 +891,144 @@ async def test_missing_scanner_module_is_no_missing_singleton(
     assert gfm._missing_shared_singletons(_bluetooth_hass(bucket), bucket) == {
         "resolver"
     }
+
+
+# --------------------------------------------------------------------------- #
+# The automatic clock search follows the resolver in the bucket               #
+# --------------------------------------------------------------------------- #
+
+
+class _AutoSearchDouble:
+    """Stand-in for ``BeaconClockAutoSearch``: records binding and lifecycle."""
+
+    def __init__(self, hass: Any, resolver: Any) -> None:  # noqa: ARG002
+        self.resolver = resolver
+        self.started = 0
+        self.stopped = False
+
+    async def async_start(self) -> None:
+        self.started += 1
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+@pytest.mark.asyncio
+async def test_an_auto_search_bound_to_a_released_resolver_is_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search left bound to a stopped resolver is stopped and built anew."""
+    log: list[str] = []
+    release = asyncio.Event()
+    release.set()
+    constructed: list[Any] = []
+    monkeypatch.setattr(
+        gfm, "GoogleFindMyEIDResolver", _probe_resolver_class(log, release, constructed)
+    )
+    monkeypatch.setattr(gfm, "BeaconClockAutoSearch", _AutoSearchDouble)
+    stale = _AutoSearchDouble(None, object())
+    bucket: dict[str, Any] = {gfm.DATA_CLOCK_AUTO_SEARCH: stale}
+
+    await gfm._async_ensure_shared_eid_resolver(SimpleNamespace(), bucket)
+
+    current = bucket[gfm.DATA_CLOCK_AUTO_SEARCH]
+    assert stale.stopped is True
+    assert current is not stale
+    assert current.resolver is bucket[DATA_EID_RESOLVER] is constructed[0]
+    assert current.started == 1
+
+
+@pytest.mark.asyncio
+async def test_the_auto_search_binds_to_the_resolver_in_the_bucket_after_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A resolver replaced during the refresh is the one the search calls."""
+    log: list[str] = []
+    release = asyncio.Event()
+    constructed: list[Any] = []
+    probe = _probe_resolver_class(log, release, constructed)
+    monkeypatch.setattr(gfm, "GoogleFindMyEIDResolver", probe)
+    monkeypatch.setattr(gfm, "BeaconClockAutoSearch", _AutoSearchDouble)
+    bucket: dict[str, Any] = {}
+
+    setup = asyncio.create_task(
+        gfm._async_ensure_shared_eid_resolver(SimpleNamespace(), bucket)
+    )
+    await _until(lambda: "refresh_start" in log)
+    # A release and a restore ran in the refresh's window.
+    replacement = probe(None)
+    bucket[DATA_EID_RESOLVER] = replacement
+    release.set()
+    await setup
+
+    assert bucket[gfm.DATA_CLOCK_AUTO_SEARCH].resolver is replacement
+
+
+@pytest.mark.asyncio
+async def test_a_resolver_released_during_the_refresh_is_replaced_by_the_restore(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Released in the refresh's window: no search until the restore.
+
+    With no resolver in the bucket after the refresh, no search is created: it
+    would be bound to a stopped resolver. The end of the setup restores the
+    missing resolver by the same call, and the search comes with it.
+    """
+    log: list[str] = []
+    release = asyncio.Event()
+    constructed: list[Any] = []
+    monkeypatch.setattr(
+        gfm, "GoogleFindMyEIDResolver", _probe_resolver_class(log, release, constructed)
+    )
+    monkeypatch.setattr(gfm, "BeaconClockAutoSearch", _AutoSearchDouble)
+    bucket: dict[str, Any] = {}
+
+    setup = asyncio.create_task(
+        gfm._async_ensure_shared_eid_resolver(SimpleNamespace(), bucket)
+    )
+    await _until(lambda: "refresh_start" in log)
+    # A release ran in the refresh's window and emptied the bucket.
+    bucket.pop(DATA_EID_RESOLVER)
+    release.set()
+    await setup
+
+    assert gfm.DATA_CLOCK_AUTO_SEARCH not in bucket
+    assert DATA_EID_RESOLVER not in bucket
+
+    await gfm._async_ensure_shared_eid_resolver(SimpleNamespace(), bucket)
+
+    restored = bucket[gfm.DATA_CLOCK_AUTO_SEARCH]
+    assert restored.resolver is bucket[DATA_EID_RESOLVER] is constructed[1]
+    assert restored.started == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("other", "removed"),
+    [
+        (None, 1),
+        (ConfigEntryState.SETUP_RETRY, 1),
+        (ConfigEntryState.LOADED, 0),
+        # It may have found the panel registered already and relies on it.
+        (ConfigEntryState.SETUP_IN_PROGRESS, 0),
+    ],
+)
+async def test_the_map_panel_goes_with_the_last_entry(
+    monkeypatch: pytest.MonkeyPatch, other: ConfigEntryState | None, removed: int
+) -> None:
+    """Unloading removes the panel unless another entry uses it or may use it."""
+    remove = Mock(name="async_remove_map_panel")
+    monkeypatch.setitem(
+        sys.modules,
+        f"{gfm.__name__}.map_panel",
+        SimpleNamespace(async_remove_map_panel=remove),
+    )
+    bucket: dict[str, Any] = {"panel_registered": True}
+    entries = [_entry("entry_a", ConfigEntryState.UNLOAD_IN_PROGRESS)]
+    if other is not None:
+        entries.append(_entry("entry_b", other))
+    hass = _hass_with_entries(bucket, *entries)
+
+    await gfm._async_release_shared_singletons_if_last(hass, bucket, "entry_a")
+
+    assert remove.call_count == removed

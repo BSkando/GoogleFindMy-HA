@@ -7,7 +7,7 @@ import importlib
 import importlib.util
 import sys
 from collections import OrderedDict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -227,6 +227,8 @@ def _load_map_view_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
             self.hass = hass
 
     http_module.HomeAssistantView = _HttpViewStub
+    http_module.KEY_AUTHENTICATED = "ha_authenticated"
+    http_module.KEY_HASS_USER = "hass_user"
     monkeypatch.setitem(sys.modules, "homeassistant.components.http", http_module)
 
     helpers_http_module = ModuleType("homeassistant.helpers.http")
@@ -355,6 +357,9 @@ def _load_map_view_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     # ``_async_prime_leaflet_cache``; the loader stands in for that step so the
     # direct ``_generate_map_html`` callers below keep working.
     map_view._LEAFLET_CACHE.update(_leaflet_assets_once(map_view))
+    # The samples have fixed dates; ``test_map_view_access_gate.py`` tests the
+    # limit of the history that a share link shows.
+    map_view._HISTORY_WINDOW = timedelta(days=36500)
     return map_view
 
 
@@ -397,9 +402,11 @@ async def test_map_view_prefers_exact_unique_id(
         map_view, "GoogleFindMyCoordinator", _StubCoordinator, raising=False
     )
     monkeypatch.setattr(
-        map_view,
-        "_resolve_entry_by_token",
-        lambda _hass, token: (entry, {token}) if token == "valid" else (None, None),
+        map_view.map_access,
+        "resolve_public_access",
+        lambda _hass, token: (
+            map_view.map_access.PublicAccess(entry, None) if token == "valid" else None
+        ),
         raising=False,
     )
     monkeypatch.setattr(
@@ -461,9 +468,11 @@ async def test_map_view_uses_iso_last_seen_for_timeline(
         map_view, "GoogleFindMyCoordinator", _StubCoordinator, raising=False
     )
     monkeypatch.setattr(
-        map_view,
-        "_resolve_entry_by_token",
-        lambda _hass, token: (entry, {token}) if token == "valid" else (None, None),
+        map_view.map_access,
+        "resolve_public_access",
+        lambda _hass, token: (
+            map_view.map_access.PublicAccess(entry, None) if token == "valid" else None
+        ),
         raising=False,
     )
     monkeypatch.setattr(

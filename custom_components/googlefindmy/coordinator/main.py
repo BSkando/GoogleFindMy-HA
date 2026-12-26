@@ -661,6 +661,10 @@ class DeviceIdentity:
         trackable_components: ``DeviceCapabilities.trackableComponents`` when known. A
             value above 1 marks a device with per-component EID series (measured on
             Pixel Buds Pro 2, see ``docs/FMDN.md`` S3.4.1).
+        pair_date_is_fallback: ``pair_date`` is not a pairing date the device
+            reported but the anchor date the coordinator put in its place
+            (``coordinator/identity.py``, "Anchor fallback"). It must not be
+            taken for a new provisioning.
     """
 
     registry_id: str
@@ -679,6 +683,7 @@ class DeviceIdentity:
     public_key_address: bytes | None = None
     time_anchors_debug: Any | None = None
     trackable_components: int | None = None
+    pair_date_is_fallback: bool = False
 
 
 class GoogleFindMyCoordinator(
@@ -3300,6 +3305,7 @@ class GoogleFindMyCoordinator(
             return
 
         self._forget_device_positions(device_id)
+        self._forget_owner_key_version_gaps(device_id)
         # A device re-added under the same id starts its sound-button count anew.
         sound_misses = getattr(self, "_sound_button_misses", None)
         if isinstance(sound_misses, dict):

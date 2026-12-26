@@ -95,9 +95,8 @@ _PRUNE_EVERY_S: Final = 60.0
 # the pairing date by more than its drift. A clock that kept counting across
 # a new provisioning (a hypothesis, not measured) would be ahead by the
 # tracker's age at that provisioning, so the default reaches three years:
-# about 92 000 rotation windows, which the slower rate measured below covers
-# in little more than a minute per identity key, well inside the default time
-# budget.
+# about 92 000 rotation windows, which the slower rate below covers in about
+# two and a half minutes per identity key, inside the default time budget.
 SEARCH_AHEAD_DEFAULT_DAYS: Final = 3 * 365
 
 # The reach that covers the whole 32-bit counter, whatever the expectation.
@@ -106,17 +105,19 @@ SEARCH_AHEAD_MAX_DAYS: Final = -(-(FHNA_COUNTER_MASK + 1) // 86400)
 # The highest counter a caller may name as a hint: the end of the counter.
 SEARCH_COUNTER_MAX: Final = FHNA_COUNTER_MASK
 
-# Wall-clock limit of one search unless the caller asks for another. Rates
-# for 20-byte targets and one identity key where measured (``docs/FMDN.md``
-# S3.3.1, "Cost"): about 4 000 counters per second on a desktop CPU, about
-# 1 400 on a small virtual machine (that one without the pauses below). The
-# derivation runs in Python, so a slower CPU (a single-board computer) is
-# expected to search several times slower; that is not measured. The default
-# leaves room for that and covers a clock that is a few years off; the whole
-# counter (4 194 304 rotation windows) takes close to an hour at the slower
-# measured rate, and the maximum leaves room to cover it on a slower CPU and
-# for several keys. The rate falls with every further candidate identity key
-# and component series, since each adds derivations per counter.
+# Wall-clock limit of one search unless the caller asks for another, rests
+# included. Rates for 20-byte targets and one identity key with the rests
+# (``docs/FMDN.md`` S3.3.1, "Cost"): about 2 000 counters per second on a
+# desktop CPU (measured), about 590 on a small virtual machine (derived from
+# a rate measured there with shorter rests), both before the fixed-base table
+# made the search faster (same section). The derivation runs in Python,
+# so a slower CPU (a single-board computer) is expected to search several
+# times slower; that is not measured. The default leaves room for a CPU about
+# three times slower and covers a clock that is a few years off; the whole
+# counter (4 194 304 rotation windows) takes about two hours at the slower
+# rate, and the maximum leaves room to cover it on a slower CPU and for
+# several keys. The rate falls with every further candidate identity key and
+# component series, since each adds derivations per counter.
 SEARCH_TIME_BUDGET_S: Final = 900.0
 SEARCH_TIME_BUDGET_MAX_S: Final = 24 * 60 * 60
 
@@ -126,13 +127,19 @@ _CLOCK_STEP_BACK_S: Final = 60.0
 
 # A search is CPU-bound Python in a worker thread, so it competes with the
 # event loop for the interpreter lock, and a waiting thread only gets the lock
-# after the switch interval (5 ms by default) each time it needs it. A short
-# sleep hands the lock over at once. Where measured (``docs/FMDN.md`` S3.3.1,
-# "Cost"), with a loop that wakes every 2 ms: a median delay of 5.2 ms per
-# wake-up without the sleep and 0.4 ms with it, for 13 % of the search rate.
-# A search may run for an hour, so the event loop comes first.
-_YIELD_AFTER_S: Final = 0.002
-_YIELD_S: Final = 0.0002
+# after the switch interval (5 ms by default) each time it needs it. A sleep
+# hands the lock over at once. A search may run for hours, so after every
+# stretch of work it rests as long as the stretch took, in wall time: it takes
+# at most about half of one CPU core, on every machine and for every device,
+# and the event loop gets the lock within one stretch. The stretch is at
+# least ``_PAUSE_AFTER_S``, read before every key derivation, so a device with
+# many key series rests within one counter. The rest is at most
+# ``_PAUSE_MAX_S``: a stretch that took longer was mostly time the thread did
+# not run (another thread held the lock, the machine was suspended), which
+# needs no rest. It waits on the stop flag, so a cancelled search does not
+# sleep it out. Measured in ``docs/FMDN.md`` S3.3.1, "Cost".
+_PAUSE_AFTER_S: Final = 0.002
+_PAUSE_MAX_S: Final = 1.0
 
 _UNIX_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -313,7 +320,11 @@ class HeardEidBuffer:
 
 @dataclass(slots=True, frozen=True)
 class ClockAnchor:
-    """Persisted beacon clock of one tracker, learned by a search.
+    """Persisted beacon clock of one tracker, learned from one sighting.
+
+    The sighting is one a search matched, or one that showed that the clock
+    restarted near a pairing date (``_offset_to_learned_clock`` in the
+    resolver).
 
     Attributes:
         device_id: Home Assistant device registry id of the tracker.
@@ -322,9 +333,12 @@ class ClockAnchor:
             within about one rotation period. Negative (before 1970) for a
             counter larger than the Unix time; that is a valid value.
         pair_date: The pairing date the device reported when the anchor was
-            learned, ``None`` if it reported none. A later pairing date means
-            the tracker was provisioned again, which restarts its clock; an
-            earlier one is no such evidence (the resolver keeps the anchor).
+            learned, ``None`` if it reported none, also when a substitute
+            date was in force (``DeviceIdentity.pair_date_is_fallback``;
+            files written by earlier versions may hold one). A later pairing
+            date means the tracker was provisioned again, which restarts its
+            clock; an earlier one is no such evidence (the resolver keeps the
+            anchor).
         key_fingerprint: One-way fingerprint (hex) of the identity key the
             match was found under. Another key yields other EIDs, so the
             anchor says nothing about it.
@@ -715,9 +729,15 @@ def _round_robin(
         walks = remaining
 
 
-def _yield_interpreter() -> None:
-    """Let other threads run; see :data:`_YIELD_AFTER_S`."""
-    time.sleep(_YIELD_S)
+def _rest(seconds: float, stop: threading.Event | None) -> None:
+    """Let other threads run for ``seconds``; see :data:`_PAUSE_AFTER_S`.
+
+    Ends early once ``stop`` is set.
+    """
+    if stop is None:
+        time.sleep(seconds)
+    else:
+        stop.wait(seconds)
 
 
 def search_clock_counter(  # noqa: PLR0912, PLR0913, PLR0915 - one loop, keyword-only knobs
@@ -731,7 +751,7 @@ def search_clock_counter(  # noqa: PLR0912, PLR0913, PLR0915 - one loop, keyword
     stop: threading.Event | None = None,
     time_budget: float = SEARCH_TIME_BUDGET_S,
     now: Callable[[], float] = time.monotonic,
-    pause: Callable[[], None] | None = _yield_interpreter,
+    pause: Callable[[float, threading.Event | None], None] | None = _rest,
 ) -> ClockSearchResult:
     """Find the rotation-aligned counter under which a key yields a target.
 
@@ -752,7 +772,8 @@ def search_clock_counter(  # noqa: PLR0912, PLR0913, PLR0915 - one loop, keyword
     Pure and synchronous: it reads no resolver state and is meant to run in
     an executor thread. ``stop`` ends it before the next counter when the
     caller is cancelled, and the budget is read before every counter too, so
-    it is overrun by at most one counter's derivations.
+    it is overrun by at most one counter's derivations and their rests. The
+    budget is wall time, rests included (:data:`_PAUSE_AFTER_S`).
 
     Args:
         keys: The keys to derive from (:func:`build_search_keys`).
@@ -766,8 +787,9 @@ def search_clock_counter(  # noqa: PLR0912, PLR0913, PLR0915 - one loop, keyword
         stop: Optional flag that cancels the search.
         time_budget: Wall-clock limit in seconds.
         now: Monotonic clock, injectable for tests.
-        pause: Called after every :data:`_YIELD_AFTER_S` of work to let
-            other threads run; ``None`` to run flat out.
+        pause: Called with the length of the rest and ``stop`` after every
+            stretch of work (:data:`_PAUSE_AFTER_S`) to let other threads
+            run; ``None`` to run flat out.
 
     Returns:
         The outcome; ``result`` is one of the ``RESULT_*`` constants.
@@ -827,7 +849,8 @@ def search_clock_counter(  # noqa: PLR0912, PLR0913, PLR0915 - one loop, keyword
     # resolver builds no reversed form for them either.
     forward = frozenset(targets)
     checked = 0
-    last_pause = started
+    # When the last rest ended: the current stretch of work began then.
+    rested = started
     reached_low: int | None = None
     reached_high: int | None = None
     result = RESULT_NO_MATCH
@@ -874,9 +897,6 @@ def search_clock_counter(  # noqa: PLR0912, PLR0913, PLR0915 - one loop, keyword
         if moment - started > time_budget:
             result = RESULT_TIME_BUDGET_EXHAUSTED
             break
-        if pause is not None and moment - last_pause >= _YIELD_AFTER_S:
-            pause()
-            last_pause = now()
         checked += 1
         if reached_low is None or counter < reached_low:
             reached_low = counter
@@ -892,6 +912,11 @@ def search_clock_counter(  # noqa: PLR0912, PLR0913, PLR0915 - one loop, keyword
         for key in keys:
             if key.component is not None and not want_20:
                 continue
+            if pause is not None:
+                worked = now() - rested
+                if worked >= _PAUSE_AFTER_S:
+                    pause(min(worked, _PAUSE_MAX_S), stop)
+                    rested = now()
             block = prf_aes_256_ecb(key.key, prf_input)
             if key.component is not None:
                 eid = _serialize_variant(block, legacy)

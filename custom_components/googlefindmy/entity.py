@@ -26,7 +26,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import time
 from collections.abc import (
     Awaitable,
     Callable,
@@ -45,7 +44,6 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.network import NoURLAvailableError, get_url
 
 if TYPE_CHECKING:
     from homeassistant.helpers.entity import Entity
@@ -60,18 +58,15 @@ else:  # pragma: no cover - fallback for environments with stubbed helpers
             __slots__ = ()
 
 
+from . import map_access
 from .const import (
     CONF_GOOGLE_EMAIL,
-    DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
     DOMAIN,
     INTEGRATION_VERSION,
-    OPT_MAP_VIEW_TOKEN_EXPIRATION,
     SERVICE_DEVICE_MANUFACTURER,
     SERVICE_DEVICE_MODEL,
     SERVICE_DEVICE_NAME,
     SERVICE_DEVICE_TRANSLATION_KEY,
-    map_token_hex_digest,
-    map_token_secret_seed,
     service_device_identifier,
 )
 from .coordinator import GoogleFindMyCoordinator
@@ -113,20 +108,6 @@ def resolve_coordinator(entry: ConfigEntry) -> GoogleFindMyCoordinator:
             return cast(GoogleFindMyCoordinator, coordinator)
 
     raise HomeAssistantError("googlefindmy coordinator not ready")
-
-
-def _entry_option(entry: ConfigEntry | None, key: str, default: Any) -> Any:
-    """Read an entry option with data fallback (mirrors ``__init__._opt``)."""
-
-    if entry is None:
-        return default
-    options = getattr(entry, "options", {})
-    if isinstance(options, Mapping) and key in options:
-        return options.get(key, default)
-    data = getattr(entry, "data", {})
-    if isinstance(data, Mapping):
-        return data.get(key, default)
-    return default
 
 
 def known_config_subentry_ids(entry: ConfigEntry) -> set[str]:
@@ -316,7 +297,6 @@ class GoogleFindMyEntity(CoordinatorEntity[GoogleFindMyCoordinator]):
         super().__init__(coordinator)
         self._subentry_key = subentry_key
         self._subentry_identifier = subentry_identifier
-        self._base_url_warning_emitted = False
 
     async def async_added_to_hass(self) -> None:
         """Register coordinator listener and publish the initial state."""
@@ -543,115 +523,17 @@ class GoogleFindMyDeviceEntity(GoogleFindMyEntity):
             return
         super().maybe_update_device_registry_name(new_name)
 
-    def _resolve_absolute_base_url(self) -> str | None:
-        """Return the Home Assistant base URL (prefers external, falls back to internal)."""
+    def device_configuration_url(self) -> str | None:
+        """Return the link from the device page to the map of this device.
 
-        try:
-            base_url = cast(
-                str,
-                get_url(
-                    self.hass,
-                    prefer_external=True,
-                    allow_cloud=True,
-                    allow_internal=True,
-                ),
-            )
-        except (HomeAssistantError, NoURLAvailableError) as err:
-            if not self._base_url_warning_emitted:
-                _LOGGER.warning(
-                    "Unable to resolve any Home Assistant URL for map view: %s",
-                    err,
-                )
-                self._base_url_warning_emitted = True
-            return None
-
-        if not base_url or "://" not in base_url:
-            if not self._base_url_warning_emitted:
-                _LOGGER.warning(
-                    "Unable to resolve any Home Assistant URL for map view: %s",
-                    base_url,
-                )
-                self._base_url_warning_emitted = True
-            return None
-
-        if not self._base_url_warning_emitted:
-            try:
-                internal_url = get_url(
-                    self.hass,
-                    allow_external=False,
-                    allow_cloud=False,
-                    allow_internal=True,
-                )
-            except (HomeAssistantError, NoURLAvailableError):
-                internal_url = None
-            if base_url.rstrip("/") == (internal_url or "").rstrip("/"):
-                _LOGGER.info(
-                    "Using internal URL for map view links; "
-                    "set an external URL in Home Assistant settings for remote access",
-                )
-                self._base_url_warning_emitted = True
-
-        return base_url.rstrip("/")
-
-    def _get_map_token(self) -> str:
-        """Generate a hardened map token (entry-scoped and optionally time-bound)."""
-
-        config_entry = getattr(self.coordinator, "config_entry", None)
-
-        token_expiration_enabled = bool(
-            _entry_option(
-                config_entry,
-                OPT_MAP_VIEW_TOKEN_EXPIRATION,
-                DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
-            )
-        )
-
-        entry_id = getattr(config_entry, "entry_id", "") if config_entry else ""
-        ha_uuid = str(getattr(self.hass, "data", {}).get("core.uuid", "ha"))
-        if token_expiration_enabled:
-            seed = map_token_secret_seed(
-                ha_uuid,
-                entry_id,
-                True,
-                now=int(time.time()),
-            )
-        else:
-            seed = map_token_secret_seed(ha_uuid, entry_id, False)
-        return map_token_hex_digest(seed)
-
-    @staticmethod
-    def _build_map_path(device_id: str, token: str, *, redirect: bool = False) -> str:
-        """Return the path component for the map view endpoint."""
-
-        suffix = "redirect_map" if redirect else "map"
-        return f"/api/googlefindmy/{suffix}/{device_id}?token={token}"
-
-    def device_configuration_url(
-        self, *, redirect: bool = False, absolute: bool = False
-    ) -> str | None:
-        """Return a stable configuration URL for the device if resolvable.
-
-        Returns None when Map View is disabled for this entry, rather than a
-        link to an endpoint that was never registered.
+        It opens the map panel, which asks for the sign-in of the user, and
+        holds no token. ``None`` while Map View is off for the entry.
         """
 
         config_entry = getattr(self.coordinator, "config_entry", None)
-        if not _is_map_view_enabled_for_entry(config_entry):
+        if config_entry is None or not _is_map_view_enabled_for_entry(config_entry):
             return None
-
-        token = self._get_map_token()
-        path = self._build_map_path(self.device_id, token, redirect=redirect)
-
-        if not absolute:
-            # Relative URLs let the browser supply the scheme/host/port so NAT
-            # loopback or proxy rewrites do not break the link target.
-            return path
-
-        base_url = self._resolve_absolute_base_url()
-        if not base_url or "://" not in base_url:
-            return None
-
-        return f"{base_url.rstrip('/')}{path}"
+        return map_access.device_page_url(config_entry.entry_id, self.device_id)
 
     def _device_identifiers(self) -> set[tuple[str, str]]:
         """Return the entry-scoped identifiers for this device."""
@@ -693,7 +575,7 @@ class GoogleFindMyDeviceEntity(GoogleFindMyEntity):
             info["name"] = name
         config_entry = getattr(self.coordinator, "config_entry", None)
         if _is_map_view_enabled_for_entry(config_entry):
-            info["configuration_url"] = self.device_configuration_url(absolute=True)
+            info["configuration_url"] = self.device_configuration_url()
         # A disabled entry leaves ``configuration_url`` out instead of passing
         # ``None``: Home Assistant forwards ``device_info`` as keyword arguments
         # to ``DeviceRegistry.async_get_or_create``, where ``None`` clears the

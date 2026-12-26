@@ -132,12 +132,9 @@ LEGACY_ALLOWLIST: dict[str, list[str]] = {
     "tests/test_device_tracker.py": ["7fef2a47acaceb73", "bbd287278e1d123d"],
     "tests/test_eid_data_flow.py": ["933ec79bfd9f3907"],
     "tests/test_init_basics.py": ["e888f3e6bb63d425"],
-    "tests/test_metadata_helpers.py": ["b123536351d48ee4"],
     "tests/test_poll_timeout_hardening.py": ["06d43e206795eb3d"],
     "tests/test_services_refresh_device_urls.py": [
         "57bba74fc930d271",
-        "be0b655793dddf26",
-        "be0b655793dddf26",
         "be0b655793dddf26",
     ],
     "tests/test_spot_grpc_client.py": ["17c69b7598ac3b5d"],

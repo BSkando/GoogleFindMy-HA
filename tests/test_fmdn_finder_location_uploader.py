@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -13,12 +14,14 @@ from custom_components.googlefindmy.fmdn_finder.location_uploader import (
     DEFAULT_HOME_ZONE_ACCURACY,
     LocationData,
     _calculate_accuracy_from_rssi,
+    _encrypt_and_upload_location,
     _haversine_distance,
     _location_from_zone_state,
     _mask_address_for_logs,
     _should_upload_location,
     async_process_fmdn_beacon_detection,
 )
+from tests.helpers import run_in_worker
 
 
 def test_haversine_distance():
@@ -236,6 +239,7 @@ def hass_mock():
     hass = MagicMock()
     hass.data = {}
     hass.async_create_task = MagicMock()
+    hass.async_add_executor_job = run_in_worker
     return hass
 
 
@@ -891,3 +895,53 @@ async def test_unknown_protection_mode_is_not_uploaded(
         r.levelno == logging.DEBUG and "uwt_state_unknown" in r.getMessage()
         for r in caplog.records
     )
+
+
+@pytest.mark.asyncio
+async def test_encryption_runs_outside_the_event_loop(hass_mock):
+    """The curve arithmetic is pure Python and must not block the event loop."""
+    threads: list[int] = []
+
+    def _encrypt(**_kwargs: object) -> tuple[bytes, bytes]:
+        threads.append(threading.get_ident())
+        return b"\x00" * 32, b"\x11" * 20
+
+    with (
+        patch(
+            "custom_components.googlefindmy.FMDNCrypto.foreign_tracker_cryptor.encrypt",
+            _encrypt,
+        ),
+        patch(
+            "custom_components.googlefindmy.fmdn_finder.google_uploader.async_upload_to_google_fmdn",
+            AsyncMock(return_value=True),
+        ),
+    ):
+        assert await _encrypt_and_upload_location(
+            hass_mock,
+            b"\xab" * 20,
+            _resolved_location(5),
+            None,
+            unwanted_tracking_mode=False,
+        )
+
+    assert len(threads) == 1
+    assert threads[0] != threading.get_ident()
+
+
+@pytest.mark.asyncio
+async def test_encryption_failure_in_the_worker_keeps_its_error(hass_mock):
+    """An error raised in the worker thread arrives as the documented one."""
+    with (
+        patch(
+            "custom_components.googlefindmy.FMDNCrypto.foreign_tracker_cryptor.encrypt",
+            MagicMock(side_effect=RuntimeError("bad point")),
+        ),
+        pytest.raises(ValueError, match="^Encryption failed: bad point$"),
+    ):
+        await _encrypt_and_upload_location(
+            hass_mock,
+            b"\xab" * 20,
+            _resolved_location(5),
+            None,
+            unwanted_tracking_mode=False,
+        )

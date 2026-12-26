@@ -1,5 +1,13 @@
 # Google Find My Device login (add-on)
 
+> [!WARNING]
+> **Deprecated.** This add-on stays installable for now and will be removed in a
+> later release. The same repository offers **Google Find My Device sign-in**
+> (`googlefindmy_signin`) for the same purpose: Google's page is shown inside
+> Home Assistant, without a viewer, a port or a password, the image is a third
+> of the size, and it cannot read your Home Assistant configuration. Its limits
+> are in its own documentation; passkeys and security keys work with neither.
+
 This add-on runs the one-time Google sign-in of the
 [Google Find My Device integration](https://github.com/BSkando/GoogleFindMy-HA)
 on your Home Assistant host. It is meant for Home Assistant OS and Supervised
@@ -27,19 +35,30 @@ runs inside the add-on; you drive it from your browser through a noVNC viewer.
   about 2.5 GB (measured on amd64). On a Raspberry Pi with an SD card this takes a long time; an SSD
   helps.
 - Supported architectures: `amd64` and `aarch64`.
+- Use only one of the two sign-in apps of this repository per sign-in: this one
+  or **Google Find My Device sign-in**. Both write the same file, and the last
+  one wins.
 
 ## Installation
 
-[![Open your Home Assistant instance and show the add app repository dialog with this repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FBSkando%2FGoogleFindMy-HA)
+Use the repository you installed the integration from:
 
-The button opens your Home Assistant with this repository pre-filled. Without it:
+| You installed the integration from | Add this app repository | |
+|---|---|---|
+| BSkando (stable version, the HACS button of the README) | `https://github.com/BSkando/GoogleFindMy-HA` | [![Open your Home Assistant instance and show the add app repository dialog with the repository of BSkando pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FBSkando%2FGoogleFindMy-HA) |
+| jleinenbach (development version) | `https://github.com/jleinenbach/GoogleFindMy-HA` | [![Open your Home Assistant instance and show the add app repository dialog with the repository of jleinenbach pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjleinenbach%2FGoogleFindMy-HA) |
+
+Add only one of the two: with both, the store lists every app twice. If you already
+added the other one, you do not have to change it; the integration takes the
+result of either.
+
+Each button opens your Home Assistant with its repository pre-filled. Without it:
 
 1. In Home Assistant, open **Settings → Apps → Install app** (add-ons are called
    apps in current versions; older versions show **Settings → Add-ons → Add-on
    store**).
 2. Open the menu (three dots, top right) → **Repositories**.
-3. Add this repository URL:
-   `https://github.com/BSkando/GoogleFindMy-HA`
+3. Add the repository from the table above.
 4. Find **Google Find My Device login** in the store and install it.
 
 ## Options

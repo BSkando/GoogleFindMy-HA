@@ -599,6 +599,57 @@ async def test_deferred_empty_list_is_no_confirmation(
 
 
 @pytest.mark.asyncio
+async def test_only_a_fresh_list_ends_the_version_gap_of_an_unlisted_tracker(
+    hass: Any, gfmy: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cached, deferred and accepted-empty lists keep the gap (issue #1470)."""
+    from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices import (
+        get_owner_key as gok,
+    )
+
+    w = _World(hass, monkeypatch)
+    scope = SimpleNamespace(entry_id=w.eid)
+    await w.fresh([_dev("AAAA"), _dev("BBBB")])
+    gok.record_owner_key_version_gap(scope, 2, device_id="aaaa")
+    gok.record_owner_key_version_gap(scope, 3, device_id="gone")
+    await w.cached()
+    await w.fresh([])  # deferred
+    await w.fresh([])  # accepted empty
+    assert gok.open_owner_key_version_gaps(w.eid) == (2, 3)
+    await w.fresh([_dev("AAAA")])
+    assert gok.open_owner_key_version_gaps(w.eid) == (2,)
+    assert gok.consume_resolved_owner_key_versions(w.eid) == ()
+    w.coord.purge_device("AAAA")
+    assert gok.open_owner_key_version_gaps(w.eid) == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["dropped_candidates", "canonicless_warn"])
+async def test_an_incomplete_list_keeps_the_version_gap_of_an_unlisted_tracker(
+    hass: Any, gfmy: ModuleType, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """A tracker the list dropped as unreadable is not gone (issue #1470)."""
+    from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices import (
+        get_owner_key as gok,
+    )
+
+    w = _World(hass, monkeypatch)
+    await w.fresh([_dev("AAAA"), _dev("BBBB")])
+    gok.record_owner_key_version_gap(
+        SimpleNamespace(entry_id=w.eid), 2, device_id="BBBB"
+    )
+    if reason == "dropped_candidates":
+        await w.fresh([_dev("AAAA"), {"id": "", "name": "unreadable"}])
+    else:
+        w.counts(total=1, benign=0, warn=1)
+        await w.fresh([_dev("AAAA")])
+        w.counts(total=0, benign=0, warn=0)
+    assert gok.open_owner_key_version_gaps(w.eid) == (2,)
+    await w.fresh([_dev("AAAA")])
+    assert gok.open_owner_key_version_gaps(w.eid) == ()
+
+
+@pytest.mark.asyncio
 async def test_cached_cycles_never_count(
     hass: Any, gfmy: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -729,11 +780,12 @@ async def test_removal_does_not_ignore_the_device(
     assert _belongs_to(back, w.eid)
     # Recorded, not asserted: core restores the old device id from its trash.
     logging.getLogger(__name__).info("restored same device id: %s", back.id == old_id)
-    # Core 2026.12 sets the component up here, which arms two
-    # domain timers; the entry never loads, so no unload cancels them.
+    # Core 2026.12 sets the component up here, which arms the restart watchdog and
+    # the scan for unused token files; the entry never loads, so no unload cancels
+    # them.
     root = sys.modules["custom_components.googlefindmy"]
     root._teardown_restart_required_check(hass, root._domain_data(hass))
-    root._teardown_url_refresh_timer(hass, root._domain_data(hass))
+    root._teardown_orphan_scan(hass, root._domain_data(hass))
 
 
 _FOREIGN_ERRORS = ("RuntimeError", "ValueError", "KeyError", "HomeAssistantError")

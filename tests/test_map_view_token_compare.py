@@ -1,7 +1,7 @@
 # tests/test_map_view_token_compare.py
 """The share token is compared in constant time and never raises.
 
-``_resolve_entry_by_token`` decides who may read a map. The token is taken
+``resolve_public_access`` decides who may read a map. The token is taken
 from the query string, so the comparison must not leak through its timing how
 much of a guess matched, and no token, however odd, may turn the refusal into
 a server error. ``hmac.compare_digest`` raises ``TypeError`` for a ``str`` with
@@ -15,14 +15,13 @@ from typing import Any
 
 import pytest
 
-from custom_components.googlefindmy import map_view
+from custom_components.googlefindmy import map_access, map_view
 from custom_components.googlefindmy.const import (
     DOMAIN,
     OPT_MAP_VIEW_ENABLED,
-    map_token_hex_digest,
-    map_token_secret_seed,
 )
 from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.map_access import arm_map_links, share_token
 
 
 class _StubConfigEntries:
@@ -40,6 +39,7 @@ class _StubHass:
             "map_tiles": deque(maxlen=2),
         }
         self.config_entries = _StubConfigEntries(entries)
+        arm_map_links(self)
 
     async def async_add_executor_job(self, func: Any, *args: Any) -> Any:
         return func(*args)
@@ -52,10 +52,7 @@ def _setup() -> tuple[_StubHass, Any, str]:
         options={OPT_MAP_VIEW_ENABLED: True},
     )
     hass = _StubHass([entry])
-    token = map_token_hex_digest(
-        map_token_secret_seed(hass.data["core.uuid"], entry.entry_id, False)
-    )
-    return hass, entry, token
+    return hass, entry, share_token(hass, entry)
 
 
 def test_valid_token_resolves_its_entry_through_compare_digest(
@@ -63,16 +60,16 @@ def test_valid_token_resolves_its_entry_through_compare_digest(
 ) -> None:
     hass, entry, token = _setup()
     calls: list[tuple[bytes, bytes]] = []
-    real = map_view.hmac.compare_digest
+    real = map_access.hmac.compare_digest
 
     def _recording(a: bytes, b: bytes) -> bool:
         calls.append((a, b))
         return real(a, b)
 
-    monkeypatch.setattr(map_view.hmac, "compare_digest", _recording)
-    resolved, accepted = map_view._resolve_entry_by_token(hass, token)
-    assert resolved is entry
-    assert accepted is not None and token in accepted
+    monkeypatch.setattr(map_access.hmac, "compare_digest", _recording)
+    assert map_access.resolve_public_access(hass, token) == (
+        map_access.PublicAccess(entry, None)
+    )
     assert (token.encode("utf-8"), token.encode("utf-8")) in calls
 
 
@@ -83,7 +80,7 @@ def test_valid_token_resolves_its_entry_through_compare_digest(
 )
 def test_any_wrong_token_is_refused_without_raising(guess: str) -> None:
     hass, _entry, _token = _setup()
-    assert map_view._resolve_entry_by_token(hass, guess) == (None, None)
+    assert map_access.resolve_public_access(hass, guess) is None
 
 
 _ACCEPTED = ("a" * 64, "b" * 64, "c" * 64)
@@ -94,16 +91,16 @@ def test_every_accepted_token_goes_through_compare_digest(
     monkeypatch: pytest.MonkeyPatch, token: str
 ) -> None:
     calls: list[tuple[bytes, bytes]] = []
-    real = map_view.hmac.compare_digest
+    real = map_access.hmac.compare_digest
 
     def _recording(a: bytes, b: bytes) -> bool:
         calls.append((a, b))
         return real(a, b)
 
-    monkeypatch.setattr(map_view.hmac, "compare_digest", _recording)
+    monkeypatch.setattr(map_access.hmac, "compare_digest", _recording)
     accepted = set(_ACCEPTED)
 
-    assert map_view._token_matches(token, accepted) is True
+    assert map_access._token_matches(token, accepted) is True
     # No early exit: every candidate is compared, wherever the match sits in
     # the set's iteration order. One case per element, so for any hash seed
     # one of them has its match first.

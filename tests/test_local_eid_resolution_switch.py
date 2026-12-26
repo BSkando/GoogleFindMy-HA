@@ -24,6 +24,7 @@ import asyncio
 import importlib
 import logging
 import sys
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -41,7 +42,7 @@ from tests.test_hass_data_layout import _prepare_async_setup_entry_harness
 
 KEY = "local_eid_resolution_enabled"
 UNSUB = "ble_scanner_unsub"
-TIMERS = {"restart_check_registered": True, "url_refresh_registered": True}
+TIMERS = {"restart_check_registered": True}
 PACKAGE = "custom_components.googlefindmy"
 PLUGIN_COMMON = f"{ha_plugin.PLUGIN}.common"
 SCANNER_MODULE = f"{PACKAGE}.fmdn_finder.ble_scanner"
@@ -428,6 +429,10 @@ async def world(
             try:
                 yield w
             finally:
+                search = w.bucket.pop(mod.DATA_CLOCK_AUTO_SEARCH, None)
+                if search is not None:
+                    search.stop()
+                    await search.async_wait_stopped()
                 for resolver in w.made:
                     resolver.stop()
                     await resolver.async_wait_stopped()
@@ -479,8 +484,8 @@ async def test_disable_by_reload_releases_resolver_keeps_timers(world: _World) -
     await world.start(a)
     await world.start(b)
     torn: list[str] = []
-    for name in ("_teardown_restart_required_check", "_teardown_url_refresh_timer"):
-        setattr(world.mod, name, lambda *_args, _name=name: torn.append(_name))
+    name = "_teardown_restart_required_check"
+    setattr(world.mod, name, lambda *_args: torn.append(name))
 
     await _reload_with(world, a, False)
 
@@ -623,3 +628,335 @@ async def test_leftover_released_by_disabled_setup(world: _World) -> None:
     assert world.running == (True, True)
     await world.start(world.add("a", **{KEY: False}))
     assert world.running == (False, False)
+
+
+async def test_no_search_is_left_by_an_unload_during_the_refresh(
+    world: _World,
+) -> None:
+    """The enabled account goes while the disabled one waits for the refresh.
+
+    The setup of the disabled account finds no resolver after its refresh and
+    creates no automatic clock search: it would hold a timer on a stopped
+    resolver.
+    """
+    a, b = world.add("a", **{KEY: False}), world.add("b")
+    await world.start(b)
+    assert world.mod.DATA_CLOCK_AUTO_SEARCH in world.bucket
+    world.hold["refresh"] = asyncio.Event()
+    pending = asyncio.ensure_future(world.start(a))
+    await world.settle()
+    await world.hass.config_entries.async_unload(b.entry_id)
+    world.hold["refresh"].set()
+    await pending
+    assert world.mod.DATA_CLOCK_AUTO_SEARCH not in world.bucket
+    assert DATA_EID_RESOLVER not in world.bucket
+
+
+async def test_the_search_stops_with_the_last_enabled_account(
+    world: _World,
+) -> None:
+    """Two accounts, one already off: unloading the other stops the search."""
+    a, b = world.add("a"), world.add("b", **{KEY: False})
+    await world.start(a)
+    await world.start(b)
+    search = world.bucket[world.mod.DATA_CLOCK_AUTO_SEARCH]
+    assert search._unsub is not None
+    await world.hass.config_entries.async_unload(a.entry_id)
+    assert world.mod.DATA_CLOCK_AUTO_SEARCH not in world.bucket
+    assert search._unsub is None
+    assert search._stopped is True
+
+
+# --------------------------------------------------------------------------- #
+# The repair issues of the automatic clock search follow the option            #
+# --------------------------------------------------------------------------- #
+
+AUTO = "automatic_clock_search"
+DEV = "device-registry-id-1"
+
+
+def _clock_modules() -> tuple[Any, Any, Any]:
+    search = importlib.import_module(f"{PACKAGE}.clock_auto_search")
+    repairs = importlib.import_module(f"{PACKAGE}.repairs")
+    registry = importlib.import_module("homeassistant.helpers.issue_registry")
+    return search, repairs, registry
+
+
+def _issue(w: _World) -> Any:
+    search, _repairs, registry = _clock_modules()
+    return registry.async_get(w.hass).async_get_issue(
+        DOMAIN, search.beacon_clock_not_found_issue_id(DEV)
+    )
+
+
+def _search_store(w: _World) -> Any:
+    search, _repairs, _registry = _clock_modules()
+    return search.Store(
+        w.hass, search.AUTO_SEARCH_STORAGE_VERSION, search.AUTO_SEARCH_STORAGE_KEY
+    )
+
+
+async def _seed_event(w: _World, *, retry: bool = False, age_s: int = 3600) -> None:
+    """Store a failed short search of ``DEV``, created ``age_s`` ago."""
+    now = int(time.time())
+    created = now - age_s
+    await _search_store(w).async_save(
+        {
+            "devices": {
+                DEV: {
+                    "pair_date": created - 3600,
+                    "event": {
+                        "trigger": "pair_date",
+                        "created": created,
+                        "state": "pending" if retry else "not_found",
+                        "pair_date": created - 3600,
+                        "retry": retry,
+                        "full": False,
+                        "short_done": False,
+                        "rate": 100.0,
+                        "targets": 3,
+                    },
+                }
+            }
+        }
+    )
+
+
+def _list_device(
+    w: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    owner: Any,
+    *,
+    pair_date: int | None = None,
+) -> dict[str, Any]:
+    """Let every resolver list ``DEV`` for ``owner``; return the search hooks."""
+    hooks: dict[str, Any] = {"targets": 0, "started": asyncio.Event(), "cancelled": 0}
+    identity = SimpleNamespace(
+        registry_id=DEV,
+        config_entry_id=owner.entry_id,
+        pair_date=int(time.time()) - 7200 if pair_date is None else pair_date,
+        pair_date_is_fallback=False,
+        identity_key=b"k" * 32,
+        canonical_id="acct:dev1",
+        device_type=None,
+        trackable_components=1,
+    )
+
+    async def _recover(self: Any, identities: Any, **kwargs: Any) -> dict[str, Any]:
+        hooks["started"].set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            hooks["cancelled"] += 1
+            raise
+        return {}
+
+    cls = w.mod.GoogleFindMyEIDResolver
+    monkeypatch.setattr(cls, "clock_search_identities", lambda self: {DEV: [identity]})
+    monkeypatch.setattr(
+        cls, "clock_search_target_count", lambda self, *a, **k: hooks["targets"]
+    )
+    monkeypatch.setattr(cls, "async_recover_beacon_clock", _recover)
+    return hooks
+
+
+async def _reload(w: _World, entry: Any, **changes: Any) -> None:
+    w.hass.config_entries.async_update_entry(
+        entry, options={**entry.options, **changes}
+    )
+    await w.hass.config_entries.async_reload(entry.entry_id)
+    await w.hass.async_block_till_done()
+
+
+def _fix_flow(w: _World) -> Any:
+    _search, repairs, _registry = _clock_modules()
+    flow = repairs.BeaconClockSearchRepairFlow(DEV)
+    flow.hass = w.hass
+    return flow
+
+
+async def test_switching_off_for_all_accounts_removes_the_clock_issue(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off for both accounts during a requested search: the issue goes.
+
+    The running search is cancelled, its event stays stored, an open dialog
+    names the switch, and switching back on shows the request again as it
+    was before the confirmation.
+    """
+    search_module, _repairs, _registry = _clock_modules()
+    a, b = world.add("a", **{AUTO: True}), world.add("b", **{AUTO: True})
+    hooks = _list_device(world, monkeypatch, a)
+    await _seed_event(world)
+    await world.start(a)
+    await world.start(b)
+    assert _issue(world).translation_key == "beacon_clock_near_scanner"
+    search = world.bucket[world.mod.DATA_CLOCK_AUTO_SEARCH]
+    assert await search.async_request_retry(DEV) == search_module.RETRY_REQUESTED
+    assert _issue(world).translation_key == "beacon_clock_searching"
+    hooks["targets"] = 1
+    await search.async_tick(now=time.time() + search_module.AUTO_SEARCH_FULL_WAIT_S + 5)
+    await hooks["started"].wait()
+    assert search.search_task is not None
+    stop_form = await _fix_flow(world).async_step_init()
+    assert stop_form["step_id"] == "stop"
+    open_dialog = _fix_flow(world)
+
+    await _reload(world, a, **{KEY: False})
+    # The other account still has it on: nothing changes.
+    assert world.mod.DATA_CLOCK_AUTO_SEARCH in world.bucket
+    assert _issue(world) is not None
+    await _reload(world, b, **{KEY: False})
+
+    assert world.mod.DATA_CLOCK_AUTO_SEARCH not in world.bucket
+    assert search._unsub is None
+    assert hooks["cancelled"] == 1
+    assert _issue(world) is None
+    stored = await _search_store(world).async_load()
+    assert stored["devices"][DEV]["event"] is not None
+    done = await open_dialog.async_step_stop({})
+    assert (done["type"], done["reason"]) == ("abort", "local_resolution_off")
+    done = await _fix_flow(world).async_step_confirm({})
+    assert (done["type"], done["reason"]) == ("abort", "local_resolution_off")
+
+    await _reload(world, b, **{KEY: True})
+    issue = _issue(world)
+    assert issue is not None
+    assert issue.translation_key == "beacon_clock_near_scanner"
+    event = world.bucket[world.mod.DATA_CLOCK_AUTO_SEARCH].event_for(DEV)
+    assert (event.state, event.retry) == ("not_found", False)
+    done = await open_dialog.async_step_stop({})
+    assert (done["type"], done["reason"]) == ("abort", "search_not_running")
+
+
+async def test_back_on_with_the_automatic_search_off_shows_no_issue(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = world.add("a", **{AUTO: True})
+    _list_device(world, monkeypatch, a)
+    await _seed_event(world)
+    await world.start(a)
+    assert _issue(world) is not None
+    open_dialog = _fix_flow(world)
+    await _reload(world, a, **{KEY: False})
+    assert _issue(world) is None
+    await _reload(world, a, **{AUTO: False})
+    assert _issue(world) is None
+    await _reload(world, a, **{KEY: True})
+    assert _issue(world) is None
+    search = world.bucket[world.mod.DATA_CLOCK_AUTO_SEARCH]
+    assert search.event_for(DEV) is not None
+    done = await open_dialog.async_step_confirm({})
+    assert (done["type"], done["reason"]) == ("abort", "automatic_search_off")
+    assert search.event_for(DEV) is None
+    assert _issue(world) is None
+
+
+async def test_an_ignored_clock_issue_goes_and_comes_back_unignored(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    search_module, _repairs, registry = _clock_modules()
+    a = world.add("a", **{AUTO: True})
+    _list_device(world, monkeypatch, a)
+    await _seed_event(world)
+    await world.start(a)
+    issue_id = search_module.beacon_clock_not_found_issue_id(DEV)
+    registry.async_ignore_issue(world.hass, DOMAIN, issue_id, True)
+    await world.hass.config_entries.async_reload(a.entry_id)
+    await world.hass.async_block_till_done()
+    # A plain reload keeps the ignore.
+    assert _issue(world).dismissed_version is not None
+
+    await _reload(world, a, **{KEY: False})
+    assert _issue(world) is None
+    await _reload(world, a, **{KEY: True})
+    assert _issue(world) is not None
+    assert _issue(world).dismissed_version is None
+
+
+async def test_the_last_enabled_account_unloading_leaves_the_issue_to_the_dialog(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit: an unload is not told whether a reload follows.
+
+    The issue stays when the account with the option on is unloaded while
+    one with it off stays loaded; its dialog names the switch and closes it.
+    """
+    a, b = world.add("a", **{AUTO: True}), world.add("b", **{KEY: False})
+    _list_device(world, monkeypatch, a)
+    await _seed_event(world)
+    await world.start(a)
+    await world.start(b)
+    await world.hass.config_entries.async_unload(a.entry_id)
+    assert world.mod.DATA_CLOCK_AUTO_SEARCH not in world.bucket
+    assert _issue(world) is not None
+    done = await _fix_flow(world).async_step_init()
+    assert (done["type"], done["reason"]) == ("abort", "local_resolution_off")
+    assert _issue(world) is None
+
+
+async def test_a_requested_search_after_a_restart_shows_the_request(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = world.add("a", **{AUTO: True})
+    _list_device(world, monkeypatch, a)
+    await _seed_event(world, retry=True)
+    await world.start(a)
+    issue = _issue(world)
+    assert issue is not None
+    assert issue.translation_key == "beacon_clock_near_scanner"
+
+
+async def test_a_requested_search_of_a_switched_off_account_shows_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = world.add("a", **{AUTO: False})
+    _list_device(world, monkeypatch, a)
+    await _seed_event(world, retry=True)
+    await world.start(a)
+    assert _issue(world) is None
+    search = world.bucket[world.mod.DATA_CLOCK_AUTO_SEARCH]
+    event = search.event_for(DEV)
+    assert event is not None
+    assert event.retry is False
+    await search.async_tick()
+    assert search.event_for(DEV) is None
+    assert _issue(world) is None
+
+
+async def test_a_setup_with_resolution_off_removes_a_left_clock_issue(
+    world: _World,
+) -> None:
+    search_module, _repairs, registry = _clock_modules()
+    registry.async_create_issue(
+        world.hass,
+        DOMAIN,
+        search_module.beacon_clock_not_found_issue_id(DEV),
+        is_fixable=True,
+        is_persistent=True,
+        severity=registry.IssueSeverity.WARNING,
+        translation_key="beacon_clock_near_scanner",
+        translation_placeholders={"device": "x", "targets": "0", "hours": "1"},
+        data={"device_id": DEV},
+    )
+    await _seed_event(world)
+    await world.start(world.add("a", **{KEY: False, AUTO: True}))
+    assert _issue(world) is None
+    stored = await _search_store(world).async_load()
+    assert stored["devices"][DEV]["event"]["state"] == "not_found"
+
+
+async def test_a_request_that_lapsed_while_off_does_not_show(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    search_module, _repairs, _registry = _clock_modules()
+    a = world.add("a", **{AUTO: True})
+    age_s = search_module.AUTO_SEARCH_PAIR_DATE_MAX_AGE_S + 3600
+    # The device still reports the pairing date of the stored event.
+    _list_device(world, monkeypatch, a, pair_date=int(time.time()) - age_s - 3600)
+    await _seed_event(world, age_s=age_s)
+    await world.start(a)
+    assert _issue(world) is None
+    search = world.bucket[world.mod.DATA_CLOCK_AUTO_SEARCH]
+    await search.async_tick()
+    assert search.event_for(DEV) is None

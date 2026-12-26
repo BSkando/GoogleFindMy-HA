@@ -94,7 +94,7 @@
       },
       "found_local_bundle": {
         "title": "Trovate credenziali esistenti",
-        "description": "Su questo sistema è già presente un file di credenziali per {email}:\n\n`{bundle_path}` (scritto l'ultima volta {bundle_age} fa)\n\nImportalo ora per completare la configurazione senza accedere di nuovo a Google.",
+        "description": "Su questo sistema è già presente un file di credenziali per {email}:\n\n`{bundle_path}` (scritto l'ultima volta {bundle_age} fa)\n\nImportalo ora per completare la configurazione senza accedere di nuovo a Google.\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
         "data": {
           "use_found_bundle": "Importa le credenziali trovate"
         },
@@ -104,11 +104,11 @@
       },
       "discovery_confirm": {
         "title": "Trovate credenziali di Google Find My Device",
-        "description": "Sono state trovate credenziali per {email}.\n\nContinua per usarle in Home Assistant. Se l'account è già configurato, ti verrà chiesto prima di sostituire qualcosa."
+        "description": "Sono state trovate credenziali per {email}.\n\nContinua per usarle in Home Assistant. Se l'account è già configurato, ti verrà chiesto prima di sostituire qualcosa.\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati."
       },
       "discovery_overwrite": {
         "title": "Sostituire le credenziali salvate?",
-        "description": "{email} è già configurato in Home Assistant ed è appena stato trovato un nuovo file di credenziali.\n\nCon la sostituzione le nuove credenziali vengono scritte nella voce esistente, che viene ricaricata. Se rifiuti, la voce resta com'è.",
+        "description": "{email} è già configurato in Home Assistant ed è appena stato trovato un nuovo file di credenziali.\n\nCon la sostituzione le nuove credenziali vengono scritte nella voce esistente, che viene ricaricata. Se rifiuti, la voce resta com'è.\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
         "data": {
           "overwrite_credentials": "Sostituisci le credenziali salvate"
         },
@@ -118,7 +118,7 @@
       },
       "secrets_json": {
         "title": "GoogleFindMyTools secrets.json",
-        "description": "Esegui GoogleFindMyTools (Chrome) per generare i token di autenticazione, quindi incolla qui sotto il contenuto completo del file Auth/secrets.json.",
+        "description": "Esegui GoogleFindMyTools (Chrome) per generare i token di autenticazione, quindi incolla qui sotto il contenuto completo del file Auth/secrets.json.\n\nSu Home Assistant OS o Supervised, l'app **Google Find My Device sign-in** crea secrets.json per te. Aggiungi il suo repository: {app_repository}\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
         "data": {
           "secrets_json": "Contenuto del file secrets.json"
         }
@@ -132,7 +132,6 @@
           "google_home_filter_enabled": "Filtra dispositivi Google Home",
           "google_home_filter_keywords": "Parole chiave del filtro (separate da virgole)",
           "enable_stats_entities": "Crea entità statistiche",
-          "map_view_token_expiration": "Abilita scadenza dei token della vista mappa",
           "map_view_enabled": "Abilita la vista mappa"
         },
         "data_description": {
@@ -152,7 +151,7 @@
       },
       "reauth_confirm": {
         "title": "Riautenticazione",
-        "description": "Le tue credenziali per **{email}** sembrano non valide o scadute. Fornisci qui sotto nuove credenziali.\n\nIncolla il contenuto completo di un nuovo file **secrets.json** (generato eseguendo GoogleFindMyTools).\n\nNota: l'indirizzo e-mail dell'account è fisso per questa riautenticazione; per usare un account diverso, rimuovi e aggiungi di nuovo l'integrazione.",
+        "description": "Le tue credenziali per **{email}** sembrano non valide o scadute. Fornisci qui sotto nuove credenziali.\n\nIncolla il contenuto completo di un nuovo file **secrets.json** (generato eseguendo GoogleFindMyTools).\n\nNota: l'indirizzo e-mail dell'account è fisso per questa riautenticazione; per usare un account diverso, rimuovi e aggiungi di nuovo l'integrazione.\n\nSu Home Assistant OS o Supervised, l'app **Google Find My Device sign-in** crea secrets.json per te. Aggiungi il suo repository: {app_repository}\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
         "data": {
           "secrets_json": "Nuovo secrets.json (contenuto completo)"
         },
@@ -310,7 +309,7 @@
       },
       "credentials": {
         "title": "Aggiorna credenziali (opzionale)",
-        "description": "Aggiorna le tue credenziali. Per motivi di sicurezza i valori esistenti non vengono mostrati.\n\nIncolla il contenuto completo di un nuovo file **secrets.json** (generato eseguendo GoogleFindMyTools).\n\nUna volta inviate, le credenziali vengono convalidate e memorizzate; l'integrazione si ricarica senza modificare i nomi delle tue entità.",
+        "description": "Aggiorna le tue credenziali. Per motivi di sicurezza i valori esistenti non vengono mostrati.\n\nIncolla il contenuto completo di un nuovo file **secrets.json** (generato eseguendo GoogleFindMyTools).\n\nUna volta inviate, le credenziali vengono convalidate e memorizzate; l'integrazione si ricarica senza modificare i nomi delle tue entità.\n\nSu Home Assistant OS o Supervised, l'app **Google Find My Device sign-in** crea secrets.json per te. Aggiungi il suo repository: {app_repository}\n\n**Sicurezza:** Queste credenziali possono dare accesso all'intero account Google, non solo a Find Hub. Home Assistant le salva senza crittografia e le include nei backup; mantieni quindi attiva la crittografia dei backup. Un account Google separato per i tuoi tracker limita i danni in caso di fuga di dati.",
         "data": {
           "new_secrets_json": "Nuovo secrets.json (contenuto completo)"
         }
@@ -332,7 +331,8 @@
           "google_home_filter_keywords": "Parole chiave del filtro (separate da virgole)",
           "enable_stats_entities": "Crea entità statistiche",
           "delete_caches_on_remove": "Elimina cache alla rimozione dell’elemento",
-          "map_view_token_expiration": "Abilita scadenza dei token della vista mappa",
+          "automatic_clock_search": "Cerca automaticamente l'orologio beacon di un tracker",
+          "map_view_token_expiration": "Scadenza dei link pubblici meno recenti",
           "map_view_enabled": "Abilita la vista mappa",
           "local_eid_resolution_enabled": "Risoluzione Bluetooth locale",
           "contributor_mode": "Modalità di contributo posizione",
@@ -346,10 +346,11 @@
           "accuracy_gate_enabled": "Quando è attivo (impostazione predefinita), una posizione in arrivo viene scartata se si trova chiaramente al di fuori del cerchio di incertezza della posizione in cache, se è almeno quattro volte meno precisa di essa, ha un'imprecisione di almeno 200 m e quella posizione in cache è al tempo stesso affidabile e recente. Non viene mai scartato nulla senza un'alternativa migliore: una posizione imprecisa viene sempre accettata all'avvio a freddo, oppure quando la posizione in cache non è affidabile o è obsoleta. In questo modo una segnalazione ampia della rete non sposta il tracker e, poiché Home Assistant usa il raggio di precisione come tolleranza della zona, non lo segnala erroneamente come a casa. Disattivalo solo se sospetti che sia questo controllo a causare un problema. Il sensore 'Posizione imprecisa scartata' del dispositivo mostra la posizione scartata finché non viene accettata una posizione altrettanto recente o più recente, la posizione scartata supera la soglia di obsolescenza o l'integrazione viene ricaricata (come al riavvio di Home Assistant); per il resto del tempo il sensore mostra sconosciuto, ed è normale.",
           "outlier_hold_enabled": "Quando è attivo (impostazione predefinita), una singola segnalazione proveniente dalla rete viene trattenuta invece di essere mostrata se è più imprecisa di 75 m, almeno quattro volte meno precisa della posizione attuale, non più lontana di dieci volte la propria imprecisione e farebbe uscire il tracker dalla zona in cui si trova. La segnalazione successiva decide: se si trova anch'essa fuori da quella zona, viene mostrata e quella trattenuta viene scartata; se è di nuovo nella zona, quella trattenuta viene scartata. Se entro 30 minuti non arriva nessuna segnalazione, quella trattenuta viene mostrata e il sensore 'Stato di trattenimento' del dispositivo la segnala come non confermata fino alla segnalazione successiva. Le segnalazioni del dispositivo stesso non vengono mai trattenute e l'opzione 'Scarta una posizione imprecisa che sostituirebbe una migliore' non è interessata. Se modifichi un'impostazione, anche disattivando questa opzione, una segnalazione trattenuta viene scartata.",
           "zone_snap_enabled": "Quando è attivo (impostazione predefinita), la posizione mostrata resta all'interno della zona a cui Home Assistant assegna il tracker. Vale solo se il punto misurato si trova fuori dal cerchio di quella zona e in nessun'altra zona (le zone passive non contano), e solo per posizioni misurate con una precisione misurata, non per precisioni stimate o luoghi impostati da te. Il punto viene spostato al massimo della sua precisione, verso il punto della zona più vicino all'ultimo mostrato. Stato e precisione restano invariati e la misura rimane disponibile negli attributi measured_latitude e measured_longitude. Quando il tracker lascia la zona, viene mostrata la posizione misurata.",
-          "delete_caches_on_remove": "Elimina i token memorizzati in cache e i metadati dei dispositivi quando questa voce viene rimossa.",
-          "map_view_token_expiration": "Se abilitato, i token della vista mappa scadono dopo 1 settimana. Se disabilitato (predefinito), non scadono.",
-          "map_view_enabled": "Abilitata per impostazione predefinita. Se disabilitata, le richieste alla vista mappa vengono rifiutate come con un token non valido e i link dei dispositivi vengono cancellati. Non ruota i link esistenti; se un link potrebbe essere trapelato, usare 'Abilita scadenza dei token della vista mappa' (fino a due settimane se già abilitata).",
-          "local_eid_resolution_enabled": "Abilitata per impostazione predefinita. Associa ai tuoi tracker gli annunci Bluetooth ricevuti da Home Assistant. Disattivarla fa risparmiare tempo di CPU e conviene quando nessun adattatore o proxy Bluetooth è nel raggio dei tuoi tracker. Ha effetto solo quando tutti gli account di questa integrazione l'hanno disattivata. Le entità Bluetooth esistenti restano, ma i valori della batteria salvati vengono mostrati per 7 giorni al massimo e Bermuda non associa più i tuoi tracker. Gli orologi recuperati restano salvati; le associazioni apprese scadono dopo 90 minuti senza ricezione e si riformano alla ricezione successiva.",
+          "delete_caches_on_remove": "Elimina i token memorizzati in cache e i metadati dei dispositivi quando questa voce viene rimossa. Questo non revoca il token presso Google; lì può restare valido.",
+          "automatic_clock_search": "Se attivata (disattivata per impostazione predefinita), l'integrazione esegue una breve ricerca (circa 60 secondi) dell'orologio beacon di un tracker dopo che Google ha segnalato una nuova data di accoppiamento per esso e non viene attribuito tramite Bluetooth. Se non trova nulla mentre un rapporto di posizione recente colloca il tracker a casa (serve che il suo interruttore *Polling automatico della posizione* sia attivo), una riparazione chiede di metterlo accanto a uno scanner Bluetooth; solo la tua conferma avvia la ricerca completa, che può caricare un core della CPU per diverse ore, a seconda del sistema e del dispositivo; la riparazione indica la stima. Nessuna ricerca invia qualcosa o si ripete da sola. Se disattivata, cerca solo l'azione googlefindmy.recover_beacon_clock. Disattivarla chiude anche le sue riparazioni aperte. La ricerca richiede la risoluzione Bluetooth locale attiva per almeno un account; finché è disattivata per tutti gli account, non viene eseguita alcuna ricerca e le sue riparazioni vengono rimosse fino a quando la risoluzione non viene riattivata.",
+          "map_view_token_expiration": "Vale solo per i link pubblici copiati da una versione precedente. Se abilitata, scadono da una a due settimane dopo essere stati copiati. Se disabilitata, funzionano finché non vengono revocati. I nuovi link hanno una propria scadenza, scelta nella finestra Condividi della mappa.",
+          "map_view_enabled": "Abilitata per impostazione predefinita. Se disabilitata, la mappa non può essere aperta e le pagine dei dispositivi non hanno un link alla mappa. I link pubblici condivisi in precedenza restano non validi anche dopo la riattivazione. I link pubblici si creano e si revocano uno per uno nella finestra Condividi della mappa; 'Revoca tutti i link pubblici della mappa' sul dispositivo dell'account li revoca tutti.",
+          "local_eid_resolution_enabled": "Abilitata per impostazione predefinita. Associa ai tuoi tracker gli annunci Bluetooth ricevuti da Home Assistant. Disattivarla fa risparmiare tempo di CPU e conviene quando nessun adattatore o proxy Bluetooth è nel raggio dei tuoi tracker. Ha effetto solo quando tutti gli account di questa integrazione l'hanno disattivata. Le entità Bluetooth esistenti restano, ma i valori della batteria salvati vengono mostrati per 7 giorni al massimo e Bermuda non associa più i tuoi tracker. Gli orologi recuperati restano salvati; le associazioni apprese scadono dopo 90 minuti senza ricezione e si riformano alla ricezione successiva. Anche la ricerca automatica dell'orologio beacon ne ha bisogno: finché è disattivata per tutti gli account, non viene eseguita alcuna ricerca e le sue riparazioni vengono rimosse finché non viene riattivata.",
           "contributor_mode": "Scegli come il dispositivo contribuisce alla rete di Google (per impostazione predefinita Tutte le aree per un contributo collaborativo oppure solo Aree ad alto traffico).",
           "secrets_extra_watch_paths": "Facoltativo. Percorsi assoluti aggiuntivi ai file secrets.json che l'integrazione deve monitorare per l'importazione automatica, uno per riga. Lascia vuoto per monitorare solo le posizioni predefinite.",
           "location_poll_interval": "Vale per ogni tracker senza un intervallo proprio; nella pagina del dispositivo puoi impostare un valore proprio per ciascun tracker con «Intervallo di polling della posizione». Il valore minimo è 5 minuti: lontano dal tuo telefono, una richiesta più frequente porta raramente qualcosa di nuovo, perché Google limita i rapporti dei dispositivi di ricerca per un tracker a uno ogni 5 o 10 minuti. I rapporti dei telefoni di altre persone (la rete di ricerca) arrivano quasi solo come risposta a una richiesta; un intervallo lungo li ritarda fino alla richiesta successiva. Nessun intervallo è più breve di quello impostato; ogni richiesta può ritardare del tempo che questo account impiega per i tracker in scadenza prima di essa: fino a 65 s per tracker per la risposta di Google (circa 30 s se non c’è nessun dispositivo di ricerca nelle vicinanze) più il ritardo tra i dispositivi. Un aggiornamento della posizione nel frattempo (push o localizzazione manuale) fa ripartire l’intervallo. Il pulsante «Localizza ora» è disattivato solo mentre è in corso una richiesta di posizione per questo tracker, fino a 5 minuti dopo che la sua ultima richiesta ha raggiunto Google e finché il tracker è considerato assente. Se l’account non riesce a gestire tutti i suoi tracker, gli intervalli si allungano; l’attributo «Ultimo intervallo automatico» mostra il valore misurato."
@@ -546,7 +547,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recupera orologio del tracker",
-      "description": "Trova l'orologio di un tracker che viene sentito via Bluetooth ma mai associato, perché il suo orologio è rimasto indietro (cambio della batteria) o è in anticipo rispetto alla data di abbinamento. Confronta gli annunci che non corrispondevano a nessun dispositivo con le chiavi di questo tracker e, se trova una corrispondenza, memorizza l'orologio in modo che l'attribuzione Bluetooth locale funzioni di nuovo. Non invia nulla al tracker, viene eseguita solo quando richiamata e carica la CPU fino a 15 minuti se non imposti un altro budget di tempo; è in esecuzione una sola ricerca alla volta e termina quando l'ultima voce dell'integrazione con la risoluzione Bluetooth locale attiva viene ricaricata, rimossa o disattivata, oppure quando Home Assistant si arresta; solo per amministratori.",
+      "description": "Trova l'orologio di un tracker che viene sentito via Bluetooth ma mai associato, perché il suo orologio è rimasto indietro (cambio della batteria) o è in anticipo rispetto alla data di abbinamento. Confronta gli annunci che non corrispondevano a nessun dispositivo con le chiavi di questo tracker e, se trova una corrispondenza, memorizza l'orologio in modo che l'attribuzione Bluetooth locale funzioni di nuovo. Non invia nulla al tracker, viene eseguita solo quando richiamata e carica la CPU fino a 15 minuti se non imposti un altro budget di tempo; è in esecuzione una sola ricerca alla volta e termina quando richiami l'azione `googlefindmy.stop_beacon_clock_search`, quando l'ultima voce dell'integrazione con la risoluzione Bluetooth locale attiva viene ricaricata, rimossa o disattivata, oppure quando Home Assistant si arresta; solo per amministratori.",
       "fields": {
         "device_id": {
           "name": "Dispositivo",
@@ -578,6 +579,10 @@
         }
       }
     },
+    "stop_beacon_clock_search": {
+      "name": "Interrompi ricerca dell'orologio del tracker",
+      "description": "Interrompe la ricerca dell'orologio in corso: una avviata con l'azione `googlefindmy.recover_beacon_clock` o la ricerca completa richiesta tramite una riparazione. Una ricerca automatica breve (60 secondi) prosegue fino alla fine. Una ricerca completa richiesta che è ancora in attesa si interrompe nella sua riparazione. Se non è in corso nulla, l'azione lo segnala senza errore. La risposta indica il risultato: `stopped` (interrotta), `nothing_running` (nulla in corso) o `short_search_running` (ricerca breve in corso); solo per amministratori."
+    },
     "trigger_device_refresh": {
       "name": "Avvia aggiornamento dispositivi",
       "description": "Richiede un aggiornamento immediato dei dati per l'account Google del pulsante Google Find My selezionato.",
@@ -597,6 +602,9 @@
       },
       "reset_statistics": {
         "name": "Reimposta statistiche"
+      },
+      "renew_map_links": {
+        "name": "Revoca tutti i link pubblici della mappa"
       },
       "regenerate_fcm_token": {
         "name": "Rigenera token FCM",
@@ -1021,11 +1029,84 @@
     },
     "owner_key_version_login_required": {
       "title": "Un tracker richiede una chiave del proprietario più recente",
-      "description": "Un tracker richiede la versione {required_version} della chiave del proprietario, ma Google fornisce la versione {current_version} e il bundle dei segreti non contiene una chiave utilizzabile per questa versione. Versioni nel bundle: {bundle_versions}.\n\nEsegui di nuovo lo strumento di accesso (assistente di accesso Docker o `main.py`) e importa il nuovo `secrets.json`. Se lo strumento conserva ancora un `secrets.json` di un accesso precedente, elimina prima quel file oppure avvia lo strumento con `--reauth` (assistente di accesso Docker: `GFMY_ARGS=--reauth`); altrimenti riutilizza il file e non rilegge l'archivio delle chiavi. Gli altri tracker non sono interessati."
+      "description": "Un tracker richiede la versione {required_version} della chiave del proprietario, ma Google fornisce la versione {current_version} e il bundle dei segreti non contiene una chiave utilizzabile per questa versione. Versioni nel bundle: {bundle_versions}.\n\nEsegui di nuovo lo strumento di accesso (assistente di accesso Docker o `main.py`) e importa il nuovo `secrets.json`. Se lo strumento conserva ancora un `secrets.json` di un accesso precedente, elimina prima quel file oppure avvia lo strumento con `--reauth` (assistente di accesso Docker: `GFMY_ARGS=--reauth`); altrimenti riutilizza il file e non rilegge l'archivio delle chiavi. Su Home Assistant OS o Supervised puoi usare anche l'app \"Google Find My Device sign-in\": non saltare il passaggio 3. Gli altri tracker non sono interessati."
     },
     "owner_key_version_not_in_vault": {
       "title": "Versione della chiave del proprietario assente dall'archivio dell'account",
-      "description": "Un tracker richiede la versione {required_version} della chiave del proprietario, ma Google fornisce la versione {current_version} e l'archivio delle chiavi di questo account Google non conteneva questa versione quando lo strumento di accesso lo ha letto l'ultima volta. Versioni nel bundle: {bundle_versions}.\n\nGoogle potrebbe aggiungere questa versione all'archivio in seguito; solo un accesso successivo potrà recuperarla. Per riprovare, esegui lo strumento di accesso (assistente di accesso Docker o `main.py`) e importa il nuovo `secrets.json`. Se lo strumento conserva ancora un `secrets.json` di un accesso precedente, elimina prima quel file oppure avvia lo strumento con `--reauth` (assistente di accesso Docker: `GFMY_ARGS=--reauth`); altrimenti riutilizza il file e non rilegge l'archivio delle chiavi. Fino ad allora le posizioni del tracker restano non disponibili, a meno che Google non inizi a fornire la versione {required_version}. Questa segnalazione scompare non appena il tracker può essere di nuovo decifrato. Gli altri tracker non sono interessati."
+      "description": "Un tracker richiede la versione {required_version} della chiave del proprietario, ma Google fornisce la versione {current_version} e l'archivio delle chiavi di questo account Google non conteneva questa versione quando lo strumento di accesso lo ha letto l'ultima volta. Versioni nel bundle: {bundle_versions}.\n\nGoogle potrebbe aggiungere questa versione all'archivio in seguito; solo un accesso successivo potrà recuperarla. Per riprovare, esegui lo strumento di accesso (assistente di accesso Docker o `main.py`) e importa il nuovo `secrets.json`. Se lo strumento conserva ancora un `secrets.json` di un accesso precedente, elimina prima quel file oppure avvia lo strumento con `--reauth` (assistente di accesso Docker: `GFMY_ARGS=--reauth`); altrimenti riutilizza il file e non rilegge l'archivio delle chiavi. Su Home Assistant OS o Supervised puoi usare anche l'app \"Google Find My Device sign-in\": non saltare il passaggio 3. Fino ad allora le posizioni del tracker restano non disponibili, a meno che Google non inizi a fornire la versione {required_version}. Questa segnalazione scompare non appena il tracker può essere di nuovo decifrato. Gli altri tracker non sono interessati."
+    },
+    "owner_key_version_key_mismatch": {
+      "title": "La chiave del proprietario non corrisponde a un tracker",
+      "description": "Un tracker richiede la versione {required_version} della chiave del proprietario, ma Google fornisce la versione {current_version}. Il bundle dei segreti contiene la chiave di questa versione e la chiave si può aprire, ma non corrisponde a questo tracker. Versioni nel bundle: {bundle_versions}.\n\nLa causa non è nota. Un nuovo accesso rilegge la stessa chiave e probabilmente non aiuta. Segnala il problema nel progetto su GitHub. Non pubblicare lì il tuo `secrets.json`, chiavi o identificatori. Questa segnalazione scompare non appena il tracker può essere di nuovo decifrato o è stato rimosso."
+    },
+    "beacon_clock_not_found": {
+      "title": "Nessun orologio beacon trovato per {device}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Cerca di nuovo l'orologio beacon di {device}",
+            "description": "La ricerca completa ha confrontato con le chiavi di **{device}** gli annunci Bluetooth sentiti vicino a uno scanner (-70 dBm o più forte) che non corrispondevano a nessun dispositivo e non ha trovato nessun orologio corrispondente. Non si sa quale tracker abbia inviato quegli annunci: anche un altro tracker vicino allo scanner avvia la ricerca. Solo se **{device}** è stato sempre proprio accanto allo scanner, la sua chiave o il suo orologio potrebbe non corrispondere a ciò che Google segnala per esso. Annunci confrontati: {targets}.\n\nSe non era vicino a uno scanner, mettilo lì e seleziona **Invia** per eseguire di nuovo la ricerca completa. Può caricare un core della CPU per circa {hours} h su questo sistema e non invia nulla al tracker.\n\nQuesta riparazione si chiude quando l'orologio viene trovato."
+          },
+          "stop": {
+            "title": "Interrompi la ricerca dell'orologio beacon di {device}",
+            "description": "La ricerca completa per **{device}** è stata richiesta. Inizia circa 20 minuti dopo la conferma, non appena da allora è stato sentito nelle vicinanze un annuncio che non corrisponde a nessun dispositivo, oppure è già in corso. Può caricare un core della CPU per circa {hours} h su questo sistema e non invia nulla al tracker.\n\nSeleziona **Invia** per interromperla. Questa riparazione dirà di nuovo ciò che diceva prima della richiesta, e da lì potrai richiedere di nuovo la ricerca completa.\n\nQuesta riparazione si chiude quando l'orologio viene trovato."
+          }
+        },
+        "abort": {
+          "search_requested": "La ricerca completa è stata richiesta. Lascia il tracker accanto allo scanner: la ricerca inizia tra circa 20 minuti, non appena dall'invio è stato sentito nelle vicinanze un annuncio che non corrisponde a nessun dispositivo, e ne attende uno per al massimo 48 ore. Un riavvio di Home Assistant o un ricaricamento dell'integrazione può terminare la richiesta; questa riparazione la chiede allora di nuovo. Questa riparazione resta aperta finché l'orologio non viene trovato.",
+          "integration_not_loaded": "L'integrazione non è caricata o è ancora in fase di avvio, quindi non è possibile richiedere né interrompere alcuna ricerca. Caricala, attendi un momento e riprova.",
+          "automatic_search_off": "La ricerca automatica dell'orologio beacon è disattivata per questo account, quindi non viene eseguita alcuna ricerca per questo tracker e questa riparazione è stata chiusa. L'azione googlefindmy.recover_beacon_clock continua a cercare su richiesta.",
+          "local_resolution_off": "La risoluzione Bluetooth locale è disattivata per tutti gli account caricati, quindi non può essere eseguita alcuna ricerca dell'orologio beacon e questa riparazione è stata chiusa. Appena la riattivi nelle opzioni dell'integrazione, la riparazione ricompare se l'orologio manca ancora.",
+          "search_stopped": "La ricerca completa è stata interrotta. Questa riparazione dice di nuovo ciò che diceva prima della richiesta; riaprila per richiedere di nuovo la ricerca.",
+          "search_not_running": "Nessuna ricerca completa richiesta è più in attesa o in corso. Riapri questa riparazione per vedere cosa dice ora."
+        }
+      }
+    },
+    "beacon_clock_near_scanner": {
+      "title": "Metti {device} accanto a uno scanner Bluetooth",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Cerca l'orologio beacon di {device}",
+            "description": "**{device}** è stato accoppiato di nuovo (Google segnala una nuova data di accoppiamento) e da allora non viene attribuito tramite Bluetooth. Una breve ricerca automatica, partendo dall'orologio atteso e dagli orologi appresi per altri tracker, non ha trovato nessun orologio corrispondente, mentre un rapporto di posizione recente colloca il tracker a casa. Questo da solo non significa che qualcosa non vada: più spesso il tracker era semplicemente fuori portata di tutti gli scanner Bluetooth di Home Assistant.\n\nMetti il tracker proprio accanto a uno scanner Bluetooth e seleziona **Invia**. Lascialo lì: la ricerca completa inizia circa 20 minuti dopo, non appena dall'invio è stato sentito nelle vicinanze (-70 dBm o più forte) un annuncio che non corrisponde a nessun dispositivo. Confronta solo tali annunci, può caricare un core della CPU per circa {hours} h su questo sistema e non invia nulla al tracker.\n\nQuesta riparazione si chiude quando l'orologio viene trovato, anche quando il tracker viene attribuito senza una ricerca, e da sola 30 giorni dopo la data di accoppiamento."
+          },
+          "stop": {
+            "title": "Interrompi la ricerca dell'orologio beacon di {device}",
+            "description": "La ricerca completa per **{device}** è stata richiesta. Inizia circa 20 minuti dopo la conferma, non appena da allora è stato sentito nelle vicinanze un annuncio che non corrisponde a nessun dispositivo, oppure è già in corso. Può caricare un core della CPU per circa {hours} h su questo sistema e non invia nulla al tracker.\n\nSeleziona **Invia** per interromperla. Questa riparazione dirà di nuovo ciò che diceva prima della richiesta, e da lì potrai richiedere di nuovo la ricerca completa.\n\nQuesta riparazione si chiude quando l'orologio viene trovato."
+          }
+        },
+        "abort": {
+          "search_requested": "La ricerca completa è stata richiesta. Lascia il tracker accanto allo scanner: la ricerca inizia tra circa 20 minuti, non appena dall'invio è stato sentito nelle vicinanze un annuncio che non corrisponde a nessun dispositivo, e ne attende uno per al massimo 48 ore. Un riavvio di Home Assistant o un ricaricamento dell'integrazione può terminare la richiesta; questa riparazione la chiede allora di nuovo. Questa riparazione resta aperta finché l'orologio non viene trovato.",
+          "integration_not_loaded": "L'integrazione non è caricata o è ancora in fase di avvio, quindi non è possibile richiedere né interrompere alcuna ricerca. Caricala, attendi un momento e riprova.",
+          "automatic_search_off": "La ricerca automatica dell'orologio beacon è disattivata per questo account, quindi non viene eseguita alcuna ricerca per questo tracker e questa riparazione è stata chiusa. L'azione googlefindmy.recover_beacon_clock continua a cercare su richiesta.",
+          "local_resolution_off": "La risoluzione Bluetooth locale è disattivata per tutti gli account caricati, quindi non può essere eseguita alcuna ricerca dell'orologio beacon e questa riparazione è stata chiusa. Appena la riattivi nelle opzioni dell'integrazione, la riparazione ricompare se l'orologio manca ancora.",
+          "search_stopped": "La ricerca completa è stata interrotta. Questa riparazione dice di nuovo ciò che diceva prima della richiesta; riaprila per richiedere di nuovo la ricerca.",
+          "search_not_running": "Nessuna ricerca completa richiesta è più in attesa o in corso. Riapri questa riparazione per vedere cosa dice ora."
+        }
+      }
+    },
+    "beacon_clock_searching": {
+      "title": "Ricerca dell'orologio beacon di {device} richiesta",
+      "fix_flow": {
+        "step": {
+          "stop": {
+            "title": "Interrompi la ricerca dell'orologio beacon di {device}",
+            "description": "La ricerca completa per **{device}** è stata richiesta. Inizia circa 20 minuti dopo la conferma, non appena da allora è stato sentito nelle vicinanze un annuncio che non corrisponde a nessun dispositivo, oppure è già in corso. Può caricare un core della CPU per circa {hours} h su questo sistema e non invia nulla al tracker.\n\nSeleziona **Invia** per interromperla. Questa riparazione dirà di nuovo ciò che diceva prima della richiesta, e da lì potrai richiedere di nuovo la ricerca completa.\n\nQuesta riparazione si chiude quando l'orologio viene trovato."
+          },
+          "confirm": {
+            "title": "Cerca l'orologio beacon di {device}",
+            "description": "Metti **{device}** proprio accanto a uno scanner Bluetooth e seleziona **Invia** per richiedere la ricerca completa. Può caricare un core della CPU per circa {hours} h su questo sistema e non invia nulla al tracker."
+          }
+        },
+        "abort": {
+          "search_requested": "La ricerca completa è stata richiesta. Lascia il tracker accanto allo scanner: la ricerca inizia tra circa 20 minuti, non appena dall'invio è stato sentito nelle vicinanze un annuncio che non corrisponde a nessun dispositivo, e ne attende uno per al massimo 48 ore. Un riavvio di Home Assistant o un ricaricamento dell'integrazione può terminare la richiesta; questa riparazione la chiede allora di nuovo. Questa riparazione resta aperta finché l'orologio non viene trovato.",
+          "integration_not_loaded": "L'integrazione non è caricata o è ancora in fase di avvio, quindi non è possibile richiedere né interrompere alcuna ricerca. Caricala, attendi un momento e riprova.",
+          "automatic_search_off": "La ricerca automatica dell'orologio beacon è disattivata per questo account, quindi non viene eseguita alcuna ricerca per questo tracker e questa riparazione è stata chiusa. L'azione googlefindmy.recover_beacon_clock continua a cercare su richiesta.",
+          "local_resolution_off": "La risoluzione Bluetooth locale è disattivata per tutti gli account caricati, quindi non può essere eseguita alcuna ricerca dell'orologio beacon e questa riparazione è stata chiusa. Appena la riattivi nelle opzioni dell'integrazione, la riparazione ricompare se l'orologio manca ancora.",
+          "search_stopped": "La ricerca completa è stata interrotta. Questa riparazione dice di nuovo ciò che diceva prima della richiesta; riaprila per richiedere di nuovo la ricerca.",
+          "search_not_running": "Nessuna ricerca completa richiesta è più in attesa o in corso. Riapri questa riparazione per vedere cosa dice ora."
+        }
+      }
     },
     "automatic_polling_default_off": {
       "title": "Il polling automatico della posizione ora è disattivato per i tracker che non hai attivato",
@@ -1036,6 +1117,23 @@
             "description": "Da questo aggiornamento, l'integrazione interroga automaticamente un tracker solo se attivi il suo interruttore *Polling automatico della posizione*. Tracker di questo account che non vengono più interrogati automaticamente: {count}. Questo avviso non significa che una posizione sia obsoleta o che un tracker sia guasto; la localizzazione manuale continua a funzionare. Per interrogare di nuovo un tracker, apri la sua pagina del dispositivo e attiva l'interruttore. Seleziona **Ho capito** per chiudere questo avviso.",
             "submit": "Ho capito"
           }
+        }
+      }
+    },
+    "orphaned_token_files": {
+      "title": "File di token inutilizzati di account rimossi",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Elimina i file di token inutilizzati",
+            "description": "La cartella `.storage` di Home Assistant contiene file di token di questa integrazione che non appartengono ad alcun account configurato. L'integrazione non li legge più, ma ognuno può contenere un token Google la cui portata va ben oltre Find Hub.\n\nFile di token inutilizzati: {count}\nUltima scrittura: dal {oldest} al {newest}\nCopie danneggiate (`.corrupt`) di qualsiasi account: {corrupt_count}\n\nSeleziona **Elimina file** per eliminare i file di token inutilizzati. L'operazione non può essere annullata. I file degli account configurati vengono conservati, compresi quelli degli account disattivati. Le copie danneggiate non vengono mai eliminate qui, perché una di esse può essere l'ultimo modo per recuperare un accesso; elimina a mano quelle che non ti servono.\n\nEliminare un file non revoca il token presso Google, e i backup esistenti lo contengono ancora.\n\nSe un account è scomparso inaspettatamente e vuoi ripristinarlo, chiudi questa finestra senza eliminare nulla. Se conservi i file di proposito, ignora questa riparazione; ricomparirà quando cambierà l'insieme dei file.",
+            "submit": "Elimina file"
+          }
+        },
+        "abort": {
+          "files_not_deleted": "File eliminati: {deleted}. File che non è stato possibile eliminare: {failed}. Controlla che Home Assistant possa scrivere nella cartella `.storage` e che il file system non sia in sola lettura, poi apri di nuovo la riparazione dei file di token inutilizzati. Non allentare i permessi dei file.",
+          "nothing_to_delete": "Non ci sono più file di token inutilizzati. Questa riparazione è stata chiusa.",
+          "storage_not_readable": "Non è stato possibile leggere la cartella `.storage`, quindi non è stato eliminato nulla. Riprova più tardi."
         }
       }
     }
@@ -1147,10 +1245,13 @@
       "message": "Questo dispositivo non ha una data di abbinamento nel passato da cui cercare."
     },
     "beacon_clock_recovery_cancelled": {
-      "message": "La ricerca dell'orologio del tracker è stata annullata prima di iniziare: Home Assistant o l'integrazione si stanno arrestando."
+      "message": "La ricerca dell'orologio del tracker è stata annullata prima di iniziare: l'azione `googlefindmy.stop_beacon_clock_search` l'ha interrotta, oppure Home Assistant o l'integrazione si stanno arrestando."
     },
     "poll_interval_not_whole_minutes": {
       "message": "L’intervallo di polling della posizione deve essere un numero intero di minuti; {value} non lo è."
+    },
+    "map_links_not_saved": {
+      "message": "I link pubblici della mappa non funzionano più, ma non è stato possibile salvare la modifica. Dopo un riavvio potrebbero funzionare di nuovo. Premere di nuovo il pulsante; i dettagli sono nel registro."
     }
   },
   "system_health": {

@@ -1,23 +1,22 @@
 # tests/test_precommit_config_contract.py
 """Keep the pre-commit hooks on the tool versions the CI runs.
 
-The CI lint jobs install ruff, codespell and bandit from ``poetry.lock``; the
-hooks in ``.pre-commit-config.yaml`` install them from their ``rev:``. When the
-two differ, a local ``pre-commit run`` and the CI report different findings.
-The ruff hook had drifted behind the lock twice before this test existed.
-``script/local_verify.py`` prints the hook pins next to the local tool version,
-so its ``RUFF_PIN`` and ``CODESPELL_PIN`` have to move with the revs as well.
+The CI lint jobs install ruff, codespell and bandit from ``poetry.lock``, and the
+``test_legacy_python`` job takes their versions from it. The hooks in
+``.pre-commit-config.yaml`` run the project installation (``language: system``),
+so the lock is the only place that names a version. The hooks used to come from
+their upstream repositories with a ``rev:`` of their own. Dependabot raises the
+lock only, so its ruff updates turned this file red until somebody edited the
+``rev:`` by hand. The checks below therefore reject a second version instead of
+comparing two: a remote hook repository for a tool the lock already holds, a hook dependency on one of the three tools, and another
+``language``, executable or file type for these hooks.
+They also check that the CI starts pre-commit through ``poetry run``, because
+the hooks would otherwise run whatever is on ``PATH``.
 
-The expected versions come from ``poetry.lock``, not from the hook file, so a
-hook that is bumped alone fails just like a lock that is bumped alone. When a
-dependency update raises one of the three tools, the same PR bumps the matching
-``rev:`` and the pin in ``script/local_verify.py`` (root ``AGENTS.md``, bullet
-"Configuration alignment").
-
-Dependabot only raises the lock, so that follow-up is manual. To keep it from
-turning the ``python-minor`` group PR red together with unrelated packages, the
-pip entry of ``.github/dependabot.yml`` puts the three tools into a group of
-their own. Dependabot assigns a dependency to the first group that matches, so
+The pip entry of ``.github/dependabot.yml`` still puts the three tools into a
+group of their own: a new linter release can report new findings, and those
+should not turn the ``python-minor`` group PR red together with unrelated
+packages. Dependabot assigns a dependency to the first group that matches, so
 that group has to come before ``python-minor``; a further check pins this.
 
 Further checks pin the configuration defects this file was written for: the
@@ -25,13 +24,17 @@ legacy ``ruff`` hook id, which received ``check`` twice and read it as a file
 name, a ``check`` element in the ``args`` of the new ``ruff-check`` id, and
 ``additional_dependencies`` entries such as ``.[dev]``, which a ``repo: local``
 hook cannot install because it has no project of its own. The ``mypy`` and
-``pytest`` hooks therefore run from the project environment, and the ``mypy``
-entry has to start the ``mypy`` executable.
+``pytest`` hooks therefore run from the project environment as well, and the
+``mypy`` entry has to start the ``mypy`` executable.
 
 Blind spot: the CI skips the ``mypy`` and ``pytest`` hooks because both run in
 jobs of their own, so any other defect in those two entries goes unnoticed
 there; only the forms checked here are covered (``language: system`` for both,
-the executable of the ``mypy`` entry). The Dependabot check models pattern
+the executable of the ``mypy`` entry). A remote hook repository is matched to the
+lock by its hook ids and its repository name, without a ``-pre-commit`` suffix
+or a ``mirrors-`` prefix; a mirror under an unrelated name is not recognised,
+and neither is a hook dependency given as a URL.
+The Dependabot check models pattern
 matching, exclusions and group order, and rejects ``update-types``,
 ``applies-to`` and ``dependency-type`` on the tool group outright, also with
 values that do not narrow it (``applies-to: version-updates``), because each of
@@ -45,6 +48,7 @@ mismatch fails rather than passes. It expects exactly one pip entry.
 
 from __future__ import annotations
 
+import re
 import tomllib
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -53,13 +57,12 @@ from typing import Any
 import pytest
 import yaml
 
-from script import local_verify
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = REPO_ROOT / ".pre-commit-config.yaml"
 LOCK_PATH = REPO_ROOT / "poetry.lock"
 CI_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 CI_BANDIT_STEP = "Run bandit (security)"
+CI_PRECOMMIT_STEP = "Run pre-commit"
 DEPENDABOT_PATH = REPO_ROOT / ".github" / "dependabot.yml"
 # The catch-all pip group of .github/dependabot.yml.
 CATCH_ALL_GROUP = "python-minor"
@@ -68,20 +71,25 @@ CATCH_ALL_GROUP = "python-minor"
 # fall through to a later group.
 NARROWING_GROUP_KEYS = ("update-types", "applies-to", "dependency-type")
 
-# Hook repository of each tool whose rev must equal its version in poetry.lock.
-LOCKED_HOOK_REPOS = {
-    "ruff": "https://github.com/astral-sh/ruff-pre-commit",
-    "codespell": "https://github.com/codespell-project/codespell",
-    "bandit": "https://github.com/PyCQA/bandit",
+# Lint tools whose version comes from poetry.lock, for the CI and for the hooks.
+LINT_TOOLS = ("bandit", "codespell", "ruff")
+
+# Entry and file types of each hook that runs one of them, as the upstream hook
+# definitions set them.
+LINT_HOOKS: dict[str, dict[str, Any]] = {
+    "ruff-check": {
+        "entry": "ruff check --force-exclude",
+        "types_or": ["python", "pyi", "jupyter"],
+    },
+    "ruff-format": {
+        "entry": "ruff format --force-exclude",
+        "types_or": ["python", "pyi", "jupyter", "markdown"],
+    },
+    "codespell": {"entry": "codespell", "types": ["text"]},
+    "bandit": {"entry": "bandit", "types": ["python"]},
 }
 
-# Pins in script/local_verify.py and the tool whose hook rev they mirror.
-LOCAL_VERIFY_PINS = {
-    "RUFF_PIN": "ruff",
-    "CODESPELL_PIN": "codespell",
-}
-
-SYSTEM_HOOKS = ("mypy", "pytest")
+SYSTEM_HOOKS = (*LINT_HOOKS, "mypy", "pytest")
 
 
 def _config() -> dict[str, Any]:
@@ -94,60 +102,141 @@ def _hooks() -> list[dict[str, Any]]:
     return [hook for repo in _config()["repos"] for hook in repo.get("hooks", [])]
 
 
-def _rev(repo_url: str) -> str:
-    revs = [str(repo["rev"]) for repo in _config()["repos"] if repo["repo"] == repo_url]
-    assert len(revs) == 1, f"expected one entry for {repo_url}, found {len(revs)}"
-    return revs[0]
-
-
-def _locked_version(package: str) -> str:
+def _locked_packages() -> set[str]:
     lock = tomllib.loads(LOCK_PATH.read_text(encoding="utf-8"))
-    versions = [
-        str(entry["version"]) for entry in lock["package"] if entry["name"] == package
-    ]
-    assert len(versions) == 1, f"expected one {package} entry in poetry.lock"
-    return versions[0]
+    return {str(entry["name"]) for entry in lock["package"]}
 
 
-def drift_message(tool: str, found: str, expected: str) -> str:
-    """Name both places a contributor has to change, so the failure is the fix."""
+def remote_repos_of_locked_tools(config: dict[str, Any], locked: set[str]) -> list[str]:
+    """Return the remote hook repositories that install a tool from the lock.
 
-    return (
-        f"{tool}: found {found}, poetry.lock has {expected}. Bump the `rev:` of "
-        f"the {tool} hook in .pre-commit-config.yaml and its pin in "
-        f"script/local_verify.py together."
+    Such a repository carries a ``rev:``, a second version next to the lock.
+    """
+
+    offending: list[str] = []
+    for repo in config["repos"]:
+        url = str(repo["repo"])
+        if url in {"local", "meta"}:
+            continue
+        name = url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git").lower()
+        names = {name.removesuffix("-pre-commit").removeprefix("mirrors-")}
+        names.update(str(hook["id"]) for hook in repo.get("hooks", []))
+        if names & locked:
+            offending.append(url)
+    return offending
+
+
+def test_no_hook_repo_pins_a_locked_tool() -> None:
+    """The version of a locked tool stands in ``poetry.lock`` and nowhere else."""
+
+    offending = remote_repos_of_locked_tools(_config(), _locked_packages())
+
+    assert offending == [], (
+        f"{offending} give a tool from poetry.lock a second version (`rev:`). Run "
+        f"it from the project environment instead: `repo: local` with "
+        f"`language: system` in .pre-commit-config.yaml."
     )
 
 
-@pytest.mark.parametrize("tool", sorted(LOCKED_HOOK_REPOS))
-def test_hook_rev_matches_the_locked_version(tool: str) -> None:
-    """A hook rev and the lock entry of the same tool name the same release."""
+def test_lint_tools_are_locked() -> None:
+    """Without a lock entry the hooks and the CI would have no common version."""
 
-    rev = _rev(LOCKED_HOOK_REPOS[tool])
-    expected = _locked_version(tool)
-
-    assert rev.lstrip("v") == expected, drift_message(tool, f"rev {rev}", expected)
+    assert set(LINT_TOOLS) <= _locked_packages()
 
 
-@pytest.mark.parametrize("pin_name", sorted(LOCAL_VERIFY_PINS))
-def test_local_verify_pin_matches_the_hook_rev(pin_name: str) -> None:
-    """The pin local_verify prints is the rev the hook really installs."""
+@pytest.mark.parametrize(
+    ("repo", "offending"),
+    [
+        ({"repo": "https://github.com/astral-sh/ruff-pre-commit"}, True),
+        ({"repo": "https://github.com/PyCQA/bandit.git"}, True),
+        ({"repo": "https://github.com/pre-commit/mirrors-mypy"}, True),
+        ({"repo": "https://example.com/fork", "hooks": [{"id": "codespell"}]}, True),
+        ({"repo": "https://github.com/pre-commit/pre-commit-hooks"}, False),
+        ({"repo": "local", "hooks": [{"id": "bandit"}]}, False),
+    ],
+)
+def test_remote_repo_arm_flags_a_locked_tool(
+    repo: dict[str, Any], offending: bool
+) -> None:
+    """Self-test of the arm: only a remote repository of a locked tool counts."""
 
-    tool = LOCAL_VERIFY_PINS[pin_name]
-    pin = getattr(local_verify, pin_name)
-    rev = _rev(LOCKED_HOOK_REPOS[tool])
+    locked = {"bandit", "codespell", "mypy", "pre-commit", "ruff"}
 
-    assert pin == rev, drift_message(tool, f"{pin_name} {pin}", f"rev {rev}")
+    assert bool(remote_repos_of_locked_tools({"repos": [repo]}, locked)) is offending
 
 
-def test_drift_message_names_both_places() -> None:
-    """A red dependency update must say what to change and where."""
+def lint_tools_in_hook_dependencies(hooks: list[dict[str, Any]]) -> list[str]:
+    """Return the ``additional_dependencies`` that install a lint tool again."""
 
-    message = drift_message("ruff", "rev v0.1.0", "0.2.0")
+    return [
+        str(dependency)
+        for hook in hooks
+        for dependency in hook.get("additional_dependencies", [])
+        if re.split(r"[^A-Za-z0-9_.-]", str(dependency).strip())[0].lower()
+        in LINT_TOOLS
+    ]
 
-    assert "`rev:`" in message
-    assert ".pre-commit-config.yaml" in message
-    assert "script/local_verify.py" in message
+
+def test_no_hook_installs_a_lint_tool_of_its_own() -> None:
+    """A local hook could bring the second version back as a dependency."""
+
+    assert lint_tools_in_hook_dependencies(_hooks()) == []
+
+
+@pytest.mark.parametrize(
+    ("dependency", "offending"),
+    [
+        ("ruff==0.17.6", True),
+        ("bandit[toml]", True),
+        ("codespell", True),
+        ("cmarkgfm>=2025.10.22", False),
+        ("ruff-lsp==0.1", False),
+    ],
+)
+def test_hook_dependency_arm_flags_a_lint_tool(
+    dependency: str, offending: bool
+) -> None:
+    """Self-test of the arm: the package name decides, not a prefix of it."""
+
+    hooks = [{"id": "x", "additional_dependencies": [dependency]}]
+
+    assert bool(lint_tools_in_hook_dependencies(hooks)) is offending
+
+
+@pytest.mark.parametrize("hook_id", sorted(LINT_HOOKS))
+def test_lint_hook_checks_its_files(hook_id: str) -> None:
+    """An entry ``true`` or a wrong file type would pass while checking nothing."""
+
+    expected = LINT_HOOKS[hook_id]
+    found = [
+        {key: hook.get(key) for key in expected}
+        for hook in _hooks()
+        if hook["id"] == hook_id
+    ]
+
+    assert found == [expected]
+
+
+def test_ci_runs_the_hooks_from_the_project_environment() -> None:
+    """``language: system`` takes the tool on ``PATH``; ``poetry run`` sets it."""
+
+    workflow = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))
+    commands = [
+        str(step["run"])
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("name") == CI_PRECOMMIT_STEP
+    ]
+
+    assert len(commands) == 1, f"expected one step named {CI_PRECOMMIT_STEP!r}"
+    calls = [
+        line
+        for line in commands[0].splitlines()
+        if "pre-commit run" in line and not line.lstrip().startswith("#")
+    ]
+    assert len(calls) == 1, "expected one pre-commit command in the CI step"
+    # Without --all-files the hooks see no staged file and pass on a CI checkout.
+    assert "poetry run pre-commit run --all-files" in calls[0]
 
 
 def test_no_legacy_ruff_hook_id() -> None:
@@ -249,7 +338,7 @@ def test_no_local_install_of_the_project() -> None:
 
 @pytest.mark.parametrize("hook_id", SYSTEM_HOOKS)
 def test_environment_hooks_use_the_project_environment(hook_id: str) -> None:
-    """mypy and pytest need the project and its plugins, so they run on PATH."""
+    """The lint tools come from the lock; mypy and pytest also need the project."""
 
     matches = [hook for hook in _hooks() if hook["id"] == hook_id]
 
@@ -348,7 +437,7 @@ def first_pip_group(config: dict[str, Any], package: str) -> str | None:
     Dependabot puts a dependency into the first group whose ``patterns`` match
     and whose ``exclude-patterns`` do not. Only the name patterns are modelled
     here; the keys that narrow a group further are checked by
-    ``pinned_tool_group_defects``.
+    ``lint_tool_group_defects``.
     """
 
     for name, spec in (_pip_entry(config).get("groups") or {}).items():
@@ -361,12 +450,12 @@ def first_pip_group(config: dict[str, Any], package: str) -> str | None:
     return None
 
 
-def pinned_tool_group_defects(config: dict[str, Any]) -> list[str]:
+def lint_tool_group_defects(config: dict[str, Any]) -> list[str]:
     """Return the tools whose Dependabot group setup lets them mix with others.
 
     A tool must land in a group other than the catch-all, and that group may
-    only name tools from ``LOCKED_HOOK_REPOS``: a wildcard there would pull
-    unrelated updates back into the PR that needs the manual pin follow-up.
+    only name tools from ``LINT_TOOLS``: a wildcard there would pull unrelated
+    updates into the PR that new linter findings can turn red.
     The group must not set a key from ``NARROWING_GROUP_KEYS``: a group for
     security updates only, for production dependencies only or for some
     SemVer levels only would let a tool update reach ``python-minor`` again.
@@ -374,7 +463,7 @@ def pinned_tool_group_defects(config: dict[str, Any]) -> list[str]:
 
     groups = _pip_entry(config).get("groups") or {}
     defects: list[str] = []
-    for tool in sorted(LOCKED_HOOK_REPOS):
+    for tool in LINT_TOOLS:
         group = first_pip_group(config, tool)
         if group is None or group == CATCH_ALL_GROUP:
             defects.append(f"{tool}: in group {group!r}")
@@ -382,7 +471,7 @@ def pinned_tool_group_defects(config: dict[str, Any]) -> list[str]:
         foreign = [
             str(pattern)
             for pattern in groups[group].get("patterns", [])
-            if str(pattern) not in LOCKED_HOOK_REPOS
+            if str(pattern) not in LINT_TOOLS
         ]
         if foreign:
             defects.append(f"{tool}: group {group!r} also matches {foreign}")
@@ -401,13 +490,13 @@ def _dependabot() -> dict[str, Any]:
     return loaded
 
 
-@pytest.mark.parametrize("tool", sorted(LOCKED_HOOK_REPOS))
+@pytest.mark.parametrize("tool", LINT_TOOLS)
 def test_dependabot_keeps_the_tool_out_of_python_minor(tool: str) -> None:
-    """Each pinned tool gets its update PR apart from the catch-all group."""
+    """Each lint tool gets its update PR apart from the catch-all group."""
 
     defects = [
         defect
-        for defect in pinned_tool_group_defects(_dependabot())
+        for defect in lint_tool_group_defects(_dependabot())
         if defect.startswith(f"{tool}:")
     ]
 
@@ -490,6 +579,6 @@ _TOOLS = {"patterns": ["ruff", "codespell", "bandit"]}
 def test_pinned_tool_group_arm(groups: dict[str, Any], expected: list[str]) -> None:
     """Self-test of the arm: order, wildcards, gaps, exclusions, narrowing."""
 
-    defects = pinned_tool_group_defects(_pip_config(groups))
+    defects = lint_tool_group_defects(_pip_config(groups))
 
     assert [defect.split(":")[0] for defect in defects] == expected

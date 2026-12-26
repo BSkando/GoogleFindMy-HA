@@ -94,7 +94,7 @@
       },
       "found_local_bundle": {
         "title": "Credenciais existentes encontradas",
-        "description": "Já existe um ficheiro de credenciais para {email} neste sistema:\n\n`{bundle_path}` (escrito pela última vez há {bundle_age})\n\nImporte-o agora para concluir a configuração sem iniciar sessão na Google novamente.",
+        "description": "Já existe um ficheiro de credenciais para {email} neste sistema:\n\n`{bundle_path}` (escrito pela última vez há {bundle_age})\n\nImporte-o agora para concluir a configuração sem iniciar sessão na Google novamente.\n\n**Segurança:** Estas credenciais podem dar acesso a toda a sua conta Google, não apenas ao Find Hub. O Home Assistant guarda-as sem encriptação e inclui-as nas cópias de segurança; por isso, mantenha a encriptação das cópias de segurança ativada. Uma conta Google separada para os seus localizadores limita os danos em caso de fuga de dados.",
         "data": {
           "use_found_bundle": "Importar as credenciais encontradas"
         },
@@ -104,11 +104,11 @@
       },
       "discovery_confirm": {
         "title": "Credenciais do Google Find My Device encontradas",
-        "description": "Foram encontradas credenciais para {email}.\n\nContinue para as utilizar no Home Assistant. Se a conta já estiver configurada, ser-lhe-á perguntado antes de algo ser substituído."
+        "description": "Foram encontradas credenciais para {email}.\n\nContinue para as utilizar no Home Assistant. Se a conta já estiver configurada, ser-lhe-á perguntado antes de algo ser substituído.\n\n**Segurança:** Estas credenciais podem dar acesso a toda a sua conta Google, não apenas ao Find Hub. O Home Assistant guarda-as sem encriptação e inclui-as nas cópias de segurança; por isso, mantenha a encriptação das cópias de segurança ativada. Uma conta Google separada para os seus localizadores limita os danos em caso de fuga de dados."
       },
       "discovery_overwrite": {
         "title": "Substituir as credenciais guardadas?",
-        "description": "{email} já está configurado no Home Assistant e acabou de ser encontrado um novo ficheiro de credenciais.\n\nA substituição escreve as novas credenciais na entrada existente e volta a carregá-la. Se recusar, a entrada fica exatamente como está.",
+        "description": "{email} já está configurado no Home Assistant e acabou de ser encontrado um novo ficheiro de credenciais.\n\nA substituição escreve as novas credenciais na entrada existente e volta a carregá-la. Se recusar, a entrada fica exatamente como está.\n\n**Segurança:** Estas credenciais podem dar acesso a toda a sua conta Google, não apenas ao Find Hub. O Home Assistant guarda-as sem encriptação e inclui-as nas cópias de segurança; por isso, mantenha a encriptação das cópias de segurança ativada. Uma conta Google separada para os seus localizadores limita os danos em caso de fuga de dados.",
         "data": {
           "overwrite_credentials": "Substituir as credenciais guardadas"
         },
@@ -118,7 +118,7 @@
       },
       "secrets_json": {
         "title": "GoogleFindMyTools secrets.json",
-        "description": "Execute GoogleFindMyTools (Chrome) para gerar tokens de autenticação e cole todo o conteúdo do arquivo Auth/secrets.json abaixo.",
+        "description": "Execute GoogleFindMyTools (Chrome) para gerar tokens de autenticação e cole todo o conteúdo do arquivo Auth/secrets.json abaixo.\n\nNo Home Assistant OS ou Supervised, a aplicação **Google Find My Device sign-in** cria secrets.json por si. Adicione o repositório dela: {app_repository}\n\n**Segurança:** Estas credenciais podem dar acesso a toda a sua conta Google, não apenas ao Find Hub. O Home Assistant guarda-as sem encriptação e inclui-as nas cópias de segurança; por isso, mantenha a encriptação das cópias de segurança ativada. Uma conta Google separada para os seus localizadores limita os danos em caso de fuga de dados.",
         "data": {
           "secrets_json": "Conteúdo do arquivo secrets.json"
         }
@@ -132,7 +132,6 @@
           "google_home_filter_enabled": "Filtrar dispositivos Google Home",
           "google_home_filter_keywords": "Filtrar palavras-chave (separadas por vírgula)",
           "enable_stats_entities": "Criar entidades estatísticas",
-          "map_view_token_expiration": "Ativar a expiração do token de visualização do mapa",
           "map_view_enabled": "Ativar a visualização do mapa"
         },
         "data_description": {
@@ -152,7 +151,7 @@
       },
       "reauth_confirm": {
         "title": "Reautenticar",
-        "description": "As suas credenciais para **{email}** parecem ser inválidas ou ter expirado. Forneça novas credenciais abaixo.\n\nCole todo o conteúdo de um novo **secrets.json** (gerado ao executar o GoogleFindMyTools).\n\nNota: O e-mail da conta está fixado para esta reautenticação; para usar uma conta diferente, remova e volte a adicionar a integração.",
+        "description": "As suas credenciais para **{email}** parecem ser inválidas ou ter expirado. Forneça novas credenciais abaixo.\n\nCole todo o conteúdo de um novo **secrets.json** (gerado ao executar o GoogleFindMyTools).\n\nNota: O e-mail da conta está fixado para esta reautenticação; para usar uma conta diferente, remova e volte a adicionar a integração.\n\nNo Home Assistant OS ou Supervised, a aplicação **Google Find My Device sign-in** cria secrets.json por si. Adicione o repositório dela: {app_repository}\n\n**Segurança:** Estas credenciais podem dar acesso a toda a sua conta Google, não apenas ao Find Hub. O Home Assistant guarda-as sem encriptação e inclui-as nas cópias de segurança; por isso, mantenha a encriptação das cópias de segurança ativada. Uma conta Google separada para os seus localizadores limita os danos em caso de fuga de dados.",
         "data": {
           "secrets_json": "Novo secrets.json (conteúdo completo)"
         },
@@ -310,7 +309,7 @@
       },
       "credentials": {
         "title": "Atualizar credenciais (opcional)",
-        "description": "Atualize as suas credenciais. Os valores existentes não são mostrados por motivos de segurança.\n\nCole todo o conteúdo de um novo **secrets.json** (gerado ao executar o GoogleFindMyTools).\n\nApós o envio, as credenciais são validadas e armazenadas; a integração é recarregada sem alterar os nomes das suas entidades.",
+        "description": "Atualize as suas credenciais. Os valores existentes não são mostrados por motivos de segurança.\n\nCole todo o conteúdo de um novo **secrets.json** (gerado ao executar o GoogleFindMyTools).\n\nApós o envio, as credenciais são validadas e armazenadas; a integração é recarregada sem alterar os nomes das suas entidades.\n\nNo Home Assistant OS ou Supervised, a aplicação **Google Find My Device sign-in** cria secrets.json por si. Adicione o repositório dela: {app_repository}\n\n**Segurança:** Estas credenciais podem dar acesso a toda a sua conta Google, não apenas ao Find Hub. O Home Assistant guarda-as sem encriptação e inclui-as nas cópias de segurança; por isso, mantenha a encriptação das cópias de segurança ativada. Uma conta Google separada para os seus localizadores limita os danos em caso de fuga de dados.",
         "data": {
           "new_secrets_json": "Novo secrets.json (conteúdo completo)"
         }
@@ -332,7 +331,8 @@
           "google_home_filter_keywords": "Filtrar palavras-chave (separadas por vírgula)",
           "enable_stats_entities": "Criar entidades estatísticas",
           "delete_caches_on_remove": "Exclua caches ao remover entrada",
-          "map_view_token_expiration": "Ativar a expiração do token de visualização do mapa",
+          "automatic_clock_search": "Pesquisar automaticamente o relógio do beacon de um localizador",
+          "map_view_token_expiration": "Expiração das hiperligações públicas antigas",
           "map_view_enabled": "Ativar a visualização do mapa",
           "local_eid_resolution_enabled": "Resolução local por Bluetooth",
           "contributor_mode": "Modo de contribuidor de localização",
@@ -346,10 +346,11 @@
           "accuracy_gate_enabled": "Quando ativado (predefinição), uma posição recebida é descartada se estiver claramente fora do círculo de incerteza da posição em cache, se for pelo menos quatro vezes menos precisa do que ela, tiver pelo menos 200 m de imprecisão e essa posição em cache for simultaneamente fiável e recente. Nada é descartado sem uma alternativa melhor: uma posição imprecisa é sempre aceite num arranque a frio, ou quando a posição em cache não é fiável ou está desatualizada. Isto impede que um relatório amplo da rede desloque o localizador e que, uma vez que o Home Assistant usa o raio de precisão como tolerância de zona, o assinale erradamente como em casa. Desative apenas se suspeitar que é esta verificação que está a causar um problema. O sensor 'Posição imprecisa descartada' do dispositivo mostra a posição descartada até que uma posição igualmente recente ou mais recente seja aceite, a posição descartada ultrapasse o limite de obsolescência ou a integração seja recarregada (como ao reiniciar o Home Assistant); no resto do tempo, esse sensor mostra desconhecido, o que é normal.",
           "outlier_hold_enabled": "Quando ativado (predefinição), um relatório isolado da rede é retido em vez de apresentado se for mais impreciso do que 75 m, pelo menos quatro vezes menos preciso do que a posição atual, não estiver mais afastado do que dez vezes a sua própria imprecisão e fizer o localizador sair da zona em que se encontra. O relatório seguinte decide: se também estiver fora dessa zona, é apresentado e o relatório retido é descartado; se estiver novamente na zona, o relatório retido é descartado. Se não chegar nenhum relatório em 30 minutos, o relatório retido é apresentado, e o sensor 'Estado de retenção' do dispositivo assinala-o como não confirmado até ao relatório seguinte. Os relatórios do próprio dispositivo nunca são retidos, e a opção 'Descartar uma posição imprecisa que substituiria uma melhor' não é afetada. Alterar qualquer definição, incluindo desativar esta opção, descarta um relatório retido.",
           "zone_snap_enabled": "Quando ativado (predefinição), a posição apresentada permanece dentro da zona a que o Home Assistant atribui o localizador. Aplica-se apenas quando o ponto medido está fora do círculo dessa zona e em nenhuma outra zona (as zonas passivas não contam), e apenas a posições medidas com uma precisão medida, não a precisões estimadas nem a locais definidos pelo utilizador. O ponto é deslocado no máximo pela sua precisão, para o local da zona mais próximo do último ponto apresentado. O estado e a precisão mantêm-se inalterados, e a medição continua disponível nos atributos measured_latitude e measured_longitude. Quando o localizador sai da zona, é apresentada a posição medida.",
-          "delete_caches_on_remove": "Remova os tokens armazenados em cache e os metadados do dispositivo quando esta entrada for excluída.",
-          "map_view_token_expiration": "Quando ativado, os tokens de visualização do mapa expiram após 1 semana. ",
-          "map_view_enabled": "Ativado por predefinição. Quando desativado, os pedidos à vista de mapa são recusados como com um token inválido e as hiperligações dos dispositivos são apagadas. Não renova hiperligações existentes; se uma puder ter sido exposta, use 'Ativar a expiração do token de visualização do mapa' (até duas semanas se já estava ativada).",
-          "local_eid_resolution_enabled": "Ativada por predefinição. Associa aos seus localizadores os anúncios Bluetooth que o Home Assistant recebe. Desativá-la poupa tempo de CPU e compensa quando nenhum adaptador ou proxy Bluetooth está ao alcance dos seus localizadores. Só tem efeito quando todas as contas desta integração a tiverem desativado. As entidades Bluetooth existentes mantêm-se, mas os valores de bateria guardados são apresentados durante 7 dias, no máximo, e o Bermuda deixa de associar os seus localizadores. Os relógios recuperados continuam guardados; as associações aprendidas expiram após 90 minutos sem receção e voltam a formar-se na receção seguinte.",
+          "delete_caches_on_remove": "Remova os tokens armazenados em cache e os metadados do dispositivo quando esta entrada for excluída. Isto não termina o token na Google; pode continuar válido lá.",
+          "automatic_clock_search": "Quando ativada (desativada por predefinição), a integração faz uma pesquisa curta (cerca de 60 segundos) do relógio do beacon de um localizador depois de a Google indicar uma nova data de emparelhamento para ele e de este não ser atribuído por Bluetooth. Se não encontrar nada enquanto um relatório de localização recente situa o localizador em casa (para isso, o respetivo interruptor *Pesquisa automática de localização* tem de estar ligado), uma reparação pede que o coloque junto a um scanner Bluetooth; só a sua confirmação inicia a pesquisa completa, que pode sobrecarregar um núcleo do CPU várias horas, consoante o sistema e o dispositivo; a reparação indica a estimativa. Nenhuma pesquisa envia nada nem se repete sozinha. Quando desativada, só a ação googlefindmy.recover_beacon_clock pesquisa. Desativá-la também fecha as respetivas reparações abertas. A pesquisa precisa da resolução local por Bluetooth ativada em pelo menos uma conta; enquanto estiver desativada em todas as contas, não é feita nenhuma pesquisa e as respetivas reparações são removidas até a resolução voltar a ser ativada.",
+          "map_view_token_expiration": "Aplica-se apenas a hiperligações públicas copiadas de uma versão anterior. Quando ativado, expiram uma a duas semanas depois de copiadas. Quando desativado, funcionam até as revogar. As novas hiperligações têm expiração própria, escolhida na janela Partilhar do mapa.",
+          "map_view_enabled": "Ativado por predefinição. Quando desativado, o mapa não pode ser aberto e as páginas dos dispositivos não têm hiperligação para ele. As hiperligações públicas partilhadas antes continuam inválidas após a reativação. As hiperligações públicas são criadas e revogadas uma a uma na janela Partilhar do mapa; 'Revogar todas as hiperligações públicas do mapa' no dispositivo da conta revoga todas.",
+          "local_eid_resolution_enabled": "Ativada por predefinição. Associa aos seus localizadores os anúncios Bluetooth que o Home Assistant recebe. Desativá-la poupa tempo de CPU e compensa quando nenhum adaptador ou proxy Bluetooth está ao alcance dos seus localizadores. Só tem efeito quando todas as contas desta integração a tiverem desativado. As entidades Bluetooth existentes mantêm-se, mas os valores de bateria guardados são apresentados durante 7 dias, no máximo, e o Bermuda deixa de associar os seus localizadores. Os relógios recuperados continuam guardados; as associações aprendidas expiram após 90 minutos sem receção e voltam a formar-se na receção seguinte. A pesquisa automática do relógio do beacon também precisa dela: enquanto estiver desativada em todas as contas, não é feita nenhuma pesquisa e as respetivas reparações são removidas até voltar a ser ativada.",
           "contributor_mode": "Escolha como seu dispositivo contribui para a rede do Google (todas as áreas por padrão para relatórios de crowdsourcing ou apenas áreas de alto tráfego).",
           "secrets_extra_watch_paths": "Opcional. Caminhos absolutos adicionais para ficheiros secrets.json que a integração deve monitorizar para deteção automática, um por linha. Deixe vazio para monitorizar apenas os locais predefinidos.",
           "location_poll_interval": "Aplica-se a cada rastreador sem intervalo próprio; na página do dispositivo, pode definir um valor próprio para cada rastreador com «Intervalo de pesquisa de localização». O valor mínimo é de 5 minutos: longe do seu próprio telemóvel, um pedido mais frequente raramente traz algo novo, porque a Google limita os relatórios de dispositivos localizadores de um rastreador a um a cada 5 ou 10 minutos. Os relatórios de telemóveis de outras pessoas (a rede de localização) chegam quase só como resposta a um pedido; um intervalo longo atrasa-os até ao pedido seguinte. Nenhum intervalo é mais curto do que o definido; cada pedido pode atrasar-se pelo tempo de que esta conta precisa para os rastreadores que vencem antes dele: até 65 s por rastreador para a resposta da Google (cerca de 30 s quando não há nenhum dispositivo localizador por perto) mais o intervalo entre dispositivos. Uma atualização de localização entretanto (push ou localização manual) reinicia o intervalo. O botão «Localize agora» só fica desativado enquanto decorre um pedido de localização para este rastreador, até 5 minutos depois de o seu último pedido ter chegado à Google, e enquanto o rastreador for considerado ausente. Se a conta não conseguir atender todos os seus rastreadores, os intervalos aumentam; o atributo «Último intervalo automático» mostra o valor medido."
@@ -546,7 +547,7 @@
     },
     "recover_beacon_clock": {
       "name": "Recuperar relógio do localizador",
-      "description": "Encontra o relógio de um localizador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de emparelhamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste localizador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao localizador, só corre quando chamada e carrega a CPU até 15 minutos se não definir outro orçamento de tempo; só corre uma pesquisa de cada vez, e termina quando a última entrada da integração com a resolução local por Bluetooth ativada é recarregada, removida ou desativada, ou quando o Home Assistant para; apenas para administradores.",
+      "description": "Encontra o relógio de um localizador que é ouvido por Bluetooth, mas nunca é associado, porque o relógio dele ficou atrasado (troca de bateria) ou está adiantado em relação à data de emparelhamento. Compara os anúncios que não corresponderam a nenhum dispositivo com as chaves deste localizador e, havendo correspondência, memoriza o relógio para que a atribuição local por Bluetooth volte a funcionar. Não envia nada ao localizador, só corre quando chamada e carrega a CPU até 15 minutos se não definir outro orçamento de tempo; só corre uma pesquisa de cada vez, e termina quando invoca a ação `googlefindmy.stop_beacon_clock_search`, quando a última entrada da integração com a resolução local por Bluetooth ativada é recarregada, removida ou desativada, ou quando o Home Assistant para; apenas para administradores.",
       "fields": {
         "device_id": {
           "name": "Dispositivo",
@@ -578,6 +579,10 @@
         }
       }
     },
+    "stop_beacon_clock_search": {
+      "name": "Parar pesquisa do relógio do localizador",
+      "description": "Para a pesquisa do relógio em curso: uma iniciada pela ação `googlefindmy.recover_beacon_clock` ou a pesquisa completa pedida através de uma reparação. Uma pesquisa automática curta (60 segundos) corre até ao fim. Uma pesquisa completa pedida que ainda espera é parada na respetiva reparação. Se nada estiver em curso, a ação indica-o sem erro. A resposta indica o resultado: `stopped` (parada), `nothing_running` (nada em curso) ou `short_search_running` (pesquisa curta em curso); apenas para administradores."
+    },
     "trigger_device_refresh": {
       "name": "Acionar atualização de dispositivos",
       "description": "Solicita uma atualização imediata dos dados da conta Google do botão do Google Find My selecionado.",
@@ -597,6 +602,9 @@
       },
       "reset_statistics": {
         "name": "Redefinir estatísticas"
+      },
+      "renew_map_links": {
+        "name": "Revogar todas as hiperligações públicas do mapa"
       },
       "regenerate_fcm_token": {
         "name": "Regenerar token FCM",
@@ -1021,11 +1029,84 @@
     },
     "owner_key_version_login_required": {
       "title": "Um localizador precisa de uma chave do proprietário mais recente",
-      "description": "Um localizador precisa da versão {required_version} da chave do proprietário, mas a Google fornece a versão {current_version} e o pacote de segredos não tem nenhuma chave utilizável para esta versão. Versões no pacote: {bundle_versions}.\n\nExecute novamente a ferramenta de início de sessão (assistente de início de sessão do Docker ou `main.py`) e importe o novo `secrets.json`. Se a ferramenta ainda guardar um `secrets.json` de um início de sessão anterior, elimine primeiro esse ficheiro ou inicie a ferramenta com `--reauth` (assistente de início de sessão do Docker: `GFMY_ARGS=--reauth`); caso contrário, reutiliza o ficheiro e não volta a ler o cofre de chaves. Os outros localizadores não são afetados."
+      "description": "Um localizador precisa da versão {required_version} da chave do proprietário, mas a Google fornece a versão {current_version} e o pacote de segredos não tem nenhuma chave utilizável para esta versão. Versões no pacote: {bundle_versions}.\n\nExecute novamente a ferramenta de início de sessão (assistente de início de sessão do Docker ou `main.py`) e importe o novo `secrets.json`. Se a ferramenta ainda guardar um `secrets.json` de um início de sessão anterior, elimine primeiro esse ficheiro ou inicie a ferramenta com `--reauth` (assistente de início de sessão do Docker: `GFMY_ARGS=--reauth`); caso contrário, reutiliza o ficheiro e não volta a ler o cofre de chaves. No Home Assistant OS ou Supervised, a aplicação \"Google Find My Device sign-in\" também o faz: não ignore o passo 3. Os outros localizadores não são afetados."
     },
     "owner_key_version_not_in_vault": {
       "title": "Versão da chave do proprietário em falta no cofre da conta",
-      "description": "Um localizador precisa da versão {required_version} da chave do proprietário, mas a Google fornece a versão {current_version} e o cofre de chaves desta conta Google não continha esta versão quando a ferramenta de início de sessão o leu pela última vez. Versões no pacote: {bundle_versions}.\n\nA Google pode adicionar esta versão ao cofre mais tarde; só um início de sessão posterior a conseguirá obter. Para tentar novamente, execute a ferramenta de início de sessão (assistente de início de sessão do Docker ou `main.py`) e importe o novo `secrets.json`. Se a ferramenta ainda guardar um `secrets.json` de um início de sessão anterior, elimine primeiro esse ficheiro ou inicie a ferramenta com `--reauth` (assistente de início de sessão do Docker: `GFMY_ARGS=--reauth`); caso contrário, reutiliza o ficheiro e não volta a ler o cofre de chaves. Até lá, a posição do localizador continua indisponível, a menos que a Google comece a fornecer a versão {required_version}. Este aviso desaparece assim que for possível desencriptar novamente o localizador. Os outros localizadores não são afetados."
+      "description": "Um localizador precisa da versão {required_version} da chave do proprietário, mas a Google fornece a versão {current_version} e o cofre de chaves desta conta Google não continha esta versão quando a ferramenta de início de sessão o leu pela última vez. Versões no pacote: {bundle_versions}.\n\nA Google pode adicionar esta versão ao cofre mais tarde; só um início de sessão posterior a conseguirá obter. Para tentar novamente, execute a ferramenta de início de sessão (assistente de início de sessão do Docker ou `main.py`) e importe o novo `secrets.json`. Se a ferramenta ainda guardar um `secrets.json` de um início de sessão anterior, elimine primeiro esse ficheiro ou inicie a ferramenta com `--reauth` (assistente de início de sessão do Docker: `GFMY_ARGS=--reauth`); caso contrário, reutiliza o ficheiro e não volta a ler o cofre de chaves. No Home Assistant OS ou Supervised, a aplicação \"Google Find My Device sign-in\" também o faz: não ignore o passo 3. Até lá, a posição do localizador continua indisponível, a menos que a Google comece a fornecer a versão {required_version}. Este aviso desaparece assim que for possível desencriptar novamente o localizador. Os outros localizadores não são afetados."
+    },
+    "owner_key_version_key_mismatch": {
+      "title": "A chave do proprietário não corresponde a um localizador",
+      "description": "Um localizador precisa da versão {required_version} da chave do proprietário, mas a Google fornece a versão {current_version}. O pacote de segredos contém a chave desta versão e é possível abri-la, mas não corresponde a este localizador. Versões no pacote: {bundle_versions}.\n\nA causa não é conhecida. Um novo início de sessão volta a ler a mesma chave e provavelmente não ajudará. Comunique este problema no projeto no GitHub. Não publique lá o seu `secrets.json`, chaves ou identificadores. Este aviso desaparece assim que for possível desencriptar novamente o localizador ou este tiver sido removido."
+    },
+    "beacon_clock_not_found": {
+      "title": "Nenhum relógio de beacon encontrado para {device}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Procurar novamente o relógio do beacon de {device}",
+            "description": "A pesquisa completa comparou com as chaves de **{device}** os anúncios Bluetooth ouvidos perto de um scanner (-70 dBm ou mais forte) que não correspondiam a nenhum dispositivo e não encontrou nenhum relógio correspondente. Não se sabe qual localizador enviou esses anúncios: outro localizador perto do scanner também inicia a pesquisa. Só se **{device}** esteve mesmo junto ao scanner o tempo todo, a sua chave ou o seu relógio pode não corresponder ao que a Google indica para ele. Anúncios comparados: {targets}.\n\nSe não estava perto de um scanner, coloque-o lá e selecione **Enviar** para executar a pesquisa completa mais uma vez. Pode sobrecarregar um núcleo do CPU cerca de {hours} h neste sistema e não envia nada ao localizador.\n\nEsta reparação é fechada quando o relógio é encontrado."
+          },
+          "stop": {
+            "title": "Parar a pesquisa do relógio do beacon de {device}",
+            "description": "A pesquisa completa de **{device}** foi pedida. Começa cerca de 20 minutos após a confirmação, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde então, ou já está em curso. Pode sobrecarregar um núcleo do CPU cerca de {hours} h neste sistema e não envia nada ao localizador.\n\nSelecione **Enviar** para a parar. Esta reparação voltará a dizer o que dizia antes do pedido, e a partir dela poderá pedir de novo a pesquisa completa.\n\nEsta reparação fecha-se quando o relógio for encontrado."
+          }
+        },
+        "abort": {
+          "search_requested": "A pesquisa completa foi pedida. Deixe o localizador junto ao scanner: a pesquisa começa dentro de cerca de 20 minutos, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde o envio, e espera por um durante no máximo 48 horas. Um reinício do Home Assistant ou um recarregamento da integração pode terminar o pedido; esta reparação volta então a pedi-lo. Esta reparação permanece aberta até que o relógio seja encontrado.",
+          "integration_not_loaded": "A integração não está carregada ou ainda está a iniciar, por isso não é possível pedir nem parar nenhuma pesquisa. Carregue-a, aguarde um momento e tente novamente.",
+          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não é feita nenhuma pesquisa para este localizador e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido.",
+          "local_resolution_off": "A resolução local por Bluetooth está desativada para todas as contas carregadas, por isso não é possível fazer nenhuma pesquisa do relógio do beacon e esta reparação foi fechada. Assim que a voltar a ativar nas opções da integração, a reparação volta a aparecer se o relógio continuar em falta.",
+          "search_stopped": "A pesquisa completa foi parada. Esta reparação volta a dizer o que dizia antes do pedido; abra-a de novo para pedir a pesquisa mais uma vez.",
+          "search_not_running": "Já não há nenhuma pesquisa completa pedida em espera ou em curso. Abra esta reparação de novo para ver o que diz agora."
+        }
+      }
+    },
+    "beacon_clock_near_scanner": {
+      "title": "Coloque {device} junto a um scanner Bluetooth",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Procurar o relógio do beacon de {device}",
+            "description": "**{device}** foi emparelhado novamente (a Google indica uma nova data de emparelhamento) e desde então não é atribuído por Bluetooth. Uma breve pesquisa automática, a partir do relógio esperado e dos relógios aprendidos para outros localizadores, não encontrou nenhum relógio correspondente, enquanto um relatório de localização recente situa o localizador em casa. Só isto não significa que algo esteja errado: na maioria das vezes o localizador estava simplesmente fora do alcance de todos os scanners Bluetooth do Home Assistant.\n\nColoque o localizador mesmo junto a um scanner Bluetooth e selecione **Enviar**. Deixe-o lá: a pesquisa completa começa cerca de 20 minutos depois, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades (-70 dBm ou mais forte) desde o envio. Compara apenas esses anúncios, pode sobrecarregar um núcleo do CPU cerca de {hours} h neste sistema e não envia nada ao localizador.\n\nEsta reparação é fechada quando o relógio é encontrado, também quando o localizador é atribuído sem uma pesquisa, e por si só 30 dias após a data de emparelhamento."
+          },
+          "stop": {
+            "title": "Parar a pesquisa do relógio do beacon de {device}",
+            "description": "A pesquisa completa de **{device}** foi pedida. Começa cerca de 20 minutos após a confirmação, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde então, ou já está em curso. Pode sobrecarregar um núcleo do CPU cerca de {hours} h neste sistema e não envia nada ao localizador.\n\nSelecione **Enviar** para a parar. Esta reparação voltará a dizer o que dizia antes do pedido, e a partir dela poderá pedir de novo a pesquisa completa.\n\nEsta reparação fecha-se quando o relógio for encontrado."
+          }
+        },
+        "abort": {
+          "search_requested": "A pesquisa completa foi pedida. Deixe o localizador junto ao scanner: a pesquisa começa dentro de cerca de 20 minutos, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde o envio, e espera por um durante no máximo 48 horas. Um reinício do Home Assistant ou um recarregamento da integração pode terminar o pedido; esta reparação volta então a pedi-lo. Esta reparação permanece aberta até que o relógio seja encontrado.",
+          "integration_not_loaded": "A integração não está carregada ou ainda está a iniciar, por isso não é possível pedir nem parar nenhuma pesquisa. Carregue-a, aguarde um momento e tente novamente.",
+          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não é feita nenhuma pesquisa para este localizador e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido.",
+          "local_resolution_off": "A resolução local por Bluetooth está desativada para todas as contas carregadas, por isso não é possível fazer nenhuma pesquisa do relógio do beacon e esta reparação foi fechada. Assim que a voltar a ativar nas opções da integração, a reparação volta a aparecer se o relógio continuar em falta.",
+          "search_stopped": "A pesquisa completa foi parada. Esta reparação volta a dizer o que dizia antes do pedido; abra-a de novo para pedir a pesquisa mais uma vez.",
+          "search_not_running": "Já não há nenhuma pesquisa completa pedida em espera ou em curso. Abra esta reparação de novo para ver o que diz agora."
+        }
+      }
+    },
+    "beacon_clock_searching": {
+      "title": "Pesquisa do relógio do beacon de {device} pedida",
+      "fix_flow": {
+        "step": {
+          "stop": {
+            "title": "Parar a pesquisa do relógio do beacon de {device}",
+            "description": "A pesquisa completa de **{device}** foi pedida. Começa cerca de 20 minutos após a confirmação, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde então, ou já está em curso. Pode sobrecarregar um núcleo do CPU cerca de {hours} h neste sistema e não envia nada ao localizador.\n\nSelecione **Enviar** para a parar. Esta reparação voltará a dizer o que dizia antes do pedido, e a partir dela poderá pedir de novo a pesquisa completa.\n\nEsta reparação fecha-se quando o relógio for encontrado."
+          },
+          "confirm": {
+            "title": "Procurar o relógio do beacon de {device}",
+            "description": "Coloque **{device}** mesmo junto a um scanner Bluetooth e selecione **Enviar** para pedir a pesquisa completa. Pode sobrecarregar um núcleo do CPU cerca de {hours} h neste sistema e não envia nada ao localizador."
+          }
+        },
+        "abort": {
+          "search_requested": "A pesquisa completa foi pedida. Deixe o localizador junto ao scanner: a pesquisa começa dentro de cerca de 20 minutos, assim que um anúncio que não corresponde a nenhum dispositivo tiver sido ouvido nas proximidades desde o envio, e espera por um durante no máximo 48 horas. Um reinício do Home Assistant ou um recarregamento da integração pode terminar o pedido; esta reparação volta então a pedi-lo. Esta reparação permanece aberta até que o relógio seja encontrado.",
+          "integration_not_loaded": "A integração não está carregada ou ainda está a iniciar, por isso não é possível pedir nem parar nenhuma pesquisa. Carregue-a, aguarde um momento e tente novamente.",
+          "automatic_search_off": "A pesquisa automática do relógio do beacon está desativada para esta conta, por isso não é feita nenhuma pesquisa para este localizador e esta reparação foi fechada. A ação googlefindmy.recover_beacon_clock continua a pesquisar a pedido.",
+          "local_resolution_off": "A resolução local por Bluetooth está desativada para todas as contas carregadas, por isso não é possível fazer nenhuma pesquisa do relógio do beacon e esta reparação foi fechada. Assim que a voltar a ativar nas opções da integração, a reparação volta a aparecer se o relógio continuar em falta.",
+          "search_stopped": "A pesquisa completa foi parada. Esta reparação volta a dizer o que dizia antes do pedido; abra-a de novo para pedir a pesquisa mais uma vez.",
+          "search_not_running": "Já não há nenhuma pesquisa completa pedida em espera ou em curso. Abra esta reparação de novo para ver o que diz agora."
+        }
+      }
     },
     "automatic_polling_default_off": {
       "title": "A pesquisa automática de localização está agora desativada para os rastreadores que não ativou",
@@ -1036,6 +1117,23 @@
             "description": "Desde esta atualização, a integração consulta um rastreador automaticamente apenas se ativar o respetivo interruptor *Pesquisa automática de localização*. Rastreadores desta conta que já não são consultados automaticamente: {count}. Este aviso não significa que uma localização está desatualizada nem que um rastreador está avariado; a localização manual continua a funcionar. Para voltar a consultar um rastreador, abra a página do dispositivo e ative o interruptor. Selecione **Entendido** para fechar este aviso.",
             "submit": "Entendido"
           }
+        }
+      }
+    },
+    "orphaned_token_files": {
+      "title": "Ficheiros de token não utilizados de contas removidas",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Eliminar os ficheiros de token não utilizados",
+            "description": "A pasta `.storage` do Home Assistant contém ficheiros de token desta integração que não pertencem a nenhuma conta configurada. A integração já não os lê, mas cada um pode conter um token da Google cujo alcance vai muito além do Find Hub.\n\nFicheiros de token não utilizados: {count}\nÚltima escrita: de {oldest} a {newest}\nCópias danificadas (`.corrupt`) de qualquer conta: {corrupt_count}\n\nSelecione **Eliminar ficheiros** para eliminar os ficheiros de token não utilizados. Esta ação não pode ser anulada. Os ficheiros das contas configuradas são mantidos, incluindo os das contas desativadas. As cópias danificadas nunca são eliminadas aqui, porque uma delas pode ser a última forma de recuperar um início de sessão; elimine manualmente as de que não precisa.\n\nEliminar um ficheiro não termina o token na Google, e as cópias de segurança existentes continuam a contê-lo.\n\nSe uma conta desapareceu inesperadamente e a quer restaurar, feche esta janela sem eliminar nada. Se mantém os ficheiros de propósito, ignore esta reparação; ela volta a aparecer quando o conjunto de ficheiros mudar.",
+            "submit": "Eliminar ficheiros"
+          }
+        },
+        "abort": {
+          "files_not_deleted": "Ficheiros eliminados: {deleted}. Ficheiros que não foi possível eliminar: {failed}. Verifique se o Home Assistant pode escrever na pasta `.storage` e se o sistema de ficheiros não é só de leitura e, em seguida, abra novamente a reparação dos ficheiros de token não utilizados. Não alargue as permissões dos ficheiros.",
+          "nothing_to_delete": "Já não há ficheiros de token não utilizados. Esta reparação foi fechada.",
+          "storage_not_readable": "Não foi possível ler a pasta `.storage`, pelo que nada foi eliminado. Tente novamente mais tarde."
         }
       }
     }
@@ -1147,10 +1245,13 @@
       "message": "Este dispositivo não tem uma data de emparelhamento no passado a partir da qual pesquisar."
     },
     "beacon_clock_recovery_cancelled": {
-      "message": "A pesquisa do relógio do localizador foi cancelada antes de começar: o Home Assistant ou a integração está a parar."
+      "message": "A pesquisa do relógio do localizador foi cancelada antes de começar: a ação `googlefindmy.stop_beacon_clock_search` parou-a, ou o Home Assistant ou a integração está a parar."
     },
     "poll_interval_not_whole_minutes": {
       "message": "O intervalo de pesquisa de localização deve ser um número inteiro de minutos; {value} não é."
+    },
+    "map_links_not_saved": {
+      "message": "As hiperligações públicas do mapa já não funcionam, mas não foi possível guardar essa alteração. Após um reinício poderiam voltar a funcionar. Prima o botão novamente; os detalhes estão no registo."
     }
   },
   "system_health": {

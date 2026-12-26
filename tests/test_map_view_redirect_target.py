@@ -16,6 +16,8 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 import pytest
 
 from custom_components.googlefindmy import map_view
+from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.map_access import arm_map_links, share_token
 
 _PREFIX = "/api/googlefindmy/map/"
 
@@ -29,8 +31,17 @@ _HOSTILE_IDS = [
 ]
 
 
+_ENTRY = make_config_entry(entry_id="entry-id")
+_HASS = SimpleNamespace(
+    data={"core.uuid": "test-ha"},
+    config_entries=SimpleNamespace(async_entries=lambda _domain: [_ENTRY]),
+)
+arm_map_links(_HASS)
+_TOKEN = share_token(_HASS, _ENTRY)
+
+
 async def _location(device_id: str, query: dict[str, str]) -> str:
-    view = map_view.GoogleFindMyMapRedirectView(SimpleNamespace())
+    view = map_view.GoogleFindMyMapRedirectView(_HASS)
     with pytest.raises(map_view.web.HTTPFound) as ctx:
         await view.get(SimpleNamespace(query=query), device_id=device_id)
     return ctx.value.location
@@ -43,7 +54,7 @@ async def test_hostile_device_id_stays_one_segment_below_map_path(
 ) -> None:
     """Any device id becomes exactly one encoded segment below the map path."""
 
-    location = await _location(device_id, {"token": "abc"})
+    location = await _location(device_id, {"token": _TOKEN})
     parts = urlsplit(location)
 
     assert not parts.scheme
@@ -55,7 +66,7 @@ async def test_hostile_device_id_stays_one_segment_below_map_path(
     assert "\\" not in segment
     assert unquote(segment) == device_id
     assert not parts.fragment
-    assert parse_qs(parts.query) == {"token": ["abc"]}
+    assert parse_qs(parts.query) == {"token": [_TOKEN]}
 
 
 @pytest.mark.asyncio
@@ -82,7 +93,7 @@ async def test_plain_device_id_and_full_query_are_preserved() -> None:
     """A normal id passes unchanged and every query parameter is kept."""
 
     query = {
-        "token": "abc",
+        "token": _TOKEN,
         "start": "2024-01-01T00:00:00Z",
         "end": "2024-01-02T00:00:00Z",
         "accuracy": "50",

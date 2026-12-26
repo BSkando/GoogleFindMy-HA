@@ -36,6 +36,7 @@ from ..const import (
     DEFAULT_ROUNDTRIP_CONFIRM,
     DEFAULT_SPEED_GATE_ENABLED,
     DOMAIN,
+    MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S,
     OPT_ACCURACY_GATE_ENABLED,
     OPT_OUTLIER_HOLD_ENABLED,
     OPT_ROUNDTRIP_CONFIRM,
@@ -99,13 +100,6 @@ _LOGGER = logging.getLogger(__name__)
 # Sources of the answers to our own requests. They do not feed the
 # report history behind the poll prediction.
 _OWN_REQUEST_SOURCES: frozenset[str] = frozenset({"poll", "locate"})
-
-# Maximum accepted future drift of a report timestamp, in seconds (2 hours).
-# Module level rather than local to ``_is_significant_update`` because the
-# accuracy gate needs the same bound: it retains a rejected fix BEFORE that
-# method runs, so without a shared constant there would be two answers to the
-# question "is this timestamp plausible".
-MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S = 7200
 
 # Overlap fusion over a time gap (``_aged_fusion``). Module constants read at
 # call time through this module, never copied, so a test sets them with

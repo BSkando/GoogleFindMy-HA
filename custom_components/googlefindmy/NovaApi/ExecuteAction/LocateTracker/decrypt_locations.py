@@ -25,7 +25,10 @@ from custom_components.googlefindmy.Auth.adm_token_retrieval import (
     is_non_retryable_auth_kind,
 )
 from custom_components.googlefindmy.Auth.username_provider import username_string
-from custom_components.googlefindmy.const import MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S
+from custom_components.googlefindmy.const import (
+    MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S,
+    MAX_PARSED_TIMESTAMP_FUTURE_DRIFT_S,
+)
 from custom_components.googlefindmy.FMDNCrypto._lazy_crypto import get_aesgcm_class
 from custom_components.googlefindmy.FMDNCrypto.curve_profile import SECP160R1, SECP256R1
 from custom_components.googlefindmy.FMDNCrypto.eid_generator import (
@@ -70,6 +73,7 @@ from custom_components.googlefindmy.proto3_defaults import (
 )
 from custom_components.googlefindmy.ProtoDecoders.decoder import (
     _first_canonic_id,
+    canonic_id_entries,
     parse_device_update_protobuf,
     trackable_components_of,
 )
@@ -84,6 +88,7 @@ from custom_components.googlefindmy.SpotApi.GetEidInfoForE2eeDevices.get_owner_k
     async_get_vault_owner_key,
     claim_owner_key_spot_refresh,
     confirm_owner_key_spot_refresh,
+    end_owner_key_version_gap,
     owner_key_spot_refresh_confirmed,
     record_owner_key_version_gap,
     record_owner_key_version_resolved,
@@ -115,10 +120,6 @@ _MICROSECONDS_THRESHOLD = 1e15
 _MILLISECONDS_THRESHOLD = 1e12
 _MIN_VALID_EPOCH_S = 946684800.0  # 2000-01-01
 
-# Acceptable future drift for timestamps to accommodate timezone offsets and
-# clock skew while still rejecting obviously invalid data is centralized in
-# MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S (const.py) so downstream components stay
-# aligned on the same acceptance window.
 _LOGGER = logging.getLogger(__name__)
 # Soft limit to avoid pathological payloads; large batches are unusual and heavy.
 _MAX_REPORTS: int = 500
@@ -264,6 +265,22 @@ def _extract_canonic_id(device_update_protobuf: Any) -> str | None:
                 return val
     except Exception:  # noqa: BLE001
         pass
+    return None
+
+
+def _listed_canonic_id(device_update_protobuf: Any) -> str | None:
+    """Return the first canonical ID as the device list reads it, by type.
+
+    Differs from ``_extract_canonic_id`` for a Fast Pair entry, whose id the
+    list takes from another field. Names the tracker in the version-gap
+    register, which is compared with the device list.
+    """
+    try:
+        for cid in canonic_id_entries(device_update_protobuf.deviceMetadata):
+            if isinstance(cid.id, str) and cid.id:
+                return cid.id
+    except Exception:  # noqa: BLE001 - an unreadable entry names no tracker
+        return None
     return None
 
 
@@ -458,18 +475,20 @@ class StaleOwnerKeyError(DecryptionError):
     """
 
 
-OwnerKeyRemedy = Literal["login", "vault"]
+OwnerKeyRemedy = Literal["login", "vault", "report"]
 
 
 class OwnerKeyVersionUnavailableError(DecryptionError):
     """Raised when the tracker needs an owner-key version that is not available.
 
     Issue #246: the tracker reports ``ownerKeyVersion`` N, Spot serves an older
-    version and the bundle field ``owner_key_versions`` holds no usable entry for
-    N. Neither a stale tracker (it is newer, not older) nor an account-wide
-    shared-key failure, so it inherits from neither class. ``remedy`` names the
-    fix: ``login`` (fresh secrets bundle) or ``vault`` (the vault lacks N). The
-    message carries numbers only, never keys, blobs, domains or the username.
+    version and the bundle field ``owner_key_versions`` holds no entry for N that
+    opens the tracker's identity key. Neither a stale tracker (it is newer, not
+    older) nor an account-wide shared-key failure, so it inherits from neither
+    class. ``remedy`` names the fix: ``login`` (fresh secrets bundle), ``vault``
+    (the vault lacks N) or ``report`` (the bundle's key of N opens but does not
+    fit this tracker). The message carries numbers only, never keys, blobs,
+    domains or the username.
     """
 
     def __init__(
@@ -973,48 +992,19 @@ def _status_name_safe(code: Any) -> str:
             return str(code)
 
 
-def create_google_maps_link(latitude: float, longitude: float) -> str | None:
-    """Return a Google Maps link for valid coordinates, otherwise None.
-
-    Contract:
-    - Returns a valid URL string, or None if coordinates are invalid.
-    - Avoids mixing error strings with URLs at call sites.
-
-    Note: Keep this for developer diagnostics (debug level only elsewhere).
-    """
-    try:
-        lat_f = float(latitude)
-        lon_f = float(longitude)
-    except (TypeError, ValueError):
-        _LOGGER.debug(
-            "Invalid coordinate types for Maps link; skipping link generation"
-        )
-        return None
-
-    if not (_LAT_MIN <= lat_f <= _LAT_MAX and _LON_MIN <= lon_f <= _LON_MAX):
-        _LOGGER.debug(
-            "Out-of-bounds coordinates for Maps link; skipping link generation"
-        )
-        return None
-
-    return f"https://www.google.com/maps/search/?api=1&query={lat_f},{lon_f}"
-
-
 def _owner_key_gap_remedy(
     lookup: VaultOwnerKeyLookup | None, *, vault_key_used: bool
 ) -> OwnerKeyRemedy:
     """Map the vault outcome of a version gap to its remedy.
 
     ``vault`` only when the vault did not hold the version at the last vault read
-    that was imported (a later login may have failed to read it); every other
-    outcome is ``login``. Known limit: if the vault entry opened
-    (``vault_key_used``) but the identity key still does not decrypt with it, a
-    new login reads the same entry again and cannot help; there is no remedy
-    text for that case yet. The first branch states this case explicitly; it
-    returns what the fall-through would.
+    that was imported (a later login may have failed to read it). ``report``
+    when the vault entry opened (``vault_key_used``) but the identity key does
+    not decrypt with it: a new login reads the same entry again. Every other
+    outcome is ``login``.
     """
     if vault_key_used:
-        return "login"
+        return "report"
     if lookup is not None and lookup.status == "version_missing":
         return "vault"
     return "login"
@@ -1047,6 +1037,7 @@ async def async_retrieve_identity_key(
     *,
     cache: TokenCache,
     device_id: str | None = None,
+    tracker_id: str | None = None,
     _retry: bool = True,
 ) -> list[bytes]:  # noqa: PLR0912, PLR0915
     """Retrieve the device Ephemeral Identity Key (EIK) asynchronously.
@@ -1069,6 +1060,8 @@ async def async_retrieve_identity_key(
         device_registration: Tracker registration metadata containing the encrypted EIK.
         cache: Entry-scoped TokenCache used for owner key and username resolution.
         device_id: Optional canonical device ID used as AAD for envelope unwrap.
+        tracker_id: Canonical ID as the device list spells it; names the tracker
+            in the version-gap register. Defaults to ``device_id``.
 
     Raises:
         StaleOwnerKeyError: if tracker is encrypted with an older owner key.
@@ -1085,6 +1078,8 @@ async def async_retrieve_identity_key(
             "TokenCache instance is required to retrieve the tracker identity key."
         )
 
+    if tracker_id is None:
+        tracker_id = device_id
     owner_key_version = getattr(encrypted_user_secrets, "ownerKeyVersion", 0)
     # Set when the single-shot structural-defect re-derive below already forced a
     # fresh owner key. It makes the later blind-refresh path a no-op so the owner
@@ -1164,8 +1159,9 @@ async def async_retrieve_identity_key(
     # Owner-key version gap (issue #246): measured after the initial lookup or
     # the structural-defect re-derive, before the vault lookup and the refresh.
     # It is the only source of the mismatch condition; it drives the gap entry,
-    # the vault lookup, the refresh claim and the raise site, never the
-    # success record (that one checks the register instead).
+    # the vault lookup, the refresh claim and the raise site. A success is
+    # recorded without it; it only helps to decide whether that success also
+    # ends the gaps of other trackers (``key_available``).
     gap_entered = bool(
         owner_key_version
         and owner_key_info.version is not None
@@ -1181,7 +1177,7 @@ async def async_retrieve_identity_key(
     # force-refresh the owner key BEFORE attempting decryption, at most once per
     # poll cycle or every 300 s per account (claim_owner_key_spot_refresh).
     if gap_entered:
-        record_owner_key_version_gap(cache, owner_key_version)
+        record_owner_key_version_gap(cache, owner_key_version, device_id=tracker_id)
         gap_lookup = await async_get_vault_owner_key(
             cache=cache, version=owner_key_version
         )
@@ -1255,6 +1251,13 @@ async def async_retrieve_identity_key(
             owner_key_info.version is not None
             and owner_key_info.version < owner_key_version
         )
+
+    # Spot serves the needed version (or a newer one): no version gap any more.
+    # An unknown Spot version proves nothing.
+    spot_serves_version = not version_gap and owner_key_info.version is not None
+    if spot_serves_version:
+        end_owner_key_version_gap(cache, owner_key_version, device_id=tracker_id)
+    key_available = vault_key_used or spot_serves_version
 
     # Build key sources list (matches eid_resolver pattern: try owner + shared)
     key_sources: list[tuple[str, bytes]] = [("owner", owner_key_info.key)]
@@ -1349,14 +1352,27 @@ async def async_retrieve_identity_key(
     if candidates and vault_key_used:
         # The vault entry opened the EIK: the shared-key source failing to do
         # the same is expected, so skip the metadata call (no Spot call).
-        record_owner_key_version_resolved(cache, owner_key_version)
+        record_owner_key_version_resolved(
+            cache,
+            owner_key_version,
+            device_id=tracker_id,
+            key_available=key_available,
+        )
         return candidates
 
     if candidates and not decrypt_errors:
-        record_owner_key_version_resolved(cache, owner_key_version)
+        record_owner_key_version_resolved(
+            cache,
+            owner_key_version,
+            device_id=tracker_id,
+            key_available=key_available,
+        )
         return candidates
 
     if gap_entered and version_gap and not candidates:
+        record_owner_key_version_gap(
+            cache, owner_key_version, device_id=tracker_id, mismatch=vault_key_used
+        )
         raise OwnerKeyVersionUnavailableError(
             required_version=owner_key_version,
             current_version=spot_owner_key_version,
@@ -1434,6 +1450,7 @@ async def async_retrieve_identity_key(
                 device_registration,
                 cache=cache,
                 device_id=device_id,
+                tracker_id=tracker_id,
                 _retry=False,
             )
 
@@ -1480,13 +1497,19 @@ async def async_retrieve_identity_key(
                 device_registration,
                 cache=cache,
                 device_id=device_id,
+                tracker_id=tracker_id,
                 _retry=False,
             )
         except Exception as refresh_exc:  # noqa: BLE001
             _LOGGER.warning("Blind owner key refresh also failed: %s", refresh_exc)
 
     if candidates:
-        record_owner_key_version_resolved(cache, owner_key_version)
+        record_owner_key_version_resolved(
+            cache,
+            owner_key_version,
+            device_id=tracker_id,
+            key_available=key_available,
+        )
         return candidates
 
     _LOGGER.error(
@@ -1563,10 +1586,11 @@ def _parse_epoch_seconds(value: Any, now_s: float) -> float | None:  # noqa: PLR
     # Finite and plausibility check
     if not math.isfinite(v):
         return None
-    # Plausibility: >= 2000-01-01 and <= now + realistic drift window
+    # Plausibility: >= 2000-01-01 and <= now + parse window. Reports meet the
+    # narrower location bound in _drop_future_reports, after decryption.
     if v < _MIN_VALID_EPOCH_S:
         return None
-    if v > (now_s + MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S):
+    if v > (now_s + MAX_PARSED_TIMESTAMP_FUTURE_DRIFT_S):
         return None
     return v
 
@@ -1589,7 +1613,7 @@ def normalize_pair_date_value(raw: Any, *, now_wall: float) -> int | None:
 
         if value < _MIN_VALID_EPOCH_S:
             return None
-        if value > (now_wall + MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S):
+        if value > (now_wall + MAX_PARSED_TIMESTAMP_FUTURE_DRIFT_S):
             return None
         return int(value)
 
@@ -1614,7 +1638,7 @@ def normalize_creation_timestamp_value(raw: Any, *, now_wall: float) -> int | No
 
         if value < _MIN_VALID_EPOCH_S:
             return None
-        if value > (now_wall + MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S):
+        if value > (now_wall + MAX_PARSED_TIMESTAMP_FUTURE_DRIFT_S):
             return None
         return int(value)
 
@@ -1837,6 +1861,33 @@ def _with_device_name(
     return records
 
 
+def _drop_future_reports(
+    records: list[dict[str, Any]], now_wall: float
+) -> list[dict[str, Any]]:
+    """Remove records stamped too far ahead, unless that would lose evidence.
+
+    The selectors rank by newest ``last_seen``, so such a record would win and
+    the coordinator would then reject it, losing the good report with it.
+
+    All records are kept in two cases. If every record is too far ahead (system
+    clock behind), the coordinator rejects and counts the selected one. If only
+    records too far ahead carry coordinates, they are the decrypt proof that
+    clears the reauth budget (``any_real_location_record``); a plausible place
+    name beside them is then still displaced.
+    """
+    limit = now_wall + MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S
+    plausible = [record for record in records if record["last_seen"] <= limit]
+    if not plausible or len(plausible) == len(records):
+        return records
+    if any_real_location_record(records) and not any_real_location_record(plausible):
+        return records
+    _LOGGER.debug(
+        "Dropping %d location record(s) stamped too far in the future",
+        len(records) - len(plausible),
+    )
+    return plausible
+
+
 async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
     device_update_protobuf: DeviceUpdateProto,
     *,
@@ -1892,6 +1943,7 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
 
     # Extract canonical device ID for AAD envelope unwrap (matches eid_resolver)
     canonic_id = _extract_canonic_id(device_update_protobuf)
+    listed_id = _listed_canonic_id(device_update_protobuf) or canonic_id
     # One token per call: a poll and an FCM push each count as one poll for
     # the foreign-reading feedback threshold (three reports in two polls).
     poll_id = object()
@@ -2027,7 +2079,10 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
     # the happy path.
     try:
         retrieved_candidates = await async_retrieve_identity_key(
-            device_registration, cache=cache, device_id=canonic_id
+            device_registration,
+            cache=cache,
+            device_id=canonic_id,
+            tracker_id=listed_id,
         )
     except SpotApiEmptyResponseError as exc:
         # This handler is only reachable from the secondary async_get_eid_info()
@@ -2059,6 +2114,11 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
             raise
 
     if early_unwrapped_identity_key is not None:
+        # The tracker opens without the key of its stated version, so a gap that
+        # the lookup above opened for it must not keep the account's status.
+        record_owner_key_version_resolved(
+            cache, raw_owner_key_version, device_id=listed_id, key_available=False
+        )
         early_bytes = bytes(early_unwrapped_identity_key)
         if early_bytes not in retrieved_candidates:
             identity_key_candidates = [early_bytes] + retrieved_candidates
@@ -2819,9 +2879,6 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
                         "Parsed valid coordinates (altitude present: %s)",
                         altitude is not None,
                     )
-                    maps_link = create_google_maps_link(latitude, longitude)
-                    if maps_link:
-                        _LOGGER.debug("Google Maps Link: %s", maps_link)
 
                 status_name = _status_name_safe(loc.status)
                 payload = {
@@ -2976,7 +3033,7 @@ async def async_decrypt_location_response_locations(  # noqa: PLR0912, PLR0915
             return _with_device_name([metadata_only], device_name)
         return []
 
-    return _with_device_name(structured, device_name)
+    return _with_device_name(_drop_future_reports(structured, now_wall), device_name)
 
 
 def decrypt_location_response_locations(

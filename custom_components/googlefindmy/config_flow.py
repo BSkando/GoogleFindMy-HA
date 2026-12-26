@@ -81,6 +81,7 @@ from typing import (
     TypeVar,
     cast,
 )
+from urllib.parse import quote
 from uuid import uuid4
 
 import voluptuous as vol
@@ -114,6 +115,7 @@ except ImportError:  # pragma: no cover - pre-2025.5 builds are below our floor
 
     OperationNotAllowed = type("OperationNotAllowed", (HomeAssistantError,), {})
 
+from . import map_access
 from .const import (
     CONF_GOOGLE_EMAIL,
     CONF_OAUTH_TOKEN,
@@ -127,6 +129,7 @@ from .const import (
     DATA_SECRET_BUNDLE,
     DATA_SUBENTRY_KEY,
     DEFAULT_ACCURACY_GATE_ENABLED,
+    DEFAULT_AUTOMATIC_CLOCK_SEARCH,
     DEFAULT_CONTRIBUTOR_MODE,
     DEFAULT_DELETE_CACHES_ON_REMOVE,
     DEFAULT_DEVICE_POLL_DELAY,
@@ -146,10 +149,12 @@ from .const import (
     DEFAULT_ZONE_SNAP_ENABLED,
     # Core domain & credential keys
     DOMAIN,
+    INTEGRATION_SOURCE_REPOSITORY,
     LITERAL_CORE_KEY_OWNER,
     NON_DEVICE_SUBENTRY_KEYS,
     NON_DEVICE_SUBENTRY_TYPES,
     OPT_ACCURACY_GATE_ENABLED,
+    OPT_AUTOMATIC_CLOCK_SEARCH,
     OPT_CONTRIBUTOR_MODE,
     OPT_DELETE_CACHES_ON_REMOVE,
     OPT_DEVICE_POLL_DELAY,
@@ -158,6 +163,7 @@ from .const import (
     # Options (non-secret runtime settings)
     OPT_LOCAL_EID_RESOLUTION_ENABLED,
     OPT_LOCATION_POLL_INTERVAL,
+    OPT_MAP_LINK_GENERATION,
     OPT_MAP_VIEW_ENABLED,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_OPTIONS_SCHEMA_VERSION,
@@ -1687,6 +1693,31 @@ _SUBENTRIES_DOCS_URL = (
 )
 _SUBENTRY_PLACEHOLDERS: dict[str, str] = {
     "subentries_docs_url": _SUBENTRIES_DOCS_URL,
+}
+
+# The repositories that offer the sign-in app: stable version, development version.
+_APP_REPOSITORIES = ("BSkando/GoogleFindMy-HA", "jleinenbach/GoogleFindMy-HA")
+_REPOSITORY_RE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
+
+
+def _app_repository_links(source: str) -> str:
+    """Return a Markdown link that adds the app repository to Home Assistant.
+
+    The repository is the one this integration was installed from. When that is
+    unknown (a copy made by hand), both are linked instead of guessing one.
+    """
+    known = _REPOSITORY_RE.fullmatch(source) is not None
+    return " / ".join(
+        f"[{repository}](https://my.home-assistant.io/redirect/"
+        "supervisor_add_addon_repository/?repository_url="
+        f"{quote(f'https://github.com/{repository}', safe='')})"
+        for repository in ((source,) if known else _APP_REPOSITORIES)
+    )
+
+
+# For the dialogs that ask for a ``secrets.json``.
+_SECRETS_PLACEHOLDERS: dict[str, str] = {
+    "app_repository": _app_repository_links(INTEGRATION_SOURCE_REPOSITORY),
 }
 
 # ---------------------------
@@ -6298,7 +6329,10 @@ class ConfigFlow(
                         return await self.async_step_device_selection()
 
         return self.async_show_form(
-            step_id="secrets_json", data_schema=schema, errors=errors
+            step_id="secrets_json",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders=_SECRETS_PLACEHOLDERS,
         )
 
     # ------------------ Step: manual token + email ------------------
@@ -6402,7 +6436,6 @@ class ConfigFlow(
             vol.Optional(OPT_DEVICE_POLL_DELAY): vol.All(
                 vol.Coerce(int), vol.Range(min=1, max=60)
             ),
-            vol.Optional(OPT_MAP_VIEW_TOKEN_EXPIRATION): bool,
             vol.Optional(OPT_MAP_VIEW_ENABLED): bool,
         }
         if OPT_GOOGLE_HOME_FILTER_ENABLED is not None:
@@ -6418,9 +6451,9 @@ class ConfigFlow(
         defaults: dict[str, Any] = {
             OPT_LOCATION_POLL_INTERVAL: DEFAULT_LOCATION_POLL_INTERVAL,
             OPT_DEVICE_POLL_DELAY: DEFAULT_DEVICE_POLL_DELAY,
-            OPT_MAP_VIEW_TOKEN_EXPIRATION: DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
             OPT_MAP_VIEW_ENABLED: DEFAULT_MAP_VIEW_ENABLED,
             OPT_DELETE_CACHES_ON_REMOVE: DEFAULT_DELETE_CACHES_ON_REMOVE,
+            OPT_AUTOMATIC_CLOCK_SEARCH: DEFAULT_AUTOMATIC_CLOCK_SEARCH,
         }
         if (
             OPT_GOOGLE_HOME_FILTER_ENABLED is not None
@@ -6566,6 +6599,11 @@ class ConfigFlow(
                     for managed in managed_option_keys | {OPT_OPTIONS_SCHEMA_VERSION}:
                         existing_options.pop(managed, None)
                     existing_options.update(options_payload)
+                    existing_options = await map_access.async_apply_map_view_switch(
+                        self.hass, entry_for_update, existing_options
+                    )
+                    if OPT_MAP_LINK_GENERATION not in existing_options:
+                        merged_data.pop(OPT_MAP_LINK_GENERATION, None)
 
                     try:
                         self.hass.config_entries.async_update_entry(
@@ -7078,7 +7116,6 @@ class ConfigFlow(
         for opt_key in (
             OPT_LOCATION_POLL_INTERVAL,
             OPT_DEVICE_POLL_DELAY,
-            OPT_MAP_VIEW_TOKEN_EXPIRATION,
             OPT_MAP_VIEW_ENABLED,
             OPT_CONTRIBUTOR_MODE,
             OPT_GOOGLE_HOME_FILTER_ENABLED,
@@ -7301,7 +7338,7 @@ class ConfigFlow(
             step_id="reauth_confirm",
             data_schema=schema,
             errors=errors,
-            description_placeholders={"email": fixed_email},
+            description_placeholders={**_SECRETS_PLACEHOLDERS, "email": fixed_email},
         )
 
     async def _async_clear_cached_aas_token(self, entry: ConfigEntry) -> None:
@@ -9246,6 +9283,9 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             OPT_DELETE_CACHES_ON_REMOVE: _get(
                 OPT_DELETE_CACHES_ON_REMOVE, DEFAULT_DELETE_CACHES_ON_REMOVE
             ),
+            OPT_AUTOMATIC_CLOCK_SEARCH: _get(
+                OPT_AUTOMATIC_CLOCK_SEARCH, DEFAULT_AUTOMATIC_CLOCK_SEARCH
+            ),
             OPT_CONTRIBUTOR_MODE: _get(OPT_CONTRIBUTOR_MODE, DEFAULT_CONTRIBUTOR_MODE),
             OPT_STALE_THRESHOLD: _get(OPT_STALE_THRESHOLD, DEFAULT_STALE_THRESHOLD),
             OPT_SHOW_LOCATION_AGE: _get(
@@ -9358,10 +9398,12 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             vol.Optional(OPT_DEVICE_POLL_DELAY),
             vol.All(vol.Coerce(int), vol.Range(min=1, max=60)),
         )
-        _register(vol.Optional(OPT_MAP_VIEW_TOKEN_EXPIRATION), bool)
+        if map_access.has_older_links(entry):
+            _register(vol.Optional(OPT_MAP_VIEW_TOKEN_EXPIRATION), bool)
         _register(vol.Optional(OPT_MAP_VIEW_ENABLED), bool)
         _register(vol.Optional(OPT_LOCAL_EID_RESOLUTION_ENABLED), bool)
         _register(vol.Optional(OPT_DELETE_CACHES_ON_REMOVE), bool)
+        _register(vol.Optional(OPT_AUTOMATIC_CLOCK_SEARCH), bool)
         if OPT_GOOGLE_HOME_FILTER_ENABLED is not None:
             _register(vol.Optional(OPT_GOOGLE_HOME_FILTER_ENABLED), bool)
         if OPT_GOOGLE_HOME_FILTER_KEYWORDS is not None:
@@ -9444,6 +9486,9 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             else:
                 new_options.pop(SECRETS_EXTRA_WATCH_PATHS, None)
             new_options[OPT_OPTIONS_SCHEMA_VERSION] = 2
+            new_options = await map_access.async_apply_map_view_switch(
+                self.hass, entry, new_options
+            )
 
             # These options are read at setup time (poll interval, map view),
             # so they need a reload to take effect. Until
@@ -9557,10 +9602,6 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             for dev_id in to_restore:
                 ignored_map.pop(dev_id, None)
 
-            new_options = dict(entry.options)
-            new_options[OPT_IGNORED_DEVICES] = ignored_map
-            new_options[OPT_OPTIONS_SCHEMA_VERSION] = 2
-
             if to_restore:
                 await self._async_assign_devices_to_subentry(
                     entry, selected_key, to_restore
@@ -9645,6 +9686,11 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
                         entry.entry_id,
                     )
 
+            # Read after the await above: options written meanwhile, such as a new
+            # map link generation, must not be put back.
+            new_options = dict(entry.options)
+            new_options[OPT_IGNORED_DEVICES] = ignored_map
+            new_options[OPT_OPTIONS_SCHEMA_VERSION] = 2
             return self.async_create_entry(title="", data=new_options)
 
         return self.async_show_form(
@@ -10116,6 +10162,7 @@ class OptionsFlowHandler(OptionsFlowBase, _OptionsFlowMixin, _ContainerLoginMixi
             step_id="credentials",
             data_schema=schema,
             errors=errors,
+            description_placeholders=_SECRETS_PLACEHOLDERS,
         )
 
 

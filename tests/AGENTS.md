@@ -48,6 +48,10 @@ The factory guarantees that `data` and `options` are always plain dicts
 either field — or set them to `None` — are the structural cause of the
 `AttributeError` failures fixed defensively in PR #172.
 
+Tests that need working map links put the stub into the state setup leaves behind
+with `tests.helpers.map_access.arm_map_links(hass)` and take the expected token
+from `share_token` or `expected_token` there, never from `map_access.py` itself.
+
 Use the full import path; do not re-export through
 `tests/helpers/__init__.py` (mirrors the convention for
 `install_config_entries_stubs`):
@@ -90,9 +94,10 @@ violation for a guard) live under `tests/fixtures/<name>/` with an
 `__init__.py` that says what they are for, each file carrying the
 repository-relative path header like every other test file. Keep the
 `test_*.py` and `*_test.py` naming away from them: pytest collects nothing
-there, `ruff` reads all of it. The eight instances are `tests/fixtures/registry_guard_probe/`,
+there, `ruff` reads all of it. The nine instances are `tests/fixtures/registry_guard_probe/`,
 `tests/fixtures/kill_probe/`, `tests/fixtures/map_tiles_probe/`, `tests/fixtures/stop_probe/`,
-`tests/fixtures/undefined_alias_probe/`, `tests/fixtures/socket_guard_probe/`, `tests/fixtures/semgrep_stub/` and `tests/fixtures/bootstrap_python_stub/`; source held in a string literal inside a
+`tests/fixtures/undefined_alias_probe/`, `tests/fixtures/socket_guard_probe/`, `tests/fixtures/semgrep_stub/`,
+`tests/fixtures/bootstrap_python_stub/` and `tests/fixtures/signin_app_probe/`; source held in a string literal inside a
 test is read by no linter, and a typo there surfaces only as a broken child at
 run time.
 
@@ -104,8 +109,12 @@ import ordering intact. The helper picks `pytest-homeassistant` (Python 3.14.2
 and later) or the retired `pytest-homeassistant-custom-component` (declared
 floor) and refuses to import when both are installed, because pytest would
 then load two plugins with the same fixtures; `tests/test_ha_plugin_selection.py`
-pins that choice. The skip guard avoids littering files with inline import
-fallbacks and ensures `ruff` continues to enforce top-level grouping.
+pins that choice. The Home Assistant plugin also overrides the `aiohttp_client`
+fixture of `pytest-aiohttp`, so `addopts` in `pyproject.toml` switches that
+plugin off (`-p no:aiohttp`); its other fixtures (`aiohttp_server`,
+`aiohttp_raw_server`) are therefore not available. The skip guard avoids
+littering files with inline import fallbacks and ensures `ruff` continues to
+enforce top-level grouping.
 
 When stubbing coordinators with asynchronous fixtures, reuse the shared
 pytest event loop instead of creating ad-hoc loops so teardown waits do
@@ -136,12 +145,9 @@ the owning integration (`DOMAIN`), not the entity domain. The stub models
 active entries only; the core's trash (`deleted_entities`) is not modelled,
 which matches the core lookup, because `async_get_entity_id` never reads it.
 
-When patching Home Assistant network helpers, patch the module-level
-`get_url` import used by the integration (for example,
-`custom_components.googlefindmy.__init__.get_url`) rather than the
-function exported from `homeassistant.helpers.network` directly. Aligning
-stubs with the integration's import pattern prevents drift when
-resolving absolute URLs in tests.
+When patching Home Assistant network helpers, patch the name in the module
+that uses it (`custom_components.googlefindmy.map_websocket.get_url`, the only
+user) rather than the function exported from `homeassistant.helpers.network`.
 
 ### Tracker discovery gating expectations
 
@@ -491,6 +497,10 @@ Always author coroutine tests as `async def` with `@pytest.mark.asyncio`
 `await` the coroutine directly. This keeps event-loop handling centralized
 and avoids duplicated scaffolding in each test module.
 
+The same goes for `asyncio.Runner`. Only a script under `tests/fixtures/` that a
+test starts as a process of its own may use it, because no other loop runs there
+(example: `tests/fixtures/signin_app_probe/google_never_answers.py`).
+
 The converse holds as well: a marker must only reach coroutine tests. A plain
 `def test_*` under `@pytest.mark.asyncio`, a class marker or a module
 `pytestmark` is either made `async def` or moved out of the marker's reach.
@@ -522,6 +532,14 @@ which drops the session patches the Home Assistant pytest plugin started
 on the old module objects. It re-applies those that keep tests off the network
 (`_NETWORK_SESSION_PATCHES`); a new fixture that purges modules must do the
 same.
+
+Whatever outlives the fixture and refers to such a module keeps its whole
+generation in memory, about 10 MB per test, until the CI runner gives up. On
+teardown `_release_generation` cuts the known references (`lru_cache` helpers,
+PyYAML handlers, caches of `typing`), and repeated imports share their code
+objects, because coverage on Python 3.14 never releases one.
+`tests/test_conftest_release_generation.py` runs the fixture once and fails when
+that generation stays alive.
 
 ### Async setup entry harness expectations
 
@@ -595,7 +613,7 @@ than by a test: remove the early imports from
 teardown naming `device_tracker`. Testing that wiring from inside the session
 would require leaving a real leak behind. An earlier draft tried a runtime
 reproduction (dropping the consumers from `sys.modules` and re-importing them
-inside the window) and leaked `entity.get_url` into `test_metadata_helpers.py`
+inside the window) and leaked `entity.get_url` (an import that module had then) into `test_metadata_helpers.py`
 instead. Do not reintroduce that approach.
 
 ### No module stubs in `sys.modules` at import time

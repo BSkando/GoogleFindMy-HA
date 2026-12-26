@@ -94,7 +94,7 @@
       },
       "found_local_bundle": {
         "title": "Znaleziono istniejące poświadczenia",
-        "description": "W tym systemie jest już plik poświadczeń dla {email}:\n\n`{bundle_path}` (ostatnio zapisany {bundle_age} temu)\n\nZaimportuj go teraz, aby dokończyć konfigurację bez ponownego logowania do Google.",
+        "description": "W tym systemie jest już plik poświadczeń dla {email}:\n\n`{bundle_path}` (ostatnio zapisany {bundle_age} temu)\n\nZaimportuj go teraz, aby dokończyć konfigurację bez ponownego logowania do Google.\n\n**Bezpieczeństwo:** Te poświadczenia mogą dawać dostęp do całego twojego konta Google, a nie tylko do Find Hub. Home Assistant przechowuje je w postaci niezaszyfrowanej i dołącza do kopii zapasowych, dlatego pozostaw szyfrowanie kopii zapasowych włączone. Osobne konto Google dla lokalizatorów ogranicza szkody w razie wycieku.",
         "data": {
           "use_found_bundle": "Zaimportuj znalezione poświadczenia"
         },
@@ -104,11 +104,11 @@
       },
       "discovery_confirm": {
         "title": "Znaleziono poświadczenia Google Find My Device",
-        "description": "Znaleziono poświadczenia dla {email}.\n\nKontynuuj, aby użyć ich w Home Assistant. Jeśli konto jest już skonfigurowane, zostaniesz najpierw zapytany, zanim cokolwiek zostanie zastąpione."
+        "description": "Znaleziono poświadczenia dla {email}.\n\nKontynuuj, aby użyć ich w Home Assistant. Jeśli konto jest już skonfigurowane, zostaniesz najpierw zapytany, zanim cokolwiek zostanie zastąpione.\n\n**Bezpieczeństwo:** Te poświadczenia mogą dawać dostęp do całego twojego konta Google, a nie tylko do Find Hub. Home Assistant przechowuje je w postaci niezaszyfrowanej i dołącza do kopii zapasowych, dlatego pozostaw szyfrowanie kopii zapasowych włączone. Osobne konto Google dla lokalizatorów ogranicza szkody w razie wycieku."
       },
       "discovery_overwrite": {
         "title": "Zastąpić zapisane poświadczenia?",
-        "description": "{email} jest już skonfigurowane w Home Assistant, a właśnie znaleziono nowy plik poświadczeń.\n\nZastąpienie zapisuje nowe poświadczenia we wpisie i przeładowuje go. Jeśli odmówisz, wpis pozostanie bez zmian.",
+        "description": "{email} jest już skonfigurowane w Home Assistant, a właśnie znaleziono nowy plik poświadczeń.\n\nZastąpienie zapisuje nowe poświadczenia we wpisie i przeładowuje go. Jeśli odmówisz, wpis pozostanie bez zmian.\n\n**Bezpieczeństwo:** Te poświadczenia mogą dawać dostęp do całego twojego konta Google, a nie tylko do Find Hub. Home Assistant przechowuje je w postaci niezaszyfrowanej i dołącza do kopii zapasowych, dlatego pozostaw szyfrowanie kopii zapasowych włączone. Osobne konto Google dla lokalizatorów ogranicza szkody w razie wycieku.",
         "data": {
           "overwrite_credentials": "Zastąp zapisane poświadczenia"
         },
@@ -118,7 +118,7 @@
       },
       "secrets_json": {
         "title": "GoogleFindMyTools secrets.json",
-        "description": "Uruchom GoogleFindMyTools (Chrome), aby wygenerować tokeny uwierzytelniające, a następnie wklej poniżej pełną zawartość pliku Auth/secrets.json.",
+        "description": "Uruchom GoogleFindMyTools (Chrome), aby wygenerować tokeny uwierzytelniające, a następnie wklej poniżej pełną zawartość pliku Auth/secrets.json.\n\nW Home Assistant OS lub Supervised aplikacja **Google Find My Device sign-in** utworzy secrets.json za ciebie. Dodaj jej repozytorium: {app_repository}\n\n**Bezpieczeństwo:** Te poświadczenia mogą dawać dostęp do całego twojego konta Google, a nie tylko do Find Hub. Home Assistant przechowuje je w postaci niezaszyfrowanej i dołącza do kopii zapasowych, dlatego pozostaw szyfrowanie kopii zapasowych włączone. Osobne konto Google dla lokalizatorów ogranicza szkody w razie wycieku.",
         "data": {
           "secrets_json": "Zawartość pliku secrets.json"
         }
@@ -132,7 +132,6 @@
           "google_home_filter_enabled": "Filtruj urządzenia Google Home",
           "google_home_filter_keywords": "Słowa kluczowe filtra (oddzielone przecinkami)",
           "enable_stats_entities": "Twórz encje statystyczne",
-          "map_view_token_expiration": "Włącz wygasanie tokenu widoku mapy",
           "map_view_enabled": "Włącz widok mapy"
         },
         "data_description": {
@@ -152,7 +151,7 @@
       },
       "reauth_confirm": {
         "title": "Ponowne uwierzytelnienie",
-        "description": "Twoje poświadczenia dla **{email}** wydają się nieprawidłowe lub wygasłe. Podaj nowe poświadczenia poniżej.\n\nWklej pełną zawartość nowego pliku **secrets.json** (wygenerowanego przez uruchomienie GoogleFindMyTools).\n\nUwaga: adres e-mail konta jest ustalony dla tego ponownego uwierzytelnienia; aby użyć innego konta, usuń integrację i dodaj ją ponownie.",
+        "description": "Twoje poświadczenia dla **{email}** wydają się nieprawidłowe lub wygasłe. Podaj nowe poświadczenia poniżej.\n\nWklej pełną zawartość nowego pliku **secrets.json** (wygenerowanego przez uruchomienie GoogleFindMyTools).\n\nUwaga: adres e-mail konta jest ustalony dla tego ponownego uwierzytelnienia; aby użyć innego konta, usuń integrację i dodaj ją ponownie.\n\nW Home Assistant OS lub Supervised aplikacja **Google Find My Device sign-in** utworzy secrets.json za ciebie. Dodaj jej repozytorium: {app_repository}\n\n**Bezpieczeństwo:** Te poświadczenia mogą dawać dostęp do całego twojego konta Google, a nie tylko do Find Hub. Home Assistant przechowuje je w postaci niezaszyfrowanej i dołącza do kopii zapasowych, dlatego pozostaw szyfrowanie kopii zapasowych włączone. Osobne konto Google dla lokalizatorów ogranicza szkody w razie wycieku.",
         "data": {
           "secrets_json": "Nowy plik secrets.json (pełna zawartość)"
         },
@@ -310,7 +309,7 @@
       },
       "credentials": {
         "title": "Aktualizuj poświadczenia (opcjonalnie)",
-        "description": "Zaktualizuj swoje poświadczenia. Istniejące wartości nie są wyświetlane ze względów bezpieczeństwa.\n\nWklej pełną zawartość nowego pliku **secrets.json** (wygenerowanego przez uruchomienie GoogleFindMyTools).\n\nPo wysłaniu poświadczenia są weryfikowane i zapisywane; integracja przeładowuje się bez zmiany nazw twoich encji.",
+        "description": "Zaktualizuj swoje poświadczenia. Istniejące wartości nie są wyświetlane ze względów bezpieczeństwa.\n\nWklej pełną zawartość nowego pliku **secrets.json** (wygenerowanego przez uruchomienie GoogleFindMyTools).\n\nPo wysłaniu poświadczenia są weryfikowane i zapisywane; integracja przeładowuje się bez zmiany nazw twoich encji.\n\nW Home Assistant OS lub Supervised aplikacja **Google Find My Device sign-in** utworzy secrets.json za ciebie. Dodaj jej repozytorium: {app_repository}\n\n**Bezpieczeństwo:** Te poświadczenia mogą dawać dostęp do całego twojego konta Google, a nie tylko do Find Hub. Home Assistant przechowuje je w postaci niezaszyfrowanej i dołącza do kopii zapasowych, dlatego pozostaw szyfrowanie kopii zapasowych włączone. Osobne konto Google dla lokalizatorów ogranicza szkody w razie wycieku.",
         "data": {
           "new_secrets_json": "Nowy plik secrets.json (pełna zawartość)"
         }
@@ -332,7 +331,8 @@
           "google_home_filter_keywords": "Słowa kluczowe filtra (oddzielone przecinkami)",
           "enable_stats_entities": "Twórz encje statystyczne",
           "delete_caches_on_remove": "Usuń pamięć podręczną podczas usuwania wpisu",
-          "map_view_token_expiration": "Włącz wygasanie tokenu widoku mapy",
+          "automatic_clock_search": "Automatycznie wyszukuj zegar beacona lokalizatora",
+          "map_view_token_expiration": "Wygasanie starszych linków publicznych",
           "map_view_enabled": "Włącz widok mapy",
           "local_eid_resolution_enabled": "Lokalne rozpoznawanie Bluetooth",
           "contributor_mode": "Tryb raportowania lokalizacji",
@@ -346,10 +346,11 @@
           "accuracy_gate_enabled": "Gdy opcja jest włączona (domyślnie), przychodząca lokalizacja jest odrzucana, jeśli leży wyraźnie poza okręgiem niepewności pozycji w pamięci podręcznej, jest co najmniej czterokrotnie mniej dokładna niż ona, ma dokładność gorszą niż 200 m, a ta zapisana pozycja jest jednocześnie wiarygodna i wciąż świeża. Nic nie jest odrzucane bez lepszej alternatywy: niedokładna lokalizacja jest zawsze przyjmowana przy zimnym starcie oraz wtedy, gdy zapisana pozycja jest niewiarygodna lub przestarzała. Dzięki temu szeroki raport z sieci nie przesuwa lokalizatora i nie powoduje, że Home Assistant błędnie zgłasza go jako w domu, ponieważ traktuje promień dokładności jako tolerancję strefy. Wyłącz tę opcję tylko wtedy, gdy podejrzewasz, że to ona powoduje problem. Czujnik 'Odrzucona niedokładna lokalizacja' urządzenia pokazuje odrzuconą lokalizację, dopóki nie zostanie zaakceptowana równie nowa lub nowsza lokalizacja, odrzucona lokalizacja nie przekroczy progu nieaktualności albo integracja nie zostanie ponownie załadowana (jak przy ponownym uruchomieniu Home Assistant); przez resztę czasu czujnik pokazuje stan nieznany, co jest normalne.",
           "outlier_hold_enabled": "Gdy opcja jest włączona (domyślnie), pojedynczy raport z sieci jest wstrzymywany zamiast wyświetlany, jeśli jest mniej dokładny niż 75 m, co najmniej czterokrotnie mniej dokładny niż bieżąca pozycja, leży nie dalej niż dziesięciokrotność jego własnej niedokładności i wyprowadziłby lokalizator ze strefy, w której się znajduje. Decyduje następny raport: jeśli również leży poza tą strefą, jest wyświetlany, a wstrzymany raport jest odrzucany; jeśli wrócił do strefy, wstrzymany raport jest odrzucany. Jeśli w ciągu 30 minut nie nadejdzie żaden raport, wstrzymany raport jest wyświetlany, a czujnik 'Stan wstrzymania' urządzenia oznacza go jako niepotwierdzony do czasu następnego raportu. Raporty samego urządzenia nigdy nie są wstrzymywane, a opcja 'Odrzucaj niedokładną lokalizację, która wyparłaby lepszą' pozostaje bez zmian. Gdy zmienisz dowolne ustawienie, także wyłączając tę opcję, wstrzymany raport zostanie odrzucony.",
           "zone_snap_enabled": "Gdy opcja jest włączona (domyślnie), pokazywana pozycja pozostaje w strefie, do której Home Assistant przypisuje lokalizator. Dotyczy to tylko sytuacji, gdy zmierzony punkt leży poza okręgiem tej strefy i w żadnej innej strefie (strefy pasywne się nie liczą), oraz tylko zmierzonych pozycji ze zmierzoną dokładnością, a nie dokładności szacowanych ani miejsc ustawionych przez ciebie. Punkt jest przesuwany najwyżej o swoją dokładność, do miejsca w strefie położonego najbliżej ostatnio pokazanego punktu. Stan i dokładność pozostają bez zmian, a pomiar jest nadal dostępny w atrybutach measured_latitude i measured_longitude. Gdy lokalizator opuści strefę, pokazywana jest zmierzona pozycja.",
-          "delete_caches_on_remove": "Usuwa buforowane tokeny i metadane urządzeń podczas usuwania tego wpisu.",
-          "map_view_token_expiration": "Po włączeniu tokeny widoku mapy wygasają po 1 tygodniu. Po wyłączeniu (domyślnie) nie wygasają.",
-          "map_view_enabled": "Domyślnie włączone. Po wyłączeniu żądania widoku mapy są odrzucane jak przy nieprawidłowym tokenie, a linki urządzeń są usuwane. Nie unieważnia istniejących linków; jeśli link mógł wyciec, użyj 'Włącz wygasanie tokenu widoku mapy' (do dwóch tygodni, jeśli było już włączone).",
-          "local_eid_resolution_enabled": "Domyślnie włączone. Przypisuje reklamy Bluetooth odbierane przez Home Assistant do Twoich trackerów. Wyłączenie oszczędza czas procesora i opłaca się, gdy w zasięgu trackerów nie ma adaptera ani proxy Bluetooth. Działa dopiero wtedy, gdy wyłączą je wszystkie konta tej integracji. Istniejące encje Bluetooth pozostają, ale zapisane wartości baterii są pokazywane najwyżej przez 7 dni, a Bermuda nie przypisuje już Twoich trackerów. Odzyskane zegary pozostają zapisane; wyuczone przypisania wygasają po 90 minutach bez odbioru i tworzą się ponownie przy następnym odbiorze.",
+          "delete_caches_on_remove": "Usuwa buforowane tokeny i metadane urządzeń podczas usuwania tego wpisu. Nie unieważnia to tokenu w Google; może on tam pozostać ważny.",
+          "automatic_clock_search": "Gdy włączone (domyślnie wyłączone), integracja krótko (około 60 sekund) wyszukuje zegar beacona lokalizatora po tym, jak Google zgłosi dla niego nową datę parowania, a nie jest on przypisywany przez Bluetooth. Jeśli nic nie znajdzie, podczas gdy niedawny raport lokalizacji umieszcza lokalizator w domu (wymaga to włączonego jego przełącznika *Automatyczne odpytywanie lokalizacji*), naprawa prosi o umieszczenie go obok skanera Bluetooth; dopiero Twoje potwierdzenie uruchamia pełne wyszukiwanie, które może obciążać jeden rdzeń procesora przez kilka godzin, zależnie od systemu i urządzenia; naprawa podaje szacunek. Żadne wyszukiwanie niczego nie wysyła ani nie powtarza się samo. Gdy wyłączone, wyszukuje tylko akcja googlefindmy.recover_beacon_clock. Wyłączenie zamyka też jej otwarte naprawy. Wyszukiwanie wymaga lokalnego rozpoznawania Bluetooth włączonego dla co najmniej jednego konta; dopóki jest ono wyłączone dla wszystkich kont, żadne wyszukiwanie nie trwa, a naprawy wyszukiwania są usuwane do ponownego włączenia rozpoznawania.",
+          "map_view_token_expiration": "Dotyczy tylko linków publicznych skopiowanych z wcześniejszej wersji. Po włączeniu wygasają od jednego do dwóch tygodni po skopiowaniu. Po wyłączeniu działają, dopóki ich nie unieważnisz. Nowe linki mają własny termin ważności, wybierany w oknie Udostępnij na mapie.",
+          "map_view_enabled": "Domyślnie włączone. Po wyłączeniu mapy nie można otworzyć, a strony urządzeń nie mają do niej linku. Udostępnione wcześniej linki publiczne pozostają nieważne także po ponownym włączeniu. Linki publiczne tworzy się i unieważnia pojedynczo w oknie Udostępnij na mapie; 'Unieważnij wszystkie publiczne linki mapy' na urządzeniu konta unieważnia wszystkie.",
+          "local_eid_resolution_enabled": "Domyślnie włączone. Przypisuje reklamy Bluetooth odbierane przez Home Assistant do Twoich trackerów. Wyłączenie oszczędza czas procesora i opłaca się, gdy w zasięgu trackerów nie ma adaptera ani proxy Bluetooth. Działa dopiero wtedy, gdy wyłączą je wszystkie konta tej integracji. Istniejące encje Bluetooth pozostają, ale zapisane wartości baterii są pokazywane najwyżej przez 7 dni, a Bermuda nie przypisuje już Twoich trackerów. Odzyskane zegary pozostają zapisane; wyuczone przypisania wygasają po 90 minutach bez odbioru i tworzą się ponownie przy następnym odbiorze. Automatyczne wyszukiwanie zegara beacona również go wymaga: dopóki jest ono wyłączone dla wszystkich kont, żadne wyszukiwanie nie trwa, a naprawy wyszukiwania są usuwane do ponownego włączenia rozpoznawania.",
           "contributor_mode": "Wybierz, jak urządzenie współpracuje z siecią Google (domyślnie Wszystkie obszary w trybie crowdsourcingu lub tylko obszary o dużym ruchu).",
           "secrets_extra_watch_paths": "Opcjonalne. Dodatkowe bezwzględne ścieżki do plików secrets.json, które integracja powinna obserwować w celu automatycznego wczytywania, po jednej w wierszu. Pozostaw puste, aby obserwować tylko domyślne lokalizacje.",
           "location_poll_interval": "Dotyczy każdego lokalizatora bez własnego interwału; na stronie urządzenia możesz ustawić własną wartość dla każdego lokalizatora za pomocą encji „Interwał odpytywania lokalizacji”. Najmniejsza wartość to 5 minut: z dala od twojego telefonu częstsze zapytanie rzadko przynosi coś nowego, ponieważ Google ogranicza raporty urządzeń wyszukujących dla lokalizatora do jednego co 5 lub 10 minut. Raporty z telefonów innych osób (sieć wyszukiwania) przychodzą niemal wyłącznie jako odpowiedź na zapytanie; długi interwał opóźnia je do następnego zapytania. Żaden interwał nie jest krótszy niż ustawiony; każde zapytanie może się opóźnić o czas, którego to konto potrzebuje na lokalizatory przypadające przed nim: do 65 s na lokalizator na odpowiedź Google (około 30 s, gdy w pobliżu nie ma urządzenia wyszukującego) plus opóźnienie między urządzeniami. Aktualizacja lokalizacji w międzyczasie (push lub ręczna lokalizacja) uruchamia interwał od nowa. Przycisk „Zlokalizuj teraz” jest wyszarzony tylko wtedy, gdy trwa zapytanie o lokalizację tego lokalizatora, do 5 minut po tym, jak jego ostatnie zapytanie dotarło do Google, oraz gdy lokalizator jest uznawany za nieobecny. Jeśli konto nie jest w stanie obsłużyć wszystkich swoich lokalizatorów, interwały się wydłużają; atrybut „Ostatni automatyczny interwał” pokazuje zmierzoną wartość."
@@ -546,7 +547,7 @@
     },
     "recover_beacon_clock": {
       "name": "Odzyskaj zegar trackera",
-      "description": "Znajduje zegar trackera, który jest słyszany przez Bluetooth, ale nigdy nie zostaje dopasowany, ponieważ jego zegar się cofnął (wymiana baterii) albo wyprzedza datę parowania. Porównuje reklamy, które nie pasowały do żadnego urządzenia, z kluczami tego trackera, a po trafieniu zapamiętuje zegar, aby lokalne przypisywanie przez Bluetooth znów działało. Nie wysyła niczego do trackera, działa tylko po wywołaniu i obciąża procesor do 15 minut, jeśli nie ustawisz innego budżetu czasu; naraz działa tylko jedno wyszukiwanie, a kończy się ono, gdy ostatni wpis integracji z włączonym lokalnym rozpoznawaniem Bluetooth zostanie przeładowany, usunięty lub wyłączony, albo gdy Home Assistant się zatrzyma; tylko dla administratorów.",
+      "description": "Znajduje zegar trackera, który jest słyszany przez Bluetooth, ale nigdy nie zostaje dopasowany, ponieważ jego zegar się cofnął (wymiana baterii) albo wyprzedza datę parowania. Porównuje reklamy, które nie pasowały do żadnego urządzenia, z kluczami tego trackera, a po trafieniu zapamiętuje zegar, aby lokalne przypisywanie przez Bluetooth znów działało. Nie wysyła niczego do trackera, działa tylko po wywołaniu i obciąża procesor do 15 minut, jeśli nie ustawisz innego budżetu czasu; naraz działa tylko jedno wyszukiwanie, a kończy się ono, gdy wywołasz akcję `googlefindmy.stop_beacon_clock_search`, gdy ostatni wpis integracji z włączonym lokalnym rozpoznawaniem Bluetooth zostanie przeładowany, usunięty lub wyłączony, albo gdy Home Assistant się zatrzyma; tylko dla administratorów.",
       "fields": {
         "device_id": {
           "name": "Urządzenie",
@@ -578,6 +579,10 @@
         }
       }
     },
+    "stop_beacon_clock_search": {
+      "name": "Zatrzymaj wyszukiwanie zegara trackera",
+      "description": "Zatrzymuje trwające wyszukiwanie zegara: uruchomione akcją `googlefindmy.recover_beacon_clock` albo pełne wyszukiwanie zażądane w naprawie. Krótkie wyszukiwanie automatyczne (60 sekund) trwa do końca. Zażądane pełne wyszukiwanie, które jeszcze czeka, zatrzymasz w jego naprawie. Jeśli nic nie trwa, akcja zgłasza to bez błędu. Odpowiedź podaje wynik: `stopped` (zatrzymano), `nothing_running` (nic nie trwa) lub `short_search_running` (trwa krótkie wyszukiwanie); tylko dla administratorów."
+    },
     "trigger_device_refresh": {
       "name": "Wymuś odświeżenie urządzeń",
       "description": "Żąda natychmiastowego odświeżenia danych dla konta Google wybranego przycisku Google Find My.",
@@ -597,6 +602,9 @@
       },
       "reset_statistics": {
         "name": "Resetuj statystyki"
+      },
+      "renew_map_links": {
+        "name": "Unieważnij wszystkie publiczne linki mapy"
       },
       "regenerate_fcm_token": {
         "name": "Regeneruj token FCM",
@@ -1021,11 +1029,84 @@
     },
     "owner_key_version_login_required": {
       "title": "Lokalizator wymaga nowszego klucza właściciela",
-      "description": "Lokalizator wymaga wersji {required_version} klucza właściciela, ale Google udostępnia wersję {current_version}, a pakiet sekretów nie zawiera użytecznego klucza dla tej wersji. Wersje w pakiecie: {bundle_versions}.\n\nUruchom ponownie narzędzie logowania (pomocnik logowania Docker lub `main.py`) i zaimportuj nowy plik `secrets.json`. Jeśli narzędzie nadal przechowuje plik `secrets.json` z wcześniejszego logowania, najpierw usuń ten plik lub uruchom narzędzie z opcją `--reauth` (pomocnik logowania Docker: `GFMY_ARGS=--reauth`); w przeciwnym razie użyje tego pliku ponownie i nie odczyta ponownie sejfu kluczy. Pozostałe lokalizatory nie są objęte problemem."
+      "description": "Lokalizator wymaga wersji {required_version} klucza właściciela, ale Google udostępnia wersję {current_version}, a pakiet sekretów nie zawiera użytecznego klucza dla tej wersji. Wersje w pakiecie: {bundle_versions}.\n\nUruchom ponownie narzędzie logowania (pomocnik logowania Docker lub `main.py`) i zaimportuj nowy plik `secrets.json`. Jeśli narzędzie nadal przechowuje plik `secrets.json` z wcześniejszego logowania, najpierw usuń ten plik lub uruchom narzędzie z opcją `--reauth` (pomocnik logowania Docker: `GFMY_ARGS=--reauth`); w przeciwnym razie użyje tego pliku ponownie i nie odczyta ponownie sejfu kluczy. W Home Assistant OS lub Supervised możesz też użyć aplikacji „Google Find My Device sign-in”: nie pomijaj w niej kroku 3. Pozostałe lokalizatory nie są objęte problemem."
     },
     "owner_key_version_not_in_vault": {
       "title": "Brak wersji klucza właściciela w sejfie konta",
-      "description": "Lokalizator wymaga wersji {required_version} klucza właściciela, ale Google udostępnia wersję {current_version}, a sejf kluczy tego konta Google nie zawierał tej wersji, gdy narzędzie logowania ostatnio go odczytało. Wersje w pakiecie: {bundle_versions}.\n\nGoogle może później dodać tę wersję do sejfu; dopiero logowanie po tym czasie może ją pobrać. Aby spróbować ponownie, uruchom narzędzie logowania (pomocnik logowania Docker lub `main.py`) i zaimportuj nowy plik `secrets.json`. Jeśli narzędzie nadal przechowuje plik `secrets.json` z wcześniejszego logowania, najpierw usuń ten plik lub uruchom narzędzie z opcją `--reauth` (pomocnik logowania Docker: `GFMY_ARGS=--reauth`); w przeciwnym razie użyje tego pliku ponownie i nie odczyta ponownie sejfu kluczy. Do tego czasu położenie lokalizatora pozostanie niedostępne, chyba że Google zacznie udostępniać wersję {required_version}. Ten komunikat zniknie, gdy tylko lokalizator będzie można ponownie odszyfrować. Pozostałe lokalizatory nie są objęte problemem."
+      "description": "Lokalizator wymaga wersji {required_version} klucza właściciela, ale Google udostępnia wersję {current_version}, a sejf kluczy tego konta Google nie zawierał tej wersji, gdy narzędzie logowania ostatnio go odczytało. Wersje w pakiecie: {bundle_versions}.\n\nGoogle może później dodać tę wersję do sejfu; dopiero logowanie po tym czasie może ją pobrać. Aby spróbować ponownie, uruchom narzędzie logowania (pomocnik logowania Docker lub `main.py`) i zaimportuj nowy plik `secrets.json`. Jeśli narzędzie nadal przechowuje plik `secrets.json` z wcześniejszego logowania, najpierw usuń ten plik lub uruchom narzędzie z opcją `--reauth` (pomocnik logowania Docker: `GFMY_ARGS=--reauth`); w przeciwnym razie użyje tego pliku ponownie i nie odczyta ponownie sejfu kluczy. W Home Assistant OS lub Supervised możesz też użyć aplikacji „Google Find My Device sign-in”: nie pomijaj w niej kroku 3. Do tego czasu położenie lokalizatora pozostanie niedostępne, chyba że Google zacznie udostępniać wersję {required_version}. Ten komunikat zniknie, gdy tylko lokalizator będzie można ponownie odszyfrować. Pozostałe lokalizatory nie są objęte problemem."
+    },
+    "owner_key_version_key_mismatch": {
+      "title": "Klucz właściciela nie pasuje do lokalizatora",
+      "description": "Lokalizator wymaga wersji {required_version} klucza właściciela, ale Google udostępnia wersję {current_version}. Pakiet sekretów zawiera klucz tej wersji i można go otworzyć, ale nie pasuje on do tego lokalizatora. Wersje w pakiecie: {bundle_versions}.\n\nPrzyczyna nie jest znana. Nowe logowanie ponownie odczyta ten sam klucz i prawdopodobnie nie pomoże. Zgłoś to w projekcie na GitHubie. Nie publikuj tam pliku `secrets.json`, kluczy ani identyfikatorów. Ten komunikat zniknie, gdy tylko lokalizator będzie można ponownie odszyfrować lub zostanie usunięty."
+    },
+    "beacon_clock_not_found": {
+      "title": "Nie znaleziono zegara beacona dla {device}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Wyszukaj ponownie zegar beacona {device}",
+            "description": "Pełne wyszukiwanie porównało z kluczami **{device}** ogłoszenia Bluetooth usłyszane blisko skanera (-70 dBm lub silniej), które nie pasowały do żadnego urządzenia, i nie znalazło pasującego zegara. Nie wiadomo, który lokalizator wysłał te ogłoszenia: wyszukiwanie uruchamia też inny lokalizator blisko skanera. Tylko jeśli **{device}** leżał cały czas tuż obok skanera, jego klucz lub zegar może nie pasować do tego, co Google zgłasza dla niego. Porównane ogłoszenia: {targets}.\n\nJeśli nie był blisko skanera, umieść go tam i wybierz **Wyślij**, aby uruchomić pełne wyszukiwanie jeszcze raz. Może obciążać jeden rdzeń procesora przez około {hours} h w tym systemie i niczego nie wysyła do lokalizatora.\n\nTa naprawa zamknie się, gdy zegar zostanie znaleziony."
+          },
+          "stop": {
+            "title": "Zatrzymaj wyszukiwanie zegara beacona {device}",
+            "description": "Zażądano pełnego wyszukiwania dla **{device}**. Rozpocznie się około 20 minut po potwierdzeniu, gdy tylko od tego czasu zostanie usłyszane w pobliżu ogłoszenie niepasujące do żadnego urządzenia, albo już trwa. Może obciążać jeden rdzeń procesora przez około {hours} h w tym systemie i niczego nie wysyła do lokalizatora.\n\nWybierz **Wyślij**, aby je zatrzymać. Ta naprawa znów pokaże to, co pokazywała przed żądaniem, i stamtąd możesz ponownie zażądać pełnego wyszukiwania.\n\nTa naprawa zamyka się, gdy zegar zostanie znaleziony."
+          }
+        },
+        "abort": {
+          "search_requested": "Zażądano pełnego wyszukiwania. Zostaw lokalizator obok skanera: wyszukiwanie rozpocznie się za około 20 minut, gdy tylko od wysłania zostanie usłyszane w pobliżu ogłoszenie niepasujące do żadnego urządzenia, i będzie na nie czekać najwyżej 48 godzin. Ponowne uruchomienie Home Assistant lub ponowne załadowanie integracji może zakończyć żądanie; ta naprawa poprosi wtedy o nie ponownie. Ta naprawa pozostaje otwarta, dopóki zegar nie zostanie znaleziony.",
+          "integration_not_loaded": "Integracja nie jest załadowana lub wciąż się uruchamia, więc nie można zażądać ani zatrzymać wyszukiwania. Załaduj ją, poczekaj chwilę i spróbuj ponownie.",
+          "automatic_search_off": "Automatyczne wyszukiwanie zegara beacona jest wyłączone dla tego konta, więc dla tego lokalizatora nie trwa żadne wyszukiwanie, a ta naprawa została zamknięta. Akcja googlefindmy.recover_beacon_clock nadal wyszukuje na żądanie.",
+          "local_resolution_off": "Lokalne rozpoznawanie Bluetooth jest wyłączone dla wszystkich załadowanych kont, więc nie może trwać żadne wyszukiwanie zegara beacona, a ta naprawa została zamknięta. Gdy ponownie je włączysz w opcjach integracji, naprawa pojawi się znowu, jeśli zegara nadal brakuje.",
+          "search_stopped": "Pełne wyszukiwanie zostało zatrzymane. Ta naprawa znów pokazuje to, co pokazywała przed żądaniem; otwórz ją ponownie, aby jeszcze raz zażądać wyszukiwania.",
+          "search_not_running": "Żadne zażądane pełne wyszukiwanie już nie czeka ani nie trwa. Otwórz tę naprawę ponownie, aby zobaczyć, co teraz pokazuje."
+        }
+      }
+    },
+    "beacon_clock_near_scanner": {
+      "title": "Umieść {device} obok skanera Bluetooth",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Wyszukaj zegar beacona {device}",
+            "description": "**{device}** został sparowany ponownie (Google zgłasza nową datę parowania) i od tego czasu nie jest przypisywany przez Bluetooth. Krótkie automatyczne wyszukiwanie, wychodzące od oczekiwanego zegara i od zegarów poznanych dla innych lokalizatorów, nie znalazło pasującego zegara, podczas gdy niedawny raport lokalizacji umieszcza lokalizator w domu. Samo to nie oznacza, że coś jest nie tak: najczęściej lokalizator po prostu był poza zasięgiem wszystkich skanerów Bluetooth Home Assistant.\n\nUmieść lokalizator tuż obok skanera Bluetooth i wybierz **Wyślij**. Zostaw go tam: pełne wyszukiwanie rozpocznie się około 20 minut później, gdy tylko od wysłania zostanie usłyszane w pobliżu (-70 dBm lub silniej) ogłoszenie niepasujące do żadnego urządzenia. Porównuje tylko takie ogłoszenia, może obciążać jeden rdzeń procesora przez około {hours} h w tym systemie i niczego nie wysyła do lokalizatora.\n\nTa naprawa zamknie się, gdy zegar zostanie znaleziony, także gdy lokalizator zostanie przypisany bez wyszukiwania, a także sama po 30 dniach od daty parowania."
+          },
+          "stop": {
+            "title": "Zatrzymaj wyszukiwanie zegara beacona {device}",
+            "description": "Zażądano pełnego wyszukiwania dla **{device}**. Rozpocznie się około 20 minut po potwierdzeniu, gdy tylko od tego czasu zostanie usłyszane w pobliżu ogłoszenie niepasujące do żadnego urządzenia, albo już trwa. Może obciążać jeden rdzeń procesora przez około {hours} h w tym systemie i niczego nie wysyła do lokalizatora.\n\nWybierz **Wyślij**, aby je zatrzymać. Ta naprawa znów pokaże to, co pokazywała przed żądaniem, i stamtąd możesz ponownie zażądać pełnego wyszukiwania.\n\nTa naprawa zamyka się, gdy zegar zostanie znaleziony."
+          }
+        },
+        "abort": {
+          "search_requested": "Zażądano pełnego wyszukiwania. Zostaw lokalizator obok skanera: wyszukiwanie rozpocznie się za około 20 minut, gdy tylko od wysłania zostanie usłyszane w pobliżu ogłoszenie niepasujące do żadnego urządzenia, i będzie na nie czekać najwyżej 48 godzin. Ponowne uruchomienie Home Assistant lub ponowne załadowanie integracji może zakończyć żądanie; ta naprawa poprosi wtedy o nie ponownie. Ta naprawa pozostaje otwarta, dopóki zegar nie zostanie znaleziony.",
+          "integration_not_loaded": "Integracja nie jest załadowana lub wciąż się uruchamia, więc nie można zażądać ani zatrzymać wyszukiwania. Załaduj ją, poczekaj chwilę i spróbuj ponownie.",
+          "automatic_search_off": "Automatyczne wyszukiwanie zegara beacona jest wyłączone dla tego konta, więc dla tego lokalizatora nie trwa żadne wyszukiwanie, a ta naprawa została zamknięta. Akcja googlefindmy.recover_beacon_clock nadal wyszukuje na żądanie.",
+          "local_resolution_off": "Lokalne rozpoznawanie Bluetooth jest wyłączone dla wszystkich załadowanych kont, więc nie może trwać żadne wyszukiwanie zegara beacona, a ta naprawa została zamknięta. Gdy ponownie je włączysz w opcjach integracji, naprawa pojawi się znowu, jeśli zegara nadal brakuje.",
+          "search_stopped": "Pełne wyszukiwanie zostało zatrzymane. Ta naprawa znów pokazuje to, co pokazywała przed żądaniem; otwórz ją ponownie, aby jeszcze raz zażądać wyszukiwania.",
+          "search_not_running": "Żadne zażądane pełne wyszukiwanie już nie czeka ani nie trwa. Otwórz tę naprawę ponownie, aby zobaczyć, co teraz pokazuje."
+        }
+      }
+    },
+    "beacon_clock_searching": {
+      "title": "Zażądano wyszukiwania zegara beacona {device}",
+      "fix_flow": {
+        "step": {
+          "stop": {
+            "title": "Zatrzymaj wyszukiwanie zegara beacona {device}",
+            "description": "Zażądano pełnego wyszukiwania dla **{device}**. Rozpocznie się około 20 minut po potwierdzeniu, gdy tylko od tego czasu zostanie usłyszane w pobliżu ogłoszenie niepasujące do żadnego urządzenia, albo już trwa. Może obciążać jeden rdzeń procesora przez około {hours} h w tym systemie i niczego nie wysyła do lokalizatora.\n\nWybierz **Wyślij**, aby je zatrzymać. Ta naprawa znów pokaże to, co pokazywała przed żądaniem, i stamtąd możesz ponownie zażądać pełnego wyszukiwania.\n\nTa naprawa zamyka się, gdy zegar zostanie znaleziony."
+          },
+          "confirm": {
+            "title": "Wyszukaj zegar beacona {device}",
+            "description": "Umieść **{device}** tuż obok skanera Bluetooth i wybierz **Wyślij**, aby zażądać pełnego wyszukiwania. Może obciążać jeden rdzeń procesora przez około {hours} h w tym systemie i niczego nie wysyła do lokalizatora."
+          }
+        },
+        "abort": {
+          "search_requested": "Zażądano pełnego wyszukiwania. Zostaw lokalizator obok skanera: wyszukiwanie rozpocznie się za około 20 minut, gdy tylko od wysłania zostanie usłyszane w pobliżu ogłoszenie niepasujące do żadnego urządzenia, i będzie na nie czekać najwyżej 48 godzin. Ponowne uruchomienie Home Assistant lub ponowne załadowanie integracji może zakończyć żądanie; ta naprawa poprosi wtedy o nie ponownie. Ta naprawa pozostaje otwarta, dopóki zegar nie zostanie znaleziony.",
+          "integration_not_loaded": "Integracja nie jest załadowana lub wciąż się uruchamia, więc nie można zażądać ani zatrzymać wyszukiwania. Załaduj ją, poczekaj chwilę i spróbuj ponownie.",
+          "automatic_search_off": "Automatyczne wyszukiwanie zegara beacona jest wyłączone dla tego konta, więc dla tego lokalizatora nie trwa żadne wyszukiwanie, a ta naprawa została zamknięta. Akcja googlefindmy.recover_beacon_clock nadal wyszukuje na żądanie.",
+          "local_resolution_off": "Lokalne rozpoznawanie Bluetooth jest wyłączone dla wszystkich załadowanych kont, więc nie może trwać żadne wyszukiwanie zegara beacona, a ta naprawa została zamknięta. Gdy ponownie je włączysz w opcjach integracji, naprawa pojawi się znowu, jeśli zegara nadal brakuje.",
+          "search_stopped": "Pełne wyszukiwanie zostało zatrzymane. Ta naprawa znów pokazuje to, co pokazywała przed żądaniem; otwórz ją ponownie, aby jeszcze raz zażądać wyszukiwania.",
+          "search_not_running": "Żadne zażądane pełne wyszukiwanie już nie czeka ani nie trwa. Otwórz tę naprawę ponownie, aby zobaczyć, co teraz pokazuje."
+        }
+      }
     },
     "automatic_polling_default_off": {
       "title": "Automatyczne odpytywanie lokalizacji jest teraz wyłączone dla lokalizatorów, których nie włączono",
@@ -1036,6 +1117,23 @@
             "description": "Od tej aktualizacji integracja odpytuje lokalizator automatycznie tylko wtedy, gdy włączysz jego przełącznik *Automatyczne odpytywanie lokalizacji*. Lokalizatory tego konta, które nie są już odpytywane automatycznie: {count}. Ten komunikat nie oznacza, że lokalizacja jest nieaktualna ani że lokalizator jest uszkodzony; ręczne lokalizowanie nadal działa. Aby ponownie odpytywać lokalizator, otwórz jego stronę urządzenia i włącz przełącznik. Wybierz **Rozumiem**, aby zamknąć ten komunikat.",
             "submit": "Rozumiem"
           }
+        }
+      }
+    },
+    "orphaned_token_files": {
+      "title": "Nieużywane pliki tokenów usuniętych kont",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Usuwanie nieużywanych plików tokenów",
+            "description": "Folder `.storage` w Home Assistant zawiera pliki tokenów tej integracji, które nie należą do żadnego skonfigurowanego konta. Integracja już ich nie odczytuje, ale każdy z nich może zawierać token Google o zasięgu znacznie szerszym niż Find Hub.\n\nNieużywane pliki tokenów: {count}\nOstatni zapis: od {oldest} do {newest}\nUszkodzone kopie (`.corrupt`) dowolnego konta: {corrupt_count}\n\nWybierz **Usuń pliki**, aby usunąć nieużywane pliki tokenów. Tej operacji nie można cofnąć. Pliki skonfigurowanych kont zostają zachowane, także kont wyłączonych. Uszkodzone kopie nigdy nie są tu usuwane, ponieważ jedna z nich może być ostatnim sposobem na odzyskanie logowania; te, których nie potrzebujesz, usuń ręcznie.\n\nUsunięcie pliku nie unieważnia tokena w Google, a istniejące kopie zapasowe nadal go zawierają.\n\nJeśli konto zniknęło nieoczekiwanie i chcesz je przywrócić, zamknij to okno bez usuwania. Jeśli celowo zachowujesz te pliki, zignoruj tę naprawę; pojawi się ponownie, gdy zmieni się zestaw plików.",
+            "submit": "Usuń pliki"
+          }
+        },
+        "abort": {
+          "files_not_deleted": "Usunięte pliki: {deleted}. Pliki, których nie udało się usunąć: {failed}. Sprawdź, czy Home Assistant może zapisywać w folderze `.storage` i czy system plików nie jest tylko do odczytu, a następnie ponownie otwórz naprawę dotyczącą nieużywanych plików tokenów. Nie rozluźniaj uprawnień plików.",
+          "nothing_to_delete": "Nie ma już nieużywanych plików tokenów. Ta naprawa została zamknięta.",
+          "storage_not_readable": "Nie udało się odczytać folderu `.storage`, więc nic nie zostało usunięte. Spróbuj ponownie później."
         }
       }
     }
@@ -1147,10 +1245,13 @@
       "message": "To urządzenie nie ma daty parowania z przeszłości, od której można zacząć wyszukiwanie."
     },
     "beacon_clock_recovery_cancelled": {
-      "message": "Wyszukiwanie zegara trackera zostało anulowane przed rozpoczęciem: Home Assistant lub integracja jest zatrzymywana."
+      "message": "Wyszukiwanie zegara trackera zostało anulowane przed rozpoczęciem: zatrzymała je akcja `googlefindmy.stop_beacon_clock_search` albo Home Assistant lub integracja jest zatrzymywana."
     },
     "poll_interval_not_whole_minutes": {
       "message": "Interwał odpytywania lokalizacji musi być całkowitą liczbą minut; {value} nią nie jest."
+    },
+    "map_links_not_saved": {
+      "message": "Publiczne linki mapy już nie działają, ale nie udało się tego zapisać. Po ponownym uruchomieniu mogłyby znów działać. Naciśnij przycisk jeszcze raz; szczegóły są w dzienniku."
     }
   },
   "system_health": {

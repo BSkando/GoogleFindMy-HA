@@ -26,7 +26,7 @@ A comprehensive Home Assistant custom integration for Google's FindMy Device net
 
 ### Continuous integration checks
 
-Our GitHub Actions pipeline now validates manifests with hassfest, runs the HACS integration checker, and executes Ruff, Codespell, Bandit, `mypy --strict`, and `pytest -q --cov` on Python 3.14 to protect code quality before merges. Python 3.14 is the axis Home Assistant Core itself requires from 2026.3.0 onwards. Python 3.13 stays covered by a second, lock-free test job on the floor declared in `hacs.json` (2025.9.1); it pins that release exactly and fails if a different one gets installed. CI therefore tests the two ends of the supported range, the floor and the release in `poetry.lock`; releases in between are not tested on their own. Dependabot raises the `poetry.lock` release once a week, after a seven-day cooldown, together with `pytest-homeassistant`, Home Assistant's own test harness, which requires exactly that release; the floor job keeps the retired `pytest-homeassistant-custom-component`. The floor job runs on pull requests only: after a merge, the push run on `main` tests the `poetry.lock` release alone, so a break on the floor that only two merged pull requests cause together shows up in the next pull request. The language level the code is written against remains 3.13 (`ruff target-version = "py313"`, `mypy python_version = "3.13"`).
+Our GitHub Actions pipeline now validates manifests with hassfest, runs the HACS integration checker, and executes Ruff, Codespell, Bandit, `mypy --strict`, and `pytest -q --cov` on Python 3.14 to protect code quality before merges. Python 3.14 is the axis Home Assistant Core itself requires from 2026.3.0 onwards. Python 3.13 stays covered by a second test job without Poetry on the floor declared in `hacs.json` (2025.9.1); it pins that release exactly, fails if a different one gets installed and takes only Ruff, Codespell and Bandit in the versions of `poetry.lock`. CI therefore tests the two ends of the supported range, the floor and the release in `poetry.lock`; releases in between are not tested on their own. Dependabot raises the `poetry.lock` release once a week, after a seven-day cooldown, together with `pytest-homeassistant`, Home Assistant's own test harness, which requires exactly that release; the floor job keeps the retired `pytest-homeassistant-custom-component`. The floor job runs on pull requests only: after a merge, the push run on `main` tests the `poetry.lock` release alone, so a break on the floor that only two merged pull requests cause together shows up in the next pull request. The language level the code is written against remains 3.13 (`ruff target-version = "py313"`, `mypy python_version = "3.13"`).
 
 On pull requests, the `CI` workflow first runs the job `CI approval gate`, bound to the environment `home-assistant-tests`. Where that environment has a required reviewer (as in `jleinenbach/GoogleFindMy-HA`), the remaining jobs only start once the reviewer approves the run; until then `CI Success` does not pass, and a rejected or expired run fails it. Where it has no protection rules (GitHub creates a missing environment without rules on the first run that references it), the gate passes without waiting for approval. Pushes to `main` run without the gate. The gate saves runner load; it is not a security boundary, because a pull request that edits `ci.yml` can remove it. Details and the guard tests are listed in [AGENTS.md](AGENTS.md) under "Actual coverage today".
 
@@ -128,7 +128,7 @@ When a dependency pin changes, delete the archive (and `.wheelhouse/`) or rerun
 - 🔔 **Sound Button Entity**: Devices include button entity that plays a sound on supported devices
 - 🛎️ **Ring event entity**: Each tracker records when Google confirms the start of a ring or the arrival of a stop sent from Home Assistant (events, not a ringing state)
 - ✅ **Attribute grading system**: Best location data is selected automatically based on recency, accuracy, and source of data
-- 📍 **Historical Map-View**: Each tracker has a filterable Map-View that shows tracker movement with location data, localized into every shipped UI language
+- 📍 **Historical Map-View**: Each tracker has a filterable Map-View that shows tracker movement with location data, localized into every shipped UI language. It opens inside Home Assistant for signed-in users; a public link is there if you want one (see [Opening the map](#opening-the-map))
 - 📋 **Statistic Entity**: Detailed statistics for monitoring integration performance
 - #️⃣ **Multi-Account Support**: Add multiple Find Hub Google accounts that show up separately
 - ❣️ **More to come!**
@@ -171,9 +171,16 @@ Generate the `secrets.json` bundle with **this repository's own login tooling**.
 
 **No Docker host (for example Home Assistant OS)?** Neither option has to run on the Home Assistant machine itself. Any Windows, macOS or Linux computer with a desktop will do, as long as it uses the same internet connection (same public IP) as Home Assistant (see the note above). If that computer has Docker (for example Docker Desktop), use Option A there; otherwise use Option B with Google Chrome and Python 3.13 or newer.
 
-**Option C — Home Assistant add-on (HA OS / Supervised, experimental: not yet tested on HA OS or Supervised, only as a plain Docker container on amd64).** Add `https://github.com/BSkando/GoogleFindMy-HA` as an app repository (**Settings → Apps → Install app → ⋮ → Repositories**; older versions: **Settings → Add-ons → Add-on store**), or use the button below, and install **Google Find My Device login** (`googlefindmy_login`). It runs Option A's login on the Home Assistant host itself and writes `/share/googlefindmy/secrets.json`, which the integration picks up by itself (see the secrets watcher below). Your browser must reach the host on port 7900. Steps, options and limits: [`googlefindmy_login/DOCS.md`](googlefindmy_login/DOCS.md).
+**Sign-in app for Home Assistant OS / Supervised (experimental).** Add the repository you installed the integration from as an app repository, `https://github.com/BSkando/GoogleFindMy-HA` (stable version) or `https://github.com/jleinenbach/GoogleFindMy-HA` (development version) (**Settings → Apps → Install app → ⋮ → Repositories**; older versions: **Settings → Add-ons → Add-on store**), or use its button below, and install **Google Find My Device sign-in** (`googlefindmy_signin`). Start it and choose **Open web UI**: Google's sign-in page is shown on a page inside Home Assistant, also on a phone, with no viewer, port, password or option. The Supervisor builds the app on your host (3 minutes on a small virtual machine, about 660 MB on disk). It writes `/share/googlefindmy/secrets.json`, which the integration finds by itself when you add it (no copying). Passkeys and security keys are not supported yet. Steps, sign-in methods and known limits: [`googlefindmy_signin/DOCS.md`](googlefindmy_signin/DOCS.md).
 
-[![Open your Home Assistant instance and show the add app repository dialog with this repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FBSkando%2FGoogleFindMy-HA)
+**Option C — Home Assistant add-on (HA OS / Supervised, experimental: not yet tested on HA OS or Supervised, only as a plain Docker container on amd64).** *Deprecated in favour of the sign-in app above; it stays installable for now and will be removed in a later release.* Add the repository you installed the integration from as an app repository, `https://github.com/BSkando/GoogleFindMy-HA` (stable version) or `https://github.com/jleinenbach/GoogleFindMy-HA` (development version) (**Settings → Apps → Install app → ⋮ → Repositories**; older versions: **Settings → Add-ons → Add-on store**), or use its button below, and install **Google Find My Device login** (`googlefindmy_login`). It runs Option A's login on the Home Assistant host itself and writes `/share/googlefindmy/secrets.json`, which the integration picks up by itself (see the secrets watcher below). Your browser must reach the host on port 7900. Steps, options and limits: [`googlefindmy_login/DOCS.md`](googlefindmy_login/DOCS.md).
+
+| You installed the integration from | Add this app repository | |
+|---|---|---|
+| BSkando (stable version, the HACS button of the README) | `https://github.com/BSkando/GoogleFindMy-HA` | [![Open your Home Assistant instance and show the add app repository dialog with the repository of BSkando pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FBSkando%2FGoogleFindMy-HA) |
+| jleinenbach (development version) | `https://github.com/jleinenbach/GoogleFindMy-HA` | [![Open your Home Assistant instance and show the add app repository dialog with the repository of jleinenbach pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjleinenbach%2FGoogleFindMy-HA) |
+
+Add only one of the two: with both, the store lists every app twice. If you already added the other one, you do not have to change it; the integration takes the result of either.
 
 When either option finishes, copy the entire contents of the generated `secrets.json` (open it in a text editor, select all, copy) for Part 2.
 
@@ -192,7 +199,7 @@ If you prefer the external tool, navigate to [GoogleFindMyTools](https://github.
 
 #### Owner-key versions from the account vault
 
-Some trackers are encrypted with a newer owner-key version than the one Google's Spot service hands out. Home Assistant can still decrypt them when `secrets.json` carries the owner keys of every version, read from the account's key vault during the login run (field `owner_key_versions`).
+Some trackers are encrypted with a newer owner-key version than the one Google's Spot service hands out. Home Assistant can still decrypt them when `secrets.json` carries the owner keys of every version, read from the account's key vault during the login run (field `owner_key_versions`). The Docker login helper and `main.py` do this as described below; the sign-in app for Home Assistant OS and Supervised reads the vault in its step 3 of 3, unless you skip it, and keeps every version that the shared key opens.
 
 A login run writes this field when both conditions hold:
 
@@ -201,15 +208,19 @@ A login run writes this field when both conditions hold:
 
 If Home Assistant imports a `secrets.json` that has a shared key but not this field, it keeps the versions from an earlier import. It removes them only if the shared key in Home Assistant opens none of them, or if the stored field is empty or malformed. "Versions in the bundle" in the Repairs texts below then names the kept versions, and "last read" means the last vault read that was imported.
 
-When a tracker needs a version that neither Spot nor the field can supply, Home Assistant raises a Repairs issue for that tracker instead of asking you to re-authenticate the whole account. Its text names one of two remedies:
+When a tracker needs a newer version than Spot serves and the field has no key that opens this tracker, Home Assistant raises a Repairs issue for that tracker instead of asking you to re-authenticate the whole account. Its text names one of three remedies:
 
 > A tracker needs owner key version {required_version}, but Google serves version {current_version} and the secrets bundle has no usable key for this version. Versions in the bundle: {bundle_versions}.
 >
-> Run the login tool again (Docker login helper or `main.py`) and import the new `secrets.json`. If the tool still keeps a `secrets.json` from an earlier login, delete that file first or start the tool with `--reauth` (Docker login helper: `GFMY_ARGS=--reauth`); otherwise it reuses the file and does not read the key vault again. Other trackers are not affected.
+> Run the login tool again (Docker login helper or `main.py`) and import the new `secrets.json`. If the tool still keeps a `secrets.json` from an earlier login, delete that file first or start the tool with `--reauth` (Docker login helper: `GFMY_ARGS=--reauth`); otherwise it reuses the file and does not read the key vault again. On Home Assistant OS or Supervised, the app "Google Find My Device sign-in" does this too: do not skip its step 3. Other trackers are not affected.
 
 > A tracker needs owner key version {required_version}, but Google serves version {current_version} and the key vault of this Google account did not hold this version when the login tool last read it. Versions in the bundle: {bundle_versions}.
 >
-> Google may add this version to the vault later; only a login run after that can fetch it. To try again, run the login tool (Docker login helper or `main.py`) and import the new `secrets.json`. If the tool still keeps a `secrets.json` from an earlier login, delete that file first or start the tool with `--reauth` (Docker login helper: `GFMY_ARGS=--reauth`); otherwise it reuses the file and does not read the key vault again. Until then the tracker's locations stay unavailable, unless Google starts serving version {required_version}. This issue disappears once the tracker can be decrypted again. Other trackers are not affected.
+> Google may add this version to the vault later; only a login run after that can fetch it. To try again, run the login tool (Docker login helper or `main.py`) and import the new `secrets.json`. If the tool still keeps a `secrets.json` from an earlier login, delete that file first or start the tool with `--reauth` (Docker login helper: `GFMY_ARGS=--reauth`); otherwise it reuses the file and does not read the key vault again. On Home Assistant OS or Supervised, the app "Google Find My Device sign-in" does this too: do not skip its step 3. Until then the tracker's locations stay unavailable, unless Google starts serving version {required_version}. This issue disappears once the tracker can be decrypted again. Other trackers are not affected.
+
+> A tracker needs owner key version {required_version}, but Google serves version {current_version}. The secrets bundle has the key of this version and it can be opened, but it does not fit this tracker. Versions in the bundle: {bundle_versions}.
+>
+> The cause is not known. A new login reads the same key again and will probably not help. Please report this in the project on GitHub. Do not post your `secrets.json`, keys or identifiers there. This issue disappears once the tracker can be decrypted again or has been removed.
 
 To see what the vault and Spot report, run the read-only diagnosis. It prints domain, version and epoch of each vault entry, their count, a cause class and the versions Spot serves, never key material, and it never writes the owner-key version field. Like any login run, it signs in first and may refresh the login tokens in `secrets.json`:
 
@@ -259,12 +270,14 @@ The option belongs to each account, but the matching runs once for all accounts.
 
 - The battery level and the unwanted tracking protection state read over Bluetooth. Existing entities stay. The battery sensor shows its last value for at most 7 days after the last sighting.
 - [Bermuda](#local-ble-presence-via-bermuda) can no longer assign the advertisements of these trackers to a device.
-- The actions `read_beacon_state` and `recover_beacon_clock` fail with an error that names the option. A running clock search ends.
+- The actions `read_beacon_state` and `recover_beacon_clock` fail with an error that names the option. A running clock search ends, and `stop_beacon_clock_search` reports `nothing_running`.
+- The [automatic beacon clock search](#configuration-options) (`automatic_clock_search`) does not run, and its repair entries are removed; a repair dialog left open says why.
 - The diagnostics no longer list changes of the protection state (`uwt_transitions` stays empty) or the flags of multi-part trackers, and the block `foreign_report_readings` no longer names the curve of a tracker.
 
 **What stays:**
 
 - Locations from Google's network, polling, the map and the action to ring a tracker. The integration does not ring over Bluetooth and does not upload Finder reports today, so nothing is lost there.
+- The state of the automatic clock search: a repair entry that still stands shows again once you switch it on, a requested full search as the request it was.
 - Tracker clocks that were found are kept for the next time you switch it on. Learned matches (locks) expire 90 minutes after the last reception and form again with the next one.
 
 ## Configuration Options
@@ -284,11 +297,13 @@ Accessible via the ⚙️ cogwheel button on the main Google Find My Device Inte
 | `enable_stats_entities` | true | toggle | Exposes the "Google Find My Integration" statistics entity (polling status, counters, etc.). |
 | `google_home_filter_enabled` | true | toggle | Enables or disables Google Home device location filtering. |
 | `google_home_filter_keywords` | nest,google,home,mini,hub,display,chromecast,speaker | text input | Comma-separated keywords used to filter out location data from Google Home devices. |
-| `map_view_token_expiration` | false | toggle | Enables expiration of generated API tokens used in Map View history queries. |
-| `map_view_enabled` | true | toggle | Enables the Map View web page and tile-token endpoint for this entry; disabling refuses requests exactly like an invalid token and clears device `configuration_url` links. Does not rotate existing share links -- see [Map View link expiry](#map-view-link-expiry-map_view_token_expiration) below. |
-| `local_eid_resolution_enabled` | true | toggle | Matches the Bluetooth advertisements that Home Assistant hears to your trackers (*Local Bluetooth resolution* in the form). Switching it off saves CPU time; it takes effect once all accounts have it switched off. See [Switching off local Bluetooth resolution](#switching-off-local-bluetooth-resolution). |
+| `map_view_token_expiration` | false | toggle | Lets public map links from an earlier version expire (*Expiry for older public links* in the form, shown only while an account has such links). See [Older public links](#older-public-links-map_view_token_expiration). |
+| `map_view_enabled` | true | toggle | Enables the map of this entry; while it is off, the map cannot be opened and the device pages have no link to it. Turning it on again brings the links on the device pages back; public links shared before stay invalid. |
+| `map_link_generation` | none | - | Random value that the [older public links](#older-public-links-map_view_token_expiration) of this entry are derived with. Not a form field: revoking the older links removes it, and no new one is created. |
+| `local_eid_resolution_enabled` | true | toggle | Matches the Bluetooth advertisements that Home Assistant hears to your trackers (*Local Bluetooth resolution* in the form). Switching it off saves CPU time; it takes effect once all accounts have it switched off. The automatic beacon clock search (`automatic_clock_search`) needs it. See [Switching off local Bluetooth resolution](#switching-off-local-bluetooth-resolution). |
 | `semantic_locations` | none | - | User-defined semantic location zones (managed via a dedicated options flow step). |
 | `delete_caches_on_remove` | true | toggle | Removes stored authentication caches when the integration is deleted. |
+| `automatic_clock_search` | false | toggle | After Google reports a new pairing date for a tracker that is not matched over Bluetooth, runs one short search (60 seconds) for its beacon clock (`docs/FMDN.md` S3.3.1). It covers re-pairing only; a tracker whose clock fell behind after a battery change keeps its pairing date and needs the action `googlefindmy.recover_beacon_clock`. If the short search finds nothing while a recent own location report places the tracker inside the home zone (its position less its accuracy, as Home Assistant's zones count it), a repair entry asks you to place the tracker next to a Bluetooth scanner. Such reports need the tracker's *Automatic location polling* switch on, which is off by default; without it, the short search still runs, but no repair entry appears. Only your confirmation starts the full search, which covers the whole counter, compares only advertisements heard at -70 dBm or stronger since you confirmed and starts about 20 minutes after the confirmation at the earliest (leave the tracker next to the scanner); while it waits or runs, the repair entry says so and stops it if you submit it again. It may load one CPU core for several hours: the repair entry names the time estimated from the short search on your system, longer on a slow CPU and for earbuds with several components. A tracker shared between accounts is searched once and normally gets one repair entry, under its key, and a clock found through one account serves the others. No search repeats on its own, and while a search runs the action reports `busy`. Phones are left out. On the first start with this option, and after switching it on later, every tracker with a pairing date from the last 30 days counts as newly paired, so expect one short search each and, for those without a match, a repair entry; such a request closes on its own 30 days after the pairing date. A finding after a full search says only that no clock fits the advertisements heard close to the scanner: another tracker nearby starts the full search as well. When disabled, only the action `googlefindmy.recover_beacon_clock` searches, and open repair entries of the automatic search are closed. The search needs *Local Bluetooth resolution* (`local_eid_resolution_enabled`) on for at least one account: while it is off for all accounts, no search runs and its repair entries are removed, and those that still stand show again once it is on. The search state (`googlefindmy_clock_auto_search`), the learned clock anchors (`googlefindmy_eid_clock_anchors`) and the repair entries are kept until the last config entry is removed. |
 | `contributor_mode` | in_all_areas | selection | Chooses whether Google shares aggregated network-only data (`high_traffic`) or participates in full crowdsourced reporting (`in_all_areas`). |
 | `stale_threshold` | 3900 | seconds | After this many seconds (default: 65 minutes) without a location update, the tracker state becomes `unknown`. Use the "Last Location" entity to always see the last known position. |
 | `show_location_age` | true | toggle | Adds a `location_age` attribute (in seconds, rounded to 60s) to each tracker entity. Like `location_status`, it holds the value of the last observation and changes only with the next one, that is whenever anything else the tracker publishes changes: a new fix, a recomputed fix with the same `last_seen` (for example a new position or accuracy), the change to `stale`, an availability change, or a new device name from Google. So a tracker without a new fix does not look fresher than another one. The live age is on the "Last Seen" sensor of each device, the live status on its "Location status" sensor. Excluded from Recorder history to keep DB size predictable. |
@@ -566,28 +581,92 @@ default of 15 minutes. If a poll cycle of the account took longer than about a
 minute (from about 11 polled devices), such a phone can be asked more often
 than before; with shorter cycles, less often.
 
-### Map View link expiry (`map_view_token_expiration`)
+### Opening the map
 
-With this option **off** (the default), the Map View link on a device page is
-stable and keeps working indefinitely.
+**From the device page.** The link on the page of a tracker opens the map inside
+Home Assistant, in the browser and in the companion app. It contains no token:
+the map opens for signed-in users who may read the tracker entity, other users
+get "Map not found", and without signing in it does not open. Without a filter it shows the last 7 days; with the
+filters you can go back as far as the recorder keeps the history.
 
-With it **on**, the token rotates weekly. The map accepts the current and the
-previous bucket, but the link stored on the device page is only rebuilt when the
-integration starts up. The stored link therefore dies the moment the **second**
-weekly boundary is crossed — if the instance started shortly before a boundary,
-that can be little more than a week later — and the device page's own Map View
-link then returns "Unauthorized".
+**From a dashboard, also for users without administrator rights.** Home
+Assistant shows device pages to administrators only. To give other users the
+map, open it once yourself, press **Share** at the top and copy the **Link for a
+dashboard**. In the dashboard editor, add a *Shortcut* card with the action
+*Navigate* and paste the copied path. In YAML a button card does the same:
 
-You do not have to restart to fix that. Call the service
-**`googlefindmy.refresh_device_urls`** (Developer tools → Actions → *Refresh
-Device URLs*; administrators only); it rewrites the configuration URL of every device that belongs to one of this
-integration's config entries with a current token, and the link works again
-immediately.
+```yaml
+type: button
+name: Map
+icon: mdi:map
+tap_action:
+  action: navigate
+  navigation_path: /googlefindmy-map/<entry>/<device>   # the copied path
+```
 
-One prerequisite: Home Assistant must have a reachable base URL. If none is
-configured, the service logs a warning and updates nothing, so the stale link
-stays. If the action appears to do nothing, set an internal or external URL
-under Settings → System → Network and check the log.
+**With a public link.** A public link opens the map *without signing in*, for
+example for somebody who has no Home Assistant account. Administrators create one
+under **Share** > **Create public link**, with a name that tells later whom it is
+for, and with an end: after 1, 7 (preselected) or 30 days, or only when it is
+revoked. The link opens the map of this one device and shows the last 7 days at
+most, whatever filter is set. Whoever has it can see where the device was and can
+pass it on.
+
+Without a public link the map opens only for signed-in users.
+
+### Revoking public links
+
+**Share** lists the public links of the device with their creation date and expiry;
+**All public links** lists those of all devices and accounts. There an administrator
+can copy a link again, revoke a single one, or revoke all of them. A revoked link
+stops working at once, and the others go on working.
+
+The button **Revoke all public map links** on the *Google Find My Integration* device
+does the same for every link of one account; an automation can press it. Turning
+**Enable map view** off revokes the public links of the account too, and turning it on
+again does not bring them back. The links on the device pages and dashboards contain
+no token and are never affected.
+
+If the list says that a link is *revoked, but not saved yet*, the link does not work,
+but Home Assistant could not write the change to the disk. Fix the cause (often a full
+disk) and press **Try again**; otherwise the link can work again after a restart.
+
+If the public links or the *map access store* could not be read or have unexpected
+content (see the log), all public links are refused and nothing is overwritten. Reload
+the integration, or restore `.storage/googlefindmy_map_links` and
+`.storage/googlefindmy_map_secret` from the same backup. If a file is damaged so badly
+that Home Assistant itself moves it aside (its log names the `.corrupt` copy), the
+public links in it are lost and have to be created again. Restoring a backup brings
+back links that were revoked after it was made. The map inside Home Assistant needs
+neither file.
+
+### Older public links (`map_view_token_expiration`)
+
+What becomes of a public link that was copied from the map before links could be
+managed one by one depends on the version it was copied from:
+
+* **1.15.54 or 1.15.55:** it goes on working, with the settings you had. It opens the map
+  of every device of its account, and nobody recorded which ones were passed on. That
+  is why **Share** shows one line, *Older links*, for the whole account. There you can
+  revoke them together once you have replaced those you still need.
+* **Stable version 1.12.0 or earlier, or development version 1.15.53 or earlier:** it no
+  longer works, because it could be computed by somebody who knew two ids of the
+  installation. Create a new public link.
+
+Stable releases and development versions are numbered separately, so a stable release
+after 1.12.0 can have a lower number than 1.15.53. Public links created under **Share**
+are not meant here; they work until they expire or are revoked.
+
+The option **Expiry for older public links** applies only to links copied from 1.15.54 or
+1.15.55. While it is **off** (the default), they work until you revoke them. With it
+**on**, such a link works for one to two weeks after it was copied. The integration never changes this setting.
+
+If you go back to 1.15.55, the links created here do not open there, and that version
+issues links of the older kind again. After the next update the line *Older links* is
+back for that reason, also if you had revoked them before.
+
+If you go back to 1.12.0 or earlier, the links created here do not open there either, and
+links copied from such a version work again until you update.
 
 ### Google Home filter behavior
 
@@ -653,11 +732,12 @@ The integration provides a couple of Home Assistant Actions for use with automat
 | googlefindmy.play_sound | Device ID (required) | Play a sound on a specific device for location assistance.  Devices must be capable of playing a sound.  Most devices should be compatible. When the sound cannot be started, the action reports one of two things, and they differ in what you should do about it. *Suppressed* means the command was never sent because this instance is briefly unable to reach the device; it clears itself, and retrying shortly is the whole of the remedy. *Rejected* means the command was refused or failed for a reason this integration cannot clear by itself: the sign-in expired, the device reports that it cannot ring, a token is missing, or the server refused the request or rate-limited it. The log entry for the attempt names which one it was, and that matters, because the remedies differ: a rate limit does pass with time, an expired sign-in needs a new sign-in, and a device that cannot ring will never ring. Both are action errors, so a script or automation calling this action stops at this step unless you wrap it in `continue_on_error: true`. Note that a successful call means Google accepted the command, not that the device rang: no reply of the cloud API proves a ring. Requires control permission on the device's entities when called by a user (see [Permissions](#permissions)). |
 | googlefindmy.stop_sound | Device ID (required), Request UUID (optional, deprecated) | Stop the active sound on the selected device. Every stop carries a fresh request ID of its own, as Google's Find Hub website does, and Google applies a stop to the device, not to one particular ring request; in one test it also stopped a ring started from the Find Hub app. *Request UUID* is still accepted so that existing automations keep working, but it is deprecated and ignored. A successful call means Google accepted the stop, not that the device went quiet; whether the stop reached the tracker is shown by the tracker's [Ring event entity](#ring-event-entity) (event `stop_reached_tracker`). If this instance started the ring itself and the tracker has not yet confirmed that the ring started, the stop is held back until 1.5 seconds after that confirmation, and at the latest until 12 seconds after Google accepted the Play Sound when no confirmation arrives, because a stop that reaches the tracker while its ring is starting can leave the tracker unresponsive until its button is pressed (observed on a moto tag); the action returns once the stop has been sent, and the wait is logged. When the stop cannot be sent, the action reports one of two things. *Not sent* means Home Assistant is briefly unable to reach the device, or the integration is being unloaded or Home Assistant is stopping; try again in a moment. *Could not be completed* means the request was refused or failed, usually because of an expired sign-in, a missing token, a server or network error, or a rate limit; the log entry for the attempt names the reason. Both are action errors, so a script or automation calling this action stops at this step unless you wrap it in `continue_on_error: true`. Requires control permission on the device's entities when called by a user (see [Permissions](#permissions)). |
 | googlefindmy.locate_external | Device ID (required), Device Name (optional) | Trigger the locate flow via the external helper while optionally labeling logs with a human-readable device name. Requires control permission on the device's entities when called by a user (see [Permissions](#permissions)). |
-| googlefindmy.refresh_device_urls | - | Refreshes all device Map View URLs.  Useful if you are having problems with accessing Map View pages. Administrators only when called by a user. |
+| googlefindmy.refresh_device_urls | - | Rewrites the map link on the device pages. Normally not needed, because the integration does it when it starts. Administrators only when called by a user. |
 | googlefindmy.rebuild_device_registry | - | Maintenance: rebuilds device registry links for Google Find My hubs and removes tracker devices incorrectly tied to the parent entry. Administrators only when called by a user. |
 | googlefindmy.read_beacon_state | Device ID (required), Bluetooth address (optional), Timeout (optional), Include raw response (optional), EID search window (optional), EID to search for (optional), Identity to connect to (optional), Derivation search window (optional) | Diagnostic for administrators, returns a response: connects to the tracker over Bluetooth and reports whether it holds the integration's EIK, whether the account key is the owner key, and whether its EID matches. Read-only and silent unless called; see `docs/FMDN.md` section S13. |
 | googlefindmy.check_device_keys | Device ID (required), Fetch the device list (optional) | For administrators, returns a response: compares the key material held for one tracker, in memory, in the last device list and, with *Fetch the device list*, in a device list fetched from Google for this call. For a tracker that is heard over Bluetooth but never matched it shows whether the identity key used for the matching is the one Google stores, whether the keys Google stores beside it belong to that key, and whether Google lists newer, rotated identity keys for it. Encrypted keys are decrypted with the account keys already stored for the entry; the check fetches or renews none of them; it sends a request only with *Fetch the device list*: the device-list request a regular update sends, which like any update can obtain or renew the access token and send the request again. The response holds truth values, counts, dates and four-character fingerprints, never a key. Reads only: nothing is sent to the tracker and no device data or key is stored. See `docs/FMDN.md` section S14. |
-| googlefindmy.recover_beacon_clock | Device ID (required), Listen first (optional), Search ahead (optional), Counter hint (optional), Time budget (optional), Minimum signal strength (optional), Include matched advertisements (optional) | For administrators, returns a response: finds the clock of a tracker that is heard over Bluetooth but never matched, because its clock fell behind (a battery change) or runs ahead of its pairing date. Compares the advertisements that matched no device with the tracker's keys, nearest to the expected clock and to each further starting point first, and remembers the clock on a match, so that local Bluetooth attribution works again. Sends nothing to the tracker and runs only when called; the search loads the CPU for up to 15 minutes unless *Time budget* says otherwise. *Listen first* waits up to 600 seconds for advertisements before it searches. The call returns when the search ends, after up to *Listen first* plus *Time budget* (about 24 h 10 min at the maximum of both), or within about a second once Home Assistant stops or the last entry with local Bluetooth resolution on is reloaded, removed or switched off while it listens or searches (a key lookup still running ends first, after at most 45 seconds). Where nothing could be searched (no key, no pairing date in the past, another search running, stopped before the start) the action fails with an error instead of a response. *Search ahead* sets how far past the expected clock the search reaches, by default three years. The search also starts at the clocks already recovered for other trackers and, with *Counter hint*, at a counter you give (the `counter` of an earlier match), each time that far to either side. *Minimum signal strength* limits the search to what was heard that strongly, for a tracker held next to a scanner. *Include matched advertisements* is a check of the search itself: a tracker that is matched normally must be found with an offset near zero, and such a match stores nothing. The response lists what was heard by signal strength, age and length, never by identifier. See `docs/FMDN.md` section S3.3.1. |
+| googlefindmy.recover_beacon_clock | Device ID (required), Listen first (optional), Search ahead (optional), Counter hint (optional), Time budget (optional), Minimum signal strength (optional), Include matched advertisements (optional) | For administrators, returns a response: finds the clock of a tracker that is heard over Bluetooth but never matched, because its clock fell behind (a battery change) or runs ahead of its pairing date. Compares the advertisements that matched no device with the tracker's keys, nearest to the expected clock and to each further starting point first, and remembers the clock on a match, so that local Bluetooth attribution works again. Sends nothing to the tracker and runs only when called; the search loads the CPU for up to 15 minutes unless *Time budget* says otherwise. *Listen first* waits up to 600 seconds for advertisements before it searches. The call returns when the search ends, after up to *Listen first* plus *Time budget* (about 24 h 10 min at the maximum of both), or within about a second once Home Assistant stops or the last entry with local Bluetooth resolution on is reloaded, removed or switched off while it listens or searches (a key lookup still running ends first, after at most 45 seconds). The action `googlefindmy.stop_beacon_clock_search` ends it as quickly, except during that key lookup, when no search runs yet. Where nothing could be searched (no key, no pairing date in the past, another search running, stopped before the start) the action fails with an error instead of a response. *Search ahead* sets how far past the expected clock the search reaches, by default three years. The search also starts at the clocks already recovered for other trackers and, with *Counter hint*, at a counter you give (the `counter` of an earlier match), each time that far to either side. *Minimum signal strength* limits the search to what was heard that strongly, for a tracker held next to a scanner. *Include matched advertisements* is a check of the search itself: a tracker that is matched normally must be found with an offset near zero, and such a match stores nothing. The response lists what was heard by signal strength, age and length, never by identifier. See `docs/FMDN.md` section S3.3.1. |
+| googlefindmy.stop_beacon_clock_search | - | Stops the beacon clock search that runs, usually within about a second: one started by `googlefindmy.recover_beacon_clock`, or the full search requested through a repair, whose repair then says again what it said before the request. Can return a response with `result`: `stopped`, `nothing_running` (no error, so an automation may call it at any time) or `short_search_running` (a short automatic search of 60 seconds, which runs out). A stopped `recover_beacon_clock` returns `cancelled` with what it had searched, or fails with an error if it was still listening. A requested full search that still waits counts as `nothing_running`; its repair stops it. Another search that waits, also one for the same tracker, can start within a minute after the stop. A clock found just before the stop is kept. Administrators only when called by a user. See `docs/FMDN.md` section S3.3.1. |
 | googlefindmy.rebuild_registry | Mode (optional), Config Entry ID(s) (optional) | Maintenance. Mode *Rebuild* (the default) unloads each target entry, removes the entities and devices registered to its subentries and sets the entry up again, which creates them anew; the entry is set up again even when that removal fails. Mode *Migrate* reapplies the data→options, unique ID and button relinking migrations and reloads. Without a payload the first configured entry is targeted; pass one or many `entry_id` values to target specific entries. A disabled entry is cleared but stays disabled. Administrators only when called by a user. |
 | googlefindmy.trigger_device_refresh | Target: a Google Find My button entity | Entity action: requests an immediate data refresh for the Google account the selected button belongs to. Every button of the integration is a valid target. |
 
@@ -680,10 +760,10 @@ starts directly carries that user's context and is checked like a direct call.
   call.
 - **Maintenance actions** (`refresh_device_urls`, `rebuild_device_registry`,
   `rebuild_registry`) are for administrators only.
-- **Maintenance buttons** (Reset statistics, Regenerate FCM token, Regenerate ADM token)
-  are for administrators only when a user presses them; automations and scripts without
-  a user are not affected. Other users get an "Unauthorized" error and nothing is reset
-  or regenerated, although the "last pressed" time still changes. The three buttons are
+- **Maintenance buttons** (Reset statistics, Regenerate FCM token, Regenerate ADM token,
+  Revoke all public map links) are for administrators only when a user presses them; automations and scripts without
+  a user are not affected. Other users get an "Unauthorized" error and nothing is reset,
+  regenerated or revoked, although the "last pressed" time still changes. The four buttons are
   configuration entities: they are listed under "Configuration" on the device page and
   are not targets of actions aimed at a whole device or area. Existing installations
   move them there on the next restart of Home Assistant.
@@ -733,21 +813,23 @@ What that means in practice:
 - **Position in a zone:** Home Assistant counts the accuracy of a position as tolerance when it assigns a tracker to a zone, so a tracker can be "home" while its point lies outside the zone's circle. With `zone_snap_enabled` (default on) the tracker then shows the point inside the zone that the measurement still allows and that is closest to the point shown last. The point moves by no more than its accuracy, and only if Home Assistant would put it in exactly the same zones. Left as measured are points that already lie in the circle of a zone that is not passive, positions that reach into the zone by less than about a metre (0.1 % of the radius for large zones), points whose shift would make Home Assistant see other zones, some points at zones many kilometres wide, positions with an estimated accuracy, places you have assigned yourself and the home position set by the Google Home filter. When the tracker leaves the zone, the measured position is shown at once. While a point is moved, the attributes `measured_latitude` and `measured_longitude` hold the measurement; the Plus Code is always that of the measurement. Automations that compute distances from the tracker's coordinates can use these attributes or switch the option off.
 - **Manual refresh:** Call the `googlefindmy.locate_device` action to request fresh data outside the scheduled polling cycle.  The integration debounces requests to avoid repeated queries that would exceed the appropriate polling guidance.
 - **Repair flows:** When authentication expires or Google invalidates API tokens, the integration raises a [Home Assistant repair issue](https://developers.home-assistant.io/docs/core/platform/repairs/) that guides you through reauthentication without removing the config entry.
+- **Unused token files:** When the integration starts, once a day while an account is loaded and after an account is removed, it looks in `.storage` for its token files that belong to no configured account, for example from an account removed with `delete_caches_on_remove` off. If it finds any, a repair names their number and dates and deletes them once you confirm. Files of configured accounts are kept, including disabled ones; damaged copies (`.corrupt`) are only counted. Ignoring the repair hides it until the set of files changes. This needs an account that has been enabled at some point since Home Assistant last started; with only disabled accounts, or none, delete the files by hand.
 
-### Optional: faster legacy-tracker EID computation (advanced)
+### Optional: `gmpy2` for reports on SECP160r1 (advanced)
 
-FMDN trackers on SECP160r1, the common case, exercise a pure-Python
-elliptic-curve path when computing rotating EIDs. Trackers that use P-256 (observed as
-rare, see [`docs/FMDN.md`](docs/FMDN.md)) run on a path that is already C-backed (`cryptography`), so they are unaffected. For the legacy path,
-`python-ecdsa` automatically uses `gmpy2` (preferred) or `gmpy` for its modular
-arithmetic **if either is importable**, with no configuration. If neither is
-present, it falls back to pure Python.
+Rotating EIDs of FMDN trackers on SECP160r1, the common case, are computed from
+a table of precomputed points that the integration builds once per start, on
+first use. `gmpy2` plays no part in that. It still helps in one place: the key
+agreement that decrypts a single report from another finder on SECP160r1 runs in
+`python-ecdsa`, which automatically uses `gmpy2` (preferred) or `gmpy` for its
+modular arithmetic **if either is importable**, with no configuration. If
+neither is present, it falls back to pure Python. Trackers that use P-256 (observed as rare, see
+[`docs/FMDN.md`](docs/FMDN.md)) run on a path that is already C-backed
+(`cryptography`), so they are unaffected.
 
-This is purely optional and the effect is small. After the polling/refresh
-optimizations in #1140 the legacy path runs rarely, and the measured speedup is
-modest: roughly **~1.15x on x86_64** for this small curve (not the "~3x" the
-library advertises for large operands). On weaker ARM CPUs it may be somewhat
-higher, but this is not quantified.
+This is purely optional and the effect is small: the key agreement took roughly
+0.6 ms instead of 0.8 ms per report on an x86_64 desktop CPU (**~1.4x**). ARM
+CPUs were not measured.
 
 You can verify which backend would be used (and which accelerator versions are
 installed) from the integration's diagnostics download (`crypto.ecdsa_acceleration`
@@ -756,16 +838,16 @@ that this reports *import availability and installed version*, not guaranteed
 runtime acceleration: a broken `gmpy2` install would still appear installed
 while `python-ecdsa` silently falls back to pure Python.
 
-| Platform | gmpy2 wheel? | Effect on legacy path |
+| Platform | gmpy2 wheel? | Effect on the key agreement |
 |---|---|---|
-| x86_64 / aarch64 (glibc) | yes | small speedup (~1.15x x86_64), used automatically |
+| x86_64 / aarch64 (glibc) | yes | small speedup (~1.4x x86_64), used automatically |
 | aarch64 (musl) | yes (>= 2.3.1) | small speedup, used automatically |
 | armv6 / armv7 (32-bit) | no | not installable, no effect |
 
 On **32-bit ARM (armv6/armv7)** there is no `gmpy2` wheel and a source build
-fails, so it cannot be used there. Because the effect is already small after the
-#1140 optimizations and only touches legacy trackers, installing `gmpy2` is a
-minor, optional tweak rather than a recommended step.
+fails, so it cannot be used there. Because it only affects single reports, and
+saved less than a millisecond per report on the desktop CPU above, installing
+`gmpy2` is a minor, optional tweak rather than a recommended step.
 
 ## Map View localization
 
@@ -795,7 +877,7 @@ by map-label changes and there is no hassfest schema risk.
 
 1. Disable or delete related automations, dashboards, and notification flows that reference `googlefindmy` entities to prevent "entity not found" errors after removal.
 2. Open **Settings → Devices & Services → Integrations → Google Find My Device**.
-3. Use the **⋮ menu → Delete** action to remove the config entry.  Home Assistant will unload entities and purge the stored token cache.
+3. Use the **⋮ menu → Delete** action to remove the config entry.  Home Assistant will unload the entities. The stored token file is deleted if `delete_caches_on_remove` is on (the default); otherwise it stays in `.storage`, and a [repair](https://www.home-assistant.io/integrations/repairs/) offers to delete it, provided an account has been enabled since Home Assistant last started. If no enabled account is left, that offer ends with the next restart of Home Assistant. `.corrupt` copies of it always stay. Deleting the entry does not end the token at Google.
 4. If you installed through HACS, remove the integration from HACS to stop future updates.  For manual installs, delete `custom_components/googlefindmy/` from your Home Assistant configuration directory.
 5. Restart Home Assistant to clear any cached services.  If you encounter lingering repairs, resolve them through the [Home Assistant Repairs dashboard](https://www.home-assistant.io/integrations/repairs/).
 
@@ -909,7 +991,7 @@ Location data is fetched **outbound** from Home Assistant to Google (FCM push pl
 1. **Reload the integration** (Settings → Devices & Services → Google Find My Device → ⋮ → Reload) or restart Home Assistant. This re-establishes the FCM connection and refreshes tokens, which resolves most post-upgrade stalls.
 2. If updates are still missing, review the logs for authentication errors and re-authenticate if prompted (see [Authentication Expires Repeatedly](#authentication-expires-repeatedly)).
 
-> **Note on the internal/external URL:** Your Home Assistant internal/external URL only affects the clickable **Map View links** on each device page, not location reception. Changing it can appear to "fix" updates because it triggers a reload or restart, but it is the restart that restores tracking, not the URL value. A configuration such as internal `http://ip-address:8123` plus external `https://your-domain:8123` is perfectly valid.
+> **Note on the internal/external URL:** Your Home Assistant internal/external URL only affects the address in a [public map link](#opening-the-map), not location reception. Changing it can appear to "fix" updates because it triggers a reload or restart, but it is the restart that restores tracking, not the URL value. A configuration such as internal `http://ip-address:8123` plus external `https://your-domain:8123` is perfectly valid.
 
 ### Own location reports fail to decrypt
 Symptom: the log shows the warning `All own-report decryptions failed`, and the phone's position no longer updates. In the reported case (#243) the log also showed `Decryption auth failed (InvalidTag)` for each own report. The integration does not determine the cause; with debug logging enabled it writes one `[OWN-REPORT-DIAG]` line per failed report. Please include these lines when you report the problem.
@@ -1210,7 +1292,9 @@ same conditions:
 ## Privacy and Security
 
 - All location data uses Google's end-to-end encryption
-- Authentication tokens are securely cached
+- Your Google credentials are stored unencrypted in Home Assistant's own
+  storage, as Home Assistant does for every integration. See
+  [Security considerations](#security-considerations) for who can read them
 - All GPS coordinates are processed locally. The integration itself sends no
   location data anywhere except to Google, which is where it comes from.
 - **The exception, and it is yours to trigger.** Opening a Map View page
@@ -1248,13 +1332,42 @@ same conditions:
 
 | What | Where | Notes |
 | --- | --- | --- |
-| The credential bundle you paste during setup | Home Assistant's storage, one file per config entry: `.storage/googlefindmy_secrets_<entry_id>` | Written by the integration's token cache, not by you |
+| The credential bundle you paste during setup | Home Assistant's storage, one file per config entry: `.storage/googlefindmy_secrets_<entry_id>` | Written by the integration's token cache, not by you. Readable only by the user Home Assistant runs as (`0600`), if the file system supports permissions; a file from an earlier version is restricted when its entry is loaded. If that fails, there is a warning in the log |
 | Google account e-mail | The config entry itself (`.storage/core.config_entries`) | Needed to restart without asking you again |
 | The location history of every tracker | Home Assistant's recorder database (`home-assistant_v2.db` by default) | Not written by this integration but by Home Assistant, recording the entities it creates, including the measured position in `measured_latitude`/`measured_longitude` while a point is moved into its zone, and the recorder-only `last_latitude`/`last_longitude` attributes the Map View reads back (`map_view.py`, `get_significant_states`). It is kept for as long as your `recorder` `purge_keep_days` says, and it travels with any backup that includes the database (Home Assistant's backup manager offers that as a choice; a recorder pointed at an external database is not in the backup at all). Exclude the entities under `recorder:` if you do not want that history |
-| The pasted bundle and the OAuth token | Also the config entry (`.storage/core.config_entries`) | On **initial setup** they are moved into the token cache on the first successful start and removed from the entry. Two cases keep them there indefinitely: a setup that fails before that point, and any later credential replacement (reauth or the options flow), because `config_flow.py` → `_persist_secrets_bundle` writes them back and the reload then finds a primed cache and skips the removal (`__init__.py`, the `legacy_cache_primed` branch). The copy lives beside the token cache in the same `.storage` directory, so it widens no trust boundary, and the diagnostics download redacts it |
-| Derived tokens (AAS, ADM, SPOT), FCM push identity, the shared key and the owner key | Same per-entry storage file | Refreshed automatically; the long-lived ones are what make the integration work after a restart |
+| The pasted bundle and the OAuth token | Also the config entry (`.storage/core.config_entries`) | On **initial setup** they are moved into the token cache on the first successful start and removed from the entry. Three cases keep them there indefinitely: a setup that fails before that point, a first start that imports a legacy `Auth/secrets.json` into the token cache, and any later credential replacement (reauth or the options flow), because `config_flow.py` → `_persist_secrets_bundle` writes them back and the reload then finds a primed cache and skips the removal (`__init__.py`, the `legacy_cache_primed` branch). Confirming a newly found bundle for an account that is already set up (`discovery_overwrite`) is such a replacement too. Home Assistant decides the permissions of `.storage/core.config_entries`, and `0600` does not apply to it: by default other local users can read this copy (`0644`). To get rid of the copy after a replacement, delete the entry and add it again: the first start of a new entry moves the credentials out of it. If there is a legacy `Auth/secrets.json`, remove it before you add the entry again, and copy its contents first if you have no other copy: you paste them during setup. You then have to set the options of the entry again, and changes you made to its entities can be lost. The diagnostics download redacts the copy |
+| AAS master token; the ADM and SPOT tokens derived from it; FCM push identity, the shared key and the owner key | Same per-entry storage file; the imported bundle is also in the config entry after a credential replacement, with the AAS token, both keys, the FCM push identity and any ADM token it contained | Refreshed automatically; the long-lived ones are what make the integration work after a restart. In the config entry only the FCM push identity is kept up to date |
 | When each tracker was last asked for its location (one wall-clock time per tracker id, key `poll_anchor_at`) | Same per-entry storage file | Lets a restart continue each tracker's own schedule instead of asking every tracker at once; a removed tracker drops out at the next save, which follows the next poll cycle |
-| The Map View access token | Derived on demand from the instance UUID and the entry id, and carried inside each device's `configuration_url` in `.storage/core.device_registry` | Treat that URL as long-lived bearer material: the map view is not behind Home Assistant's login, so whoever holds the link sees the device's location. The token authenticates the **config entry**, not one device (`map_view.py` → `_resolve_entry_by_token`), so a recipient who knows another device id of the same account can substitute it in the path. With the default `map_view_token_expiration` (off) the token never expires. On Core 2026.9 or newer a page opened with this token can also fetch the current map tiles access token of Core's `map_tiles` proxy (`/api/googlefindmy/map_tiles_token`, same share-token check as the page itself, with the share token sent in the `X-GoogleFindMy-Map-Token` request header rather than in the URL, so it does not land in access logs), which grants nothing but the tile and map resources of that proxy (raster and vector tiles, TileJSON, glyphs, sprites; as of Core 2026.9), rotates every 30 minutes and is already embedded in the page's HTML |
+| The token of a public map link | Not stored: derived on demand from the map link secret (next row) and the random id of the link when an administrator opens the list of [public links](#revoking-public-links). The link on the device page contains no token | Treat a public link as long-lived bearer material: it works without Home Assistant's login, so whoever holds it sees where the device was in the last 7 days. The token opens the map of one device (`map_access.py` → `resolve_public_access`) until the link expires or is [revoked](#revoking-public-links). An [older link](#older-public-links-map_view_token_expiration) opens the map of every device of its config entry instead, also if somebody replaces the device id in the address. On Core 2026.9 or newer a page opened with this token can also fetch the current map tiles access token of Core's `map_tiles` proxy (`/api/googlefindmy/map_tiles_token`, same share-token check as the page itself, with the share token sent in the `X-GoogleFindMy-Map-Token` request header rather than in the URL, so it does not land in access logs), which grants nothing but the tile and map resources of that proxy (raster and vector tiles, TileJSON, glyphs, sprites; as of Core 2026.9), rotates every 30 minutes and is already embedded in the page's HTML |
+| The map link secret (32 random bytes) | `.storage/googlefindmy_map_secret`, one file for all accounts, readable by the Home Assistant user only | Created on the first start, never logged and not part of the diagnostics download. It stays until the last account is removed, and it travels with a backup, so public links keep working after a restore. Without it no public link can be computed |
+| The public map links: a random id, the config entry and device they belong to, name, creation date and expiry | `.storage/googlefindmy_map_links`, one file for all accounts, readable by the Home Assistant user only | Written when an administrator creates or revokes a link. It contains no token: without the map link secret the file opens no map. The record of an expired link, which no longer works, leaves the file at the next change; those of an account with the account, and the file with the last account. The diagnostics download holds only the number of links |
+
+**Backups contain these credentials.** Home Assistant writes `.storage` in clear
+text ([discussion](https://github.com/home-assistant/architecture/discussions/556))
+and includes it in its backups, so keep backup encryption on
+([on by default for automatic backups since 2025.1](https://www.home-assistant.io/blog/2025/01/03/release-20251/)).
+The action `backup.create`, which exists only on installations without a
+Supervisor, never encrypts; use `backup.create_automatic` once automatic backups
+are set up with encryption. For `hassio.backup_full` and `hassio.backup_partial`
+the password is optional, so set one. A copy of the configuration directory you
+make yourself is not encrypted either.
+
+**A separate Google account limits the damage of a leak.** Let that account own
+the trackers and sign in with it, as
+[Authentication Part 1](#authentication-part-1-generate-secretsjson) requires.
+Whether everything works for trackers that are only shared with it has not been
+tested.
+
+**Files the integration does not touch on its own.** The token files of disabled or removed
+entries and `.corrupt` copies that already exist may keep their old permissions,
+usually readable by other local users. A `.corrupt` copy of
+`core.config_entries` can contain the credentials as well. A repair reports the
+token files of removed entries and deletes them once you confirm; with only
+disabled accounts, or none, since the last start of Home Assistant, delete them by
+hand. Files of disabled entries stay.
+Delete the `.corrupt` copies you do not need by hand. The integration does not
+change the permissions of dropped bundles (`secrets.json` on one of the watched
+paths below) either.
 
 `secrets.json` is **not** part of the running integration. It is produced by the
 manual command-line login, and if you paste its contents, no file by that name
@@ -1303,12 +1416,17 @@ line too, and remove the file yourself if it appears.
 
 ### Who can read it
 
-Anyone with **administrator access to Home Assistant** or **read access to its
-configuration directory**. That is not a property of this integration: the
-`.storage` directory holds the credentials of every integration you have
-installed, and the recorder database holds their history. Protect the Home
-Assistant instance and you protect these credentials; do not protect it and no
-choice this integration could make would help.
+- **The token file:** the user Home Assistant runs as, and root. Other local
+  users cannot open it once its permissions are restricted (see above).
+- **The copy in the config entry**, if there is one, and the recorder database:
+  any local user who can read the files in the configuration directory.
+- **All of it:** administrators of Home Assistant, root, add-ons with access to
+  the configuration directory, and anyone who gets hold of an unencrypted backup.
+
+This is not special to this integration: the `.storage` directory holds the
+credentials of every integration you have installed, and the recorder database
+holds their history. The restricted token file keeps out other local users, nobody
+else, so protect the Home Assistant instance and its backups.
 
 Diagnostics downloads are redacted before they leave Home Assistant
 (`diagnostics.py`, `TO_REDACT` and `TO_REDACT_PREFIXES`), including the pasted
@@ -1360,8 +1478,9 @@ act instead of happening to anyone who starts Home Assistant in a terminal.
 
 ### If your credential bundle leaks
 
-Treat a leaked bundle as a full compromise of what this integration can reach.
-Two things have to be kept apart, because only one of them is hopeless:
+Treat a leaked bundle as a possible compromise of your whole Google account, not
+only of what this integration can reach. For the location of your trackers, two
+things have to be kept apart, because only one of them is hopeless:
 
 - **Reports the holder already received** stay readable. The keys that decrypt
   them are in the copy, and no documented way exists for you to rotate them.
@@ -1373,14 +1492,14 @@ Two things have to be kept apart, because only one of them is hopeless:
 
 | What is in the bundle | What it opens | Can you revoke it? |
 | --- | --- | --- |
-| `aas_token` (long-lived Android account credential) | Mints fresh API tokens at will, without your password and without 2-Step Verification | Not documented. See the caveat below |
+| `aas_token` (long-lived Android account credential) | Mints fresh API tokens at will, without your password and without 2-Step Verification. It can reach other Google services too: the author of an unofficial Google Keep client warns that this token ["has full access to your account"](https://github.com/kiwiz/gkeepapi/blob/main/src/gkeepapi/__init__.py). Gmail has not been tested | Not with Google's API: the revocation endpoint rejects it (`invalid_token`), and in our test it kept working. Whether a password change or a sign-out ends it is not documented |
 | `adm_token_*` (short-lived API token) | Lists your devices, requests locations, rings them — but returns **ciphertext** without the keys below | Expires by itself within hours; a holder of the `aas_token` just mints another |
 | `fcm_credentials` (push identity) | Receives the push stream and decrypts its **transport** envelope (`Auth/firebase_messaging/fcmpushclient.py` → `_handle_data_message`), and presents to Google as the same device. The reports inside are still encrypted: turning them into coordinates needs the key chain in the row below (`location_request.py` → `location_callback` calls `async_decrypt_location_response_locations` with the entry cache) | Not documented for a third party's copy |
 | `shared_key` and `owner_key` | Open the **decryption chain**: the shared key unwraps the server-provided owner key, from which the tracker's identity key and finally the report key are derived. This is the step that turns "can list and ring your devices" into "can see where you are" | Not documented |
 | Your Google account e-mail, the device identifier, usage timestamps | Identifies the account and the device the tokens were issued for | Not applicable |
 
-**If you believe the leak is being used right now, do step 5 first, for every
-tracker whose location must be protected.** It is the
+**If the location is what is at risk right now, do step 5 first**, for every
+tracker whose location must be protected. It is the
 only step in this list that touches the device side of the key material, and
 steps 1 to 4 have documented effects on account access but undocumented effects
 on the copy somebody already holds. In the ordinary case, work through the list
@@ -1422,26 +1541,34 @@ documentation stops, this says so instead of guessing.
    unwraps. A tracker paired after the leak is therefore readable again by the
    same copy. Use a different Google account for new trackers until you have
    confirmation from Google that the old credentials no longer work.
-6. **Locally:** delete your copy of `secrets.json`, remove the config entry, and
-   run the login again. This gives *you* fresh credentials; it does nothing to
-   the thief's copy. If you turned the *delete caches on remove* option off,
-   removing the entry keeps `.storage/googlefindmy_secrets_<entry_id>` on disk
-   (`__init__.py` → `async_remove_entry`): turn the option back on before you
-   remove the entry, or delete that file yourself.
+6. **Locally:** delete your copy of `secrets.json`, dropped bundles on the
+   watched paths, `.corrupt` copies of the token file and of
+   `core.config_entries` in `.storage`, and old backups that contain the
+   credentials, remove the config entry, and run the login again. This gives
+   *you* fresh credentials; it does nothing to the thief's copy. If you turned
+   the *delete caches on remove* option off, removing the entry keeps
+   `.storage/googlefindmy_secrets_<entry_id>` on disk (`__init__.py` →
+   `async_remove_entry`): turn the option back on before you remove the entry,
+   confirm the repair for unused token files afterwards (it needs an account
+   that has been enabled since Home Assistant last started), or delete that
+   file yourself.
 
 **The uncomfortable part, stated plainly:** steps 1 to 4 all act on account and
 token access. The two items that decrypt your location, `shared_key` and
 `owner_key`, are key material the holder already has locally, and no Google
 documentation we could find describes a way for an account owner to rotate or
 revoke them. Until that changes, a leaked bundle should be assumed to keep
-decrypting whatever it already received. That is the part you cannot undo; the
-part you can is future access, and the remedy for it is step 5.
+decrypting whatever it already received. That is the part you cannot undo.
+Step 5 ends future access to the **location**, and only to that. For the rest of
+the Google account only steps 1 to 4 are available, and whether they end the
+leaked `aas_token` is not documented.
 
 ### Reporting a security issue
 
 Use GitHub's private vulnerability reporting (the *Security* tab of this
 repository, *Report a vulnerability*) for anything with an attacker in it, and a
-normal issue — one per item — for hardening suggestions.
+normal issue — one per item — for hardening suggestions. If this repository does not
+offer private reporting, see [SECURITY.md](SECURITY.md).
 
 ## Contributing
 
@@ -1451,7 +1578,7 @@ To contribute, please:
 1. Fork the repository
 2. Create a feature branch
 3. Install the development dependencies with `make install-dev` (or `poetry sync --with dev,test`)
-4. Install the development hooks with `pre-commit install` and ensure `pre-commit run --all-files` passes before submitting changes. If the CLI entry points are unavailable, use the `python -m` fallbacks from the [module invocation primer](AGENTS.md#module-invocation-primer) to run the same commands reliably.
+4. Install the development hooks with `pre-commit install` and commit from the activated project environment, because the lint, type and test hooks run its tools. Ensure `pre-commit run --all-files` passes before submitting changes. If the CLI entry points are unavailable, use the `python -m` fallbacks from the [module invocation primer](AGENTS.md#module-invocation-primer) to run the same commands reliably.
 5. Run `python script/local_verify.py` to execute the required `ruff format --check` and `pytest -q` commands together (or invoke `python script/precommit_hooks/ruff_format.py --check ...` and `pytest -q` manually if you need custom arguments). Before opening a pull request, `python script/local_verify.py --all` runs the wider preflight (format, lint, types, spelling, suite plus project coverage, patch coverage) and reports every stage as `OK`, `FAILED`, `NOTE` or `NOT CHECKED` with a reason; see `script/AGENTS.md`.
 6. When running pytest (either through the helper script or directly) fix any failures and address every `DeprecationWarning` you encounter—rerun with `PYTHONWARNINGS=error::DeprecationWarning pytest -q` if you need help spotting new warnings.
 7. Test thoroughly with your Find My devices

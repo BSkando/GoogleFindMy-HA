@@ -121,7 +121,7 @@ LEGACY_SITES: dict[str, int] = {
     "tests/test_reauth_manual_token.py": 1,
     "tests/test_remove_entry_cleanup.py": 3,
     "tests/test_services_forward_compat.py": 3,
-    "tests/test_services_refresh_device_urls.py": 3,
+    "tests/test_services_refresh_device_urls.py": 1,
     "tests/test_spot_grpc_client.py": 2,
     "tests/test_spot_grpc_resilience.py": 2,
     "tests/test_stats_sensor_updates.py": 8,

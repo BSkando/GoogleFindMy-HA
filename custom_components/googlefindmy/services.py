@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
@@ -36,9 +35,9 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.helpers.service import async_register_admin_service
 
+from . import map_access
 from .Auth.log_safety import describe_exception
 from .beacon_actions import (
     DERIVATION_WINDOWS_MAX,
@@ -47,13 +46,11 @@ from .beacon_actions import (
     IdentityForm,
     async_probe_tracker,
 )
+from .clock_auto_search import CANCEL_NOTHING_RUNNING, CANCEL_STOPPED
 from .const import (
+    DATA_CLOCK_AUTO_SEARCH,
     DATA_EID_RESOLVER,
-    DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
     DOMAIN,
-    LEGACY_SERVICE_IDENTIFIER,
-    OPT_MAP_VIEW_TOKEN_EXPIRATION,  # ctx provides the key but we keep a local fallback constant
-    SERVICE_DEVICE_IDENTIFIER_PREFIX,
     SERVICE_LOCATE_DEVICE,
     SERVICE_LOCATE_EXTERNAL,
     SERVICE_PLAY_SOUND,
@@ -64,8 +61,6 @@ from .const import (
     TRACKER_SUBENTRY_KEY,
     PlaySoundOutcome,
     StopSoundOutcome,
-    map_token_hex_digest,
-    map_token_secret_seed,
     service_device_identifier,
 )
 from .coordinator.helpers.registry import (
@@ -138,6 +133,7 @@ SERVICE_REBUILD_DEVICE_REGISTRY: str = "rebuild_device_registry"
 SERVICE_READ_BEACON_STATE: str = "read_beacon_state"
 SERVICE_CHECK_DEVICE_KEYS: str = "check_device_keys"
 SERVICE_RECOVER_BEACON_CLOCK: str = "recover_beacon_clock"
+SERVICE_STOP_BEACON_CLOCK_SEARCH: str = "stop_beacon_clock_search"
 
 _BLE_ADDRESS_PATTERN = re.compile(r"^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$")
 _EID_HEX_PATTERN = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -183,6 +179,8 @@ _CLOCK_RECOVERY_KEY_TIMEOUT_S = 45.0
 # a Bluetooth controller reports (dBm).
 _CLOCK_RECOVERY_MIN_BUDGET_S = 10
 _RSSI_MIN_DBM = -127
+# One search runs at a time, so there is nothing to select.
+_STOP_BEACON_CLOCK_SEARCH_SCHEMA = vol.Schema({})
 _RECOVER_BEACON_CLOCK_SCHEMA = vol.Schema(
     {
         vol.Required("device_id"): str,
@@ -1061,10 +1059,6 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         - "resolve_canonical": Callable[[HomeAssistant, str], Tuple[str, str]]
         - "is_active_entry": Callable[[ConfigEntry], bool]
         - "primary_active_entry": Callable[[list[ConfigEntry]], ConfigEntry | None]
-        - "opt": Callable[[ConfigEntry, str, Any], Any]
-        - "default_map_view_token_expiration": bool
-        - "opt_map_view_token_expiration_key": str
-        - "redact_url_token": Callable[[str], str]
         - "soft_migrate_entry": Callable[[HomeAssistant, Any], Any]  # awaited per entry
         - "migrate_unique_ids": Callable[[HomeAssistant, Any], Any]
         - "relink_button_devices": Callable[[HomeAssistant, Any], Any]
@@ -1486,61 +1480,15 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
             ) from err
 
     async def async_refresh_device_urls_service(call: ServiceCall) -> None:
-        """Refresh configuration URLs for integration devices (absolute URL).
+        """Write the map link of every device of the integration.
 
-        Security:
-            The token is a short-lived (weekly) or static gate derived from the HA UUID.
-            All tokens are redacted in logs; the view must validate tokens server-side.
-
-        Clearing a disabled entry's stale ``configuration_url`` needs no base
-        URL, so that pass runs before the base-URL lookup below, mirroring
-        ``_async_refresh_device_urls`` in ``__init__.py``.
+        The link leads to the map panel and holds no token. A device of an entry
+        that has Map View switched off loses its link.
         """
         entries = hass.config_entries.async_entries(DOMAIN)
         entries_by_id = {entry.entry_id: entry for entry in entries}
 
-        default_expiration = bool(
-            ctx.get(
-                "default_map_view_token_expiration",
-                DEFAULT_MAP_VIEW_TOKEN_EXPIRATION,
-            )
-        )
-        opt_reader = ctx.get("opt")
-        opt_key = ctx.get(
-            "opt_map_view_token_expiration_key", OPT_MAP_VIEW_TOKEN_EXPIRATION
-        )
-
         map_view_enabled_cache: dict[str, bool] = {}
-        token_cache: dict[str, str] = {}
-        ha_uuid = str(hass.data.get("core.uuid", "ha"))
-        now = int(time.time())
-
-        def _read_bool_option(entry_id: str | None, key: str, default: bool) -> bool:
-            """Read one bool option for ``entry_id``, via the shared ``opt`` reader.
-
-            Used for the token-expiration option. It needs no cache of its own:
-            its only caller, ``_expiration_enabled``, is called only from
-            ``_token_for_entry``, which caches per entry, so the option is read
-            once per entry and refresh regardless of device count. Map View
-            enablement is read through
-            ``map_view._is_map_view_enabled_for_entry`` so every call site
-            shares one rule.
-            """
-            entry = entries_by_id.get(entry_id) if entry_id else None
-            enabled = default
-
-            if entry:
-                if callable(opt_reader):
-                    try:
-                        enabled = bool(opt_reader(entry, key, default))
-                    except Exception:
-                        enabled = bool(
-                            entry.options.get(key, entry.data.get(key, default))
-                        )
-                else:
-                    enabled = bool(entry.options.get(key, entry.data.get(key, default)))
-
-            return bool(enabled)
 
         def _map_view_enabled(entry_id: str | None) -> bool:
             cache_key = entry_id or ""
@@ -1551,99 +1499,26 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
                 )
             return map_view_enabled_cache[cache_key]
 
-        def _expiration_enabled(entry_id: str | None) -> bool:
-            return _read_bool_option(entry_id, opt_key, default_expiration)
-
-        def _token_for_entry(entry_id: str | None) -> str:
-            cache_key = entry_id or ""
-            if cache_key in token_cache:
-                return token_cache[cache_key]
-
-            entry_part = entry_id or ""
-            if _expiration_enabled(entry_id):
-                seed = map_token_secret_seed(ha_uuid, entry_part, True, now=now)
-            else:
-                seed = map_token_secret_seed(ha_uuid, entry_part, False)
-
-            token_cache[cache_key] = map_token_hex_digest(seed)
-            return token_cache[cache_key]
-
-        def _device_is_service(device: Any) -> bool:
-            identifiers: set[tuple[str, str]] = (
-                getattr(device, "identifiers", set()) or set()
-            )
-            for domain, ident in identifiers:
-                if domain != DOMAIN:
-                    continue
-                ident_str = str(ident)
-                if ident_str == LEGACY_SERVICE_IDENTIFIER or ident_str.startswith(
-                    SERVICE_DEVICE_IDENTIFIER_PREFIX
-                ):
-                    return True
-            return False
-
-        def _canonical_identifier(device: Any) -> str | None:
-            serial = getattr(device, "serial_number", None)
-            if isinstance(serial, str) and serial:
-                return serial
-
-            identifiers: set[tuple[str, str]] = (
-                getattr(device, "identifiers", set()) or set()
-            )
-            for domain, ident in identifiers:
-                if domain != DOMAIN:
-                    continue
-
-                ident_str = str(ident)
-                if ident_str == LEGACY_SERVICE_IDENTIFIER or ident_str.startswith(
-                    SERVICE_DEVICE_IDENTIFIER_PREFIX
-                ):
-                    continue
-
-                # Strip the namespace of whichever of our entries the
-                # identifier carries, not only the chosen token owner's: below
-                # Core 2026.8 a shared device can keep the identifier of a
-                # disabled owner while the link is signed for an enabled one,
-                # and the map view looks the bare device id up.
-                candidate, sep, remainder = ident_str.partition(":")
-                if sep and candidate in entries_by_id:
-                    ident_str = remainder
-
-                return ident_str
-
-            return None
-
         dev_reg = dr.async_get(hass)
         updated_count = 0
-        resolved_count = 0
-        # (device, owner_entry_id, canonical_id) for every resolved device whose
-        # entry has Map View enabled. Populated by the first pass below and
-        # consumed by the second, after the base-URL lookup.
-        enabled_items: list[tuple[Any, str, str]] = []
         # Ask per entry instead of scanning the whole registry. Two things
         # change with that, both deliberate. The owning entry is now read from
         # the query rather than guessed from the device: the previous loop took
         # the first of ``config_entries`` that was ours and otherwise the first
         # one at all, so a device owned by a foreign integration could be given
-        # one of our map URLs signed with a token seeded from that foreign entry
-        # id. And a device that carries our identifier while belonging to no
-        # GoogleFindMy entry is no longer touched at all; it is registry
-        # residue, not one of our devices. ``async_entries_for_config_entry``
-        # exists unchanged at tag ``2025.9.1`` and at ``2026.9.0``, so this
+        # one of our map URLs made for that foreign entry. And a device that
+        # carries our identifier while belonging to no GoogleFindMy entry is no
+        # longer touched at all; it is registry residue or the other half of a
+        # split device, not one of our devices (``_async_refresh_device_urls``
+        # clears a map link left on such a half).
+        # ``async_entries_for_config_entry`` exists unchanged at tag ``2025.9.1`` and at ``2026.9.0``, so this
         # needs no capability switch.
-        #
-        # This pass also clears disabled entries' stale links before the
-        # base-URL lookup (mirrors ``_async_refresh_device_urls``); enabled
-        # entries' devices are only collected here, their URL built below
-        # once ``base_url`` is known.
         # Below 2026.8 a device can hang on two of our entries at once. The
         # owners are collected per device first, in the order the entries are
         # asked; an owner with Map View enabled wins, so a disabled owner asked
         # first cannot clear the link of an owner that still serves the map.
         # Among equals the first entry asked wins (set iteration order decided
-        # this before as well, so only determinism changes); it seeds the map
-        # token, while ``_canonical_identifier`` strips any of our entries'
-        # namespaces from the device id.
+        # this before as well, so only determinism changes); the link names it.
         owners_by_device: dict[str, tuple[Any, list[str]]] = {}
         for owner_entry_id in entries_by_id:
             for device in dr.async_entries_for_config_entry(dev_reg, owner_entry_id):
@@ -1651,94 +1526,21 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
                 slot[1].append(owner_entry_id)
 
         for device, owner_ids in owners_by_device.values():
-            identifiers: set[tuple[str, str]] = (
-                getattr(device, "identifiers", set()) or set()
-            )
-            if not any(domain == DOMAIN for domain, _ in identifiers):
-                continue
-
-            if _device_is_service(device):
+            device_id = map_access.map_device_id(device, entries_by_id)
+            if device_id is None:
                 continue
 
             owner_entry_id = next(
                 (oid for oid in owner_ids if _map_view_enabled(oid)), owner_ids[0]
             )
-            canonical_id = _canonical_identifier(device)
-            if not canonical_id:
-                continue
-
-            resolved_count += 1
-
-            if not _map_view_enabled(owner_entry_id):
-                # Disabled: clear any stale link rather than refresh one that
-                # just refuses every request. Count only a real change; an
-                # already-empty link is not written.
-                if device.configuration_url is not None:
-                    dev_reg.async_update_device(
-                        device_id=device.id, configuration_url=None
-                    )
-                    updated_count += 1
-                continue
-
-            enabled_items.append((device, owner_entry_id, canonical_id))
-
-        if resolved_count and not enabled_items:
-            # Every resolved device is on a disabled entry, so skip the
-            # base-URL lookup entirely.
-            _LOGGER.info("Refreshed URLs for %d Google Find My devices", updated_count)
-            return
-
-        try:
-            base_url = get_url(
-                hass,
-                prefer_external=True,
-                allow_cloud=True,
-                allow_internal=True,
+            url = (
+                map_access.device_page_url(owner_entry_id, device_id)
+                if _map_view_enabled(owner_entry_id)
+                else None
             )
-        except (HomeAssistantError, NoURLAvailableError) as err:
-            _LOGGER.warning(
-                "Skipping configuration URL refresh; no reachable URL available: %s",
-                err,
-            )
-            return
-
-        if not base_url:
-            _LOGGER.warning(
-                "Skipping configuration URL refresh; no reachable URL available",
-            )
-            return
-
-        try:
-            internal_url = get_url(
-                hass,
-                allow_external=False,
-                allow_cloud=False,
-                allow_internal=True,
-            )
-        except (HomeAssistantError, NoURLAvailableError):
-            internal_url = None
-        if base_url.rstrip("/") == (internal_url or "").rstrip("/"):
-            _LOGGER.info(
-                "Using internal URL for map view links; "
-                "set an external URL in Home Assistant settings for remote access",
-            )
-
-        for device, owner_entry_id, canonical_id in enabled_items:
-            auth_token = _token_for_entry(owner_entry_id)
-            new_config_url = (
-                f"{base_url}/api/googlefindmy/map/{canonical_id}?token={auth_token}"
-            )
-            dev_reg.async_update_device(
-                device_id=device.id,
-                configuration_url=new_config_url,
-            )
-            updated_count += 1
-            if ctx.get("redact_url_token"):
-                _LOGGER.debug(
-                    "Updated URL for device %s: %s",
-                    device.name_by_user or device.name,
-                    ctx["redact_url_token"](new_config_url),
-                )
+            if device.configuration_url != url:
+                dev_reg.async_update_device(device_id=device.id, configuration_url=url)
+                updated_count += 1
 
         _LOGGER.info("Refreshed URLs for %d Google Find My devices", updated_count)
 
@@ -2130,13 +1932,34 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
                 translation_key="beacon_clock_no_pair_date",
             )
         if outcome == RESULT_CANCELLED and len(report) == 1:
-            # Home Assistant or the resolver stopped before the search began.
+            # Home Assistant, the resolver or the action
+            # ``stop_beacon_clock_search`` ended the call before the search began.
             raise HomeAssistantError(
                 "The beacon clock search was cancelled before it started.",
                 translation_domain=DOMAIN,
                 translation_key="beacon_clock_recovery_cancelled",
             )
         return report
+
+    async def async_stop_beacon_clock_search_service(
+        call: ServiceCall,
+    ) -> dict[str, Any]:
+        """Stop the beacon clock search that runs, if it is one the user started.
+
+        One search runs at a time, so the action names no device. It stops a
+        search of ``recover_beacon_clock`` and the full search requested
+        through the repair issue; a short automatic search runs out. Nothing
+        to stop is a result and no error, also while local Bluetooth
+        resolution is off: an automation may call this at any time.
+        """
+        bucket = hass.data.get(DOMAIN, {})
+        resolver = bucket.get(DATA_EID_RESOLVER)
+        if resolver is not None and resolver.stop_requested_clock_search():
+            return {"result": CANCEL_STOPPED}
+        auto_search = bucket.get(DATA_CLOCK_AUTO_SEARCH)
+        if auto_search is None:
+            return {"result": CANCEL_NOTHING_RUNNING}
+        return {"result": await auto_search.async_stop_full_search()}
 
     # ---- Actual service registrations (global; visible even without entries) ----
     # NOTE: Field validation lives in the handlers; services.yaml only
@@ -2195,4 +2018,12 @@ async def async_register_services(hass: HomeAssistant, ctx: dict[str, Any]) -> N
         async_recover_beacon_clock_service,
         _RECOVER_BEACON_CLOCK_SCHEMA,
         supports_response=SupportsResponse.ONLY,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_STOP_BEACON_CLOCK_SEARCH,
+        async_stop_beacon_clock_search_service,
+        _STOP_BEACON_CLOCK_SEARCH_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
     )

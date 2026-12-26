@@ -26,6 +26,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from custom_components.googlefindmy.const import (
+    MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S,
     ROUND_TRIP_ANCHOR_RADIUS_M,
     ROUND_TRIP_TTL_S,
 )
@@ -714,13 +715,13 @@ def test_supersede_not_triggered_when_significance_rejects() -> None:
 # marker is ever set - a regression-based ordering test would be VACUOUS (it
 # would not exercise the deferred store mutation at all; verified empirically).
 # The only significance-reject axis compatible with ``delta_t > 0`` is the
-# FUTURE-DRIFT guard (``new_ts > time.time() + 7200`` in _is_significant_update):
+# FUTURE-DRIFT guard (``new_ts > time.time() + _FUTURE_DRIFT_S`` in _is_significant_update):
 # a forward, plausible jump sets the marker in fusion, then the future-drift
 # check discards the payload before the post-commit apply. These two tests
 # therefore anchor everything to ``time.time()`` and add a STRUCTURAL guard
 # (implied_speed vs. cap / delta vs. TTL) so the behavioral premise stays pinned
 # regardless of wall-clock jitter.
-_FUTURE_DRIFT_S = 7200  # _is_significant_update's local MAX_ACCEPTED..._DRIFT_S
+_FUTURE_DRIFT_S = MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S
 _SPEED_CAP_MPS = 400.0  # DEFAULT_MAX_PLAUSIBLE_SPEED_MPS
 
 
@@ -774,7 +775,7 @@ def test_consume_not_applied_when_significance_rejects() -> None:
 
     Geometry: recovery requires ``delta_t > 0`` (gate fires), ``0 <= delta_anchor
     <= TTL`` and ``return_dist <= radius``; the future-drift reject needs
-    ``new_ts > now + 7200``. Anchor ts is set 600 s below new_ts (TTL-valid,
+    ``new_ts > now + _FUTURE_DRIFT_S``. Anchor ts is set 600 s below new_ts (TTL-valid,
     delta_anchor >= 0) and cached B's last_seen 300 s below new_ts (delta_t > 0,
     ~833 m/s > cap). A structural guard pins ``delta <= ROUND_TRIP_TTL_S``.
 

@@ -910,15 +910,13 @@ _INTEGRATION_DIR = Path(cli_main.__file__).resolve().parent
 _REMEDY_KEYS = ("owner_key_version_login_required", "owner_key_version_not_in_vault")
 
 
-def _remedy_texts() -> list[tuple[str, str]]:
+def _remedy_texts(keys: tuple[str, ...] = _REMEDY_KEYS) -> list[tuple[str, str]]:
     sources = [_INTEGRATION_DIR / "strings.json"]
     sources += sorted((_INTEGRATION_DIR / "translations").glob("*.json"))
     texts: list[tuple[str, str]] = []
     for source in sources:
         issues = json.loads(source.read_text(encoding="utf-8"))["issues"]
-        texts += [
-            (f"{source.name}:{key}", issues[key]["description"]) for key in _REMEDY_KEYS
-        ]
+        texts += [(f"{source.name}:{key}", issues[key]["description"]) for key in keys]
     return texts
 
 
@@ -940,6 +938,36 @@ def test_remedy_texts_name_only_flags_the_cli_accepts() -> None:
         flags = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", text))
         assert "--reauth" in flags, where
         assert flags <= options, (where, flags - options)
+
+
+def test_mismatch_text_asks_for_a_report_and_not_for_a_login() -> None:
+    """The key is there but does not fit: no login command, no URL (hassfest)."""
+    texts = _remedy_texts(("owner_key_version_key_mismatch",))
+    assert len(texts) == 11
+    for where, text in texts:
+        assert "GitHub" in text, where
+        assert "`secrets.json`" in text, where
+        for placeholder in ("required_version", "current_version", "bundle_versions"):
+            assert f"{{{placeholder}}}" in text, (where, placeholder)
+        for unwanted in ("main.py", "--reauth", "GFMY_ARGS", "://", "github.com"):
+            assert unwanted not in text, (where, unwanted)
+
+
+@pytest.mark.parametrize(
+    "readme",
+    [
+        _INTEGRATION_DIR.parents[1] / "README.md",
+        _INTEGRATION_DIR / "docker-login" / "README.md",
+    ],
+    ids=["root", "docker-login"],
+)
+def test_both_readmes_quote_every_remedy_text(readme: Path) -> None:
+    """Both files quote the English Repairs texts word for word."""
+    content = readme.read_text(encoding="utf-8")
+    for where, text in _remedy_texts((*_REMEDY_KEYS, "owner_key_version_key_mismatch")):
+        if where.startswith("strings.json:"):
+            quote = "\n".join(f"> {line}".rstrip() for line in text.split("\n"))
+            assert quote in content, where
 
 
 def test_docker_helper_hands_gfmy_args_to_main_py() -> None:

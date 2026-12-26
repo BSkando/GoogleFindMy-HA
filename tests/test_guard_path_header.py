@@ -45,6 +45,7 @@ NEW_PRODUCTION_MODULES: set[str] = {
     "custom_components/googlefindmy/entry_self_write.py",
     "custom_components/googlefindmy/location_row_markers.py",
     "custom_components/googlefindmy/number.py",
+    "custom_components/googlefindmy/orphaned_token_files.py",
     "custom_components/googlefindmy/phone_identity.py",
     "custom_components/googlefindmy/proto3_defaults.py",
     "custom_components/googlefindmy/tracker_config_entities.py",

@@ -526,7 +526,7 @@ async def test_pair_date_microseconds_normalization_and_future_rejection(
     assert normalized_pair_date == int(base_now - 240)
 
     future_pair_date = decrypt_locations.normalize_pair_date_value(
-        (base_now + decrypt_locations.MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S + 50)
+        (base_now + decrypt_locations.MAX_PARSED_TIMESTAMP_FUTURE_DRIFT_S + 50)
         * 1_000_000,
         now_wall=base_now,
     )
@@ -1041,6 +1041,50 @@ async def test_partial_own_success_self_heals_without_escalation(
 
     # The successful own report suppresses escalation entirely.
     assert any(entry.get("metadata_only") is not True for entry in result)
+
+
+async def test_a_decoded_position_never_reaches_the_debug_log(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Debug logs are pasted into public issues, so they carry no coordinates."""
+
+    base_now = 1_700_001_500.0
+    monkeypatch.setattr(decrypt_locations.time, "time", lambda: base_now)
+
+    async def fake_identity_key(*_args: object, **_kwargs: object) -> list[bytes]:
+        return [b"\x42" * 32]
+
+    async def fake_offload_aes(*_args: object, **_kwargs: object) -> bytes:
+        location = DeviceUpdate_pb2.Location()
+        location.latitude = 481234567
+        location.longitude = 117654321
+        return location.SerializeToString()
+
+    monkeypatch.setattr(
+        decrypt_locations, "async_retrieve_identity_key", fake_identity_key
+    )
+    monkeypatch.setattr(decrypt_locations, "_offload_decrypt_aes", fake_offload_aes)
+
+    update = DeviceUpdate_pb2.DeviceUpdate()
+    update.deviceMetadata.information.deviceRegistration.SetInParent()
+    _add_report(
+        update,
+        public_key_random=b"",
+        encrypted_location=b"own-ok",
+        is_own_report=True,
+        base_now=base_now,
+    )
+    caplog.set_level(logging.DEBUG)
+
+    result = await decrypt_locations.async_decrypt_location_response_locations(
+        update, cache=object()
+    )
+
+    assert decrypt_locations.any_real_location_record(result)
+    # Positive control: the branch that logs about the position did run.
+    assert "Parsed valid coordinates" in caplog.text
+    for fragment in ("48.123", "11.765", "481234567", "117654321"):
+        assert fragment not in caplog.text
 
 
 async def test_own_report_mac_text_valueerror_is_not_an_auth_failure(

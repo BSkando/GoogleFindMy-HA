@@ -1236,15 +1236,15 @@ def test_terminate_matching_processes_tolerates_permission_errors(
 # budgets are staggered on purpose: equal budgets would let the outermost fire
 # first every time, which kills only the outermost process and leaves the two
 # inner ones orphaned -- still signalling, and without their own diagnosis.
-_PGREP_VISIBILITY_TIMEOUT = 30.0
-_PROBE_CHAIN_TIMEOUT = 60
+_PGREP_VISIBILITY_TIMEOUT = 120.0
+_PROBE_CHAIN_TIMEOUT = 240
 _RELAY_TIMEOUT = _PROBE_CHAIN_TIMEOUT - 10
 _CLEANUP_TIMEOUT = _PROBE_CHAIN_TIMEOUT - 20
 _KILL_PROBE_DIR = pathlib.Path(__file__).resolve().parent / "fixtures" / "kill_probe"
 # The stranger has to stay alive until the cleanup asks pgrep, which is at worst
-# the visibility wait plus the outer chain budget. The two ``wait(timeout=10)``
-# calls afterwards only wait for its *death* and add nothing here. ``ceil``
-# rather than ``int`` so a fractional visibility budget cannot shrink the margin.
+# the visibility wait plus the outer chain budget. The two ``wait`` calls
+# afterwards only wait for its *death* and add nothing here. ``ceil`` rather
+# than ``int`` so a fractional visibility budget cannot shrink the margin.
 _STRANGER_LIFETIME = math.ceil(_PGREP_VISIBILITY_TIMEOUT) + _PROBE_CHAIN_TIMEOUT + 60
 
 
@@ -1431,11 +1431,11 @@ def test_terminate_matching_processes_spares_its_own_grandparent() -> None:
         assert report.get("signalled") == 1, (
             f"the stranger should have been signalled exactly once, report={report}"
         )
-        assert stranger.wait(timeout=10) != 0
+        assert stranger.wait(timeout=_PGREP_VISIBILITY_TIMEOUT) != 0
     finally:
         if stranger.poll() is None:  # pragma: no cover - cleanup path
             stranger.kill()
-            stranger.wait(timeout=10)
+            stranger.wait(timeout=_PGREP_VISIBILITY_TIMEOUT)
 
 
 # ---------------------------------------------------------------------------
@@ -3524,27 +3524,6 @@ def test_driver_kwargs_give_a_private_copy_on_arm_linux(
         shutil.rmtree(copy.parent, ignore_errors=True)
 
 
-def test_driver_copy_is_writable_when_the_system_driver_is_read_only(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
-) -> None:
-    """undetected-chromedriver patches the copy in place, so it must be writable."""
-    system_driver = _as_arm_linux(monkeypatch, tmp_path)
-    system_driver.chmod(0o555)
-
-    kwargs = chrome_driver._driver_executable_kwargs()
-
-    copy = pathlib.Path(kwargs["driver_executable_path"])
-    try:
-        mode = stat.S_IMODE(copy.stat().st_mode)
-        # Owner-write is added; nothing else about the mode changes.
-        assert mode == 0o755
-        with copy.open("r+b") as handle:
-            handle.write(b"patched")
-        assert stat.S_IMODE(system_driver.stat().st_mode) == 0o555
-    finally:
-        shutil.rmtree(copy.parent, ignore_errors=True)
-
-
 def test_driver_kwargs_empty_when_the_copy_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
@@ -3559,7 +3538,56 @@ def test_driver_kwargs_empty_when_the_copy_fails(
     caplog.set_level(logging.WARNING, logger=chrome_driver.LOGGER.name)
 
     assert chrome_driver._driver_executable_kwargs() == {}
-    assert "Could not copy the system ChromeDriver" in caplog.text
+    assert "Could not prepare a copy of the system ChromeDriver" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("source_mode", "on_path"),
+    [(0o555, True), (0o644, False)],
+    ids=["read-only", "not-executable"],
+)
+def test_driver_copy_is_writable_and_executable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    source_mode: int,
+    on_path: bool,
+) -> None:
+    """Regression: the copy must not inherit a mode the patching or start fails on.
+
+    The mode bits are compared, not a write attempted: root may write anyway. A
+    driver without the execute bit is only found at a known path, not on PATH.
+    """
+    system_driver = _as_arm_linux(monkeypatch, tmp_path, on_path=on_path)
+    system_driver.chmod(source_mode)
+
+    copy = pathlib.Path(
+        chrome_driver._driver_executable_kwargs()["driver_executable_path"]
+    )
+    try:
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o700
+        assert stat.S_IMODE(system_driver.stat().st_mode) == source_mode
+    finally:
+        shutil.rmtree(copy.parent, ignore_errors=True)
+
+
+def test_driver_kwargs_empty_when_the_copy_cannot_be_made_writable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A refused chmod ends like a refused copy: a warning, no driver handed over."""
+    _as_arm_linux(monkeypatch, tmp_path)
+
+    def _refuse(_path: str, _mode: int) -> None:
+        raise PermissionError("chmod refused")
+
+    # copy2 calls os.chmod itself; copyfile leaves only the call under test.
+    monkeypatch.setattr(shutil, "copy2", shutil.copyfile)
+    monkeypatch.setattr(os, "chmod", _refuse)
+    caplog.set_level(logging.WARNING, logger=chrome_driver.LOGGER.name)
+
+    assert chrome_driver._driver_executable_kwargs() == {}
+    assert "chmod refused" in caplog.text
 
 
 def test_every_start_passes_the_native_driver_on_arm_linux(

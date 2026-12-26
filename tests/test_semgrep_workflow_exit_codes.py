@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -92,7 +93,11 @@ def _stub_env(
     shutil.copyfile(STUB_SOURCE, stub)
     stub.chmod(0o755)
     env = {
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        # The stub's ``#!/usr/bin/env python3`` must find the interpreter that
+        # runs pytest, also when its venv is not activated.
+        "PATH": os.pathsep.join(
+            (str(bin_dir), str(Path(sys.executable).parent), os.environ["PATH"])
+        ),
         "HOME": str(tmp_path),
         "BASE_SHA": BASE_SHA,
         "STUB_RC": str(rc),

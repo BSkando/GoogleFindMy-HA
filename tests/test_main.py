@@ -27,6 +27,10 @@ import pytest
 # unchanged.
 _TOKEN_PREFIX = "ya29."
 
+# How long a start of the CLI may take. It takes seconds, a multiple of that on a
+# busy machine; this only ends a test that hangs.
+_CLI_TIMEOUT_S = 120
+
 # ---------------------------------------------------------------------------
 # CLI subprocess sandbox
 # ---------------------------------------------------------------------------
@@ -178,7 +182,7 @@ class TestDunderMain:
             [sys.executable, "-m", "custom_components.googlefindmy.main", "--help"],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=_CLI_TIMEOUT_S,
             check=False,
             env=cli_sandbox.env,
             stdin=subprocess.DEVNULL,
@@ -200,7 +204,7 @@ class TestDunderMain:
             [sys.executable, "-m", "custom_components.googlefindmy.main", "--help"],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=_CLI_TIMEOUT_S,
             check=False,
             env=cli_sandbox.env,
             stdin=subprocess.DEVNULL,
@@ -237,7 +241,7 @@ class TestDunderMain:
             ],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=_CLI_TIMEOUT_S,
             check=False,
             env=cli_sandbox.env,
             stdin=subprocess.DEVNULL,
@@ -283,7 +287,7 @@ class TestDunderMain:
             ],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=_CLI_TIMEOUT_S,
             check=False,
             env=cli_sandbox.env,
             stdin=subprocess.DEVNULL,
@@ -321,7 +325,7 @@ class TestFunctionalCLI:
             ],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=_CLI_TIMEOUT_S,
             check=False,
             env=cli_sandbox.env,
             stdin=subprocess.DEVNULL,

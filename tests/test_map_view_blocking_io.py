@@ -25,10 +25,9 @@ import pytest
 from custom_components.googlefindmy import map_view
 from custom_components.googlefindmy.const import (
     DOMAIN,
-    map_token_hex_digest,
-    map_token_secret_seed,
 )
 from tests.helpers.config_entries_stub import make_config_entry
+from tests.helpers.map_access import arm_map_links, share_token
 
 DEVICE_ID = "device123"
 
@@ -76,6 +75,7 @@ class _ThreadingHass:
     def __init__(self, entries: list[Any]) -> None:
         self.data: dict[str, Any] = {"core.uuid": "test-ha"}
         self.config_entries = _StubConfigEntries(entries)
+        arm_map_links(self)
 
     async def async_add_executor_job(self, func: Any, *args: Any) -> Any:
         loop = asyncio.get_running_loop()
@@ -113,8 +113,7 @@ def _make_request_context(
     )
     monkeypatch.setattr(map_view.er, "async_get", lambda _hass: registry)
 
-    secret = map_token_secret_seed(hass.data["core.uuid"], entry.entry_id, False)
-    request = SimpleNamespace(query={"token": map_token_hex_digest(secret)})
+    request = SimpleNamespace(query={"token": share_token(hass, entry)})
     return hass, request
 
 

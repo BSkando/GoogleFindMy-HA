@@ -828,6 +828,7 @@ class IdentityOperations(_MixinBase):
             )
 
             pair_date_source: str | None = None
+            pair_date_is_fallback = False
             pair_date_raw, pair_date_source = _lookup_prio_with_source(
                 lookup_keys,
                 (cache_pair_dates, "cache"),
@@ -886,6 +887,10 @@ class IdentityOperations(_MixinBase):
                 )
                 pair_date = anchor_date
                 pair_date_source = f"fallback:{anchor_source or 'secrets'}"
+                # Carried on the identity: neither the automatic clock search nor
+                # the check of a stored clock anchor must take this date for a
+                # new provisioning.
+                pair_date_is_fallback = True
 
             anchors_debug = _lookup_prio(
                 lookup_keys,
@@ -1011,6 +1016,7 @@ class IdentityOperations(_MixinBase):
                             public_key_address=public_key_address,
                             time_anchors_debug=anchors_debug,
                             trackable_components=trackable_components,
+                            pair_date_is_fallback=pair_date_is_fallback,
                         )
                     )
             else:
@@ -1032,6 +1038,7 @@ class IdentityOperations(_MixinBase):
                         public_key_address=public_key_address,
                         time_anchors_debug=anchors_debug,
                         trackable_components=trackable_components,
+                        pair_date_is_fallback=pair_date_is_fallback,
                     )
                 )
 
